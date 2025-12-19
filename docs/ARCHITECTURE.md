@@ -1,0 +1,691 @@
+# Testudo Architecture Plan
+
+> A testing harness for Python packages that is a thin wrapper around `just` and `uv`.
+
+## Overview
+
+Testudo provides a simple way to run a Python package's test suite across multiple Python versions. It leverages:
+
+- **[uv](https://docs.astral.sh/uv/)** - Fast Python package manager with built-in version management
+- **[just](https://just.systems/)** - A modern command runner (Rust-based, inspired by Make)
+
+The core idea is inspired by approaches outlined in:
+- [You Just Don't Need Tox](https://lukasatkinson.de/2025/just-dont-tox/) by Lukas Atkinson
+- [uv+just for testing multiple Python versions](https://daniel.feldroy.com/posts/2025-10-uv-just-for-testing-multiple-python-versions) by Daniel Feldroy
+- [Testing multiple versions of Python in parallel](https://sebastian.lauwe.rs/blog/parallelising-makefile-uv/) by Sebastian Lauwers
+
+## Goals
+
+1. **Simplicity**: Minimal configuration required; sensible defaults
+2. **Speed**: Leverage uv's caching and support parallel test execution
+3. **Flexibility**: Allow customization of Python versions and test commands
+4. **Integration**: Work with existing pyproject.toml configurations
+
+---
+
+## Core Concepts
+
+### Python Version Resolution
+
+Testudo determines which Python versions to test against by computing the **intersection** of:
+
+1. **Currently Supported Python Versions** (from [endoflife.date API](https://endoflife.date/api/python.json))
+   - Versions in "bugfix" or "security" support phase
+   - Currently: 3.10, 3.11, 3.12, 3.13, 3.14
+
+2. **Package-Compatible Versions** (from `pyproject.toml`)
+   - Parsed from the `requires-python` field
+   - Example: `requires-python = ">=3.9"` → compatible with 3.9, 3.10, 3.11, 3.12, 3.13, 3.14
+
+The intersection ensures tests run only on versions that are both:
+- Still supported by the Python community
+- Declared compatible by the package
+
+### Test Execution Strategy
+
+Using uv's isolated environments:
+
+```bash
+uv run --isolated --python=3.11 pytest
+```
+
+Key flags:
+- `--isolated`: Creates a temporary, isolated environment (avoids polluting main venv)
+- `--python=X.Y`: Specifies the Python version (uv downloads if not present)
+
+---
+
+## Architecture
+
+### Component Diagram
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                           testudo                                │
+├─────────────────────────────────────────────────────────────────┤
+│                                                                  │
+│  ┌──────────────────┐  ┌──────────────────┐  ┌───────────────┐  │
+│  │  Version Resolver │  │  Justfile Gen    │  │  CLI          │  │
+│  │                   │  │                  │  │               │  │
+│  │ • endoflife.date  │  │ • Template-based │  │ • testudo run │  │
+│  │ • pyproject.toml  │  │ • Per-version    │  │ • testudo     │  │
+│  │ • packaging lib   │  │   recipes        │  │   versions    │  │
+│  └────────┬──────────┘  └────────┬─────────┘  └───────┬───────┘  │
+│           │                      │                     │          │
+│           └──────────────────────┼─────────────────────┘          │
+│                                  │                                │
+│                          ┌───────▼───────┐                        │
+│                          │   Executor    │                        │
+│                          │               │                        │
+│                          │ • Sequential  │                        │
+│                          │ • Parallel    │                        │
+│                          └───────┬───────┘                        │
+│                                  │                                │
+└──────────────────────────────────┼────────────────────────────────┘
+                                   │
+                    ┌──────────────┼──────────────┐
+                    │              │              │
+              ┌─────▼─────┐ ┌─────▼─────┐ ┌─────▼─────┐
+              │    uv     │ │    uv     │ │    uv     │
+              │  py 3.10  │ │  py 3.11  │ │  py 3.12  │
+              └───────────┘ └───────────┘ └───────────┘
+```
+
+### File Structure
+
+```
+testudo/
+├── pyproject.toml           # Package metadata
+├── src/
+│   └── testudo/
+│       ├── __init__.py
+│       ├── cli.py           # CLI entry point (click/typer)
+│       ├── versions.py      # Python version resolution
+│       ├── config.py        # Configuration loading
+│       ├── executor.py      # Test execution (sequential/parallel)
+│       └── justfile.py      # Justfile generation
+├── templates/
+│   └── justfile.j2          # Jinja2 template for Justfile
+├── tests/
+│   └── ...
+└── docs/
+    └── ARCHITECTURE.md
+```
+
+---
+
+## Detailed Design
+
+### 1. Version Resolution (`versions.py`)
+
+```python
+from packaging.specifiers import SpecifierSet
+import httpx
+
+ENDOFLIFE_API = "https://endoflife.date/api/python.json"
+
+def get_supported_python_versions() -> list[str]:
+    """Fetch currently supported Python versions from endoflife.date."""
+    response = httpx.get(ENDOFLIFE_API)
+    data = response.json()
+
+    supported = []
+    for release in data:
+        # Include versions in bugfix or security phase (not EOL)
+        if release.get("eol") is False or release.get("support") is True:
+            supported.append(release["cycle"])  # e.g., "3.12"
+
+    return sorted(supported, key=lambda v: tuple(map(int, v.split("."))))
+
+def parse_requires_python(pyproject_path: str) -> SpecifierSet:
+    """Parse requires-python from pyproject.toml."""
+    import tomllib
+
+    with open(pyproject_path, "rb") as f:
+        data = tomllib.load(f)
+
+    requires_python = data.get("project", {}).get("requires-python", ">=3.8")
+    return SpecifierSet(requires_python)
+
+def resolve_test_versions(
+    pyproject_path: str,
+    explicit_versions: list[str] | None = None
+) -> list[str]:
+    """
+    Determine which Python versions to test against.
+
+    Priority:
+    1. Explicitly provided versions (if any)
+    2. Intersection of supported versions and requires-python
+    """
+    if explicit_versions:
+        return explicit_versions
+
+    supported = get_supported_python_versions()
+    specifier = parse_requires_python(pyproject_path)
+
+    # Filter supported versions by requires-python compatibility
+    compatible = [v for v in supported if f"{v}.0" in specifier]
+
+    return compatible
+```
+
+### 2. Configuration (`config.py`)
+
+Support configuration via `pyproject.toml`:
+
+```toml
+[tool.testudo]
+# Override default Python versions (optional)
+python-versions = ["3.10", "3.11", "3.12", "3.13"]
+
+# Test command (default: "pytest")
+test-command = "pytest"
+
+# Additional test arguments
+test-args = ["-v", "--tb=short"]
+
+# Parallel execution (default: false for CI stability)
+parallel = false
+
+# Max parallel jobs (default: number of versions)
+max-jobs = 4
+```
+
+```python
+from dataclasses import dataclass, field
+
+@dataclass
+class TestudoConfig:
+    python_versions: list[str] | None = None
+    test_command: str = "pytest"
+    test_args: list[str] = field(default_factory=list)
+    parallel: bool = False
+    max_jobs: int | None = None
+
+    @classmethod
+    def from_pyproject(cls, path: str) -> "TestudoConfig":
+        import tomllib
+
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+
+        tool_config = data.get("tool", {}).get("testudo", {})
+
+        return cls(
+            python_versions=tool_config.get("python-versions"),
+            test_command=tool_config.get("test-command", "pytest"),
+            test_args=tool_config.get("test-args", []),
+            parallel=tool_config.get("parallel", False),
+            max_jobs=tool_config.get("max-jobs"),
+        )
+```
+
+### 3. Justfile Generation (`justfile.py`)
+
+Generate a Justfile for the target project:
+
+```python
+from jinja2 import Template
+
+JUSTFILE_TEMPLATE = '''
+# Generated by testudo - Multi-Python version test harness
+
+# Default recipe: run tests on all versions
+default: test-all
+
+# List available Python versions for testing
+list-versions:
+    @echo "Testing Python versions: {{ versions | join(', ') }}"
+
+# Run tests on all Python versions (sequential)
+test-all: {{ versions | map('format_recipe') | join(' ') }}
+    @echo "All tests completed!"
+
+{% if parallel %}
+# Run tests on all Python versions (parallel)
+[parallel]
+test-all-parallel: {{ versions | map('format_recipe') | join(' ') }}
+    @echo "All parallel tests completed!"
+{% endif %}
+
+# Individual version recipes
+{% for version in versions %}
+test-{{ version | replace('.', '') }}:
+    @echo "Testing with Python {{ version }}..."
+    uv run --isolated --python={{ version }} {{ test_command }} {{ test_args | join(' ') }}
+
+{% endfor %}
+
+# Run tests on a specific version (usage: just test 3.11)
+test version:
+    @echo "Testing with Python {{{{version}}}}..."
+    uv run --isolated --python={{{{version}}}} {{ test_command }} {{ test_args | join(' ') }}
+'''
+
+def generate_justfile(
+    versions: list[str],
+    test_command: str = "pytest",
+    test_args: list[str] | None = None,
+    parallel: bool = False,
+) -> str:
+    """Generate a Justfile for multi-version testing."""
+
+    def format_recipe(version: str) -> str:
+        return f"test-{version.replace('.', '')}"
+
+    template = Template(JUSTFILE_TEMPLATE)
+    template.globals['format_recipe'] = format_recipe
+
+    return template.render(
+        versions=versions,
+        test_command=test_command,
+        test_args=test_args or [],
+        parallel=parallel,
+    )
+```
+
+**Example Generated Justfile:**
+
+```just
+# Generated by testudo - Multi-Python version test harness
+
+default: test-all
+
+list-versions:
+    @echo "Testing Python versions: 3.10, 3.11, 3.12, 3.13"
+
+test-all: test-310 test-311 test-312 test-313
+    @echo "All tests completed!"
+
+[parallel]
+test-all-parallel: test-310 test-311 test-312 test-313
+    @echo "All parallel tests completed!"
+
+test-310:
+    @echo "Testing with Python 3.10..."
+    uv run --isolated --python=3.10 pytest -v
+
+test-311:
+    @echo "Testing with Python 3.11..."
+    uv run --isolated --python=3.11 pytest -v
+
+test-312:
+    @echo "Testing with Python 3.12..."
+    uv run --isolated --python=3.12 pytest -v
+
+test-313:
+    @echo "Testing with Python 3.13..."
+    uv run --isolated --python=3.13 pytest -v
+
+test version:
+    @echo "Testing with Python {{version}}..."
+    uv run --isolated --python={{version}} pytest -v
+```
+
+### 4. Executor (`executor.py`)
+
+For direct execution without generating a Justfile:
+
+```python
+import subprocess
+import asyncio
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+def run_tests_sequential(
+    versions: list[str],
+    test_command: str,
+    test_args: list[str],
+) -> dict[str, bool]:
+    """Run tests sequentially on each Python version."""
+    results = {}
+
+    for version in versions:
+        print(f"Testing with Python {version}...")
+        cmd = ["uv", "run", "--isolated", f"--python={version}", test_command] + test_args
+
+        result = subprocess.run(cmd)
+        results[version] = result.returncode == 0
+
+    return results
+
+def run_tests_parallel(
+    versions: list[str],
+    test_command: str,
+    test_args: list[str],
+    max_workers: int | None = None,
+) -> dict[str, bool]:
+    """Run tests in parallel across Python versions."""
+    results = {}
+
+    def run_single(version: str) -> tuple[str, bool]:
+        cmd = ["uv", "run", "--isolated", f"--python={version}", test_command] + test_args
+        result = subprocess.run(cmd, capture_output=True)
+        return version, result.returncode == 0
+
+    with ThreadPoolExecutor(max_workers=max_workers or len(versions)) as executor:
+        futures = {executor.submit(run_single, v): v for v in versions}
+
+        for future in as_completed(futures):
+            version, success = future.result()
+            results[version] = success
+            status = "✓" if success else "✗"
+            print(f"Python {version}: {status}")
+
+    return results
+```
+
+### 5. CLI (`cli.py`)
+
+```python
+import typer
+from pathlib import Path
+from rich.console import Console
+from rich.table import Table
+
+app = typer.Typer(help="Testudo - Multi-Python version test harness")
+console = Console()
+
+@app.command()
+def run(
+    path: Path = typer.Argument(Path("."), help="Path to the Python package"),
+    versions: list[str] = typer.Option(None, "--python", "-p", help="Python versions to test"),
+    parallel: bool = typer.Option(False, "--parallel", "-P", help="Run tests in parallel"),
+    jobs: int = typer.Option(None, "--jobs", "-j", help="Max parallel jobs"),
+):
+    """Run tests across multiple Python versions."""
+    from testudo.config import TestudoConfig
+    from testudo.versions import resolve_test_versions
+    from testudo.executor import run_tests_sequential, run_tests_parallel
+
+    pyproject_path = path / "pyproject.toml"
+    config = TestudoConfig.from_pyproject(str(pyproject_path))
+
+    # Resolve versions
+    test_versions = versions or config.python_versions
+    test_versions = resolve_test_versions(str(pyproject_path), test_versions)
+
+    console.print(f"[bold]Testing Python versions:[/bold] {', '.join(test_versions)}")
+
+    # Execute tests
+    use_parallel = parallel or config.parallel
+    if use_parallel:
+        results = run_tests_parallel(
+            test_versions,
+            config.test_command,
+            config.test_args,
+            max_workers=jobs or config.max_jobs,
+        )
+    else:
+        results = run_tests_sequential(
+            test_versions,
+            config.test_command,
+            config.test_args,
+        )
+
+    # Display results
+    _display_results(results)
+
+    # Exit with error if any tests failed
+    if not all(results.values()):
+        raise typer.Exit(1)
+
+@app.command()
+def versions(
+    path: Path = typer.Argument(Path("."), help="Path to the Python package"),
+):
+    """Show Python versions that would be tested."""
+    from testudo.versions import resolve_test_versions, get_supported_python_versions
+
+    pyproject_path = path / "pyproject.toml"
+
+    supported = get_supported_python_versions()
+    test_versions = resolve_test_versions(str(pyproject_path))
+
+    table = Table(title="Python Versions")
+    table.add_column("Version", style="cyan")
+    table.add_column("Supported", style="green")
+    table.add_column("Compatible", style="yellow")
+    table.add_column("Will Test", style="bold")
+
+    for v in supported:
+        compatible = v in test_versions
+        table.add_row(
+            v,
+            "✓",
+            "✓" if compatible else "✗",
+            "✓" if compatible else "",
+        )
+
+    console.print(table)
+
+@app.command()
+def init(
+    path: Path = typer.Argument(Path("."), help="Path to the Python package"),
+    justfile: bool = typer.Option(True, help="Generate a Justfile"),
+):
+    """Initialize testudo for a project."""
+    from testudo.config import TestudoConfig
+    from testudo.versions import resolve_test_versions
+    from testudo.justfile import generate_justfile
+
+    pyproject_path = path / "pyproject.toml"
+    config = TestudoConfig.from_pyproject(str(pyproject_path))
+    test_versions = resolve_test_versions(str(pyproject_path), config.python_versions)
+
+    if justfile:
+        content = generate_justfile(
+            versions=test_versions,
+            test_command=config.test_command,
+            test_args=config.test_args,
+            parallel=config.parallel,
+        )
+
+        justfile_path = path / "justfile"
+        justfile_path.write_text(content)
+        console.print(f"[green]Generated:[/green] {justfile_path}")
+
+def _display_results(results: dict[str, bool]):
+    """Display test results in a table."""
+    table = Table(title="Test Results")
+    table.add_column("Python Version", style="cyan")
+    table.add_column("Status")
+
+    for version, success in sorted(results.items()):
+        status = "[green]PASSED[/green]" if success else "[red]FAILED[/red]"
+        table.add_row(version, status)
+
+    console.print(table)
+
+    passed = sum(results.values())
+    total = len(results)
+    console.print(f"\n[bold]Summary:[/bold] {passed}/{total} passed")
+
+if __name__ == "__main__":
+    app()
+```
+
+---
+
+## Parallel Execution Strategies
+
+### Strategy 1: Just's `[parallel]` Attribute
+
+```just
+[parallel]
+test-all: test-310 test-311 test-312 test-313
+```
+
+**Pros:**
+- Native Just feature
+- Simple to implement
+- Handles output multiplexing
+
+**Cons:**
+- Limited control over concurrency
+- All-or-nothing parallelism
+
+### Strategy 2: Separate Virtual Environments (Sebastian Lauwers approach)
+
+Create isolated `.venv-{version}` directories to avoid conflicts:
+
+```just
+.venv-310/pyvenv.cfg:
+    uv venv --python=3.10 .venv-310
+
+test-310: .venv-310/pyvenv.cfg
+    VIRTUAL_ENV=.venv-310 uv run pytest
+```
+
+**Pros:**
+- Full isolation between versions
+- Can use Make's `-j` flag or GNU parallel
+
+**Cons:**
+- More complex setup
+- More disk space usage
+
+### Strategy 3: Python ThreadPoolExecutor (Built into testudo)
+
+Using `concurrent.futures` in the executor module (shown above).
+
+**Pros:**
+- Full control over concurrency
+- Better error handling
+- Progress reporting
+- Configurable max workers
+
+**Cons:**
+- Requires Python execution (vs just running `just`)
+
+### Recommendation
+
+Implement **Strategy 3** as the primary approach with **Strategy 1** as an option for users who prefer to use Just directly. The ThreadPoolExecutor approach gives us:
+
+- Control over the number of concurrent jobs
+- Proper output handling (avoid interleaved output)
+- Better error reporting
+- Progress indicators
+
+---
+
+## Implementation Phases
+
+### Phase 1: Core Infrastructure
+- [ ] Project setup with `pyproject.toml`
+- [ ] Version resolution (`versions.py`)
+  - Fetch from endoflife.date API
+  - Parse `requires-python` from pyproject.toml
+  - Compute intersection
+- [ ] Configuration loading (`config.py`)
+- [ ] Basic CLI skeleton (`cli.py`)
+
+### Phase 2: Test Execution
+- [ ] Sequential executor
+- [ ] Integration with uv
+- [ ] Basic result reporting
+
+### Phase 3: Parallel Execution
+- [ ] ThreadPoolExecutor-based parallel runner
+- [ ] Output handling for parallel execution
+- [ ] Max-jobs configuration
+
+### Phase 4: Justfile Integration
+- [ ] Jinja2 template for Justfile
+- [ ] `testudo init` command to generate Justfile
+- [ ] Support for `[parallel]` attribute in generated Justfile
+
+### Phase 5: Polish & Documentation
+- [ ] Rich output formatting
+- [ ] Progress bars for parallel execution
+- [ ] Comprehensive error messages
+- [ ] Documentation and examples
+
+---
+
+## Dependencies
+
+```toml
+[project]
+dependencies = [
+    "typer>=0.9.0",
+    "rich>=13.0.0",
+    "httpx>=0.25.0",
+    "packaging>=23.0",
+    "jinja2>=3.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0.0",
+    "pytest-cov>=4.0.0",
+]
+```
+
+Note: `tomllib` is included in Python 3.11+ stdlib. For 3.10 compatibility, we'd need `tomli` as a fallback.
+
+---
+
+## Usage Examples
+
+### Basic Usage
+
+```bash
+# Run tests on auto-detected Python versions
+testudo run
+
+# Run tests in parallel
+testudo run --parallel
+
+# Limit parallel jobs
+testudo run --parallel --jobs 2
+
+# Test specific versions only
+testudo run --python 3.11 --python 3.12
+
+# Show which versions would be tested
+testudo versions
+```
+
+### With pyproject.toml Configuration
+
+```toml
+[tool.testudo]
+test-command = "pytest"
+test-args = ["-v", "--cov=mypackage"]
+parallel = true
+max-jobs = 4
+```
+
+### Using Generated Justfile
+
+```bash
+# Initialize (generates justfile)
+testudo init
+
+# Then use just directly
+just test-all           # Sequential
+just test-all-parallel  # Parallel
+just test-312           # Single version
+just test 3.11          # Dynamic version
+```
+
+---
+
+## Open Questions
+
+1. **Caching**: Should we cache the endoflife.date API response? How long?
+2. **Offline mode**: Fallback when API is unavailable?
+3. **Custom test runners**: Support for other test frameworks (unittest, nose2)?
+4. **Pre/post hooks**: Run setup/teardown scripts?
+5. **CI integration**: Generate GitHub Actions workflow?
+
+---
+
+## References
+
+- [uv Documentation](https://docs.astral.sh/uv/)
+- [Just Manual](https://just.systems/man/en/)
+- [Python Packaging Guide - pyproject.toml](https://packaging.python.org/en/latest/specifications/pyproject-toml/)
+- [endoflife.date API](https://endoflife.date/docs/api)
+- [packaging library](https://pypi.org/project/packaging/)
