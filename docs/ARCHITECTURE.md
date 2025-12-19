@@ -41,6 +41,29 @@ The intersection ensures tests run only on versions that are both:
 - Still supported by the Python community
 - Declared compatible by the package
 
+```mermaid
+flowchart LR
+    subgraph sources["Data Sources"]
+        EOL["endoflife.date<br/><small>3.10, 3.11, 3.12, 3.13, 3.14</small>"]
+        PyProj["pyproject.toml<br/><small>requires-python = '>=3.11'</small>"]
+    end
+
+    subgraph resolution["Resolution"]
+        Intersect["∩ Intersection"]
+    end
+
+    subgraph result["Result"]
+        Versions["Test Versions<br/><small>3.11, 3.12, 3.13, 3.14</small>"]
+    end
+
+    EOL --> Intersect
+    PyProj --> Intersect
+    Intersect --> Versions
+
+    style Intersect fill:#f9f,stroke:#333,stroke-width:2px
+    style Versions fill:#9f9,stroke:#333,stroke-width:2px
+```
+
 ### Test Execution Strategy
 
 Using uv's isolated environments:
@@ -53,42 +76,81 @@ Key flags:
 - `--isolated`: Creates a temporary, isolated environment (avoids polluting main venv)
 - `--python=X.Y`: Specifies the Python version (uv downloads if not present)
 
+### CLI Execution Flow
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant CLI
+    participant Config
+    participant Versions
+    participant Executor
+    participant uv
+
+    User->>CLI: testudo run --parallel
+    CLI->>Config: Load pyproject.toml
+    Config-->>CLI: TestudoConfig
+
+    CLI->>Versions: resolve_test_versions()
+    Versions->>Versions: Fetch endoflife.date API
+    Versions->>Versions: Parse requires-python
+    Versions-->>CLI: [3.10, 3.11, 3.12, 3.13]
+
+    CLI->>Executor: run_tests_parallel(versions)
+
+    par Parallel Execution
+        Executor->>uv: uv run --python=3.10 pytest
+        Executor->>uv: uv run --python=3.11 pytest
+        Executor->>uv: uv run --python=3.12 pytest
+        Executor->>uv: uv run --python=3.13 pytest
+    end
+
+    uv-->>Executor: Results
+    Executor-->>CLI: {version: passed/failed}
+    CLI-->>User: Test Results Table
+```
+
 ---
 
 ## Architecture
 
 ### Component Diagram
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                           testudo                                │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  ┌──────────────────┐  ┌──────────────────┐  ┌───────────────┐  │
-│  │  Version Resolver │  │  Justfile Gen    │  │  CLI          │  │
-│  │                   │  │                  │  │               │  │
-│  │ • endoflife.date  │  │ • Template-based │  │ • testudo run │  │
-│  │ • pyproject.toml  │  │ • Per-version    │  │ • testudo     │  │
-│  │ • packaging lib   │  │   recipes        │  │   versions    │  │
-│  └────────┬──────────┘  └────────┬─────────┘  └───────┬───────┘  │
-│           │                      │                     │          │
-│           └──────────────────────┼─────────────────────┘          │
-│                                  │                                │
-│                          ┌───────▼───────┐                        │
-│                          │   Executor    │                        │
-│                          │               │                        │
-│                          │ • Sequential  │                        │
-│                          │ • Parallel    │                        │
-│                          └───────┬───────┘                        │
-│                                  │                                │
-└──────────────────────────────────┼────────────────────────────────┘
-                                   │
-                    ┌──────────────┼──────────────┐
-                    │              │              │
-              ┌─────▼─────┐ ┌─────▼─────┐ ┌─────▼─────┐
-              │    uv     │ │    uv     │ │    uv     │
-              │  py 3.10  │ │  py 3.11  │ │  py 3.12  │
-              └───────────┘ └───────────┘ └───────────┘
+```mermaid
+flowchart TB
+    subgraph testudo["testudo"]
+        CLI["CLI<br/><small>cli.py</small>"]
+        Config["Config<br/><small>config.py</small>"]
+        Versions["Version Resolver<br/><small>versions.py</small>"]
+        JustfileGen["Justfile Generator<br/><small>justfile.py</small>"]
+        Executor["Executor<br/><small>executor.py</small>"]
+    end
+
+    subgraph external["External Sources"]
+        EOL["endoflife.date API"]
+        PyProject["pyproject.toml"]
+    end
+
+    subgraph runners["uv Test Runners"]
+        UV310["uv run<br/>Python 3.10"]
+        UV311["uv run<br/>Python 3.11"]
+        UV312["uv run<br/>Python 3.12"]
+        UV313["uv run<br/>Python 3.13"]
+    end
+
+    CLI --> Config
+    CLI --> Versions
+    CLI --> Executor
+    CLI --> JustfileGen
+
+    Versions --> EOL
+    Versions --> PyProject
+    Config --> PyProject
+
+    Executor --> UV310
+    Executor --> UV311
+    Executor --> UV312
+    Executor --> UV313
 ```
 
 ### File Structure
@@ -509,6 +571,27 @@ if __name__ == "__main__":
 
 ## Parallel Execution Strategies
 
+The following diagram compares sequential vs parallel execution:
+
+```mermaid
+gantt
+    title Test Execution Comparison
+    dateFormat X
+    axisFormat %s
+
+    section Sequential
+    Python 3.10    :a1, 0, 3
+    Python 3.11    :a2, after a1, 3
+    Python 3.12    :a3, after a2, 3
+    Python 3.13    :a4, after a3, 3
+
+    section Parallel
+    Python 3.10    :b1, 0, 3
+    Python 3.11    :b2, 0, 3
+    Python 3.12    :b3, 0, 3
+    Python 3.13    :b4, 0, 3
+```
+
 ### Strategy 1: Just's `[parallel]` Attribute
 
 ```just
@@ -570,6 +653,23 @@ Implement **Strategy 3** as the primary approach with **Strategy 1** as an optio
 ---
 
 ## Implementation Phases
+
+```mermaid
+flowchart LR
+    P1["Phase 1<br/>Core Infrastructure"]
+    P2["Phase 2<br/>Test Execution"]
+    P3["Phase 3<br/>Parallel Execution"]
+    P4["Phase 4<br/>Justfile Integration"]
+    P5["Phase 5<br/>Polish & Docs"]
+
+    P1 --> P2 --> P3 --> P4 --> P5
+
+    style P1 fill:#e1f5fe
+    style P2 fill:#e1f5fe
+    style P3 fill:#fff3e0
+    style P4 fill:#fff3e0
+    style P5 fill:#e8f5e9
+```
 
 ### Phase 1: Core Infrastructure
 - [ ] Project setup with `pyproject.toml`

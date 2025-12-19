@@ -9,6 +9,44 @@ Testudo is a multi-Python version testing harness that wraps `uv` and `just`. It
 
 ## Implementation Phases
 
+```mermaid
+flowchart TB
+    subgraph P1["Phase 1: Foundation"]
+        P1A["versions.py"]
+        P1B["config.py"]
+        P1C["pyproject.toml"]
+    end
+
+    subgraph P2["Phase 2: Sequential Execution"]
+        P2A["executor.py"]
+        P2B["cli.py"]
+    end
+
+    subgraph P3["Phase 3: Parallel Execution"]
+        P3A["ThreadPoolExecutor"]
+        P3B["--parallel flag"]
+    end
+
+    subgraph P4["Phase 4: Justfile Integration"]
+        P4A["justfile.py"]
+        P4B["justfile.j2 template"]
+    end
+
+    subgraph P5["Phase 5: Polish"]
+        P5A["Progress bars"]
+        P5B["Caching"]
+        P5C["Tests"]
+    end
+
+    P1 --> P2 --> P3 --> P4 --> P5
+
+    style P1 fill:#e3f2fd
+    style P2 fill:#e8f5e9
+    style P3 fill:#fff3e0
+    style P4 fill:#fce4ec
+    style P5 fill:#f3e5f5
+```
+
 ### Phase 1: Foundation (Core)
 
 **Files to create:**
@@ -98,6 +136,51 @@ just test-all
 
 ## File Structure (Final)
 
+```mermaid
+flowchart TB
+    subgraph root["testudo/"]
+        pyproject["pyproject.toml"]
+        readme["README.md"]
+        justfile["justfile"]
+
+        subgraph src["src/testudo/"]
+            init["__init__.py"]
+            cli["cli.py"]
+            config["config.py"]
+            versions["versions.py"]
+            executor["executor.py"]
+            jf["justfile.py"]
+        end
+
+        subgraph templates["templates/"]
+            j2["justfile.j2"]
+        end
+
+        subgraph tests["tests/"]
+            tv["test_versions.py"]
+            tc["test_config.py"]
+            te["test_executor.py"]
+            tj["test_justfile.py"]
+        end
+
+        subgraph docs["docs/"]
+            arch["ARCHITECTURE.md"]
+            roadmap["IMPLEMENTATION_ROADMAP.md"]
+        end
+    end
+
+    cli --> config
+    cli --> versions
+    cli --> executor
+    cli --> jf
+    jf --> j2
+    versions --> config
+
+    style src fill:#e8f5e9
+    style tests fill:#fff3e0
+    style docs fill:#e3f2fd
+```
+
 ```
 testudo/
 ├── pyproject.toml
@@ -147,6 +230,43 @@ testudo = "testudo.cli:app"
 ---
 
 ## Key Design Decisions
+
+```mermaid
+flowchart TD
+    subgraph D1["Decision 1: Environment Isolation"]
+        Q1{"How to isolate<br/>test environments?"}
+        O1A["Persistent .venv-*"]
+        O1B["uv run --isolated"]
+        Q1 --> O1A
+        Q1 --> O1B
+        O1B --> C1["✓ Chosen"]
+        style C1 fill:#c8e6c9
+    end
+
+    subgraph D2["Decision 2: Parallel Strategy"]
+        Q2{"How to run<br/>tests in parallel?"}
+        O2A["Just [parallel]"]
+        O2B["ThreadPoolExecutor"]
+        O2C["Both"]
+        Q2 --> O2A
+        Q2 --> O2B
+        Q2 --> O2C
+        O2C --> C2["✓ Chosen"]
+        style C2 fill:#c8e6c9
+    end
+
+    subgraph D3["Decision 3: Version Source"]
+        Q3{"Where to get<br/>supported versions?"}
+        O3A["Hardcoded list"]
+        O3B["endoflife.date API"]
+        O3C["API + fallback"]
+        Q3 --> O3A
+        Q3 --> O3B
+        Q3 --> O3C
+        O3C --> C3["✓ Chosen"]
+        style C3 fill:#c8e6c9
+    end
+```
 
 ### 1. Use `uv run --isolated` vs persistent venvs
 
