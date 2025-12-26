@@ -167,9 +167,10 @@ testudo/
 │       ├── __init__.py      # Public API exports
 │       ├── cli.py           # CLI entry point (typer)
 │       ├── ui.py            # UI components (Rich tables, progress)
+│       ├── runner.py        # TestRunner orchestration layer
 │       ├── versions.py      # Python version resolution & caching
 │       ├── python_version.py # PythonVersion type with validation
-│       ├── config.py        # Configuration loading
+│       ├── config.py        # Configuration loading & validation
 │       ├── executor.py      # Test execution (sequential/parallel)
 │       ├── justfile.py      # Justfile generation
 │       └── templates/
@@ -177,7 +178,9 @@ testudo/
 ├── tests/
 │   └── ...
 └── docs/
-    └── ARCHITECTURE.md
+    ├── ARCHITECTURE.md
+    ├── IMPLEMENTATION_ROADMAP.md
+    └── ISSUES.md            # Future enhancement issue descriptions
 ```
 
 ---
@@ -808,11 +811,101 @@ just test 3.11          # Dynamic version
 
 4. **Version validation**: ✅ Added `PythonVersion` type that validates explicit version strings, preventing invalid versions like `"foo"` or `"3.1.1"` from being passed to uv.
 
+## Recent Enhancements
+
+### TestRunner Orchestration Layer (`runner.py`)
+
+A high-level `TestRunner` class that orchestrates test execution:
+
+```python
+from testudo import TestRunner, RunOptions
+
+runner = TestRunner(project_path=Path("."))
+plan = runner.plan(RunOptions(parallel=True, dry_run=True))
+
+# Show what would be executed
+for cmd in plan.commands:
+    print(cmd)
+
+# Actually run tests
+results = runner.run(RunOptions(parallel=True))
+```
+
+### Dry-Run Mode
+
+Preview commands without execution:
+
+```bash
+testudo run --dry-run
+testudo run -n
+```
+
+Shows a table of settings and the exact commands that would be executed.
+
+### Configuration Validation
+
+Schema-based validation for `[tool.testudo]`:
+
+```python
+from testudo import validate_config, ConfigValidationError
+
+config = {"test-command": "pytest", "unknown-key": "value"}
+warnings = validate_config(config)  # Returns ["Unknown configuration key: 'unknown-key'"]
+
+config = {"max-jobs": -1}
+validate_config(config)  # Raises ConfigValidationError
+```
+
+### Input Validation for Commands
+
+Safe command construction with validation:
+
+```python
+from testudo import validate_version, validate_test_command, validate_test_args
+
+validate_version("3.11")  # OK
+validate_version("invalid")  # Raises CommandValidationError
+
+validate_test_command("pytest")  # OK
+validate_test_command("rm -rf /")  # Raises CommandValidationError
+
+validate_test_args(["-v", "--tb=short"])  # OK
+validate_test_args(["$(whoami)"])  # Raises CommandValidationError
+```
+
+### Cache Configuration Context Manager
+
+For testing and temporary cache configuration changes:
+
+```python
+from testudo import CacheConfig, cache_config_context
+
+temp_config = CacheConfig(
+    cache_dir=Path("/tmp/testudo"),
+    cache_file=Path("/tmp/testudo/cache.json"),
+    ttl=timedelta(hours=1),
+)
+
+with cache_config_context(temp_config):
+    # Uses temp_config for all cache operations
+    versions = get_supported_python_versions()
+# Original config restored automatically
+```
+
+### API Retry with Exponential Backoff
+
+The endoflife.date API fetch now retries failed requests:
+
+- Up to 3 retry attempts
+- Exponential backoff: 1s, 2s, 4s (capped at 10s)
+- Handles network errors, timeouts, and HTTP errors
+
 ## Future Considerations
 
-1. **Pre/post hooks**: Run setup/teardown scripts?
-2. **CI integration**: Generate GitHub Actions workflow?
-3. **Coverage aggregation**: Merge coverage reports from multiple versions?
+1. **Async execution**: Migrate to `asyncio.create_subprocess_exec()` for better resource usage (see `docs/ISSUES.md`)
+2. **CI integration**: Generate GitHub Actions workflow
+3. **Coverage aggregation**: Merge coverage reports from multiple versions (see `docs/ISSUES.md`)
+4. **Watch mode**: Re-run tests on file changes
 
 ---
 
