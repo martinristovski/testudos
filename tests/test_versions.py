@@ -2,18 +2,18 @@
 
 import json
 from datetime import datetime, timedelta
-from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
 from packaging.specifiers import SpecifierSet
 
 from testudo.versions import (
-    CACHE_FILE,
+    CacheConfig,
     VersionResolutionError,
     get_supported_python_versions,
     parse_requires_python,
     resolve_test_versions,
+    set_cache_config,
 )
 
 
@@ -45,10 +45,26 @@ def temp_pyproject(tmp_path):
     return _create
 
 
+@pytest.fixture
+def temp_cache_config(tmp_path):
+    """Create a temporary cache configuration for testing."""
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    config = CacheConfig(
+        cache_dir=cache_dir,
+        cache_file=cache_dir / "endoflife.json",
+        ttl=timedelta(hours=24),
+    )
+    set_cache_config(config)
+    yield config
+    # Reset to default after test
+    set_cache_config(CacheConfig.default())
+
+
 class TestGetSupportedPythonVersions:
     """Tests for get_supported_python_versions."""
 
-    def test_fetch_from_api(self, mock_api_response):
+    def test_fetch_from_api(self, mock_api_response, temp_cache_config):
         """Test fetching versions from API."""
         with patch("httpx.get") as mock_get:
             mock_response = Mock()
@@ -65,7 +81,7 @@ class TestGetSupportedPythonVersions:
             assert "3.11" in versions
             assert "3.10" in versions
 
-    def test_fallback_on_api_failure(self):
+    def test_fallback_on_api_failure(self, temp_cache_config):
         """Test fallback to bundled versions when API fails."""
         with patch("httpx.get", side_effect=Exception("Network error")):
             with pytest.warns(UserWarning, match="bundled fallback"):
@@ -73,12 +89,8 @@ class TestGetSupportedPythonVersions:
                 assert isinstance(versions, list)
                 assert len(versions) > 0
 
-    def test_cache_saving(self, mock_api_response, tmp_path, monkeypatch):
+    def test_cache_saving(self, mock_api_response, temp_cache_config):
         """Test that successful API calls save to cache."""
-        cache_file = tmp_path / "cache.json"
-        monkeypatch.setattr("testudo.versions.CACHE_FILE", cache_file)
-        monkeypatch.setattr("testudo.versions.CACHE_DIR", tmp_path)
-
         with patch("httpx.get") as mock_get:
             mock_response = Mock()
             mock_response.json.return_value = mock_api_response
@@ -88,25 +100,20 @@ class TestGetSupportedPythonVersions:
             versions = get_supported_python_versions(use_cache=False)
 
             # Check cache file was created
-            assert cache_file.exists()
-            cache_data = json.loads(cache_file.read_text())
+            assert temp_cache_config.cache_file.exists()
+            cache_data = json.loads(temp_cache_config.cache_file.read_text())
             assert "timestamp" in cache_data
             assert "versions" in cache_data
             assert cache_data["versions"] == versions
 
-    def test_cache_loading(self, tmp_path, monkeypatch):
+    def test_cache_loading(self, temp_cache_config):
         """Test loading from valid cache."""
-        cache_file = tmp_path / "cache.json"
-        cache_file.parent.mkdir(parents=True, exist_ok=True)
-
         cached_versions = ["3.11", "3.12", "3.13"]
         cache_data = {
             "timestamp": datetime.now().isoformat(),
             "versions": cached_versions,
         }
-        cache_file.write_text(json.dumps(cache_data))
-
-        monkeypatch.setattr("testudo.versions.CACHE_FILE", cache_file)
+        temp_cache_config.cache_file.write_text(json.dumps(cache_data))
 
         # Should load from cache without hitting API
         with patch("httpx.get") as mock_get:
@@ -114,21 +121,15 @@ class TestGetSupportedPythonVersions:
             assert versions == cached_versions
             mock_get.assert_not_called()
 
-    def test_expired_cache_refetch(self, tmp_path, monkeypatch, mock_api_response):
+    def test_expired_cache_refetch(self, temp_cache_config, mock_api_response):
         """Test that expired cache triggers refetch."""
-        cache_file = tmp_path / "cache.json"
-        cache_file.parent.mkdir(parents=True, exist_ok=True)
-
         # Create expired cache
         old_timestamp = (datetime.now() - timedelta(hours=25)).isoformat()
         cache_data = {
             "timestamp": old_timestamp,
             "versions": ["3.10"],
         }
-        cache_file.write_text(json.dumps(cache_data))
-
-        monkeypatch.setattr("testudo.versions.CACHE_FILE", cache_file)
-        monkeypatch.setattr("testudo.versions.CACHE_DIR", tmp_path)
+        temp_cache_config.cache_file.write_text(json.dumps(cache_data))
 
         with patch("httpx.get") as mock_get:
             mock_response = Mock()
@@ -207,6 +208,22 @@ class TestResolveTestVersions:
 
         # Should use explicit versions, ignoring requires-python
         assert versions == ["3.10", "3.12"]
+
+    def test_explicit_versions_sorted(self, temp_pyproject):
+        """Test that explicit versions are sorted."""
+        pyproject = temp_pyproject(">=3.11")
+
+        versions = resolve_test_versions(pyproject, explicit_versions=["3.13", "3.11", "3.12"])
+
+        # Should be sorted
+        assert versions == ["3.11", "3.12", "3.13"]
+
+    def test_explicit_versions_validation(self, temp_pyproject):
+        """Test that invalid explicit versions raise an error."""
+        pyproject = temp_pyproject(">=3.11")
+
+        with pytest.raises(VersionResolutionError, match="Invalid Python version"):
+            resolve_test_versions(pyproject, explicit_versions=["3.11", "invalid"])
 
     def test_no_compatible_versions(self, temp_pyproject):
         """Test error when no compatible versions found."""

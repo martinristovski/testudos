@@ -21,7 +21,6 @@ class TestudoConfig:
     test-args = ["-v", "--tb=short"]            # Additional arguments for test command
     parallel = false                             # Run tests in parallel (default: false)
     max-jobs = 4                                 # Max parallel jobs (default: number of versions)
-    include-prerelease = false                   # Include pre-release Python versions
     """
 
     python_versions: list[str] | None = None
@@ -29,7 +28,6 @@ class TestudoConfig:
     test_args: list[str] = field(default_factory=list)
     parallel: bool = False
     max_jobs: int | None = None
-    include_prerelease: bool = False
 
     @classmethod
     def from_pyproject(cls, path: Path | str = "pyproject.toml") -> "TestudoConfig":
@@ -64,7 +62,6 @@ class TestudoConfig:
             test_args=tool_config.get("test-args", []),
             parallel=tool_config.get("parallel", False),
             max_jobs=tool_config.get("max-jobs"),
-            include_prerelease=tool_config.get("include-prerelease", False),
         )
 
     def get_effective_max_jobs(self, num_versions: int) -> int:

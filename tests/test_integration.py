@@ -402,68 +402,92 @@ class TestCLIIntegration:
 class TestCachingIntegration:
     """Integration tests for caching functionality."""
 
-    def test_version_caching(self, tmp_path, monkeypatch):
+    def test_version_caching(self, tmp_path):
         """Test that version data is cached."""
+        from datetime import timedelta
         from unittest.mock import Mock, patch
 
-        import testudo.versions
+        from testudo.versions import (
+            CacheConfig,
+            _save_cache,
+            get_supported_python_versions,
+            set_cache_config,
+        )
 
-        # Set cache to tmp directory
+        # Set up temporary cache config
         cache_dir = tmp_path / "cache"
-        cache_file = cache_dir / "endoflife.json"
-        monkeypatch.setattr("testudo.versions.CACHE_DIR", cache_dir)
-        monkeypatch.setattr("testudo.versions.CACHE_FILE", cache_file)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        config = CacheConfig(
+            cache_dir=cache_dir,
+            cache_file=cache_dir / "endoflife.json",
+            ttl=timedelta(hours=24),
+        )
+        set_cache_config(config)
 
-        # Mock API response
-        mock_response = Mock()
-        mock_response.json.return_value = [
-            {"cycle": "3.12", "eol": False},
-            {"cycle": "3.11", "eol": False},
-        ]
-        mock_response.raise_for_status = Mock()
+        try:
+            # Mock API response
+            mock_response = Mock()
+            mock_response.json.return_value = [
+                {"cycle": "3.12", "eol": False},
+                {"cycle": "3.11", "eol": False},
+            ]
+            mock_response.raise_for_status = Mock()
 
-        with patch("httpx.get", return_value=mock_response) as mock_get:
-            # First call should hit API
-            versions1 = testudo.versions.get_supported_python_versions(use_cache=False)
-            assert mock_get.call_count == 1
+            with patch("httpx.get", return_value=mock_response) as mock_get:
+                # First call should hit API
+                versions1 = get_supported_python_versions(use_cache=False)
+                assert mock_get.call_count == 1
 
-            # Save to cache
-            testudo.versions._save_cache(versions1)
+                # Save to cache
+                _save_cache(versions1)
 
-            # Second call should use cache
-            versions2 = testudo.versions.get_supported_python_versions(use_cache=True)
-            assert mock_get.call_count == 1  # Still 1, no new call
+                # Second call should use cache
+                versions2 = get_supported_python_versions(use_cache=True)
+                assert mock_get.call_count == 1  # Still 1, no new call
 
-            assert versions1 == versions2
+                assert versions1 == versions2
+        finally:
+            # Reset to default config
+            set_cache_config(CacheConfig.default())
 
-    def test_offline_fallback(self, monkeypatch):
+    def test_offline_fallback(self, tmp_path):
         """Test that offline fallback works."""
+        from datetime import timedelta
         from unittest.mock import patch
 
         import httpx
 
-        import testudo.versions
+        from testudo.versions import (
+            CacheConfig,
+            get_supported_python_versions,
+            set_cache_config,
+        )
 
-        # Clear cache
-        cache_dir = Path("/tmp/testudo_test_cache")
-        cache_file = cache_dir / "endoflife.json"
-        monkeypatch.setattr("testudo.versions.CACHE_DIR", cache_dir)
-        monkeypatch.setattr("testudo.versions.CACHE_FILE", cache_file)
+        # Set up temporary cache config
+        cache_dir = tmp_path / "cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        config = CacheConfig(
+            cache_dir=cache_dir,
+            cache_file=cache_dir / "endoflife.json",
+            ttl=timedelta(hours=24),
+        )
+        set_cache_config(config)
 
-        if cache_file.exists():
-            cache_file.unlink()
+        try:
+            # Mock API failure
+            with (
+                patch("httpx.get", side_effect=httpx.NetworkError("Network error")),
+                pytest.warns(UserWarning, match="bundled fallback"),
+            ):
+                versions = get_supported_python_versions(use_cache=False)
 
-        # Mock API failure
-        with (
-            patch("httpx.get", side_effect=httpx.NetworkError("Network error")),
-            pytest.warns(UserWarning, match="bundled fallback"),
-        ):
-            versions = testudo.versions.get_supported_python_versions(use_cache=False)
-
-            # Should return fallback versions
-            assert isinstance(versions, list)
-            assert len(versions) > 0
-            assert "3.11" in versions or "3.12" in versions
+                # Should return fallback versions
+                assert isinstance(versions, list)
+                assert len(versions) > 0
+                assert "3.11" in versions or "3.12" in versions
+        finally:
+            # Reset to default config
+            set_cache_config(CacheConfig.default())
 
 
 class TestErrorHandlingIntegration:
