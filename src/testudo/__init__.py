@@ -7,6 +7,13 @@ your Python package's test suite across multiple Python versions.
 __version__ = "0.1.0"
 
 from testudo.config import TestudoConfig
+from testudo.executor import (
+    ExecutorError,
+    TestResult,
+    check_uv_available,
+    run_single_test,
+    run_tests_sequential,
+)
 from testudo.versions import (
     VersionResolutionError,
     get_supported_python_versions,
@@ -15,7 +22,15 @@ from testudo.versions import (
 )
 
 __all__ = [
+    # Config
     "TestudoConfig",
+    # Executor
+    "ExecutorError",
+    "TestResult",
+    "check_uv_available",
+    "run_single_test",
+    "run_tests_sequential",
+    # Versions
     "VersionResolutionError",
     "get_supported_python_versions",
     "parse_requires_python",

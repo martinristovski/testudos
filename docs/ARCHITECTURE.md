@@ -656,39 +656,46 @@ Implement **Strategy 3** as the primary approach with **Strategy 1** as an optio
 
 ```mermaid
 flowchart LR
-    P1["Phase 1<br/>Core Infrastructure"]
-    P2["Phase 2<br/>Test Execution"]
+    P1["Phase 1<br/>Core Infrastructure ✅"]
+    P2["Phase 2<br/>Test Execution ✅"]
     P3["Phase 3<br/>Parallel Execution"]
     P4["Phase 4<br/>Justfile Integration"]
     P5["Phase 5<br/>Polish & Docs"]
 
     P1 --> P2 --> P3 --> P4 --> P5
 
-    style P1 fill:#e1f5fe
-    style P2 fill:#e1f5fe
+    style P1 fill:#c8e6c9
+    style P2 fill:#c8e6c9
     style P3 fill:#fff3e0
     style P4 fill:#fff3e0
     style P5 fill:#e8f5e9
 ```
 
-### Phase 1: Core Infrastructure
-- [ ] Project setup with `pyproject.toml`
-- [ ] Version resolution (`versions.py`)
+### Phase 1: Core Infrastructure ✅ COMPLETE
+- [x] Project setup with `pyproject.toml`
+- [x] Version resolution (`versions.py`)
   - Fetch from endoflife.date API
   - Parse `requires-python` from pyproject.toml
   - Compute intersection
-- [ ] Configuration loading (`config.py`)
-- [ ] Basic CLI skeleton (`cli.py`)
+  - API caching with TTL
+  - Offline fallback
+- [x] Configuration loading (`config.py`)
+- [x] Basic CLI skeleton (`cli.py`)
 
-### Phase 2: Test Execution
-- [ ] Sequential executor
-- [ ] Integration with uv
-- [ ] Basic result reporting
+### Phase 2: Test Execution ✅ COMPLETE
+- [x] Sequential executor (`executor.py`)
+- [x] Integration with uv (`uv run --isolated`)
+- [x] Basic result reporting with rich tables
+- [x] `testudo run` command
+- [x] `testudo versions` command
+- [x] Fail-fast behavior
 
 ### Phase 3: Parallel Execution
 - [ ] ThreadPoolExecutor-based parallel runner
 - [ ] Output handling for parallel execution
 - [ ] Max-jobs configuration
+- [ ] `--parallel` / `-P` flag
+- [ ] `--jobs` / `-j` flag
 
 ### Phase 4: Justfile Integration
 - [ ] Jinja2 template for Justfile
@@ -696,7 +703,7 @@ flowchart LR
 - [ ] Support for `[parallel]` attribute in generated Justfile
 
 ### Phase 5: Polish & Documentation
-- [ ] Rich output formatting
+- [x] Rich output formatting
 - [ ] Progress bars for parallel execution
 - [ ] Comprehensive error messages
 - [ ] Documentation and examples

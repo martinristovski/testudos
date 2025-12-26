@@ -11,15 +11,15 @@ Testudo is a multi-Python version testing harness that wraps `uv` and `just`. It
 
 ```mermaid
 flowchart TB
-    subgraph P1["Phase 1: Foundation"]
-        P1A["versions.py"]
-        P1B["config.py"]
-        P1C["pyproject.toml"]
+    subgraph P1["Phase 1: Foundation ✅"]
+        P1A["versions.py ✅"]
+        P1B["config.py ✅"]
+        P1C["pyproject.toml ✅"]
     end
 
-    subgraph P2["Phase 2: Sequential Execution"]
-        P2A["executor.py"]
-        P2B["cli.py"]
+    subgraph P2["Phase 2: Sequential Execution ✅"]
+        P2A["executor.py ✅"]
+        P2B["cli.py ✅"]
     end
 
     subgraph P3["Phase 3: Parallel Execution"]
@@ -40,42 +40,46 @@ flowchart TB
 
     P1 --> P2 --> P3 --> P4 --> P5
 
-    style P1 fill:#e3f2fd
-    style P2 fill:#e8f5e9
+    style P1 fill:#c8e6c9
+    style P2 fill:#c8e6c9
     style P3 fill:#fff3e0
     style P4 fill:#fce4ec
     style P5 fill:#f3e5f5
 ```
 
-### Phase 1: Foundation (Core)
+### Phase 1: Foundation (Core) ✅ COMPLETE
 
-**Files to create:**
-- `src/testudo/__init__.py` - Package init
-- `src/testudo/versions.py` - Version resolution logic
-- `src/testudo/config.py` - Configuration loading
-- `pyproject.toml` - Package metadata
+**Files created:**
+- ✅ `src/testudo/__init__.py` - Package init
+- ✅ `src/testudo/versions.py` - Version resolution logic
+- ✅ `src/testudo/config.py` - Configuration loading
+- ✅ `pyproject.toml` - Package metadata
 
-**Key tasks:**
-1. Fetch supported Python versions from `https://endoflife.date/api/python.json`
-2. Parse `requires-python` from target package's pyproject.toml using `packaging.specifiers`
-3. Compute intersection of supported and compatible versions
-4. Define `TestudoConfig` dataclass for `[tool.testudo]` settings
+**Completed tasks:**
+1. ✅ Fetch supported Python versions from `https://endoflife.date/api/python.json`
+2. ✅ Parse `requires-python` from target package's pyproject.toml using `packaging.specifiers`
+3. ✅ Compute intersection of supported and compatible versions
+4. ✅ Define `TestudoConfig` dataclass for `[tool.testudo]` settings
+5. ✅ API caching with TTL (24 hours)
+6. ✅ Offline fallback to bundled versions
 
 **Test with:**
 ```bash
 python -c "from testudo.versions import resolve_test_versions; print(resolve_test_versions('.'))"
 ```
 
-### Phase 2: Sequential Execution
+### Phase 2: Sequential Execution ✅ COMPLETE
 
-**Files to create:**
-- `src/testudo/executor.py` - Test execution logic
-- `src/testudo/cli.py` - CLI entry point
+**Files created:**
+- ✅ `src/testudo/executor.py` - Test execution logic
+- ✅ `src/testudo/cli.py` - CLI entry point
 
-**Key tasks:**
-1. Implement `run_tests_sequential()` using `subprocess.run()`
-2. Build basic CLI with `typer`: `testudo run`, `testudo versions`
-3. Format output with `rich` tables
+**Completed tasks:**
+1. ✅ Implement `run_tests_sequential()` using `subprocess.run()`
+2. ✅ Build basic CLI with `typer`: `testudo run`, `testudo versions`
+3. ✅ Format output with `rich` tables
+4. ✅ Fail-fast behavior (stop on first failure)
+5. ✅ Check for `uv` availability
 
 **Core command:**
 ```bash
@@ -294,24 +298,41 @@ Rationale:
 
 ---
 
-## CLI Reference (Planned)
+## CLI Reference
+
+### Implemented Commands
 
 ```
 testudo run [PATH] [OPTIONS]
     Run tests across multiple Python versions
 
+    Arguments:
+      PATH                 Path to the Python package (default: .)
+
     Options:
       -p, --python TEXT    Python version(s) to test (can repeat)
-      -P, --parallel       Run tests in parallel
-      -j, --jobs INT       Max parallel jobs
-      -v, --verbose        Verbose output
+      -f, --fail-fast      Stop immediately when a test fails (default)
+      -F, --no-fail-fast   Continue running tests after failures
+      -v, --verbose        Show verbose output
       --help               Show help
 
 testudo versions [PATH]
     Show Python versions that would be tested
 
+    Arguments:
+      PATH                 Path to the Python package (default: .)
+```
+
+### Planned Commands (Phase 3+)
+
+```
+testudo run [PATH] [OPTIONS]
+    Additional options (Phase 3):
+      -P, --parallel       Run tests in parallel
+      -j, --jobs INT       Max parallel jobs
+
 testudo init [PATH] [OPTIONS]
-    Initialize testudo for a project
+    Initialize testudo for a project (Phase 4)
 
     Options:
       --justfile / --no-justfile   Generate Justfile (default: yes)
