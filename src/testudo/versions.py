@@ -11,11 +11,12 @@ import os
 import time
 import tomllib
 import warnings
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Generator
+from typing import Any
 
 import httpx
 from packaging.specifiers import SpecifierSet
@@ -281,8 +282,7 @@ def parse_requires_python(pyproject_path: Path | str) -> SpecifierSet:
 
     if not requires_python:
         raise VersionResolutionError(
-            "requires-python not specified in pyproject.toml. "
-            "Please add it to [project] section."
+            "requires-python not specified in pyproject.toml. Please add it to [project] section."
         )
 
     return SpecifierSet(requires_python)

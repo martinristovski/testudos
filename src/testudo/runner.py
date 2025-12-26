@@ -5,18 +5,19 @@ test execution across multiple Python versions, abstracting the details
 of version resolution, execution strategy, and result collection.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
 
 from testudo.config import TestudoConfig
 from testudo.executor import (
     TestResult,
     TestStatus,
     run_tests_parallel,
+    run_tests_parallel_async,
     run_tests_sequential,
 )
-from testudo.versions import VersionResolutionError, resolve_test_versions
+from testudo.versions import resolve_test_versions
 
 
 @dataclass
@@ -66,9 +67,7 @@ class RunPlan:
     def __post_init__(self) -> None:
         """Generate the commands that will be executed."""
         if not self.commands:
-            self.commands = [
-                self._build_command(version) for version in self.versions
-            ]
+            self.commands = [self._build_command(version) for version in self.versions]
 
     def _build_command(self, version: str) -> str:
         """Build the command string for a given version."""
@@ -197,6 +196,50 @@ class TestRunner:
                 on_status_change=on_status_change,
             )
         else:
+            return run_tests_sequential(
+                versions=plan.versions,
+                test_command=plan.test_command,
+                test_args=plan.test_args,
+                working_dir=plan.working_dir,
+                fail_fast=options.fail_fast,
+                capture_output=False,
+            )
+
+    async def run_async(
+        self,
+        options: RunOptions | None = None,
+        on_status_change: Callable[[str, TestStatus, TestResult | None], None] | None = None,
+    ) -> dict[str, TestResult]:
+        """Run tests asynchronously across all resolved Python versions.
+
+        This method uses asyncio for parallel execution, providing better
+        resource utilization than the thread-based run() method.
+
+        Args:
+            options: Run options (uses defaults if None)
+            on_status_change: Optional callback for status updates
+
+        Returns:
+            Dictionary mapping version string to TestResult
+        """
+        options = options or RunOptions()
+        plan = self.plan(options)
+
+        if options.dry_run:
+            return {}
+
+        if plan.parallel:
+            return await run_tests_parallel_async(
+                versions=plan.versions,
+                test_command=plan.test_command,
+                test_args=plan.test_args,
+                working_dir=plan.working_dir,
+                max_concurrent=plan.max_jobs,
+                on_status_change=on_status_change,
+            )
+        else:
+            # For sequential execution, use the sync version
+            # (async would provide no benefit here)
             return run_tests_sequential(
                 versions=plan.versions,
                 test_command=plan.test_command,

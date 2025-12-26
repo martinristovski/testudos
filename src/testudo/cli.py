@@ -4,10 +4,9 @@ This module provides the command-line interface for testudo,
 built using typer with rich output formatting.
 """
 
-import threading
-import time
+import asyncio
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import Annotated
 
 import typer
 from rich.live import Live
@@ -73,11 +72,14 @@ def _display_dry_run(plan: RunPlan) -> None:
         console.print(f"  [dim]$[/dim] {cmd}")
 
 
-def _run_parallel_with_display(
+async def _run_parallel_with_display_async(
     runner: TestRunner,
     options: RunOptions,
 ) -> dict[str, TestResult]:
-    """Run tests in parallel with a live progress display.
+    """Run tests in parallel with a live progress display using asyncio.
+
+    Uses asyncio for test execution and a background task for display updates,
+    eliminating the nested threading model used in the sync version.
 
     Args:
         runner: The test runner instance
@@ -88,33 +90,56 @@ def _run_parallel_with_display(
     """
     progress = ParallelProgressDisplay(runner.versions)
 
-    def on_status_change(
-        version: str, status: TestStatus, result: TestResult | None
-    ) -> None:
+    def on_status_change(version: str, status: TestStatus, result: TestResult | None) -> None:
         progress.update(version, status, result)
 
     # Run with live display
     with Live(progress.render(), console=console, refresh_per_second=10) as live:
-        # Start parallel execution in a thread so we can update the display
-        results: dict[str, TestResult] = {}
+        # Flag to signal when tests are complete
+        tests_complete = asyncio.Event()
 
-        def run_tests():
-            nonlocal results
-            results = runner.run(options=options, on_status_change=on_status_change)
+        async def update_display():
+            """Background task to update the display periodically."""
+            while not tests_complete.is_set():
+                live.update(progress.render())
+                await asyncio.sleep(0.1)
 
-        test_thread = threading.Thread(target=run_tests)
-        test_thread.start()
+        # Start display updates in background
+        display_task = asyncio.create_task(update_display())
 
-        # Update display while tests are running
-        while test_thread.is_alive():
-            live.update(progress.render())
-            time.sleep(0.1)
+        try:
+            # Run tests asynchronously
+            results = await runner.run_async(
+                options=options,
+                on_status_change=on_status_change,
+            )
+        finally:
+            # Signal display task to stop and wait for it
+            tests_complete.set()
+            await display_task
 
-        test_thread.join()
         # Final update
         live.update(progress.render())
 
     return results
+
+
+def _run_parallel_with_display(
+    runner: TestRunner,
+    options: RunOptions,
+) -> dict[str, TestResult]:
+    """Run tests in parallel with a live progress display.
+
+    This is a synchronous wrapper around the async implementation.
+
+    Args:
+        runner: The test runner instance
+        options: Run options
+
+    Returns:
+        Dictionary of test results
+    """
+    return asyncio.run(_run_parallel_with_display_async(runner, options))
 
 
 @app.command()
@@ -130,7 +155,7 @@ def run(
         ),
     ] = Path("."),
     python: Annotated[
-        Optional[list[str]],
+        list[str] | None,
         typer.Option(
             "--python",
             "-p",
@@ -154,7 +179,7 @@ def run(
         ),
     ] = False,
     jobs: Annotated[
-        Optional[int],
+        int | None,
         typer.Option(
             "--jobs",
             "-j",
@@ -193,9 +218,7 @@ def run(
     """
     # Check uv is available (skip for dry-run)
     if not dry_run and not check_uv_available():
-        print_error(
-            "uv not found. Install from [link]https://docs.astral.sh/uv/[/link]"
-        )
+        print_error("uv not found. Install from [link]https://docs.astral.sh/uv/[/link]")
         raise typer.Exit(1)
 
     # Create the test runner
@@ -238,11 +261,11 @@ def run(
 
     # Display versions being tested
     mode = "parallel" if options.parallel else "sequential"
-    print_info(
-        f"[bold]Testing Python versions:[/bold] {', '.join(test_versions)} ({mode})"
-    )
+    print_info(f"[bold]Testing Python versions:[/bold] {', '.join(test_versions)} ({mode})")
     if verbose:
-        print_info(f"[dim]Test command:[/dim] {runner.config.test_command} {' '.join(runner.config.test_args)}")
+        print_info(
+            f"[dim]Test command:[/dim] {runner.config.test_command} {' '.join(runner.config.test_args)}"
+        )
         print_info(f"[dim]Working directory:[/dim] {path}")
         if options.parallel and options.max_jobs:
             print_info(f"[dim]Max parallel jobs:[/dim] {options.max_jobs}")
@@ -333,7 +356,7 @@ def init(
         ),
     ] = Path("."),
     parallel: Annotated[
-        Optional[bool],
+        bool | None,
         typer.Option(
             "--parallel/--no-parallel",
             "-P",

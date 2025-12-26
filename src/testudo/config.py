@@ -68,7 +68,9 @@ def validate_config(config: dict[str, Any]) -> list[str]:
 
         # Type check
         if not isinstance(value, expected_type):
-            type_name = expected_type.__name__ if isinstance(expected_type, type) else str(expected_type)
+            type_name = (
+                expected_type.__name__ if isinstance(expected_type, type) else str(expected_type)
+            )
             raise ConfigValidationError(
                 f"Configuration '{key}' has wrong type: expected {type_name}, "
                 f"got {type(value).__name__}. Expected {description}"
@@ -78,8 +80,7 @@ def validate_config(config: dict[str, Any]) -> list[str]:
         if key == "python-versions" and value is not None:
             if not all(isinstance(v, str) for v in value):
                 raise ConfigValidationError(
-                    f"Configuration 'python-versions' must be a list of strings, "
-                    f"got {value}"
+                    f"Configuration 'python-versions' must be a list of strings, got {value}"
                 )
             # Validate version format
             for v in value:
@@ -92,8 +93,7 @@ def validate_config(config: dict[str, Any]) -> list[str]:
         if key == "test-args" and value is not None:
             if not all(isinstance(v, str) for v in value):
                 raise ConfigValidationError(
-                    f"Configuration 'test-args' must be a list of strings, "
-                    f"got {value}"
+                    f"Configuration 'test-args' must be a list of strings, got {value}"
                 )
 
         if key == "max-jobs" and value is not None:
