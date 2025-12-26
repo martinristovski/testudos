@@ -25,6 +25,7 @@ from testudo.executor import (
     run_tests_parallel,
     run_tests_sequential,
 )
+from testudo.justfile import JustfileGenerationError, init_project
 from testudo.versions import (
     VersionResolutionError,
     get_supported_python_versions,
@@ -411,6 +412,65 @@ def versions(
 
     # Show summary
     console.print(f"\n[bold]Will test:[/bold] {', '.join(test_versions)}")
+
+
+@app.command()
+def init(
+    path: Annotated[
+        Path,
+        typer.Argument(
+            help="Path to the Python package",
+            exists=True,
+            file_okay=False,
+            dir_okay=True,
+            resolve_path=True,
+        ),
+    ] = Path("."),
+    parallel: Annotated[
+        Optional[bool],
+        typer.Option(
+            "--parallel/--no-parallel",
+            "-P",
+            help="Use parallel execution in generated Justfile",
+        ),
+    ] = None,
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force",
+            "-f",
+            help="Overwrite existing Justfile",
+        ),
+    ] = False,
+) -> None:
+    """Initialize testudo for a project.
+
+    Generates a Justfile with recipes for testing across multiple
+    Python versions using uv's isolated environments.
+
+    Example:
+        testudo init
+        testudo init ./my-package
+        testudo init --parallel
+        testudo init --force
+    """
+    try:
+        justfile_path = init_project(
+            project_path=path,
+            parallel=parallel,
+            force=force,
+        )
+        console.print(f"[green]Created Justfile at:[/green] {justfile_path}")
+        console.print()
+        console.print("[bold]Available recipes:[/bold]")
+        console.print("  just test-all    - Run tests on all Python versions")
+        console.print("  just test-311    - Run tests on Python 3.11")
+        console.print("  just versions    - Show Python versions")
+        console.print()
+        console.print("[dim]Run 'just --list' to see all available recipes.[/dim]")
+    except JustfileGenerationError as e:
+        console.print(f"[red]Error:[/red] {e}")
+        raise typer.Exit(1)
 
 
 @app.callback()

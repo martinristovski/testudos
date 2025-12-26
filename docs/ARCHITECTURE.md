@@ -161,13 +161,13 @@ testudo/
 ├── src/
 │   └── testudo/
 │       ├── __init__.py
-│       ├── cli.py           # CLI entry point (click/typer)
+│       ├── cli.py           # CLI entry point (typer)
 │       ├── versions.py      # Python version resolution
 │       ├── config.py        # Configuration loading
 │       ├── executor.py      # Test execution (sequential/parallel)
-│       └── justfile.py      # Justfile generation
-├── templates/
-│   └── justfile.j2          # Jinja2 template for Justfile
+│       ├── justfile.py      # Justfile generation
+│       └── templates/
+│           └── justfile.j2  # Jinja2 template for Justfile
 ├── tests/
 │   └── ...
 └── docs/
@@ -659,7 +659,7 @@ flowchart LR
     P1["Phase 1<br/>Core Infrastructure ✅"]
     P2["Phase 2<br/>Test Execution ✅"]
     P3["Phase 3<br/>Parallel Execution ✅"]
-    P4["Phase 4<br/>Justfile Integration"]
+    P4["Phase 4<br/>Justfile Integration ✅"]
     P5["Phase 5<br/>Polish & Docs"]
 
     P1 --> P2 --> P3 --> P4 --> P5
@@ -667,7 +667,7 @@ flowchart LR
     style P1 fill:#c8e6c9
     style P2 fill:#c8e6c9
     style P3 fill:#c8e6c9
-    style P4 fill:#fff3e0
+    style P4 fill:#c8e6c9
     style P5 fill:#e8f5e9
 ```
 
@@ -699,10 +699,13 @@ flowchart LR
 - [x] Rich live progress display with status indicators
 - [x] Duration tracking for test runs
 
-### Phase 4: Justfile Integration
-- [ ] Jinja2 template for Justfile
-- [ ] `testudo init` command to generate Justfile
-- [ ] Support for `[parallel]` attribute in generated Justfile
+### Phase 4: Justfile Integration ✅ COMPLETE
+- [x] Jinja2 template for Justfile (`src/testudo/templates/justfile.j2`)
+- [x] Justfile generation module (`src/testudo/justfile.py`)
+- [x] `testudo init` command to generate Justfile
+- [x] Support for `[parallel]` attribute in generated Justfile
+- [x] `--force` flag to overwrite existing Justfile
+- [x] `--parallel` / `--no-parallel` flags to override config
 
 ### Phase 5: Polish & Documentation
 - [x] Rich output formatting
