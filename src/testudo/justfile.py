@@ -4,6 +4,7 @@ This module handles generating Justfiles with per-version test recipes
 using Jinja2 templates.
 """
 
+from functools import lru_cache
 from pathlib import Path
 
 from jinja2 import Environment, PackageLoader, select_autoescape
@@ -18,8 +19,12 @@ class JustfileGenerationError(Exception):
     pass
 
 
+@lru_cache(maxsize=1)
 def _get_template_env() -> Environment:
-    """Get the Jinja2 template environment.
+    """Get the Jinja2 template environment (cached).
+
+    The environment is cached since it's expensive to create and
+    doesn't change during runtime.
 
     Returns:
         Jinja2 Environment configured for testudo templates

@@ -8,12 +8,14 @@ This module handles:
 
 import json
 import os
+import time
 import tomllib
 import warnings
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Generator
 
 import httpx
 from packaging.specifiers import SpecifierSet
@@ -75,6 +77,38 @@ def set_cache_config(config: CacheConfig) -> None:
     _cache_config = config
 
 
+@contextmanager
+def cache_config_context(config: CacheConfig) -> Generator[CacheConfig, None, None]:
+    """Context manager for temporarily setting cache configuration.
+
+    This ensures the original configuration is restored after the context exits,
+    making it safe to use in tests without manual cleanup.
+
+    Args:
+        config: Cache configuration to use within the context
+
+    Yields:
+        The cache configuration being used
+
+    Example:
+        with cache_config_context(temp_config):
+            versions = get_supported_python_versions()
+    """
+    old_config = get_cache_config()
+    set_cache_config(config)
+    try:
+        yield config
+    finally:
+        set_cache_config(old_config)
+
+
+# Retry configuration for API calls
+MAX_RETRIES = 3
+INITIAL_BACKOFF = 1.0  # seconds
+MAX_BACKOFF = 10.0  # seconds
+BACKOFF_MULTIPLIER = 2.0
+
+
 class VersionResolutionError(Exception):
     """Raised when version resolution fails."""
 
@@ -115,8 +149,8 @@ def _save_cache(versions: list[str]) -> None:
         json.dump(data, f)
 
 
-def _fetch_from_api() -> list[str]:
-    """Fetch currently supported Python versions from endoflife.date API.
+def _fetch_from_api_once() -> list[str]:
+    """Fetch currently supported Python versions from endoflife.date API (single attempt).
 
     Returns:
         List of Python version strings (e.g., ["3.11", "3.12", "3.13"])
@@ -149,6 +183,34 @@ def _fetch_from_api() -> list[str]:
 
     # Sort versions by semantic version
     return sorted(supported, key=lambda v: tuple(map(int, v.split("."))))
+
+
+def _fetch_from_api() -> list[str]:
+    """Fetch currently supported Python versions with retry and exponential backoff.
+
+    Retries up to MAX_RETRIES times with exponential backoff between attempts.
+
+    Returns:
+        List of Python version strings (e.g., ["3.11", "3.12", "3.13"])
+
+    Raises:
+        httpx.HTTPError: If all retry attempts fail
+    """
+    last_exception: Exception | None = None
+    backoff = INITIAL_BACKOFF
+
+    for attempt in range(MAX_RETRIES):
+        try:
+            return _fetch_from_api_once()
+        except (httpx.HTTPError, httpx.TimeoutException, httpx.ConnectError) as e:
+            last_exception = e
+            if attempt < MAX_RETRIES - 1:
+                # Wait before retrying with exponential backoff
+                time.sleep(backoff)
+                backoff = min(backoff * BACKOFF_MULTIPLIER, MAX_BACKOFF)
+
+    # All retries exhausted, raise the last exception
+    raise last_exception  # type: ignore[misc]
 
 
 def get_supported_python_versions(use_cache: bool = True) -> list[str]:

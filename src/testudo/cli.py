@@ -11,17 +11,16 @@ from typing import Annotated, Optional
 
 import typer
 from rich.live import Live
+from rich.table import Table
 
-from testudo.config import TestudoConfig
 from testudo.executor import (
     ExecutorError,
     TestResult,
     TestStatus,
     check_uv_available,
-    run_tests_parallel,
-    run_tests_sequential,
 )
 from testudo.justfile import JustfileGenerationError, init_project
+from testudo.runner import RunOptions, RunPlan, TestRunner
 from testudo.ui import (
     ParallelProgressDisplay,
     console,
@@ -45,28 +44,49 @@ app = typer.Typer(
 )
 
 
+def _display_dry_run(plan: RunPlan) -> None:
+    """Display what would be executed in dry-run mode.
+
+    Args:
+        plan: The run plan to display
+    """
+    console.print("[bold]Dry run mode - no tests will be executed[/bold]\n")
+
+    # Summary table
+    table = Table(title="Test Plan")
+    table.add_column("Setting", style="cyan")
+    table.add_column("Value")
+
+    table.add_row("Python versions", ", ".join(plan.versions))
+    table.add_row("Test command", plan.test_command)
+    table.add_row("Test args", " ".join(plan.test_args) if plan.test_args else "(none)")
+    table.add_row("Working directory", str(plan.working_dir))
+    table.add_row("Execution mode", "parallel" if plan.parallel else "sequential")
+    if plan.parallel and plan.max_jobs:
+        table.add_row("Max parallel jobs", str(plan.max_jobs))
+
+    console.print(table)
+
+    # Commands that would be executed
+    console.print("\n[bold]Commands that would be executed:[/bold]")
+    for cmd in plan.commands:
+        console.print(f"  [dim]$[/dim] {cmd}")
+
+
 def _run_parallel_with_display(
-    test_versions: list[str],
-    test_command: str,
-    test_args: list[str],
-    working_dir: Path,
-    max_jobs: int | None,
-    verbose: bool,
+    runner: TestRunner,
+    options: RunOptions,
 ) -> dict[str, TestResult]:
     """Run tests in parallel with a live progress display.
 
     Args:
-        test_versions: Python versions to test
-        test_command: Test command to run
-        test_args: Additional test arguments
-        working_dir: Working directory
-        max_jobs: Maximum parallel jobs
-        verbose: Whether to show verbose output
+        runner: The test runner instance
+        options: Run options
 
     Returns:
         Dictionary of test results
     """
-    progress = ParallelProgressDisplay(test_versions)
+    progress = ParallelProgressDisplay(runner.versions)
 
     def on_status_change(
         version: str, status: TestStatus, result: TestResult | None
@@ -80,14 +100,7 @@ def _run_parallel_with_display(
 
         def run_tests():
             nonlocal results
-            results = run_tests_parallel(
-                versions=test_versions,
-                test_command=test_command,
-                test_args=test_args,
-                working_dir=working_dir,
-                max_workers=max_jobs,
-                on_status_change=on_status_change,
-            )
+            results = runner.run(options=options, on_status_change=on_status_change)
 
         test_thread = threading.Thread(target=run_tests)
         test_thread.start()
@@ -157,6 +170,14 @@ def run(
             help="Show verbose output",
         ),
     ] = False,
+    dry_run: Annotated[
+        bool,
+        typer.Option(
+            "--dry-run",
+            "-n",
+            help="Show what would be executed without running tests",
+        ),
+    ] = False,
 ) -> None:
     """Run tests across multiple Python versions.
 
@@ -168,30 +189,28 @@ def run(
         testudo run ./my-package
         testudo run --python 3.11 --python 3.12
         testudo run --parallel --jobs 4
+        testudo run --dry-run
     """
-    # Check uv is available
-    if not check_uv_available():
+    # Check uv is available (skip for dry-run)
+    if not dry_run and not check_uv_available():
         print_error(
             "uv not found. Install from [link]https://docs.astral.sh/uv/[/link]"
         )
         raise typer.Exit(1)
 
-    pyproject_path = path / "pyproject.toml"
-
-    # Load configuration
+    # Create the test runner
     try:
-        config = TestudoConfig.from_pyproject(pyproject_path)
+        runner = TestRunner(
+            project_path=path,
+            explicit_versions=python,
+        )
     except Exception as e:
         print_error(f"Loading config: {e}")
         raise typer.Exit(1)
 
     # Resolve versions
     try:
-        explicit_versions = python or config.python_versions
-        test_versions = resolve_test_versions(
-            pyproject_path=pyproject_path,
-            explicit_versions=explicit_versions,
-        )
+        test_versions = runner.versions
     except VersionResolutionError as e:
         print_error(str(e))
         raise typer.Exit(1)
@@ -200,42 +219,41 @@ def run(
         print_error("No Python versions to test")
         raise typer.Exit(1)
 
-    # Determine whether to use parallel execution
-    use_parallel = parallel or config.parallel
-    max_jobs = jobs if jobs is not None else config.max_jobs
+    # Create run options
+    options = RunOptions(
+        parallel=parallel or runner.config.parallel,
+        max_jobs=jobs if jobs is not None else runner.config.max_jobs,
+        fail_fast=fail_fast,
+        verbose=verbose,
+        dry_run=dry_run,
+    )
+
+    # Get the execution plan
+    plan = runner.plan(options)
+
+    # Handle dry-run mode
+    if dry_run:
+        _display_dry_run(plan)
+        return
 
     # Display versions being tested
-    mode = "parallel" if use_parallel else "sequential"
+    mode = "parallel" if options.parallel else "sequential"
     print_info(
         f"[bold]Testing Python versions:[/bold] {', '.join(test_versions)} ({mode})"
     )
     if verbose:
-        print_info(f"[dim]Test command:[/dim] {config.test_command} {' '.join(config.test_args)}")
+        print_info(f"[dim]Test command:[/dim] {runner.config.test_command} {' '.join(runner.config.test_args)}")
         print_info(f"[dim]Working directory:[/dim] {path}")
-        if use_parallel and max_jobs:
-            print_info(f"[dim]Max parallel jobs:[/dim] {max_jobs}")
+        if options.parallel and options.max_jobs:
+            print_info(f"[dim]Max parallel jobs:[/dim] {options.max_jobs}")
     print_info("")
 
     # Run tests
     try:
-        if use_parallel:
-            results = _run_parallel_with_display(
-                test_versions=test_versions,
-                test_command=config.test_command,
-                test_args=config.test_args,
-                working_dir=path,
-                max_jobs=max_jobs,
-                verbose=verbose,
-            )
+        if options.parallel:
+            results = _run_parallel_with_display(runner, options)
         else:
-            results = run_tests_sequential(
-                versions=test_versions,
-                test_command=config.test_command,
-                test_args=config.test_args,
-                working_dir=path,
-                fail_fast=fail_fast,
-                capture_output=False,  # Show test output in real-time
-            )
+            results = runner.run(options)
     except ExecutorError as e:
         print_error(str(e))
         raise typer.Exit(1)
@@ -245,7 +263,7 @@ def run(
     display_results(results)
 
     # Show captured output for failed tests in parallel mode
-    if use_parallel:
+    if options.parallel:
         failed_results = [r for r in results.values() if not r.success]
         if failed_results and verbose:
             console.print("\n[bold red]Failed test output:[/bold red]")

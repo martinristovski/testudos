@@ -6,8 +6,9 @@ your Python package's test suite across multiple Python versions.
 
 __version__ = "0.1.0"
 
-from testudo.config import TestudoConfig
+from testudo.config import ConfigValidationError, TestudoConfig, validate_config
 from testudo.executor import (
+    CommandValidationError,
     ExecutorError,
     TestResult,
     TestStatus,
@@ -15,6 +16,9 @@ from testudo.executor import (
     run_single_test,
     run_tests_parallel,
     run_tests_sequential,
+    validate_test_args,
+    validate_test_command,
+    validate_version,
 )
 from testudo.justfile import (
     JustfileGenerationError,
@@ -25,9 +29,15 @@ from testudo.python_version import (
     InvalidPythonVersionError,
     PythonVersion,
 )
+from testudo.runner import (
+    RunOptions,
+    RunPlan,
+    TestRunner,
+)
 from testudo.versions import (
     CacheConfig,
     VersionResolutionError,
+    cache_config_context,
     get_cache_config,
     get_supported_python_versions,
     parse_requires_python,
@@ -37,8 +47,11 @@ from testudo.versions import (
 
 __all__ = [
     # Config
+    "ConfigValidationError",
     "TestudoConfig",
+    "validate_config",
     # Executor
+    "CommandValidationError",
     "ExecutorError",
     "TestResult",
     "TestStatus",
@@ -46,6 +59,9 @@ __all__ = [
     "run_single_test",
     "run_tests_parallel",
     "run_tests_sequential",
+    "validate_test_args",
+    "validate_test_command",
+    "validate_version",
     # Justfile
     "JustfileGenerationError",
     "generate_justfile",
@@ -53,9 +69,14 @@ __all__ = [
     # Python Version
     "InvalidPythonVersionError",
     "PythonVersion",
+    # Runner
+    "RunOptions",
+    "RunPlan",
+    "TestRunner",
     # Versions
     "CacheConfig",
     "VersionResolutionError",
+    "cache_config_context",
     "get_cache_config",
     "get_supported_python_versions",
     "parse_requires_python",

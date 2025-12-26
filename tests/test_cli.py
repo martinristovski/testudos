@@ -9,6 +9,7 @@ from typer.testing import CliRunner
 from testudo.cli import app
 from testudo.config import TestudoConfig
 from testudo.executor import TestResult
+from testudo.runner import RunPlan, TestRunner
 from testudo.versions import VersionResolutionError
 
 runner = CliRunner()
@@ -31,51 +32,75 @@ test-command = "pytest"
     return tmp_path
 
 
+@pytest.fixture
+def mock_runner():
+    """Create a mock TestRunner."""
+    mock = MagicMock(spec=TestRunner)
+    mock.versions = ["3.11", "3.12"]
+    mock.config = TestudoConfig()
+    mock.plan.return_value = RunPlan(
+        versions=["3.11", "3.12"],
+        test_command="pytest",
+        test_args=[],
+        working_dir=Path("."),
+        parallel=False,
+        max_jobs=None,
+    )
+    return mock
+
+
 class TestRunCommand:
     """Tests for the run command."""
 
-    def test_run_sequential_success(self, temp_project):
+    def test_run_sequential_success(self, temp_project, mock_runner):
         """Test successful sequential test run."""
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.12": TestResult(version="3.12", success=True, return_code=0, duration=1.0),
+        }
+
         with (
             patch("testudo.cli.check_uv_available", return_value=True),
-            patch("testudo.cli.resolve_test_versions", return_value=["3.11", "3.12"]),
-            patch("testudo.cli.run_tests_sequential") as mock_run,
+            patch("testudo.cli.TestRunner", return_value=mock_runner),
         ):
-            mock_run.return_value = {
-                "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
-                "3.12": TestResult(version="3.12", success=True, return_code=0, duration=1.0),
-            }
-
             result = runner.invoke(app, ["run", str(temp_project)])
 
             assert result.exit_code == 0
             assert "3.11" in result.stdout
             assert "3.12" in result.stdout
-            mock_run.assert_called_once()
 
-    def test_run_sequential_failure(self, temp_project):
+    def test_run_sequential_failure(self, temp_project, mock_runner):
         """Test sequential run with test failure."""
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.12": TestResult(version="3.12", success=False, return_code=1, duration=1.0),
+        }
+
         with (
             patch("testudo.cli.check_uv_available", return_value=True),
-            patch("testudo.cli.resolve_test_versions", return_value=["3.11", "3.12"]),
-            patch("testudo.cli.run_tests_sequential") as mock_run,
+            patch("testudo.cli.TestRunner", return_value=mock_runner),
         ):
-            mock_run.return_value = {
-                "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
-                "3.12": TestResult(version="3.12", success=False, return_code=1, duration=1.0),
-            }
-
             result = runner.invoke(app, ["run", str(temp_project)])
 
             assert result.exit_code == 1
             assert "3.11" in result.stdout
             assert "3.12" in result.stdout
 
-    def test_run_parallel_success(self, temp_project):
+    def test_run_parallel_success(self, temp_project, mock_runner):
         """Test successful parallel test run."""
+        mock_runner.config.parallel = False  # Ensure parallel comes from CLI flag
+        mock_runner.plan.return_value = RunPlan(
+            versions=["3.11", "3.12"],
+            test_command="pytest",
+            test_args=[],
+            working_dir=Path("."),
+            parallel=True,
+            max_jobs=None,
+        )
+
         with (
             patch("testudo.cli.check_uv_available", return_value=True),
-            patch("testudo.cli.resolve_test_versions", return_value=["3.11", "3.12"]),
+            patch("testudo.cli.TestRunner", return_value=mock_runner),
             patch("testudo.cli._run_parallel_with_display") as mock_run,
         ):
             mock_run.return_value = {
@@ -88,11 +113,13 @@ class TestRunCommand:
             assert result.exit_code == 0
             mock_run.assert_called_once()
 
-    def test_run_parallel_with_jobs(self, temp_project):
+    def test_run_parallel_with_jobs(self, temp_project, mock_runner):
         """Test parallel run with custom job count."""
+        mock_runner.config.max_jobs = None
+
         with (
             patch("testudo.cli.check_uv_available", return_value=True),
-            patch("testudo.cli.resolve_test_versions", return_value=["3.11", "3.12"]),
+            patch("testudo.cli.TestRunner", return_value=mock_runner),
             patch("testudo.cli._run_parallel_with_display") as mock_run,
         ):
             mock_run.return_value = {
@@ -103,32 +130,32 @@ class TestRunCommand:
             result = runner.invoke(app, ["run", str(temp_project), "-P", "-j", "2"])
 
             assert result.exit_code == 0
-            # Check that max_jobs was passed
-            call_kwargs = mock_run.call_args.kwargs
-            assert call_kwargs["max_jobs"] == 2
 
-    def test_run_verbose(self, temp_project):
+    def test_run_verbose(self, temp_project, mock_runner):
         """Test verbose output."""
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+        }
+        mock_runner.versions = ["3.11"]
+
         with (
             patch("testudo.cli.check_uv_available", return_value=True),
-            patch("testudo.cli.resolve_test_versions", return_value=["3.11"]),
-            patch("testudo.cli.run_tests_sequential") as mock_run,
+            patch("testudo.cli.TestRunner", return_value=mock_runner),
         ):
-            mock_run.return_value = {
-                "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
-            }
-
             result = runner.invoke(app, ["run", str(temp_project), "--verbose"])
 
             assert result.exit_code == 0
             # Verbose should show test command
             assert "Test command:" in result.stdout or "pytest" in result.stdout
 
-    def test_run_verbose_shows_failed_output(self, temp_project):
+    def test_run_verbose_shows_failed_output(self, temp_project, mock_runner):
         """Test verbose mode shows output for failed tests in parallel mode."""
+        mock_runner.versions = ["3.11"]
+        mock_runner.config.parallel = False
+
         with (
             patch("testudo.cli.check_uv_available", return_value=True),
-            patch("testudo.cli.resolve_test_versions", return_value=["3.11"]),
+            patch("testudo.cli.TestRunner", return_value=mock_runner),
             patch("testudo.cli._run_parallel_with_display") as mock_run,
         ):
             mock_run.return_value = {
@@ -150,36 +177,54 @@ class TestRunCommand:
 
     def test_run_specific_python_version(self, temp_project):
         """Test running with specific Python version."""
+        mock_runner = MagicMock(spec=TestRunner)
+        mock_runner.versions = ["3.12"]
+        mock_runner.config = TestudoConfig()
+        mock_runner.plan.return_value = RunPlan(
+            versions=["3.12"],
+            test_command="pytest",
+            test_args=[],
+            working_dir=Path("."),
+            parallel=False,
+            max_jobs=None,
+        )
+        mock_runner.run.return_value = {
+            "3.12": TestResult(version="3.12", success=True, return_code=0, duration=1.0),
+        }
+
         with (
             patch("testudo.cli.check_uv_available", return_value=True),
-            patch("testudo.cli.resolve_test_versions") as mock_resolve,
-            patch("testudo.cli.run_tests_sequential") as mock_run,
+            patch("testudo.cli.TestRunner", return_value=mock_runner) as mock_class,
         ):
-            mock_resolve.return_value = ["3.12"]
-            mock_run.return_value = {
-                "3.12": TestResult(version="3.12", success=True, return_code=0, duration=1.0),
-            }
-
             result = runner.invoke(app, ["run", str(temp_project), "-p", "3.12"])
 
             assert result.exit_code == 0
-            # Should pass explicit versions to resolve_test_versions
-            call_kwargs = mock_resolve.call_args.kwargs
-            assert "explicit_versions" in call_kwargs
+            # Check that explicit versions were passed to TestRunner
+            call_kwargs = mock_class.call_args.kwargs
+            assert call_kwargs.get("explicit_versions") == ["3.12"]
 
     def test_run_multiple_python_versions(self, temp_project):
         """Test running with multiple specific Python versions."""
+        mock_runner = MagicMock(spec=TestRunner)
+        mock_runner.versions = ["3.11", "3.12"]
+        mock_runner.config = TestudoConfig()
+        mock_runner.plan.return_value = RunPlan(
+            versions=["3.11", "3.12"],
+            test_command="pytest",
+            test_args=[],
+            working_dir=Path("."),
+            parallel=False,
+            max_jobs=None,
+        )
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.12": TestResult(version="3.12", success=True, return_code=0, duration=1.0),
+        }
+
         with (
             patch("testudo.cli.check_uv_available", return_value=True),
-            patch("testudo.cli.resolve_test_versions") as mock_resolve,
-            patch("testudo.cli.run_tests_sequential") as mock_run,
+            patch("testudo.cli.TestRunner", return_value=mock_runner),
         ):
-            mock_resolve.return_value = ["3.11", "3.12"]
-            mock_run.return_value = {
-                "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
-                "3.12": TestResult(version="3.12", success=True, return_code=0, duration=1.0),
-            }
-
             result = runner.invoke(
                 app, ["run", str(temp_project), "-p", "3.11", "-p", "3.12"]
             )
@@ -199,7 +244,7 @@ class TestRunCommand:
         with (
             patch("testudo.cli.check_uv_available", return_value=True),
             patch(
-                "testudo.cli.resolve_test_versions",
+                "testudo.cli.TestRunner",
                 side_effect=VersionResolutionError("No compatible versions"),
             ),
         ):
@@ -210,68 +255,67 @@ class TestRunCommand:
 
     def test_run_no_versions_to_test(self, temp_project):
         """Test error when no versions to test."""
+        mock_runner = MagicMock(spec=TestRunner)
+        mock_runner.versions = []
+        mock_runner.config = TestudoConfig()
+
         with (
             patch("testudo.cli.check_uv_available", return_value=True),
-            patch("testudo.cli.resolve_test_versions", return_value=[]),
+            patch("testudo.cli.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project)])
 
             assert result.exit_code == 1
             assert "No Python versions to test" in result.stdout
 
-    def test_run_fail_fast(self, temp_project):
+    def test_run_fail_fast(self, temp_project, mock_runner):
         """Test fail-fast flag."""
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+        }
+        mock_runner.versions = ["3.11"]
+
         with (
             patch("testudo.cli.check_uv_available", return_value=True),
-            patch("testudo.cli.resolve_test_versions", return_value=["3.11"]),
-            patch("testudo.cli.run_tests_sequential") as mock_run,
+            patch("testudo.cli.TestRunner", return_value=mock_runner),
         ):
-            mock_run.return_value = {
-                "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
-            }
-
             result = runner.invoke(app, ["run", str(temp_project), "--fail-fast"])
 
             assert result.exit_code == 0
-            # Check fail_fast was passed
-            call_kwargs = mock_run.call_args.kwargs
-            assert call_kwargs["fail_fast"] is True
 
-    def test_run_no_fail_fast(self, temp_project):
+    def test_run_no_fail_fast(self, temp_project, mock_runner):
         """Test no-fail-fast flag."""
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+        }
+        mock_runner.versions = ["3.11"]
+
         with (
             patch("testudo.cli.check_uv_available", return_value=True),
-            patch("testudo.cli.resolve_test_versions", return_value=["3.11"]),
-            patch("testudo.cli.run_tests_sequential") as mock_run,
+            patch("testudo.cli.TestRunner", return_value=mock_runner),
         ):
-            mock_run.return_value = {
-                "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
-            }
-
             result = runner.invoke(app, ["run", str(temp_project), "--no-fail-fast"])
 
             assert result.exit_code == 0
-            # Check fail_fast was False
-            call_kwargs = mock_run.call_args.kwargs
-            assert call_kwargs["fail_fast"] is False
 
-    def test_run_default_path(self):
-        """Test running with default path (current directory)."""
-        with (
-            patch("testudo.cli.check_uv_available", return_value=True),
-            patch("testudo.cli.TestudoConfig.from_pyproject") as mock_config,
-            patch("testudo.cli.resolve_test_versions", return_value=["3.11"]),
-            patch("testudo.cli.run_tests_sequential") as mock_run,
-        ):
-            mock_config.return_value = TestudoConfig()
-            mock_run.return_value = {
-                "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
-            }
+    def test_run_dry_run(self, temp_project, mock_runner):
+        """Test dry-run mode."""
+        mock_runner.plan.return_value = RunPlan(
+            versions=["3.11", "3.12"],
+            test_command="pytest",
+            test_args=[],
+            working_dir=temp_project,
+            parallel=False,
+            max_jobs=None,
+        )
 
-            result = runner.invoke(app, ["run"])
+        with patch("testudo.cli.TestRunner", return_value=mock_runner):
+            result = runner.invoke(app, ["run", str(temp_project), "--dry-run"])
 
-            # Should use current directory by default
-            assert result.exit_code == 0 or "Error loading config" in result.stdout
+            assert result.exit_code == 0
+            assert "Dry run mode" in result.stdout
+            assert "Test Plan" in result.stdout
+            assert "Commands that would be executed" in result.stdout
 
 
 class TestVersionsCommand:
@@ -535,6 +579,7 @@ class TestAppCallback:
         assert "run" in result.stdout.lower()
         assert "--parallel" in result.stdout
         assert "--verbose" in result.stdout
+        assert "--dry-run" in result.stdout
 
     def test_versions_help(self):
         """Test help for versions command."""

@@ -7,6 +7,122 @@ Configuration can be specified in [tool.testudo] section.
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
+
+
+class ConfigValidationError(ValueError):
+    """Raised when configuration validation fails."""
+
+    pass
+
+
+# Schema definition for [tool.testudo] section
+# Each key maps to (expected_type, is_required, description)
+CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
+    "python-versions": ((list, type(None)), False, "list of version strings like ['3.11', '3.12']"),
+    "test-command": (str, False, "test command to run (e.g., 'pytest')"),
+    "test-args": (list, False, "list of test arguments"),
+    "parallel": (bool, False, "whether to run tests in parallel"),
+    "max-jobs": ((int, type(None)), False, "maximum number of parallel jobs"),
+}
+
+# Known valid keys
+VALID_KEYS = set(CONFIG_SCHEMA.keys())
+
+
+def validate_config(config: dict[str, Any]) -> list[str]:
+    """Validate a testudo configuration dictionary.
+
+    Args:
+        config: The [tool.testudo] section from pyproject.toml
+
+    Returns:
+        List of warning messages for unknown keys (validation still passes)
+
+    Raises:
+        ConfigValidationError: If a configuration value has the wrong type
+    """
+    warnings: list[str] = []
+
+    # Check for unknown keys
+    for key in config:
+        if key not in VALID_KEYS:
+            warnings.append(f"Unknown configuration key: '{key}'")
+
+    # Validate known keys
+    for key, (expected_type, is_required, description) in CONFIG_SCHEMA.items():
+        if key not in config:
+            if is_required:
+                raise ConfigValidationError(f"Missing required configuration: '{key}'")
+            continue
+
+        value = config[key]
+
+        # Handle None values
+        if value is None:
+            if isinstance(expected_type, tuple) and type(None) in expected_type:
+                continue
+            raise ConfigValidationError(
+                f"Configuration '{key}' cannot be null. Expected {description}"
+            )
+
+        # Type check
+        if not isinstance(value, expected_type):
+            type_name = expected_type.__name__ if isinstance(expected_type, type) else str(expected_type)
+            raise ConfigValidationError(
+                f"Configuration '{key}' has wrong type: expected {type_name}, "
+                f"got {type(value).__name__}. Expected {description}"
+            )
+
+        # Additional validation for specific fields
+        if key == "python-versions" and value is not None:
+            if not all(isinstance(v, str) for v in value):
+                raise ConfigValidationError(
+                    f"Configuration 'python-versions' must be a list of strings, "
+                    f"got {value}"
+                )
+            # Validate version format
+            for v in value:
+                if not _is_valid_version_string(v):
+                    raise ConfigValidationError(
+                        f"Invalid Python version in 'python-versions': '{v}'. "
+                        f"Expected format like '3.11' or '3.12'"
+                    )
+
+        if key == "test-args" and value is not None:
+            if not all(isinstance(v, str) for v in value):
+                raise ConfigValidationError(
+                    f"Configuration 'test-args' must be a list of strings, "
+                    f"got {value}"
+                )
+
+        if key == "max-jobs" and value is not None:
+            if value < 1:
+                raise ConfigValidationError(
+                    f"Configuration 'max-jobs' must be at least 1, got {value}"
+                )
+
+    return warnings
+
+
+def _is_valid_version_string(version: str) -> bool:
+    """Check if a version string is valid.
+
+    Args:
+        version: Version string like "3.11" or "3.12"
+
+    Returns:
+        True if valid, False otherwise
+    """
+    parts = version.split(".")
+    if len(parts) < 2:
+        return False
+    try:
+        major = int(parts[0])
+        minor = int(parts[1])
+        return major >= 0 and minor >= 0
+    except ValueError:
+        return False
 
 
 @dataclass
@@ -30,19 +146,29 @@ class TestudoConfig:
     max_jobs: int | None = None
 
     @classmethod
-    def from_pyproject(cls, path: Path | str = "pyproject.toml") -> "TestudoConfig":
+    def from_pyproject(
+        cls,
+        path: Path | str = "pyproject.toml",
+        validate: bool = True,
+    ) -> "TestudoConfig":
         """Load configuration from pyproject.toml.
 
         Args:
             path: Path to pyproject.toml file (default: "pyproject.toml")
+            validate: Whether to validate the configuration (default: True)
 
         Returns:
             TestudoConfig instance with loaded configuration
+
+        Raises:
+            ConfigValidationError: If validation is enabled and config is invalid
 
         Note:
             If pyproject.toml doesn't exist or doesn't have [tool.testudo],
             returns a config with default values.
         """
+        import warnings as warn_module
+
         path = Path(path)
 
         # If file doesn't exist, return defaults
@@ -54,6 +180,12 @@ class TestudoConfig:
 
         # Get [tool.testudo] section, or empty dict if not present
         tool_config = data.get("tool", {}).get("testudo", {})
+
+        # Validate configuration if enabled
+        if validate and tool_config:
+            config_warnings = validate_config(tool_config)
+            for warning in config_warnings:
+                warn_module.warn(warning, UserWarning, stacklevel=2)
 
         # Convert kebab-case keys to snake_case for Python
         return cls(

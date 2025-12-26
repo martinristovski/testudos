@@ -2,8 +2,15 @@
 
 This module handles running tests across multiple Python versions
 using uv's isolated environment feature.
+
+Security Note:
+    All command arguments are passed as a list to subprocess.run() without
+    shell=True, which prevents shell injection attacks. The validation
+    functions below add additional safety by rejecting potentially
+    dangerous input patterns.
 """
 
+import re
 import subprocess
 import sys
 import time
@@ -12,6 +19,101 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Callable
+
+from testudo.python_version import InvalidPythonVersionError, PythonVersion
+
+
+class CommandValidationError(ValueError):
+    """Raised when command validation fails."""
+
+    pass
+
+
+# Pattern for safe command names (alphanumeric, hyphen, underscore, dots, forward slash)
+SAFE_COMMAND_PATTERN = re.compile(r"^[a-zA-Z0-9._/-]+$")
+
+# Pattern for safe arguments (no shell metacharacters that could cause issues)
+# Allow common characters but reject potentially dangerous ones
+DANGEROUS_ARG_PATTERN = re.compile(r"[`$]|\$\(|;\s*[a-zA-Z]|&&|\|\|")
+
+
+def validate_version(version: str) -> str:
+    """Validate a Python version string.
+
+    Args:
+        version: Version string like "3.11" or "3.12"
+
+    Returns:
+        The validated version string
+
+    Raises:
+        CommandValidationError: If the version is invalid
+    """
+    try:
+        pv = PythonVersion.parse(version)
+        return str(pv)
+    except InvalidPythonVersionError as e:
+        raise CommandValidationError(f"Invalid Python version '{version}': {e}") from e
+
+
+def validate_test_command(command: str) -> str:
+    """Validate a test command name.
+
+    Args:
+        command: Command name like "pytest" or "python"
+
+    Returns:
+        The validated command string
+
+    Raises:
+        CommandValidationError: If the command contains invalid characters
+    """
+    if not command:
+        raise CommandValidationError("Test command cannot be empty")
+
+    if not SAFE_COMMAND_PATTERN.match(command):
+        raise CommandValidationError(
+            f"Test command '{command}' contains invalid characters. "
+            "Only alphanumeric characters, dots, hyphens, underscores, and forward slashes are allowed."
+        )
+
+    return command
+
+
+def validate_test_arg(arg: str) -> str:
+    """Validate a single test argument.
+
+    Args:
+        arg: A command-line argument
+
+    Returns:
+        The validated argument
+
+    Raises:
+        CommandValidationError: If the argument contains dangerous patterns
+    """
+    if DANGEROUS_ARG_PATTERN.search(arg):
+        raise CommandValidationError(
+            f"Test argument '{arg}' contains potentially dangerous characters. "
+            "Shell metacharacters like $, `, &&, ||, and command substitution are not allowed."
+        )
+
+    return arg
+
+
+def validate_test_args(args: list[str]) -> list[str]:
+    """Validate a list of test arguments.
+
+    Args:
+        args: List of command-line arguments
+
+    Returns:
+        The validated argument list
+
+    Raises:
+        CommandValidationError: If any argument is invalid
+    """
+    return [validate_test_arg(arg) for arg in args]
 
 
 class TestStatus(Enum):
@@ -69,6 +171,10 @@ def _build_test_command(
 ) -> list[str]:
     """Build the uv run command for a specific Python version.
 
+    All inputs are validated before building the command to prevent
+    injection attacks, even though subprocess.run() without shell=True
+    is already safe against shell injection.
+
     Args:
         version: Python version (e.g., "3.11")
         test_command: Test command to run (e.g., "pytest")
@@ -77,19 +183,27 @@ def _build_test_command(
 
     Returns:
         List of command arguments
+
+    Raises:
+        CommandValidationError: If any input fails validation
     """
+    # Validate all inputs
+    validated_version = validate_version(version)
+    validated_command = validate_test_command(test_command)
+    validated_args = validate_test_args(test_args)
+
     cmd = [
         "uv",
         "run",
         "--isolated",
-        f"--python={version}",
+        f"--python={validated_version}",
     ]
 
     if working_dir:
         cmd.extend(["--directory", str(working_dir)])
 
-    cmd.append(test_command)
-    cmd.extend(test_args)
+    cmd.append(validated_command)
+    cmd.extend(validated_args)
 
     return cmd
 
