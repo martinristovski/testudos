@@ -34,7 +34,6 @@ class TestTestudoConfig:
         assert config.test_args == []
         assert config.parallel is False
         assert config.max_jobs is None
-        assert config.include_prerelease is False
 
     def test_load_from_nonexistent_file(self):
         """Test loading from nonexistent file returns defaults."""
@@ -86,13 +85,6 @@ class TestTestudoConfig:
 
         assert config.max_jobs == 4
 
-    def test_load_include_prerelease(self, temp_pyproject):
-        """Test loading include-prerelease from config."""
-        pyproject = temp_pyproject("include-prerelease = true")
-        config = TestudoConfig.from_pyproject(pyproject)
-
-        assert config.include_prerelease is True
-
     def test_load_full_config(self, temp_pyproject):
         """Test loading complete configuration."""
         config_content = """
@@ -101,7 +93,6 @@ test-command = "pytest"
 test-args = ["-v", "--cov=mypackage"]
 parallel = true
 max-jobs = 3
-include-prerelease = false
 """
         pyproject = temp_pyproject(config_content)
         config = TestudoConfig.from_pyproject(pyproject)
@@ -111,7 +102,6 @@ include-prerelease = false
         assert config.test_args == ["-v", "--cov=mypackage"]
         assert config.parallel is True
         assert config.max_jobs == 3
-        assert config.include_prerelease is False
 
     def test_get_effective_max_jobs_default(self):
         """Test get_effective_max_jobs with no max-jobs set."""

@@ -6,8 +6,11 @@ This module handles:
 3. Computing the intersection to determine which versions to test
 """
 
+import json
 import os
 import tomllib
+import warnings
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -15,16 +18,61 @@ from typing import Any
 import httpx
 from packaging.specifiers import SpecifierSet
 
+from testudo.python_version import InvalidPythonVersionError, PythonVersion
+
 # API endpoint for Python version data
 ENDOFLIFE_API = "https://endoflife.date/api/python.json"
 
-# Cache configuration
-CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "testudo"
-CACHE_FILE = CACHE_DIR / "endoflife.json"
-CACHE_TTL = timedelta(hours=24)
-
 # Fallback versions (updated with each release)
 FALLBACK_VERSIONS = ["3.11", "3.12", "3.13", "3.14"]
+
+
+@dataclass
+class CacheConfig:
+    """Configuration for version cache.
+
+    This allows customizing cache location and TTL, making testing easier
+    and supporting different environments.
+    """
+
+    cache_dir: Path
+    cache_file: Path
+    ttl: timedelta
+
+    @classmethod
+    def default(cls) -> "CacheConfig":
+        """Create default cache configuration.
+
+        Uses XDG_CACHE_HOME if available, otherwise ~/.cache.
+        """
+        base_dir = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+        cache_dir = base_dir / "testudo"
+        return cls(
+            cache_dir=cache_dir,
+            cache_file=cache_dir / "endoflife.json",
+            ttl=timedelta(hours=24),
+        )
+
+
+# Global default cache configuration
+_cache_config = CacheConfig.default()
+
+
+def get_cache_config() -> CacheConfig:
+    """Get the current cache configuration."""
+    return _cache_config
+
+
+def set_cache_config(config: CacheConfig) -> None:
+    """Set the cache configuration.
+
+    This is primarily useful for testing.
+
+    Args:
+        config: New cache configuration to use
+    """
+    global _cache_config
+    _cache_config = config
 
 
 class VersionResolutionError(Exception):
@@ -35,23 +83,21 @@ class VersionResolutionError(Exception):
 
 def _ensure_cache_dir() -> None:
     """Ensure the cache directory exists."""
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    _cache_config.cache_dir.mkdir(parents=True, exist_ok=True)
 
 
 def _load_cache() -> dict[str, Any] | None:
     """Load cached version data if it exists and hasn't expired."""
-    if not CACHE_FILE.exists():
+    if not _cache_config.cache_file.exists():
         return None
 
     try:
-        with open(CACHE_FILE) as f:
-            import json
-
+        with open(_cache_config.cache_file) as f:
             data = json.load(f)
 
         # Check if cache has expired
         cached_time = datetime.fromisoformat(data["timestamp"])
-        if datetime.now() - cached_time > CACHE_TTL:
+        if datetime.now() - cached_time > _cache_config.ttl:
             return None
 
         return data
@@ -63,11 +109,9 @@ def _save_cache(versions: list[str]) -> None:
     """Save version data to cache."""
     _ensure_cache_dir()
 
-    import json
-
     data = {"timestamp": datetime.now().isoformat(), "versions": versions}
 
-    with open(CACHE_FILE, "w") as f:
+    with open(_cache_config.cache_file, "w") as f:
         json.dump(data, f)
 
 
@@ -135,8 +179,6 @@ def get_supported_python_versions(use_cache: bool = True) -> list[str]:
         if use_cache:
             cached = _load_cache()
             if cached:
-                import warnings
-
                 warnings.warn(
                     "Could not reach endoflife.date API, using cached version data",
                     UserWarning,
@@ -145,8 +187,6 @@ def get_supported_python_versions(use_cache: bool = True) -> list[str]:
                 return cached["versions"]
 
         # Fall back to bundled versions
-        import warnings
-
         warnings.warn(
             "Could not reach endoflife.date API, using bundled fallback versions",
             UserWarning,
@@ -189,7 +229,6 @@ def parse_requires_python(pyproject_path: Path | str) -> SpecifierSet:
 def resolve_test_versions(
     pyproject_path: Path | str = "pyproject.toml",
     explicit_versions: list[str] | None = None,
-    include_prerelease: bool = False,
 ) -> list[str]:
     """Determine which Python versions to test against.
 
@@ -200,17 +239,20 @@ def resolve_test_versions(
     Args:
         pyproject_path: Path to pyproject.toml file (default: "pyproject.toml")
         explicit_versions: If provided, use these versions instead of auto-detection
-        include_prerelease: Include pre-release Python versions (default: False)
 
     Returns:
         List of Python version strings to test (e.g., ["3.11", "3.12", "3.13"])
 
     Raises:
-        VersionResolutionError: If version resolution fails
+        VersionResolutionError: If version resolution fails or explicit versions are invalid
     """
-    # If explicit versions provided, use those
+    # If explicit versions provided, validate and use those
     if explicit_versions:
-        return explicit_versions
+        try:
+            validated = [PythonVersion.parse(v) for v in explicit_versions]
+            return [str(v) for v in sorted(validated)]
+        except InvalidPythonVersionError as e:
+            raise VersionResolutionError(f"Invalid Python version: {e}") from e
 
     # Get supported versions
     supported = get_supported_python_versions()

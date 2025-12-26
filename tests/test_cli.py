@@ -396,8 +396,8 @@ class TestParallelProgressDisplay:
 
     def test_progress_display_initialization(self):
         """Test progress display initialization."""
-        from testudo.cli import ParallelProgressDisplay
         from testudo.executor import TestStatus
+        from testudo.ui import ParallelProgressDisplay
 
         display = ParallelProgressDisplay(["3.11", "3.12"])
 
@@ -407,8 +407,8 @@ class TestParallelProgressDisplay:
 
     def test_progress_display_update(self):
         """Test updating progress display."""
-        from testudo.cli import ParallelProgressDisplay
         from testudo.executor import TestStatus
+        from testudo.ui import ParallelProgressDisplay
 
         display = ParallelProgressDisplay(["3.11"])
         result = TestResult(version="3.11", success=True, return_code=0, duration=1.0)
@@ -422,8 +422,8 @@ class TestParallelProgressDisplay:
 
     def test_progress_display_render(self):
         """Test rendering progress display."""
-        from testudo.cli import ParallelProgressDisplay
         from testudo.executor import TestStatus
+        from testudo.ui import ParallelProgressDisplay
 
         display = ParallelProgressDisplay(["3.11", "3.12"])
         display.update("3.11", TestStatus.RUNNING, None)
@@ -437,8 +437,8 @@ class TestParallelProgressDisplay:
         """Test thread-safe updates to progress display."""
         import threading
 
-        from testudo.cli import ParallelProgressDisplay
         from testudo.executor import TestStatus
+        from testudo.ui import ParallelProgressDisplay
 
         display = ParallelProgressDisplay(["3.11", "3.12"])
 
@@ -460,18 +460,18 @@ class TestParallelProgressDisplay:
 
 
 class TestDisplayResults:
-    """Tests for _display_results function."""
+    """Tests for display_results function."""
 
     def test_display_results_all_passed(self, capsys):
         """Test displaying results when all tests pass."""
-        from testudo.cli import _display_results
+        from testudo.ui import display_results
 
         results = {
             "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.5),
             "3.12": TestResult(version="3.12", success=True, return_code=0, duration=2.0),
         }
 
-        _display_results(results)
+        display_results(results)
         captured = capsys.readouterr()
 
         assert "3.11" in captured.out
@@ -481,14 +481,14 @@ class TestDisplayResults:
 
     def test_display_results_with_failures(self, capsys):
         """Test displaying results with failures."""
-        from testudo.cli import _display_results
+        from testudo.ui import display_results
 
         results = {
             "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
             "3.12": TestResult(version="3.12", success=False, return_code=1, duration=1.0),
         }
 
-        _display_results(results)
+        display_results(results)
         captured = capsys.readouterr()
 
         assert "PASSED" in captured.out
@@ -497,7 +497,7 @@ class TestDisplayResults:
 
     def test_display_results_sorted_by_version(self, capsys):
         """Test that results are displayed sorted by version."""
-        from testudo.cli import _display_results
+        from testudo.ui import display_results
 
         results = {
             "3.13": TestResult(version="3.13", success=True, return_code=0, duration=1.0),
@@ -505,7 +505,7 @@ class TestDisplayResults:
             "3.12": TestResult(version="3.12", success=True, return_code=0, duration=1.0),
         }
 
-        _display_results(results)
+        display_results(results)
         captured = capsys.readouterr()
 
         # Results should appear in order

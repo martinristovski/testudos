@@ -97,7 +97,6 @@ def generate_justfile_for_project(
         versions = resolve_test_versions(
             pyproject_path=pyproject_path,
             explicit_versions=config.python_versions,
-            include_prerelease=config.include_prerelease,
         )
     except Exception as e:
         raise JustfileGenerationError(f"Failed to resolve versions: {e}") from e

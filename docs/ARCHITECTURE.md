@@ -120,8 +120,10 @@ sequenceDiagram
 flowchart TB
     subgraph testudo["testudo"]
         CLI["CLI<br/><small>cli.py</small>"]
+        UI["UI Components<br/><small>ui.py</small>"]
         Config["Config<br/><small>config.py</small>"]
         Versions["Version Resolver<br/><small>versions.py</small>"]
+        PyVersion["Python Version<br/><small>python_version.py</small>"]
         JustfileGen["Justfile Generator<br/><small>justfile.py</small>"]
         Executor["Executor<br/><small>executor.py</small>"]
     end
@@ -138,6 +140,7 @@ flowchart TB
         UV313["uv run<br/>Python 3.13"]
     end
 
+    CLI --> UI
     CLI --> Config
     CLI --> Versions
     CLI --> Executor
@@ -145,6 +148,7 @@ flowchart TB
 
     Versions --> EOL
     Versions --> PyProject
+    Versions --> PyVersion
     Config --> PyProject
 
     Executor --> UV310
@@ -160,9 +164,11 @@ testudo/
 ├── pyproject.toml           # Package metadata
 ├── src/
 │   └── testudo/
-│       ├── __init__.py
+│       ├── __init__.py      # Public API exports
 │       ├── cli.py           # CLI entry point (typer)
-│       ├── versions.py      # Python version resolution
+│       ├── ui.py            # UI components (Rich tables, progress)
+│       ├── versions.py      # Python version resolution & caching
+│       ├── python_version.py # PythonVersion type with validation
 │       ├── config.py        # Configuration loading
 │       ├── executor.py      # Test execution (sequential/parallel)
 │       ├── justfile.py      # Justfile generation
@@ -660,7 +666,7 @@ flowchart LR
     P2["Phase 2<br/>Test Execution ✅"]
     P3["Phase 3<br/>Parallel Execution ✅"]
     P4["Phase 4<br/>Justfile Integration ✅"]
-    P5["Phase 5<br/>Polish & Docs"]
+    P5["Phase 5<br/>Polish & Docs ✅"]
 
     P1 --> P2 --> P3 --> P4 --> P5
 
@@ -668,7 +674,7 @@ flowchart LR
     style P2 fill:#c8e6c9
     style P3 fill:#c8e6c9
     style P4 fill:#c8e6c9
-    style P5 fill:#e8f5e9
+    style P5 fill:#c8e6c9
 ```
 
 ### Phase 1: Core Infrastructure ✅ COMPLETE
@@ -707,11 +713,15 @@ flowchart LR
 - [x] `--force` flag to overwrite existing Justfile
 - [x] `--parallel` / `--no-parallel` flags to override config
 
-### Phase 5: Polish & Documentation
+### Phase 5: Polish & Documentation ✅ COMPLETE
 - [x] Rich output formatting
 - [x] Progress bars for parallel execution (implemented in Phase 3)
-- [ ] Comprehensive error messages
-- [ ] Documentation and examples
+- [x] Comprehensive error messages with custom exception types
+- [x] PythonVersion type with validation for explicit versions
+- [x] CacheConfig object for testable cache configuration
+- [x] UI module separation for cleaner architecture
+- [x] Comprehensive test suite (150+ tests)
+- [x] Documentation and examples
 
 ---
 
@@ -784,13 +794,25 @@ just test 3.11          # Dynamic version
 
 ---
 
-## Open Questions
+## Resolved Design Decisions
 
-1. **Caching**: Should we cache the endoflife.date API response? How long?
-2. **Offline mode**: Fallback when API is unavailable?
-3. **Custom test runners**: Support for other test frameworks (unittest, nose2)?
-4. **Pre/post hooks**: Run setup/teardown scripts?
-5. **CI integration**: Generate GitHub Actions workflow?
+1. **Caching**: ✅ API responses are cached to `~/.cache/testudo/endoflife.json` with a 24-hour TTL. The cache location respects `XDG_CACHE_HOME` if set. Cache configuration is injectable via `CacheConfig` for testing.
+
+2. **Offline mode**: ✅ Implemented a fallback chain:
+   - Try cache first (if fresh)
+   - Try API request
+   - Fall back to expired cache (with warning)
+   - Fall back to bundled versions `["3.11", "3.12", "3.13", "3.14"]` (with warning)
+
+3. **Custom test runners**: ✅ Configurable via `test-command` in `[tool.testudo]`. Defaults to `pytest` but supports any command.
+
+4. **Version validation**: ✅ Added `PythonVersion` type that validates explicit version strings, preventing invalid versions like `"foo"` or `"3.1.1"` from being passed to uv.
+
+## Future Considerations
+
+1. **Pre/post hooks**: Run setup/teardown scripts?
+2. **CI integration**: Generate GitHub Actions workflow?
+3. **Coverage aggregation**: Merge coverage reports from multiple versions?
 
 ---
 
