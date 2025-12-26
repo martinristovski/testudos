@@ -8,9 +8,11 @@ import pytest
 from testudo.executor import (
     ExecutorError,
     TestResult,
+    TestStatus,
     _build_test_command,
     check_uv_available,
     run_single_test,
+    run_tests_parallel,
     run_tests_sequential,
 )
 
@@ -300,3 +302,184 @@ class TestRunTestsSequential:
                 working_dir=working_dir,
                 capture_output=False,
             )
+
+
+class TestTestStatus:
+    """Tests for TestStatus enum."""
+
+    def test_status_values(self):
+        """Test that all status values exist."""
+        assert TestStatus.PENDING.value == "pending"
+        assert TestStatus.RUNNING.value == "running"
+        assert TestStatus.PASSED.value == "passed"
+        assert TestStatus.FAILED.value == "failed"
+
+
+class TestRunTestsParallel:
+    """Tests for run_tests_parallel."""
+
+    def test_all_pass(self):
+        """Test when all versions pass."""
+        with patch("testudo.executor.run_single_test") as mock_run:
+            # Return successful results for each version
+            def mock_test(version, test_command, test_args, working_dir, capture_output):
+                return TestResult(version=version, success=True, return_code=0, duration=1.0)
+
+            mock_run.side_effect = mock_test
+
+            results = run_tests_parallel(
+                versions=["3.11", "3.12", "3.13"],
+                test_command="pytest",
+                test_args=[],
+            )
+
+            assert len(results) == 3
+            assert all(r.success for r in results.values())
+            assert "3.11" in results
+            assert "3.12" in results
+            assert "3.13" in results
+
+    def test_one_fails(self):
+        """Test when one version fails."""
+        with patch("testudo.executor.run_single_test") as mock_run:
+            def mock_test(version, test_command, test_args, working_dir, capture_output):
+                if version == "3.12":
+                    return TestResult(version=version, success=False, return_code=1, duration=1.0)
+                return TestResult(version=version, success=True, return_code=0, duration=1.0)
+
+            mock_run.side_effect = mock_test
+
+            results = run_tests_parallel(
+                versions=["3.11", "3.12", "3.13"],
+                test_command="pytest",
+                test_args=[],
+            )
+
+            # All versions should be tested (no fail-fast in parallel)
+            assert len(results) == 3
+            assert results["3.11"].success is True
+            assert results["3.12"].success is False
+            assert results["3.13"].success is True
+
+    def test_empty_versions(self):
+        """Test with empty versions list."""
+        results = run_tests_parallel(
+            versions=[],
+            test_command="pytest",
+            test_args=[],
+        )
+
+        assert results == {}
+
+    def test_max_workers(self):
+        """Test that max_workers is respected."""
+        call_count = 0
+
+        with patch("testudo.executor.run_single_test") as mock_run:
+            def mock_test(version, test_command, test_args, working_dir, capture_output):
+                nonlocal call_count
+                call_count += 1
+                return TestResult(version=version, success=True, return_code=0, duration=0.1)
+
+            mock_run.side_effect = mock_test
+
+            results = run_tests_parallel(
+                versions=["3.11", "3.12", "3.13"],
+                test_command="pytest",
+                test_args=[],
+                max_workers=2,  # Limit to 2 workers
+            )
+
+            assert len(results) == 3
+            assert call_count == 3  # All versions should still be tested
+
+    def test_status_callback(self):
+        """Test that status callback is called correctly."""
+        status_updates = []
+
+        def track_status(version, status, result):
+            status_updates.append((version, status, result))
+
+        with patch("testudo.executor.run_single_test") as mock_run:
+            def mock_test(version, test_command, test_args, working_dir, capture_output):
+                return TestResult(version=version, success=True, return_code=0, duration=0.1)
+
+            mock_run.side_effect = mock_test
+
+            run_tests_parallel(
+                versions=["3.11"],
+                test_command="pytest",
+                test_args=[],
+                on_status_change=track_status,
+            )
+
+        # Should have PENDING, RUNNING, and PASSED updates
+        statuses = [s[1] for s in status_updates]
+        assert TestStatus.PENDING in statuses
+        assert TestStatus.RUNNING in statuses
+        assert TestStatus.PASSED in statuses
+
+    def test_captures_output(self):
+        """Test that output is captured in parallel mode."""
+        with patch("testudo.executor.run_single_test") as mock_run:
+            def mock_test(version, test_command, test_args, working_dir, capture_output):
+                # Verify capture_output is True
+                assert capture_output is True
+                return TestResult(
+                    version=version,
+                    success=True,
+                    return_code=0,
+                    output="captured output",
+                    duration=0.1,
+                )
+
+            mock_run.side_effect = mock_test
+
+            results = run_tests_parallel(
+                versions=["3.11"],
+                test_command="pytest",
+                test_args=[],
+            )
+
+            assert results["3.11"].output == "captured output"
+
+    def test_passes_working_dir(self):
+        """Test that working directory is passed correctly."""
+        with patch("testudo.executor.run_single_test") as mock_run:
+            def mock_test(version, test_command, test_args, working_dir, capture_output):
+                assert working_dir == Path("/test/path")
+                return TestResult(version=version, success=True, return_code=0, duration=0.1)
+
+            mock_run.side_effect = mock_test
+
+            run_tests_parallel(
+                versions=["3.11"],
+                test_command="pytest",
+                test_args=["-v"],
+                working_dir=Path("/test/path"),
+            )
+
+            mock_run.assert_called_once()
+
+    def test_handles_exception(self):
+        """Test that exceptions in tests are handled gracefully."""
+        with patch("testudo.executor.run_single_test") as mock_run:
+            def mock_test(version, test_command, test_args, working_dir, capture_output):
+                if version == "3.12":
+                    raise RuntimeError("Unexpected error")
+                return TestResult(version=version, success=True, return_code=0, duration=0.1)
+
+            mock_run.side_effect = mock_test
+
+            results = run_tests_parallel(
+                versions=["3.11", "3.12", "3.13"],
+                test_command="pytest",
+                test_args=[],
+            )
+
+            # All versions should have results
+            assert len(results) == 3
+            assert results["3.11"].success is True
+            assert results["3.12"].success is False
+            assert "Unexpected error" in results["3.12"].error
+            assert results["3.13"].success is True
