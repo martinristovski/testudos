@@ -27,9 +27,9 @@ flowchart TB
         P3B["--parallel flag ✅"]
     end
 
-    subgraph P4["Phase 4: Justfile Integration"]
-        P4A["justfile.py"]
-        P4B["justfile.j2 template"]
+    subgraph P4["Phase 4: Justfile Integration ✅"]
+        P4A["justfile.py ✅"]
+        P4B["justfile.j2 template ✅"]
     end
 
     subgraph P5["Phase 5: Polish"]
@@ -43,7 +43,7 @@ flowchart TB
     style P1 fill:#c8e6c9
     style P2 fill:#c8e6c9
     style P3 fill:#c8e6c9
-    style P4 fill:#fce4ec
+    style P4 fill:#c8e6c9
     style P5 fill:#f3e5f5
 ```
 
@@ -114,23 +114,29 @@ testudo run --parallel --jobs 4
 testudo run -P -j 2
 ```
 
-### Phase 4: Justfile Generation
+### Phase 4: Justfile Generation ✅ COMPLETE
 
-**Files to create:**
-- `src/testudo/justfile.py` - Justfile generation
-- `templates/justfile.j2` - Jinja2 template
+**Files created:**
+- ✅ `src/testudo/justfile.py` - Justfile generation logic
+- ✅ `src/testudo/templates/justfile.j2` - Jinja2 template
 
-**Key tasks:**
-1. Create Jinja2 template for Justfile
-2. Generate per-version recipes (`test-310`, `test-311`, etc.)
-3. Add `test-all` recipe with `[parallel]` attribute option
-4. Implement `testudo init` command
+**Completed tasks:**
+1. ✅ Create Jinja2 template for Justfile
+2. ✅ Generate per-version recipes (`test-311`, `test-312`, etc.)
+3. ✅ Add `test-all` recipe with `[parallel]` attribute option
+4. ✅ Implement `testudo init` command
+5. ✅ Add `--force` / `-f` flag to overwrite existing Justfile
+6. ✅ Add `--parallel` / `--no-parallel` flags to override config
+7. ✅ Comprehensive tests for justfile generation (`tests/test_justfile.py`)
 
 **Test with:**
 ```bash
 testudo init
+testudo init --parallel
+testudo init --force
 cat justfile
 just test-all
+just --list
 ```
 
 ### Phase 5: Polish
@@ -161,10 +167,10 @@ flowchart TB
             versions["versions.py"]
             executor["executor.py"]
             jf["justfile.py"]
-        end
 
-        subgraph templates["templates/"]
-            j2["justfile.j2"]
+            subgraph templates["templates/"]
+                j2["justfile.j2"]
+            end
         end
 
         subgraph tests["tests/"]
@@ -196,7 +202,7 @@ flowchart TB
 testudo/
 ├── pyproject.toml
 ├── README.md
-├── justfile                 # For developing testudo itself
+├── justfile                 # For developing testudo itself (generated)
 ├── src/
 │   └── testudo/
 │       ├── __init__.py
@@ -204,9 +210,10 @@ testudo/
 │       ├── config.py        # TestudoConfig
 │       ├── versions.py      # Version resolution
 │       ├── executor.py      # Sequential/parallel runners
-│       └── justfile.py      # Justfile generation
-├── templates/
-│   └── justfile.j2
+│       ├── justfile.py      # Justfile generation
+│       └── templates/
+│           ├── __init__.py
+│           └── justfile.j2  # Jinja2 template for Justfile
 ├── tests/
 │   ├── test_versions.py
 │   ├── test_config.py
@@ -214,6 +221,7 @@ testudo/
 │   └── test_justfile.py
 └── docs/
     ├── ARCHITECTURE.md
+    ├── DESIGN_DECISIONS.md
     └── IMPLEMENTATION_ROADMAP.md
 ```
 
@@ -332,14 +340,20 @@ testudo versions [PATH]
       PATH                 Path to the Python package (default: .)
 ```
 
-### Planned Commands (Phase 4+)
+### Init Command (Phase 4) ✅
 
 ```
 testudo init [PATH] [OPTIONS]
-    Initialize testudo for a project (Phase 4)
+    Initialize testudo for a project
+
+    Arguments:
+      PATH                     Path to the Python package (default: .)
 
     Options:
-      --justfile / --no-justfile   Generate Justfile (default: yes)
+      -P, --parallel           Use parallel execution in generated Justfile
+      --no-parallel            Use sequential execution in generated Justfile
+      -f, --force              Overwrite existing Justfile
+      --help                   Show help
 ```
 
 ---
