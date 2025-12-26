@@ -57,9 +57,7 @@ class ParallelProgressDisplay:
         table.add_column("Status", width=30)
 
         with self._lock:
-            for version in sorted(
-                self.versions, key=lambda v: tuple(map(int, v.split(".")))
-            ):
+            for version in sorted(self.versions, key=lambda v: tuple(map(int, v.split(".")))):
                 status = self.statuses[version]
                 result = self.results[version]
 

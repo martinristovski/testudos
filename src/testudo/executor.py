@@ -10,15 +10,15 @@ Security Note:
     dangerous input patterns.
 """
 
+import asyncio
 import re
 import subprocess
-import sys
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Callable
 
 from testudo.python_version import InvalidPythonVersionError, PythonVersion
 
@@ -258,6 +258,58 @@ def run_single_test(
         )
 
 
+async def run_single_test_async(
+    version: str,
+    test_command: str,
+    test_args: list[str],
+    working_dir: Path | None = None,
+) -> TestResult:
+    """Run tests for a single Python version asynchronously.
+
+    Uses asyncio.create_subprocess_exec() for non-blocking subprocess execution.
+    Output is always captured to avoid interleaving when running multiple tests.
+
+    Args:
+        version: Python version to test (e.g., "3.11")
+        test_command: Test command to run (e.g., "pytest")
+        test_args: Additional arguments for the test command
+        working_dir: Working directory for test execution
+
+    Returns:
+        TestResult with the outcome
+    """
+    cmd = _build_test_command(version, test_command, test_args, working_dir)
+
+    start_time = time.time()
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=working_dir,
+        )
+        stdout, stderr = await proc.communicate()
+        duration = time.time() - start_time
+
+        return TestResult(
+            version=version,
+            success=proc.returncode == 0,
+            return_code=proc.returncode or 0,
+            output=stdout.decode() if stdout else None,
+            error=stderr.decode() if stderr else None,
+            duration=duration,
+        )
+    except FileNotFoundError:
+        duration = time.time() - start_time
+        return TestResult(
+            version=version,
+            success=False,
+            return_code=-1,
+            error="uv not found. Install from https://docs.astral.sh/uv/",
+            duration=duration,
+        )
+
+
 def run_tests_sequential(
     versions: list[str],
     test_command: str,
@@ -359,9 +411,7 @@ def run_tests_parallel(
 
     with ThreadPoolExecutor(max_workers=workers) as executor:
         # Submit all tasks
-        future_to_version = {
-            executor.submit(run_single, version): version for version in versions
-        }
+        future_to_version = {executor.submit(run_single, version): version for version in versions}
 
         # Collect results as they complete
         for future in as_completed(future_to_version):
@@ -377,6 +427,85 @@ def run_tests_parallel(
                     return_code=-1,
                     error=str(e),
                 )
+
+    return results
+
+
+async def run_tests_parallel_async(
+    versions: list[str],
+    test_command: str,
+    test_args: list[str],
+    working_dir: Path | None = None,
+    max_concurrent: int | None = None,
+    on_status_change: Callable[[str, TestStatus, TestResult | None], None] | None = None,
+) -> dict[str, TestResult]:
+    """Run tests in parallel across Python versions using asyncio.
+
+    Uses asyncio for concurrent subprocess execution with lower overhead
+    than threading. Progress can be tracked via the callback.
+
+    Args:
+        versions: List of Python versions to test
+        test_command: Test command to run (e.g., "pytest")
+        test_args: Additional arguments for the test command
+        working_dir: Working directory for test execution
+        max_concurrent: Maximum number of concurrent tests (default: number of versions)
+        on_status_change: Optional callback for status updates.
+            Called with (version, status, result) where result is None for
+            PENDING/RUNNING status and TestResult for PASSED/FAILED.
+
+    Returns:
+        Dictionary mapping version to TestResult
+    """
+    results: dict[str, TestResult] = {}
+
+    if not versions:
+        return results
+
+    # Initialize all versions as pending
+    if on_status_change:
+        for version in versions:
+            on_status_change(version, TestStatus.PENDING, None)
+
+    # Semaphore to limit concurrency
+    semaphore = asyncio.Semaphore(max_concurrent or len(versions))
+
+    async def run_with_semaphore(version: str) -> tuple[str, TestResult]:
+        async with semaphore:
+            # Notify that we're starting
+            if on_status_change:
+                on_status_change(version, TestStatus.RUNNING, None)
+
+            try:
+                result = await run_single_test_async(
+                    version=version,
+                    test_command=test_command,
+                    test_args=test_args,
+                    working_dir=working_dir,
+                )
+            except Exception as e:
+                # Handle unexpected errors
+                result = TestResult(
+                    version=version,
+                    success=False,
+                    return_code=-1,
+                    error=str(e),
+                )
+
+            # Notify completion
+            if on_status_change:
+                status = TestStatus.PASSED if result.success else TestStatus.FAILED
+                on_status_change(version, status, result)
+
+            return version, result
+
+    # Run all tests concurrently
+    tasks = [run_with_semaphore(v) for v in versions]
+    task_results = await asyncio.gather(*tasks)
+
+    # Convert to dictionary
+    for version, result in task_results:
+        results[version] = result
 
     return results
 

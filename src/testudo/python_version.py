@@ -35,13 +35,9 @@ class PythonVersion:
     def __post_init__(self) -> None:
         """Validate version components."""
         if self.major < 0:
-            raise InvalidPythonVersionError(
-                f"Major version must be non-negative, got {self.major}"
-            )
+            raise InvalidPythonVersionError(f"Major version must be non-negative, got {self.major}")
         if self.minor < 0:
-            raise InvalidPythonVersionError(
-                f"Minor version must be non-negative, got {self.minor}"
-            )
+            raise InvalidPythonVersionError(f"Minor version must be non-negative, got {self.minor}")
 
     @classmethod
     def parse(cls, version_str: str) -> "PythonVersion":

@@ -225,9 +225,7 @@ class TestRunCommand:
             patch("testudo.cli.check_uv_available", return_value=True),
             patch("testudo.cli.TestRunner", return_value=mock_runner),
         ):
-            result = runner.invoke(
-                app, ["run", str(temp_project), "-p", "3.11", "-p", "3.12"]
-            )
+            result = runner.invoke(app, ["run", str(temp_project), "-p", "3.11", "-p", "3.12"])
 
             assert result.exit_code == 0
 
