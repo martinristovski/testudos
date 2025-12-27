@@ -1,16 +1,16 @@
 """Tests for workspace module."""
 
-import pytest
 from pathlib import Path
-from unittest.mock import MagicMock
 
+import pytest
+
+from testudo.executor import TestResult
 from testudo.workspace import (
-    PackageSpec,
     PackageResult,
+    PackageSpec,
     WorkspaceConfig,
     WorkspaceResult,
 )
-from testudo.executor import TestResult
 
 
 class TestPackageSpec:
@@ -362,10 +362,12 @@ class TestWorkspaceConfig:
         (pkg1 / "pyproject.toml").touch()
         (pkg2 / "pyproject.toml").touch()
 
-        config = WorkspaceConfig(packages=[
-            PackageSpec(path=pkg1, name="same-name"),
-            PackageSpec(path=pkg2, name="same-name"),
-        ])
+        config = WorkspaceConfig(
+            packages=[
+                PackageSpec(path=pkg1, name="same-name"),
+                PackageSpec(path=pkg2, name="same-name"),
+            ]
+        )
         errors = config.validate()
         assert any("Duplicate package name" in e for e in errors)
 

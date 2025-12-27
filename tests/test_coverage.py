@@ -1,7 +1,7 @@
 """Tests for coverage collection and aggregation."""
 
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -28,7 +28,7 @@ class TestCoveragePaths:
 
     def test_get_coverage_data_path_creates_directory(self, tmp_path):
         """Test that coverage directory is created."""
-        path = get_coverage_data_path(tmp_path, "3.12")
+        get_coverage_data_path(tmp_path, "3.12")
         assert (tmp_path / COVERAGE_DIR).exists()
 
     def test_get_combined_coverage_path(self, tmp_path):

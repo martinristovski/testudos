@@ -1,7 +1,5 @@
 """Tests for configuration loading."""
 
-from pathlib import Path
-
 import pytest
 
 from testudo.config import TestudoConfig

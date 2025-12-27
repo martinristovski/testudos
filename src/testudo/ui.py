@@ -181,18 +181,10 @@ class MultiPackageProgressDisplay:
 
                 # Calculate aggregate status
                 total = len(pkg_statuses)
-                running = sum(
-                    1 for s in pkg_statuses.values() if s == TestStatus.RUNNING
-                )
-                passed = sum(
-                    1 for s in pkg_statuses.values() if s == TestStatus.PASSED
-                )
-                failed = sum(
-                    1 for s in pkg_statuses.values() if s == TestStatus.FAILED
-                )
-                pending = sum(
-                    1 for s in pkg_statuses.values() if s == TestStatus.PENDING
-                )
+                running = sum(1 for s in pkg_statuses.values() if s == TestStatus.RUNNING)
+                passed = sum(1 for s in pkg_statuses.values() if s == TestStatus.PASSED)
+                failed = sum(1 for s in pkg_statuses.values() if s == TestStatus.FAILED)
+                pending = sum(1 for s in pkg_statuses.values() if s == TestStatus.PENDING)
 
                 # Progress text
                 if total == 0:
@@ -207,9 +199,7 @@ class MultiPackageProgressDisplay:
                 elif running > 0:
                     status_text = Text(f"⠋ Running ({running})...", style="yellow")
                 elif pending > 0 and passed > 0:
-                    status_text = Text(
-                        f"✓ {passed} passed, {pending} pending", style="yellow"
-                    )
+                    status_text = Text(f"✓ {passed} passed, {pending} pending", style="yellow")
                 elif pending == total and total > 0:
                     status_text = Text("○ Pending", style="dim")
                 elif total == 0:
@@ -253,16 +243,12 @@ class MultiPackageProgressDisplay:
                         status_text = Text("⠋ Running...", style="yellow")
                     elif status == TestStatus.PASSED:
                         duration = (
-                            f" ({result.duration:.1f}s)"
-                            if result and result.duration
-                            else ""
+                            f" ({result.duration:.1f}s)" if result and result.duration else ""
                         )
                         status_text = Text(f"✓ Passed{duration}", style="green")
                     else:  # FAILED
                         duration = (
-                            f" ({result.duration:.1f}s)"
-                            if result and result.duration
-                            else ""
+                            f" ({result.duration:.1f}s)" if result and result.duration else ""
                         )
                         status_text = Text(f"✗ Failed{duration}", style="red")
 

@@ -33,7 +33,11 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
     "coverage": (bool, False, "whether to collect coverage data"),
     "coverage-combine": (bool, False, "whether to combine coverage from all versions"),
     "coverage-report": (list, False, "list of report formats to generate (e.g., ['html', 'xml'])"),
-    "coverage-fail-under": ((int, float, type(None)), False, "minimum coverage percentage required"),
+    "coverage-fail-under": (
+        (int, float, type(None)),
+        False,
+        "minimum coverage percentage required",
+    ),
 }
 
 # Known valid keys

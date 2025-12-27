@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from testudo.config import TestudoConfig
     from testudo.executor import TestResult
 
 
@@ -271,7 +270,9 @@ class WorkspaceConfig:
             pkg_dir = pyproject.parent
 
             # Skip if any parent directory is excluded
-            if any(part.startswith(".") or part in exclude for part in pkg_dir.relative_to(root).parts):
+            if any(
+                part.startswith(".") or part in exclude for part in pkg_dir.relative_to(root).parts
+            ):
                 continue
 
             # Skip the root itself if it has a pyproject.toml (that's not a package discovery)

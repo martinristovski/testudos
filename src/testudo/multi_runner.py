@@ -22,7 +22,7 @@ from testudo.workspace import (
 )
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    pass
 
 
 # Type alias for the multi-package status callback
@@ -160,17 +160,13 @@ class MultiPackageRunner:
                 return await self._run_package(name, ctx, options, on_status_change)
 
         # Create tasks for all packages
-        tasks = [
-            run_single_package(name, ctx) for name, ctx in self._contexts.items()
-        ]
+        tasks = [run_single_package(name, ctx) for name, ctx in self._contexts.items()]
 
         # Run all packages concurrently
         results = await asyncio.gather(*tasks)
 
         # Build workspace result
-        return WorkspaceResult(
-            package_results={name: result for name, result in results}
-        )
+        return WorkspaceResult(package_results={name: result for name, result in results})
 
     async def _run_packages_sequential(
         self,
@@ -204,6 +200,7 @@ class MultiPackageRunner:
         Returns:
             Tuple of (package_name, PackageResult)
         """
+
         # Create a package-scoped callback that prefixes with package name
         def package_callback(
             version: str,
