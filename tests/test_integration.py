@@ -4,7 +4,6 @@ These tests verify end-to-end functionality using actual test projects.
 """
 
 import subprocess
-from pathlib import Path
 
 import pytest
 

@@ -20,12 +20,11 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from testudo.python_version import InvalidPythonVersionError, PythonVersion
-
 # Import coverage utilities
 from testudo.coverage import (
     get_coverage_data_path,
 )
+from testudo.python_version import InvalidPythonVersionError, PythonVersion
 
 
 class CommandValidationError(ValueError):
@@ -79,7 +78,7 @@ def validate_test_command(command: str) -> str:
     if not SAFE_COMMAND_PATTERN.match(command):
         raise CommandValidationError(
             f"Test command '{command}' contains invalid characters. "
-            "Only alphanumeric characters, dots, hyphens, underscores, and forward slashes are allowed."
+            "Only alphanumeric, dots, hyphens, underscores, and forward slashes are allowed."
         )
 
     return command
@@ -216,15 +215,17 @@ def _build_test_command(
         coverage_data_file = get_coverage_data_path(working_dir or Path("."), version)
         source_dirs = coverage_source if coverage_source else ["src"]
 
-        cmd.extend([
-            "coverage",
-            "run",
-            f"--data-file={coverage_data_file}",
-            f"--source={','.join(source_dirs)}",
-            "--branch",
-            "-m",
-            validated_command,
-        ])
+        cmd.extend(
+            [
+                "coverage",
+                "run",
+                f"--data-file={coverage_data_file}",
+                f"--source={','.join(source_dirs)}",
+                "--branch",
+                "-m",
+                validated_command,
+            ]
+        )
     else:
         cmd.append(validated_command)
 
@@ -257,8 +258,12 @@ def run_single_test(
         TestResult with the outcome
     """
     cmd = _build_test_command(
-        version, test_command, test_args, working_dir,
-        coverage=coverage, coverage_source=coverage_source
+        version,
+        test_command,
+        test_args,
+        working_dir,
+        coverage=coverage,
+        coverage_source=coverage_source,
     )
 
     start_time = time.time()
@@ -315,8 +320,12 @@ async def run_single_test_async(
         TestResult with the outcome
     """
     cmd = _build_test_command(
-        version, test_command, test_args, working_dir,
-        coverage=coverage, coverage_source=coverage_source
+        version,
+        test_command,
+        test_args,
+        working_dir,
+        coverage=coverage,
+        coverage_source=coverage_source,
     )
 
     start_time = time.time()

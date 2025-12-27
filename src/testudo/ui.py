@@ -181,18 +181,10 @@ class MultiPackageProgressDisplay:
 
                 # Calculate aggregate status
                 total = len(pkg_statuses)
-                running = sum(
-                    1 for s in pkg_statuses.values() if s == TestStatus.RUNNING
-                )
-                passed = sum(
-                    1 for s in pkg_statuses.values() if s == TestStatus.PASSED
-                )
-                failed = sum(
-                    1 for s in pkg_statuses.values() if s == TestStatus.FAILED
-                )
-                pending = sum(
-                    1 for s in pkg_statuses.values() if s == TestStatus.PENDING
-                )
+                running = sum(1 for s in pkg_statuses.values() if s == TestStatus.RUNNING)
+                passed = sum(1 for s in pkg_statuses.values() if s == TestStatus.PASSED)
+                failed = sum(1 for s in pkg_statuses.values() if s == TestStatus.FAILED)
+                pending = sum(1 for s in pkg_statuses.values() if s == TestStatus.PENDING)
 
                 # Progress text
                 if total == 0:
@@ -207,9 +199,7 @@ class MultiPackageProgressDisplay:
                 elif running > 0:
                     status_text = Text(f"⠋ Running ({running})...", style="yellow")
                 elif pending > 0 and passed > 0:
-                    status_text = Text(
-                        f"✓ {passed} passed, {pending} pending", style="yellow"
-                    )
+                    status_text = Text(f"✓ {passed} passed, {pending} pending", style="yellow")
                 elif pending == total and total > 0:
                     status_text = Text("○ Pending", style="dim")
                 elif total == 0:
@@ -253,16 +243,12 @@ class MultiPackageProgressDisplay:
                         status_text = Text("⠋ Running...", style="yellow")
                     elif status == TestStatus.PASSED:
                         duration = (
-                            f" ({result.duration:.1f}s)"
-                            if result and result.duration
-                            else ""
+                            f" ({result.duration:.1f}s)" if result and result.duration else ""
                         )
                         status_text = Text(f"✓ Passed{duration}", style="green")
                     else:  # FAILED
                         duration = (
-                            f" ({result.duration:.1f}s)"
-                            if result and result.duration
-                            else ""
+                            f" ({result.duration:.1f}s)" if result and result.duration else ""
                         )
                         status_text = Text(f"✗ Failed{duration}", style="red")
 
@@ -275,11 +261,16 @@ class MultiPackageProgressDisplay:
         return table
 
 
-def display_results(results: dict[str, TestResult]) -> None:
+def display_results(
+    results: dict[str, TestResult],
+    *,
+    wall_clock_time: float | None = None,
+) -> None:
     """Display test results in a formatted table.
 
     Args:
         results: Dictionary mapping version to TestResult
+        wall_clock_time: Actual elapsed wall-clock time (for parallel runs)
     """
     table = Table(title="Test Results")
     table.add_column("Python Version", style="cyan")
@@ -300,7 +291,11 @@ def display_results(results: dict[str, TestResult]) -> None:
     # Summary
     passed = sum(1 for r in results.values() if r.success)
     total = len(results)
-    total_duration = sum(r.duration or 0 for r in results.values())
+    # Use wall-clock time if provided, otherwise sum individual durations
+    if wall_clock_time is not None:
+        total_duration = wall_clock_time
+    else:
+        total_duration = sum(r.duration or 0 for r in results.values())
     console.print(f"\n[bold]Summary:[/bold] {passed}/{total} passed in {total_duration:.1f}s")
 
 

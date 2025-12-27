@@ -1,21 +1,21 @@
 """Tests for multi-package UI components."""
 
 import re
-import pytest
-from pathlib import Path
 from io import StringIO
+from pathlib import Path
 
+import pytest
 from rich.console import Console
 
-from testudo.ui import MultiPackageProgressDisplay, display_multi_package_results
-from testudo.workspace import PackageSpec, PackageResult, WorkspaceResult
 from testudo.executor import TestResult, TestStatus
+from testudo.ui import MultiPackageProgressDisplay, display_multi_package_results
+from testudo.workspace import PackageResult, PackageSpec, WorkspaceResult
 
 
 def strip_ansi(text: str) -> str:
     """Remove ANSI escape codes from text."""
-    ansi_escape = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
-    return ansi_escape.sub('', text)
+    ansi_escape = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
+    return ansi_escape.sub("", text)
 
 
 @pytest.fixture
@@ -49,9 +49,7 @@ class TestMultiPackageProgressDisplay:
         display.register_versions("pkg1", ["3.11", "3.12", "3.13"])
 
         assert len(display.statuses["pkg1"]) == 3
-        assert all(
-            s == TestStatus.PENDING for s in display.statuses["pkg1"].values()
-        )
+        assert all(s == TestStatus.PENDING for s in display.statuses["pkg1"].values())
 
     def test_update(self, sample_packages: list[PackageSpec]) -> None:
         """Test updating status for a package/version."""
@@ -68,9 +66,7 @@ class TestMultiPackageProgressDisplay:
         assert display.statuses["pkg1"]["3.11"] == TestStatus.PASSED
         assert display.results["pkg1"]["3.11"] == result
 
-    def test_update_creates_package_if_missing(
-        self, sample_packages: list[PackageSpec]
-    ) -> None:
+    def test_update_creates_package_if_missing(self, sample_packages: list[PackageSpec]) -> None:
         """Test that update creates package entry if missing."""
         display = MultiPackageProgressDisplay(sample_packages)
 
@@ -86,10 +82,18 @@ class TestMultiPackageProgressDisplay:
         display.register_versions("pkg2", ["3.11", "3.12"])
 
         # Set some statuses
-        display.update("pkg1", "3.11", TestStatus.PASSED,
-                      TestResult(version="3.11", success=True, return_code=0))
-        display.update("pkg1", "3.12", TestStatus.PASSED,
-                      TestResult(version="3.12", success=True, return_code=0))
+        display.update(
+            "pkg1",
+            "3.11",
+            TestStatus.PASSED,
+            TestResult(version="3.11", success=True, return_code=0),
+        )
+        display.update(
+            "pkg1",
+            "3.12",
+            TestStatus.PASSED,
+            TestResult(version="3.12", success=True, return_code=0),
+        )
         display.update("pkg2", "3.11", TestStatus.RUNNING, None)
 
         table = display.render()
@@ -123,10 +127,18 @@ class TestMultiPackageProgressDisplay:
         display = MultiPackageProgressDisplay(sample_packages[:1])
         display.register_versions("pkg1", ["3.11", "3.12"])
 
-        display.update("pkg1", "3.11", TestStatus.FAILED,
-                      TestResult(version="3.11", success=False, return_code=1))
-        display.update("pkg1", "3.12", TestStatus.PASSED,
-                      TestResult(version="3.12", success=True, return_code=0))
+        display.update(
+            "pkg1",
+            "3.11",
+            TestStatus.FAILED,
+            TestResult(version="3.11", success=False, return_code=1),
+        )
+        display.update(
+            "pkg1",
+            "3.12",
+            TestStatus.PASSED,
+            TestResult(version="3.12", success=True, return_code=0),
+        )
 
         table = display.render()
         console = Console(file=StringIO(), force_terminal=True)
@@ -161,8 +173,12 @@ class TestMultiPackageProgressDisplay:
             try:
                 for i in range(100):
                     display.update("pkg1", "3.11", TestStatus.RUNNING, None)
-                    display.update("pkg1", "3.11", TestStatus.PASSED,
-                                 TestResult(version="3.11", success=True, return_code=0))
+                    display.update(
+                        "pkg1",
+                        "3.11",
+                        TestStatus.PASSED,
+                        TestResult(version="3.11", success=True, return_code=0),
+                    )
             except Exception as e:
                 errors.append(e)
 
@@ -200,14 +216,20 @@ class TestDisplayMultiPackageResults:
                 "pkg1": PackageResult(
                     package=pkg1,
                     results={
-                        "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
-                        "3.12": TestResult(version="3.12", success=True, return_code=0, duration=1.5),
+                        "3.11": TestResult(
+                            version="3.11", success=True, return_code=0, duration=1.0
+                        ),
+                        "3.12": TestResult(
+                            version="3.12", success=True, return_code=0, duration=1.5
+                        ),
                     },
                 ),
                 "pkg2": PackageResult(
                     package=pkg2,
                     results={
-                        "3.11": TestResult(version="3.11", success=True, return_code=0, duration=2.0),
+                        "3.11": TestResult(
+                            version="3.11", success=True, return_code=0, duration=2.0
+                        ),
                     },
                 ),
             }
@@ -218,6 +240,7 @@ class TestDisplayMultiPackageResults:
         test_console = Console(file=output_file, force_terminal=True)
 
         import testudo.ui
+
         original_console = testudo.ui.console
         testudo.ui.console = test_console
         try:
@@ -257,6 +280,7 @@ class TestDisplayMultiPackageResults:
         test_console = Console(file=output_file, force_terminal=True)
 
         import testudo.ui
+
         original_console = testudo.ui.console
         testudo.ui.console = test_console
         try:

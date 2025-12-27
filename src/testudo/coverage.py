@@ -209,7 +209,7 @@ async def run_coverage_combine(
 
     # Copy all data files to a temp location with sequential names
     # coverage combine expects files to be in the same directory
-    coverage_dir = working_dir / COVERAGE_DIR
+    working_dir / COVERAGE_DIR
 
     try:
         # Run coverage combine
@@ -500,6 +500,5 @@ def list_coverage_data_files(working_dir: Path) -> list[Path]:
 
     # Match .coverage.X.Y pattern (version-specific files)
     return sorted(
-        f for f in coverage_dir.glob(".coverage.*")
-        if re.match(r"\.coverage\.\d+\.\d+", f.name)
+        f for f in coverage_dir.glob(".coverage.*") if re.match(r"\.coverage\.\d+\.\d+", f.name)
     )

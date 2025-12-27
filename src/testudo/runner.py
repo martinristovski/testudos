@@ -91,16 +91,19 @@ class RunPlan:
         if self.coverage:
             # Add coverage wrapping
             from testudo.coverage import get_coverage_data_path
+
             coverage_data_file = get_coverage_data_path(self.working_dir, version)
             source_dirs = self.coverage_source if self.coverage_source else ["src"]
-            cmd_parts.extend([
-                "coverage",
-                "run",
-                f"--data-file={coverage_data_file}",
-                f"--source={','.join(source_dirs)}",
-                "--branch",
-                "-m",
-            ])
+            cmd_parts.extend(
+                [
+                    "coverage",
+                    "run",
+                    f"--data-file={coverage_data_file}",
+                    f"--source={','.join(source_dirs)}",
+                    "--branch",
+                    "-m",
+                ]
+            )
 
         cmd_parts.append(self.test_command)
         cmd_parts.extend(self.test_args)

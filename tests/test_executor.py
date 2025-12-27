@@ -4,10 +4,7 @@ import asyncio
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from testudo.executor import (
-    ExecutorError,
     TestResult,
     TestStatus,
     _build_test_command,
@@ -325,7 +322,15 @@ class TestRunTestsParallel:
         """Test when all versions pass."""
         with patch("testudo.executor.run_single_test") as mock_run:
             # Return successful results for each version
-            def mock_test(version, test_command, test_args, working_dir, capture_output, coverage=False, coverage_source=None):
+            def mock_test(
+                version,
+                test_command,
+                test_args,
+                working_dir,
+                capture_output,
+                coverage=False,
+                coverage_source=None,
+            ):
                 return TestResult(version=version, success=True, return_code=0, duration=1.0)
 
             mock_run.side_effect = mock_test
@@ -346,7 +351,15 @@ class TestRunTestsParallel:
         """Test when one version fails."""
         with patch("testudo.executor.run_single_test") as mock_run:
 
-            def mock_test(version, test_command, test_args, working_dir, capture_output, coverage=False, coverage_source=None):
+            def mock_test(
+                version,
+                test_command,
+                test_args,
+                working_dir,
+                capture_output,
+                coverage=False,
+                coverage_source=None,
+            ):
                 if version == "3.12":
                     return TestResult(version=version, success=False, return_code=1, duration=1.0)
                 return TestResult(version=version, success=True, return_code=0, duration=1.0)
@@ -381,7 +394,15 @@ class TestRunTestsParallel:
 
         with patch("testudo.executor.run_single_test") as mock_run:
 
-            def mock_test(version, test_command, test_args, working_dir, capture_output, coverage=False, coverage_source=None):
+            def mock_test(
+                version,
+                test_command,
+                test_args,
+                working_dir,
+                capture_output,
+                coverage=False,
+                coverage_source=None,
+            ):
                 nonlocal call_count
                 call_count += 1
                 return TestResult(version=version, success=True, return_code=0, duration=0.1)
@@ -407,7 +428,15 @@ class TestRunTestsParallel:
 
         with patch("testudo.executor.run_single_test") as mock_run:
 
-            def mock_test(version, test_command, test_args, working_dir, capture_output, coverage=False, coverage_source=None):
+            def mock_test(
+                version,
+                test_command,
+                test_args,
+                working_dir,
+                capture_output,
+                coverage=False,
+                coverage_source=None,
+            ):
                 return TestResult(version=version, success=True, return_code=0, duration=0.1)
 
             mock_run.side_effect = mock_test
@@ -429,7 +458,15 @@ class TestRunTestsParallel:
         """Test that output is captured in parallel mode."""
         with patch("testudo.executor.run_single_test") as mock_run:
 
-            def mock_test(version, test_command, test_args, working_dir, capture_output, coverage=False, coverage_source=None):
+            def mock_test(
+                version,
+                test_command,
+                test_args,
+                working_dir,
+                capture_output,
+                coverage=False,
+                coverage_source=None,
+            ):
                 # Verify capture_output is True
                 assert capture_output is True
                 return TestResult(
@@ -454,7 +491,15 @@ class TestRunTestsParallel:
         """Test that working directory is passed correctly."""
         with patch("testudo.executor.run_single_test") as mock_run:
 
-            def mock_test(version, test_command, test_args, working_dir, capture_output, coverage=False, coverage_source=None):
+            def mock_test(
+                version,
+                test_command,
+                test_args,
+                working_dir,
+                capture_output,
+                coverage=False,
+                coverage_source=None,
+            ):
                 assert working_dir == Path("/test/path")
                 return TestResult(version=version, success=True, return_code=0, duration=0.1)
 
@@ -473,7 +518,15 @@ class TestRunTestsParallel:
         """Test that exceptions in tests are handled gracefully."""
         with patch("testudo.executor.run_single_test") as mock_run:
 
-            def mock_test(version, test_command, test_args, working_dir, capture_output, coverage=False, coverage_source=None):
+            def mock_test(
+                version,
+                test_command,
+                test_args,
+                working_dir,
+                capture_output,
+                coverage=False,
+                coverage_source=None,
+            ):
                 if version == "3.12":
                     raise RuntimeError("Unexpected error")
                 return TestResult(version=version, success=True, return_code=0, duration=0.1)

@@ -5,6 +5,7 @@ built using typer with rich output formatting.
 """
 
 import asyncio
+import time
 from pathlib import Path
 from typing import Annotated
 
@@ -13,13 +14,12 @@ from rich.live import Live
 from rich.table import Table
 
 from testudo.coverage import (
-    CoverageError,
     check_coverage_available,
+    clean_coverage_data,
     generate_coverage_report,
     get_combined_coverage_path,
     list_coverage_data_files,
     run_coverage_combine,
-    clean_coverage_data,
 )
 from testudo.executor import (
     ExecutorError,
@@ -46,7 +46,7 @@ from testudo.versions import (
     get_supported_python_versions,
     resolve_test_versions,
 )
-from testudo.workspace import PackageSpec, WorkspaceConfig, WorkspaceResult
+from testudo.workspace import WorkspaceConfig, WorkspaceResult
 
 # Create the typer app
 app = typer.Typer(
@@ -239,9 +239,7 @@ def _run_multi_package_with_display(
     Returns:
         WorkspaceResult with all package results
     """
-    return asyncio.run(
-        _run_multi_package_with_display_async(multi_runner, options, show_versions)
-    )
+    return asyncio.run(_run_multi_package_with_display_async(multi_runner, options, show_versions))
 
 
 async def _handle_coverage_reporting_async(
@@ -572,7 +570,11 @@ def run(
     # Determine coverage settings
     enable_coverage = coverage or runner.config.coverage
     report_formats = coverage_report if coverage_report else runner.config.coverage_report
-    fail_under = coverage_fail_under if coverage_fail_under is not None else runner.config.coverage_fail_under
+    fail_under = (
+        coverage_fail_under
+        if coverage_fail_under is not None
+        else runner.config.coverage_fail_under
+    )
 
     # Check coverage is available if enabled
     if enable_coverage and not dry_run and not check_coverage_available():
@@ -606,9 +608,8 @@ def run(
     if enable_coverage:
         print_info("[bold]Coverage:[/bold] enabled")
     if verbose:
-        print_info(
-            f"[dim]Test command:[/dim] {runner.config.test_command} {' '.join(runner.config.test_args)}"
-        )
+        test_args = " ".join(runner.config.test_args)
+        print_info(f"[dim]Test command:[/dim] {runner.config.test_command} {test_args}")
         print_info(f"[dim]Working directory:[/dim] {path}")
         if options.parallel and options.max_jobs:
             print_info(f"[dim]Max parallel jobs:[/dim] {options.max_jobs}")
@@ -616,17 +617,19 @@ def run(
 
     # Run tests
     try:
+        start_time = time.monotonic()
         if options.parallel:
             results = _run_parallel_with_display(runner, options)
         else:
             results = runner.run(options)
+        wall_clock_time = time.monotonic() - start_time
     except ExecutorError as e:
         print_error(str(e))
         raise typer.Exit(1)
 
     # Display results
     print_info("")
-    display_results(results)
+    display_results(results, wall_clock_time=wall_clock_time)
 
     # Show captured output for failed tests in parallel mode (unless --quiet)
     if options.parallel and not quiet:
@@ -820,10 +823,11 @@ def _display_multi_package_dry_run(
         f"{'parallel' if multi_runner.config.parallel_packages else 'sequential'}"
     )
     if multi_runner.config.max_package_workers:
-        console.print(f"[bold]Max parallel packages:[/bold] {multi_runner.config.max_package_workers}")
+        console.print(
+            f"[bold]Max parallel packages:[/bold] {multi_runner.config.max_package_workers}"
+        )
     console.print(
-        f"[bold]Version parallelism:[/bold] "
-        f"{'parallel' if options.parallel else 'sequential'}"
+        f"[bold]Version parallelism:[/bold] {'parallel' if options.parallel else 'sequential'}"
     )
     if options.max_jobs:
         console.print(f"[bold]Max parallel versions:[/bold] {options.max_jobs}")

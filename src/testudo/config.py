@@ -33,7 +33,11 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
     "coverage": (bool, False, "whether to collect coverage data"),
     "coverage-combine": (bool, False, "whether to combine coverage from all versions"),
     "coverage-report": (list, False, "list of report formats to generate (e.g., ['html', 'xml'])"),
-    "coverage-fail-under": ((int, float, type(None)), False, "minimum coverage percentage required"),
+    "coverage-fail-under": (
+        (int, float, type(None)),
+        False,
+        "minimum coverage percentage required",
+    ),
 }
 
 # Known valid keys
@@ -167,7 +171,7 @@ class TestudoConfig:
     parallel = false                             # Run tests in parallel (default: false)
     max-jobs = 4                                 # Max parallel jobs (default: number of versions)
     coverage = false                             # Enable coverage collection (default: false)
-    coverage-combine = true                      # Combine coverage from all versions (default: true)
+    coverage-combine = true                      # Combine coverage from all versions
     coverage-report = ["term"]                   # Report formats to generate
     coverage-fail-under = 0                      # Minimum coverage percentage (0 = disabled)
     """
