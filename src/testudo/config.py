@@ -171,7 +171,7 @@ class TestudoConfig:
     parallel = false                             # Run tests in parallel (default: false)
     max-jobs = 4                                 # Max parallel jobs (default: number of versions)
     coverage = false                             # Enable coverage collection (default: false)
-    coverage-combine = true                      # Combine coverage from all versions (default: true)
+    coverage-combine = true                      # Combine coverage from all versions
     coverage-report = ["term"]                   # Report formats to generate
     coverage-fail-under = 0                      # Minimum coverage percentage (0 = disabled)
     """

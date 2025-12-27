@@ -5,6 +5,7 @@ built using typer with rich output formatting.
 """
 
 import asyncio
+import time
 from pathlib import Path
 from typing import Annotated
 
@@ -607,9 +608,8 @@ def run(
     if enable_coverage:
         print_info("[bold]Coverage:[/bold] enabled")
     if verbose:
-        print_info(
-            f"[dim]Test command:[/dim] {runner.config.test_command} {' '.join(runner.config.test_args)}"
-        )
+        test_args = " ".join(runner.config.test_args)
+        print_info(f"[dim]Test command:[/dim] {runner.config.test_command} {test_args}")
         print_info(f"[dim]Working directory:[/dim] {path}")
         if options.parallel and options.max_jobs:
             print_info(f"[dim]Max parallel jobs:[/dim] {options.max_jobs}")
@@ -617,17 +617,19 @@ def run(
 
     # Run tests
     try:
+        start_time = time.monotonic()
         if options.parallel:
             results = _run_parallel_with_display(runner, options)
         else:
             results = runner.run(options)
+        wall_clock_time = time.monotonic() - start_time
     except ExecutorError as e:
         print_error(str(e))
         raise typer.Exit(1)
 
     # Display results
     print_info("")
-    display_results(results)
+    display_results(results, wall_clock_time=wall_clock_time)
 
     # Show captured output for failed tests in parallel mode (unless --quiet)
     if options.parallel and not quiet:

@@ -78,7 +78,7 @@ def validate_test_command(command: str) -> str:
     if not SAFE_COMMAND_PATTERN.match(command):
         raise CommandValidationError(
             f"Test command '{command}' contains invalid characters. "
-            "Only alphanumeric characters, dots, hyphens, underscores, and forward slashes are allowed."
+            "Only alphanumeric, dots, hyphens, underscores, and forward slashes are allowed."
         )
 
     return command
