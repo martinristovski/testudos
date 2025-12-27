@@ -37,6 +37,7 @@ jobs:
 
   type-check:
     name: Type Check
+    needs: lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -57,9 +58,10 @@ jobs:
 
   test:
     name: Test (Python ${{ matrix.python-version }})
+    needs: [lint, type-check]
     runs-on: ubuntu-latest
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
@@ -89,6 +91,7 @@ jobs:
 
   dogfood:
     name: Self-Test (Dogfooding)
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -1,5 +1,6 @@
 """Tests for CLI interface."""
 
+import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -11,6 +12,11 @@ from testudo.config import TestudoConfig
 from testudo.executor import TestResult
 from testudo.runner import RunPlan, TestRunner
 from testudo.versions import VersionResolutionError
+
+
+def strip_ansi(text: str) -> str:
+    """Remove ANSI escape codes from text."""
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
 
 runner = CliRunner()
 
@@ -504,12 +510,13 @@ class TestAppCallback:
     def test_run_help(self):
         """Test help for run command."""
         result = runner.invoke(app, ["run", "--help"])
+        stdout = strip_ansi(result.stdout)
 
         assert result.exit_code == 0
-        assert "run" in result.stdout.lower()
-        assert "--parallel" in result.stdout
-        assert "--verbose" in result.stdout
-        assert "--dry-run" in result.stdout
+        assert "run" in stdout.lower()
+        assert "--parallel" in stdout
+        assert "--verbose" in stdout
+        assert "--dry-run" in stdout
 
     def test_versions_help(self):
         """Test help for versions command."""
