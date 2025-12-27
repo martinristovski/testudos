@@ -27,12 +27,15 @@ from testudo.executor import (
     TestStatus,
     check_uv_available,
 )
+from testudo.multi_runner import MultiPackageRunner
 from testudo.runner import RunOptions, RunPlan, TestRunner
 from testudo.ui import (
+    MultiPackageProgressDisplay,
     ParallelProgressDisplay,
     console,
     display_coverage_reports,
     display_coverage_summary,
+    display_multi_package_results,
     display_results,
     display_versions_table,
     print_error,
@@ -43,6 +46,7 @@ from testudo.versions import (
     get_supported_python_versions,
     resolve_test_versions,
 )
+from testudo.workspace import PackageSpec, WorkspaceConfig, WorkspaceResult
 
 # Create the typer app
 app = typer.Typer(
@@ -152,6 +156,94 @@ def _run_parallel_with_display(
     return asyncio.run(_run_parallel_with_display_async(runner, options))
 
 
+async def _run_multi_package_with_display_async(
+    multi_runner: MultiPackageRunner,
+    options: RunOptions,
+    show_versions: bool = False,
+) -> WorkspaceResult:
+    """Run tests for multiple packages with a live progress display.
+
+    Args:
+        multi_runner: The multi-package runner instance
+        options: Run options
+        show_versions: Whether to show individual version status
+
+    Returns:
+        WorkspaceResult with all package results
+    """
+    packages = multi_runner.packages
+    progress = MultiPackageProgressDisplay(packages, show_versions=show_versions)
+
+    # Register versions for each package before starting
+    for pkg in packages:
+        try:
+            versions = multi_runner.get_package_versions(pkg.display_name)
+            progress.register_versions(pkg.display_name, versions)
+        except Exception:
+            # Will be handled during execution
+            pass
+
+    def on_status_change(
+        package_name: str,
+        version: str,
+        status: TestStatus,
+        result: TestResult | None,
+    ) -> None:
+        progress.update(package_name, version, status, result)
+
+    # Run with live display
+    with Live(progress.render(), console=console, refresh_per_second=10) as live:
+        # Flag to signal when tests are complete
+        tests_complete = asyncio.Event()
+
+        async def update_display():
+            """Background task to update the display periodically."""
+            while not tests_complete.is_set():
+                live.update(progress.render())
+                await asyncio.sleep(0.1)
+
+        # Start display updates in background
+        display_task = asyncio.create_task(update_display())
+
+        try:
+            # Run tests asynchronously
+            results = await multi_runner.run_all_async(
+                options=options,
+                on_status_change=on_status_change,
+            )
+        finally:
+            # Signal display task to stop and wait for it
+            tests_complete.set()
+            await display_task
+
+        # Final update
+        live.update(progress.render())
+
+    return results
+
+
+def _run_multi_package_with_display(
+    multi_runner: MultiPackageRunner,
+    options: RunOptions,
+    show_versions: bool = False,
+) -> WorkspaceResult:
+    """Run tests for multiple packages with a live progress display.
+
+    This is a synchronous wrapper around the async implementation.
+
+    Args:
+        multi_runner: The multi-package runner instance
+        options: Run options
+        show_versions: Whether to show individual version status
+
+    Returns:
+        WorkspaceResult with all package results
+    """
+    return asyncio.run(
+        _run_multi_package_with_display_async(multi_runner, options, show_versions)
+    )
+
+
 async def _handle_coverage_reporting_async(
     working_dir: Path,
     versions: list[str],
@@ -253,6 +345,26 @@ def run(
             resolve_path=True,
         ),
     ] = Path("."),
+    package: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--package",
+            "-k",
+            help="Additional package path(s) to test (can be repeated for multi-package testing)",
+            exists=True,
+            file_okay=False,
+            dir_okay=True,
+            resolve_path=True,
+        ),
+    ] = None,
+    discover: Annotated[
+        bool,
+        typer.Option(
+            "--discover",
+            "-d",
+            help="Auto-discover and test all packages (directories with pyproject.toml) under path",
+        ),
+    ] = False,
     python: Annotated[
         list[str] | None,
         typer.Option(
@@ -286,12 +398,36 @@ def run(
             min=1,
         ),
     ] = None,
+    parallel_packages: Annotated[
+        bool,
+        typer.Option(
+            "--parallel-packages/--no-parallel-packages",
+            help="Run packages in parallel (default: True when multiple packages)",
+        ),
+    ] = True,
+    package_jobs: Annotated[
+        int | None,
+        typer.Option(
+            "--package-jobs",
+            "-J",
+            help="Maximum number of packages to test in parallel",
+            min=1,
+        ),
+    ] = None,
     verbose: Annotated[
         bool,
         typer.Option(
             "--verbose",
             "-v",
-            help="Show verbose output",
+            help="Show verbose output (version details in multi-package mode)",
+        ),
+    ] = False,
+    quiet: Annotated[
+        bool,
+        typer.Option(
+            "--quiet",
+            "-q",
+            help="Suppress detailed output for failed tests",
         ),
     ] = False,
     dry_run: Annotated[
@@ -332,19 +468,86 @@ def run(
     This command runs your test suite using uv's isolated environments
     for each Python version, ensuring clean test execution.
 
-    Example:
+    Single package examples:
         testudo run
         testudo run ./my-package
         testudo run --python 3.11 --python 3.12
         testudo run --parallel --jobs 4
+
+    Multi-package examples:
+        testudo run --package ./pkg1 --package ./pkg2
+        testudo run . --package ./other-pkg
+        testudo run --package ./pkg1 --package ./pkg2 --parallel-packages
+        testudo run --package ./pkg1 --package ./pkg2 --package-jobs 2
+
+    Auto-discover packages in a directory:
+        testudo run ./monorepo --discover
+        testudo run --discover --parallel-packages
+
+    Other options:
         testudo run --dry-run
         testudo run --coverage --coverage-report html
     """
+    # Handle auto-discovery mode
+    if discover:
+        discovered_config = WorkspaceConfig.auto_discover(path)
+        if not discovered_config.packages:
+            print_error(f"No packages found under {path}")
+            raise typer.Exit(1)
+
+        # Check uv is available (skip for dry-run)
+        if not dry_run and not check_uv_available():
+            print_error("uv not found. Install from [link]https://docs.astral.sh/uv/[/link]")
+            raise typer.Exit(1)
+
+        discovered_paths = [pkg.path for pkg in discovered_config.packages]
+        _run_multi_package(
+            paths=discovered_paths,
+            python_versions=python,
+            parallel=parallel,
+            jobs=jobs,
+            parallel_packages=parallel_packages,
+            package_jobs=package_jobs,
+            fail_fast=fail_fast,
+            verbose=verbose,
+            quiet=quiet,
+            dry_run=dry_run,
+            coverage=coverage,
+            coverage_report=coverage_report,
+            coverage_fail_under=coverage_fail_under,
+        )
+        return
+
+    # Collect all package paths
+    all_paths = [path]
+    if package:
+        all_paths.extend(package)
+
     # Check uv is available (skip for dry-run)
     if not dry_run and not check_uv_available():
         print_error("uv not found. Install from [link]https://docs.astral.sh/uv/[/link]")
         raise typer.Exit(1)
 
+    # Route to multi-package or single-package mode
+    if len(all_paths) > 1:
+        _run_multi_package(
+            paths=all_paths,
+            python_versions=python,
+            parallel=parallel,
+            jobs=jobs,
+            parallel_packages=parallel_packages,
+            package_jobs=package_jobs,
+            fail_fast=fail_fast,
+            verbose=verbose,
+            quiet=quiet,
+            dry_run=dry_run,
+            coverage=coverage,
+            coverage_report=coverage_report,
+            coverage_fail_under=coverage_fail_under,
+        )
+        return
+
+    # Single package mode (existing behavior)
     # Create the test runner
     try:
         runner = TestRunner(
@@ -425,10 +628,10 @@ def run(
     print_info("")
     display_results(results)
 
-    # Show captured output for failed tests in parallel mode
-    if options.parallel:
+    # Show captured output for failed tests in parallel mode (unless --quiet)
+    if options.parallel and not quiet:
         failed_results = [r for r in results.values() if not r.success]
-        if failed_results and verbose:
+        if failed_results:
             console.print("\n[bold red]Failed test output:[/bold red]")
             for result in failed_results:
                 console.print(f"\n[bold]Python {result.version}:[/bold]")
@@ -450,6 +653,192 @@ def run(
     # Exit with error if any tests failed or coverage check failed
     if not all(r.success for r in results.values()) or coverage_failed:
         raise typer.Exit(1)
+
+
+def _run_multi_package(
+    paths: list[Path],
+    python_versions: list[str] | None,
+    parallel: bool,
+    jobs: int | None,
+    parallel_packages: bool,
+    package_jobs: int | None,
+    fail_fast: bool,
+    verbose: bool,
+    quiet: bool,
+    dry_run: bool,
+    coverage: bool,
+    coverage_report: list[str] | None,
+    coverage_fail_under: float | None,
+) -> None:
+    """Run tests for multiple packages.
+
+    Args:
+        paths: List of package paths to test
+        python_versions: Explicit Python versions to test
+        parallel: Whether to run versions in parallel within each package
+        jobs: Max parallel version jobs per package
+        parallel_packages: Whether to run packages in parallel
+        package_jobs: Max parallel package jobs
+        fail_fast: Stop on first failure (sequential mode only)
+        verbose: Show verbose output
+        quiet: Suppress detailed output for failed tests
+        dry_run: Only show what would be executed
+        coverage: Enable coverage collection
+        coverage_report: Coverage report formats
+        coverage_fail_under: Minimum coverage threshold
+    """
+    # Create workspace config
+    try:
+        workspace_config = WorkspaceConfig.from_paths(
+            paths=paths,
+            parallel=parallel_packages,
+            max_workers=package_jobs,
+        )
+    except ValueError as e:
+        print_error(str(e))
+        raise typer.Exit(1)
+
+    # Validate workspace
+    errors = workspace_config.validate()
+    if errors:
+        for error in errors:
+            print_error(error)
+        raise typer.Exit(1)
+
+    # Create multi-package runner
+    try:
+        multi_runner = MultiPackageRunner(
+            config=workspace_config,
+            explicit_versions=python_versions,
+        )
+    except Exception as e:
+        print_error(f"Initializing multi-package runner: {e}")
+        raise typer.Exit(1)
+
+    # Check coverage availability if enabled
+    if coverage and not dry_run and not check_coverage_available():
+        print_error(
+            "coverage not found. Install with: pip install coverage\n"
+            "Or add coverage to your project dependencies."
+        )
+        raise typer.Exit(1)
+
+    # Create run options
+    options = RunOptions(
+        parallel=parallel,
+        max_jobs=jobs,
+        fail_fast=fail_fast,
+        verbose=verbose,
+        dry_run=dry_run,
+        coverage=coverage,
+    )
+
+    # Handle dry-run mode
+    if dry_run:
+        _display_multi_package_dry_run(multi_runner, options)
+        return
+
+    # Display packages being tested
+    pkg_names = [pkg.display_name for pkg in workspace_config.packages]
+    pkg_mode = "parallel" if parallel_packages else "sequential"
+    version_mode = "parallel" if parallel else "sequential"
+
+    print_info(f"[bold]Testing {len(pkg_names)} packages:[/bold] {', '.join(pkg_names)}")
+    print_info(f"[bold]Mode:[/bold] packages={pkg_mode}, versions={version_mode}")
+    if coverage:
+        print_info("[bold]Coverage:[/bold] enabled")
+    if verbose:
+        if parallel_packages and package_jobs:
+            print_info(f"[dim]Max parallel packages:[/dim] {package_jobs}")
+        if parallel and jobs:
+            print_info(f"[dim]Max parallel versions per package:[/dim] {jobs}")
+    print_info("")
+
+    # Run tests with live display
+    try:
+        workspace_result = _run_multi_package_with_display(
+            multi_runner, options, show_versions=verbose
+        )
+    except Exception as e:
+        print_error(f"Test execution failed: {e}")
+        raise typer.Exit(1)
+
+    # Display results
+    print_info("")
+    display_multi_package_results(workspace_result)
+
+    # Show captured output for failed tests (unless --quiet)
+    if not quiet:
+        for pkg_name, pkg_result in workspace_result.package_results.items():
+            if not pkg_result.success:
+                failed_output = pkg_result.get_failed_output()
+                if failed_output:
+                    console.print(f"\n[bold red]Failed output for {pkg_name}:[/bold red]")
+                    console.print(failed_output)
+
+    # Handle per-package coverage reporting
+    coverage_failed = False
+    if coverage and workspace_result.all_passed:
+        print_info("\n[bold]Coverage Reports:[/bold]")
+        for pkg_name, pkg_result in workspace_result.package_results.items():
+            pkg_path = pkg_result.package.path
+            versions = list(pkg_result.results.keys())
+
+            # Determine report formats from first package's config (or use defaults)
+            report_formats = coverage_report if coverage_report else ["term"]
+            fail_under = coverage_fail_under
+
+            print_info(f"\n[cyan]{pkg_name}:[/cyan]")
+            success = _handle_coverage_reporting(
+                pkg_path, versions, report_formats, fail_under, combine=True
+            )
+            if not success:
+                coverage_failed = True
+
+    # Exit with error if any tests failed or coverage check failed
+    if not workspace_result.all_passed or coverage_failed:
+        raise typer.Exit(1)
+
+
+def _display_multi_package_dry_run(
+    multi_runner: MultiPackageRunner,
+    options: RunOptions,
+) -> None:
+    """Display what would be executed in multi-package dry-run mode.
+
+    Args:
+        multi_runner: The multi-package runner
+        options: Run options
+    """
+    console.print("[bold]Dry run mode - no tests will be executed[/bold]\n")
+
+    # Summary
+    packages = multi_runner.packages
+    console.print(f"[bold]Packages to test:[/bold] {len(packages)}")
+    console.print(
+        f"[bold]Package parallelism:[/bold] "
+        f"{'parallel' if multi_runner.config.parallel_packages else 'sequential'}"
+    )
+    if multi_runner.config.max_package_workers:
+        console.print(f"[bold]Max parallel packages:[/bold] {multi_runner.config.max_package_workers}")
+    console.print(
+        f"[bold]Version parallelism:[/bold] "
+        f"{'parallel' if options.parallel else 'sequential'}"
+    )
+    if options.max_jobs:
+        console.print(f"[bold]Max parallel versions:[/bold] {options.max_jobs}")
+    console.print("")
+
+    # Per-package details
+    for pkg in packages:
+        console.print(f"[bold cyan]{pkg.display_name}[/bold cyan]")
+        console.print(f"  Path: {pkg.path}")
+        try:
+            versions = multi_runner.get_package_versions(pkg.display_name)
+            console.print(f"  Versions: {', '.join(versions)}")
+        except Exception as e:
+            console.print(f"  [red]Error resolving versions: {e}[/red]")
+        console.print("")
 
 
 @app.command()
