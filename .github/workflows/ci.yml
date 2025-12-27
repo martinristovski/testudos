@@ -49,7 +49,6 @@ jobs:
 
   type-check:
     name: Type Check
-    needs: lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
