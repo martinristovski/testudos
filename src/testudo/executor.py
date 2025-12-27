@@ -22,6 +22,11 @@ from pathlib import Path
 
 from testudo.python_version import InvalidPythonVersionError, PythonVersion
 
+# Import coverage utilities
+from testudo.coverage import (
+    get_coverage_data_path,
+)
+
 
 class CommandValidationError(ValueError):
     """Raised when command validation fails."""
@@ -168,6 +173,8 @@ def _build_test_command(
     test_command: str,
     test_args: list[str],
     working_dir: Path | None = None,
+    coverage: bool = False,
+    coverage_source: list[str] | None = None,
 ) -> list[str]:
     """Build the uv run command for a specific Python version.
 
@@ -180,6 +187,8 @@ def _build_test_command(
         test_command: Test command to run (e.g., "pytest")
         test_args: Additional arguments for the test command
         working_dir: Working directory (optional, for setting --directory)
+        coverage: Whether to run with coverage collection
+        coverage_source: Source directories for coverage (default: ["src"])
 
     Returns:
         List of command arguments
@@ -202,7 +211,23 @@ def _build_test_command(
     if working_dir:
         cmd.extend(["--directory", str(working_dir)])
 
-    cmd.append(validated_command)
+    if coverage:
+        # Run tests through coverage
+        coverage_data_file = get_coverage_data_path(working_dir or Path("."), version)
+        source_dirs = coverage_source if coverage_source else ["src"]
+
+        cmd.extend([
+            "coverage",
+            "run",
+            f"--data-file={coverage_data_file}",
+            f"--source={','.join(source_dirs)}",
+            "--branch",
+            "-m",
+            validated_command,
+        ])
+    else:
+        cmd.append(validated_command)
+
     cmd.extend(validated_args)
 
     return cmd
@@ -214,6 +239,8 @@ def run_single_test(
     test_args: list[str],
     working_dir: Path | None = None,
     capture_output: bool = False,
+    coverage: bool = False,
+    coverage_source: list[str] | None = None,
 ) -> TestResult:
     """Run tests for a single Python version.
 
@@ -223,11 +250,16 @@ def run_single_test(
         test_args: Additional arguments for the test command
         working_dir: Working directory for test execution
         capture_output: Whether to capture stdout/stderr
+        coverage: Whether to run with coverage collection
+        coverage_source: Source directories for coverage
 
     Returns:
         TestResult with the outcome
     """
-    cmd = _build_test_command(version, test_command, test_args, working_dir)
+    cmd = _build_test_command(
+        version, test_command, test_args, working_dir,
+        coverage=coverage, coverage_source=coverage_source
+    )
 
     start_time = time.time()
     try:
@@ -263,6 +295,8 @@ async def run_single_test_async(
     test_command: str,
     test_args: list[str],
     working_dir: Path | None = None,
+    coverage: bool = False,
+    coverage_source: list[str] | None = None,
 ) -> TestResult:
     """Run tests for a single Python version asynchronously.
 
@@ -274,11 +308,16 @@ async def run_single_test_async(
         test_command: Test command to run (e.g., "pytest")
         test_args: Additional arguments for the test command
         working_dir: Working directory for test execution
+        coverage: Whether to run with coverage collection
+        coverage_source: Source directories for coverage
 
     Returns:
         TestResult with the outcome
     """
-    cmd = _build_test_command(version, test_command, test_args, working_dir)
+    cmd = _build_test_command(
+        version, test_command, test_args, working_dir,
+        coverage=coverage, coverage_source=coverage_source
+    )
 
     start_time = time.time()
     try:
@@ -317,6 +356,8 @@ def run_tests_sequential(
     working_dir: Path | None = None,
     fail_fast: bool = True,
     capture_output: bool = False,
+    coverage: bool = False,
+    coverage_source: list[str] | None = None,
 ) -> dict[str, TestResult]:
     """Run tests sequentially on each Python version.
 
@@ -327,6 +368,8 @@ def run_tests_sequential(
         working_dir: Working directory for test execution
         fail_fast: Stop immediately when a test fails (default: True)
         capture_output: Whether to capture stdout/stderr (default: False)
+        coverage: Whether to run with coverage collection
+        coverage_source: Source directories for coverage
 
     Returns:
         Dictionary mapping version to TestResult
@@ -340,6 +383,8 @@ def run_tests_sequential(
             test_args=test_args,
             working_dir=working_dir,
             capture_output=capture_output,
+            coverage=coverage,
+            coverage_source=coverage_source,
         )
         results[version] = result
 
@@ -357,6 +402,8 @@ def run_tests_parallel(
     working_dir: Path | None = None,
     max_workers: int | None = None,
     on_status_change: Callable[[str, TestStatus, TestResult | None], None] | None = None,
+    coverage: bool = False,
+    coverage_source: list[str] | None = None,
 ) -> dict[str, TestResult]:
     """Run tests in parallel across Python versions.
 
@@ -372,6 +419,8 @@ def run_tests_parallel(
         on_status_change: Optional callback for status updates.
             Called with (version, status, result) where result is None for
             PENDING/RUNNING status and TestResult for PASSED/FAILED.
+        coverage: Whether to run with coverage collection
+        coverage_source: Source directories for coverage
 
     Returns:
         Dictionary mapping version to TestResult
@@ -397,6 +446,8 @@ def run_tests_parallel(
             test_args=test_args,
             working_dir=working_dir,
             capture_output=True,  # Always capture for parallel to avoid interleaving
+            coverage=coverage,
+            coverage_source=coverage_source,
         )
 
         # Notify completion
@@ -438,6 +489,8 @@ async def run_tests_parallel_async(
     working_dir: Path | None = None,
     max_concurrent: int | None = None,
     on_status_change: Callable[[str, TestStatus, TestResult | None], None] | None = None,
+    coverage: bool = False,
+    coverage_source: list[str] | None = None,
 ) -> dict[str, TestResult]:
     """Run tests in parallel across Python versions using asyncio.
 
@@ -453,6 +506,8 @@ async def run_tests_parallel_async(
         on_status_change: Optional callback for status updates.
             Called with (version, status, result) where result is None for
             PENDING/RUNNING status and TestResult for PASSED/FAILED.
+        coverage: Whether to run with coverage collection
+        coverage_source: Source directories for coverage
 
     Returns:
         Dictionary mapping version to TestResult
@@ -482,6 +537,8 @@ async def run_tests_parallel_async(
                     test_command=test_command,
                     test_args=test_args,
                     working_dir=working_dir,
+                    coverage=coverage,
+                    coverage_source=coverage_source,
                 )
             except Exception as e:
                 # Handle unexpected errors
