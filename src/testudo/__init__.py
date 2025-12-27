@@ -1,7 +1,7 @@
 """Testudo - A testing harness for Python packages.
 
-Testudo is a thin wrapper around uv and just that simplifies running
-your Python package's test suite across multiple Python versions.
+Testudo simplifies running your Python package's test suite across
+multiple Python versions using uv's isolated environments.
 """
 
 __version__ = "0.1.0"
@@ -32,11 +32,6 @@ from testudo.executor import (
     validate_test_args,
     validate_test_command,
     validate_version,
-)
-from testudo.justfile import (
-    JustfileGenerationError,
-    generate_justfile,
-    init_project,
 )
 from testudo.python_version import (
     InvalidPythonVersionError,
@@ -87,10 +82,6 @@ __all__ = [
     "validate_test_args",
     "validate_test_command",
     "validate_version",
-    # Justfile
-    "JustfileGenerationError",
-    "generate_justfile",
-    "init_project",
     # Python Version
     "InvalidPythonVersionError",
     "PythonVersion",

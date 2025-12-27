@@ -1,6 +1,6 @@
 # testudo
 
-A testing harness for Python packages that is a thin wrapper around [just](https://just.systems/) and [uv](https://docs.astral.sh/uv/).
+A testing harness for Python packages using [uv](https://docs.astral.sh/uv/)'s isolated environments.
 
 ## Overview
 
@@ -28,9 +28,6 @@ testudo versions
 
 # Preview commands without running (dry-run)
 testudo run --dry-run
-
-# Generate a justfile for your project
-testudo init
 ```
 
 ## Installation
@@ -146,22 +143,6 @@ testudo versions
 testudo versions ./path/to/project
 ```
 
-### Generating Justfile
-
-```bash
-# Generate a justfile for your project
-testudo init
-
-# Generate with parallel execution
-testudo init --parallel
-
-# Force overwrite existing justfile
-testudo init --force
-
-# Initialize specific project
-testudo init ./path/to/project
-```
-
 ## Configuration
 
 Configure testudo in your `pyproject.toml`:
@@ -222,7 +203,6 @@ uv run --isolated --python=3.11 pytest
 - **Coverage aggregation**: Collect and combine coverage data across all Python versions
 - **Dry-run mode**: Preview commands without execution
 - **Configuration validation**: Schema validation for `[tool.testudo]` settings
-- **Justfile generation**: Generate `just` recipes for your project
 - **Input validation**: Safe command construction with validation
 
 ## Documentation

@@ -365,74 +365,6 @@ class TestVersionsCommand:
             assert "Error fetching" in result.stdout or "API error" in result.stdout
 
 
-class TestInitCommand:
-    """Tests for the init command."""
-
-    def test_init_creates_justfile(self, temp_project):
-        """Test init command creates Justfile."""
-        with (
-            patch("testudo.cli.init_project") as mock_init,
-        ):
-            justfile_path = temp_project / "justfile"
-            mock_init.return_value = justfile_path
-
-            result = runner.invoke(app, ["init", str(temp_project)])
-
-            assert result.exit_code == 0
-            assert "Created Justfile" in result.stdout
-            assert "just test-all" in result.stdout
-            mock_init.assert_called_once()
-
-    def test_init_with_parallel(self, temp_project):
-        """Test init with parallel flag."""
-        with patch("testudo.cli.init_project") as mock_init:
-            mock_init.return_value = temp_project / "justfile"
-
-            result = runner.invoke(app, ["init", str(temp_project), "--parallel"])
-
-            assert result.exit_code == 0
-            # Check parallel was passed
-            call_kwargs = mock_init.call_args.kwargs
-            assert call_kwargs["parallel"] is True
-
-    def test_init_with_no_parallel(self, temp_project):
-        """Test init with no-parallel flag."""
-        with patch("testudo.cli.init_project") as mock_init:
-            mock_init.return_value = temp_project / "justfile"
-
-            result = runner.invoke(app, ["init", str(temp_project), "--no-parallel"])
-
-            assert result.exit_code == 0
-            # Check parallel was False
-            call_kwargs = mock_init.call_args.kwargs
-            assert call_kwargs["parallel"] is False
-
-    def test_init_with_force(self, temp_project):
-        """Test init with force flag."""
-        with patch("testudo.cli.init_project") as mock_init:
-            mock_init.return_value = temp_project / "justfile"
-
-            result = runner.invoke(app, ["init", str(temp_project), "--force"])
-
-            assert result.exit_code == 0
-            # Check force was passed
-            call_kwargs = mock_init.call_args.kwargs
-            assert call_kwargs["force"] is True
-
-    def test_init_error(self, temp_project):
-        """Test init command with error."""
-        from testudo.justfile import JustfileGenerationError
-
-        with patch(
-            "testudo.cli.init_project",
-            side_effect=JustfileGenerationError("Failed to generate"),
-        ):
-            result = runner.invoke(app, ["init", str(temp_project)])
-
-            assert result.exit_code == 1
-            assert "Failed to generate" in result.stdout
-
-
 class TestParallelProgressDisplay:
     """Tests for ParallelProgressDisplay class."""
 
@@ -585,11 +517,3 @@ class TestAppCallback:
 
         assert result.exit_code == 0
         assert "versions" in result.stdout.lower()
-
-    def test_init_help(self):
-        """Test help for init command."""
-        result = runner.invoke(app, ["init", "--help"])
-
-        assert result.exit_code == 0
-        assert "init" in result.stdout.lower()
-        assert "--force" in result.stdout
