@@ -42,7 +42,7 @@ pip install testudo
 
 ### Requirements
 
-- Python 3.10+
+- Python 3.11+
 - [uv](https://docs.astral.sh/uv/) - Fast Python package installer
 
 ## Usage
