@@ -125,3 +125,20 @@ jobs:
 
       - name: Run testudo on itself
         run: uv run testudo run --parallel
+
+  status-check:
+    name: Status Check
+    if: always()
+    needs: [lint, type-check, test, dogfood]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check all jobs passed
+        run: |
+          if [[ "${{ needs.lint.result }}" != "success" ]] || \
+             [[ "${{ needs.type-check.result }}" != "success" ]] || \
+             [[ "${{ needs.test.result }}" != "success" ]] || \
+             [[ "${{ needs.dogfood.result }}" != "success" && "${{ needs.dogfood.result }}" != "skipped" ]]; then
+            echo "One or more jobs failed"
+            exit 1
+          fi
+          echo "All jobs passed successfully"
