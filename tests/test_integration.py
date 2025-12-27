@@ -219,52 +219,6 @@ requires-python = ">=3.11"
         assert config.parallel is False
 
 
-class TestJustfileGenerationIntegration:
-    """Integration tests for Justfile generation."""
-
-    def test_generate_justfile_for_project(self, sample_package):
-        """Test generating Justfile for a real project."""
-        from testudo.justfile import generate_justfile_for_project
-
-        content = generate_justfile_for_project(sample_package)
-
-        # Should have version recipes
-        assert "test-311" in content
-        assert "test-all" in content
-        assert "versions" in content
-
-        # Should use config from project
-        assert "pytest" in content
-        assert "-v" in content
-
-    def test_init_project_creates_file(self, sample_package):
-        """Test that init creates a Justfile."""
-        from testudo.justfile import init_project
-
-        justfile_path = init_project(sample_package)
-
-        assert justfile_path.exists()
-        assert justfile_path.name == "justfile"
-
-        content = justfile_path.read_text()
-        assert "test-all" in content
-        assert "pytest" in content
-
-    def test_init_respects_parallel(self, sample_package):
-        """Test that init respects parallel flag."""
-        from testudo.justfile import init_project
-
-        # Create with parallel
-        justfile_path = init_project(sample_package, parallel=True, force=True)
-        content = justfile_path.read_text()
-        assert "[parallel]" in content
-
-        # Create without parallel
-        justfile_path = init_project(sample_package, parallel=False, force=True)
-        content = justfile_path.read_text()
-        assert "[parallel]" not in content
-
-
 class TestExecutorIntegration:
     """Integration tests for test execution."""
 
@@ -377,26 +331,6 @@ class TestCLIIntegration:
         assert result.exit_code == 0
         assert "Will test:" in result.stdout
         assert "3.11" in result.stdout
-
-    @pytest.mark.skipif(
-        subprocess.run(["which", "uv"], capture_output=True).returncode != 0,
-        reason="uv not available",
-    )
-    def test_cli_init_command(self, sample_package):
-        """Test CLI init command on real project."""
-        from typer.testing import CliRunner
-
-        from testudo.cli import app
-
-        runner = CliRunner()
-        result = runner.invoke(app, ["init", str(sample_package), "--force"])
-
-        assert result.exit_code == 0
-        assert "Created Justfile" in result.stdout
-
-        # Check that Justfile was created
-        justfile = sample_package / "justfile"
-        assert justfile.exists()
 
 
 class TestCachingIntegration:
@@ -524,14 +458,3 @@ requires-python = ">=3.99"
 
         with pytest.raises(VersionResolutionError, match="No Python versions found"):
             resolve_test_versions(pyproject)
-
-    def test_justfile_exists_error(self, sample_package):
-        """Test error when Justfile exists without force."""
-        from testudo.justfile import JustfileGenerationError, init_project
-
-        # Create Justfile first
-        justfile = sample_package / "justfile"
-        justfile.write_text("existing content")
-
-        with pytest.raises(JustfileGenerationError, match="already exists"):
-            init_project(sample_package, force=False)

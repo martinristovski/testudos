@@ -27,14 +27,12 @@ from testudo.executor import (
     TestStatus,
     check_uv_available,
 )
-from testudo.justfile import JustfileGenerationError, init_project
 from testudo.runner import RunOptions, RunPlan, TestRunner
 from testudo.ui import (
     ParallelProgressDisplay,
     console,
     display_coverage_reports,
     display_coverage_summary,
-    display_init_success,
     display_results,
     display_versions_table,
     print_error,
@@ -495,58 +493,6 @@ def versions(
     display_versions_table(supported, test_versions)
 
 
-@app.command()
-def init(
-    path: Annotated[
-        Path,
-        typer.Argument(
-            help="Path to the Python package",
-            exists=True,
-            file_okay=False,
-            dir_okay=True,
-            resolve_path=True,
-        ),
-    ] = Path("."),
-    parallel: Annotated[
-        bool | None,
-        typer.Option(
-            "--parallel/--no-parallel",
-            "-P",
-            help="Use parallel execution in generated Justfile",
-        ),
-    ] = None,
-    force: Annotated[
-        bool,
-        typer.Option(
-            "--force",
-            "-f",
-            help="Overwrite existing Justfile",
-        ),
-    ] = False,
-) -> None:
-    """Initialize testudo for a project.
-
-    Generates a Justfile with recipes for testing across multiple
-    Python versions using uv's isolated environments.
-
-    Example:
-        testudo init
-        testudo init ./my-package
-        testudo init --parallel
-        testudo init --force
-    """
-    try:
-        justfile_path = init_project(
-            project_path=path,
-            parallel=parallel,
-            force=force,
-        )
-        display_init_success(str(justfile_path))
-    except JustfileGenerationError as e:
-        print_error(str(e))
-        raise typer.Exit(1)
-
-
 # Coverage subcommand group
 coverage_app = typer.Typer(
     name="coverage",
@@ -712,10 +658,9 @@ def coverage_clean(
 def main() -> None:
     """Testudo - Multi-Python version test harness.
 
-    A testing harness for Python packages that is a thin wrapper
-    around just and uv. It automatically determines which Python
-    versions to test based on currently supported versions and
-    your package's requires-python setting.
+    A testing harness for Python packages using uv's isolated environments.
+    It automatically determines which Python versions to test based on
+    currently supported versions and your package's requires-python setting.
     """
     pass
 

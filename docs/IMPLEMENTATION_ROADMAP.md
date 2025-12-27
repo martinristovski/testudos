@@ -2,7 +2,7 @@
 
 ## Quick Summary
 
-Testudo is a multi-Python version testing harness that wraps `uv` and `just`. It automatically determines which Python versions to test based on:
+Testudo is a multi-Python version testing harness using uv's isolated environments. It automatically determines which Python versions to test based on:
 
 1. **Currently supported Python versions** (from endoflife.date API)
 2. **Package compatibility** (from `requires-python` in pyproject.toml)
@@ -23,13 +23,13 @@ flowchart TB
     end
 
     subgraph P3["Phase 3: Parallel Execution ✅"]
-        P3A["ThreadPoolExecutor ✅"]
+        P3A["asyncio ✅"]
         P3B["--parallel flag ✅"]
     end
 
-    subgraph P4["Phase 4: Justfile Integration ✅"]
-        P4A["justfile.py ✅"]
-        P4B["justfile.j2 template ✅"]
+    subgraph P4["Phase 4: Coverage ✅"]
+        P4A["coverage.py ✅"]
+        P4B["coverage combine ✅"]
     end
 
     subgraph P5["Phase 5: Polish ✅"]
@@ -95,12 +95,12 @@ testudo versions
 ### Phase 3: Parallel Execution ✅ COMPLETE
 
 **Files updated:**
-- ✅ `src/testudo/executor.py` - Added parallel execution with ThreadPoolExecutor
+- ✅ `src/testudo/executor.py` - Added parallel execution with asyncio
 - ✅ `src/testudo/cli.py` - Added parallel flags and Rich live progress display
 - ✅ `tests/test_executor.py` - Added comprehensive parallel execution tests
 
 **Completed tasks:**
-1. ✅ Implement `run_tests_parallel()` using `ThreadPoolExecutor`
+1. ✅ Implement `run_tests_parallel()` using asyncio
 2. ✅ Handle output buffering (avoid interleaved output) with `capture_output=True`
 3. ✅ Add `--parallel` / `-P` flag to CLI
 4. ✅ Add `--jobs` / `-j` flag for concurrency limit
@@ -114,29 +114,26 @@ testudo run --parallel --jobs 4
 testudo run -P -j 2
 ```
 
-### Phase 4: Justfile Generation ✅ COMPLETE
+### Phase 4: Coverage ✅ COMPLETE
 
 **Files created:**
-- ✅ `src/testudo/justfile.py` - Justfile generation logic
-- ✅ `src/testudo/templates/justfile.j2` - Jinja2 template
+- ✅ `src/testudo/coverage.py` - Coverage data management
 
 **Completed tasks:**
-1. ✅ Create Jinja2 template for Justfile
-2. ✅ Generate per-version recipes (`test-311`, `test-312`, etc.)
-3. ✅ Add `test-all` recipe with `[parallel]` attribute option
-4. ✅ Implement `testudo init` command
-5. ✅ Add `--force` / `-f` flag to overwrite existing Justfile
-6. ✅ Add `--parallel` / `--no-parallel` flags to override config
-7. ✅ Comprehensive tests for justfile generation (`tests/test_justfile.py`)
+1. ✅ Collect coverage data across Python versions
+2. ✅ Combine coverage data with `coverage combine`
+3. ✅ Generate reports in multiple formats (term, html, xml, json, lcov)
+4. ✅ Add `testudo coverage combine` command
+5. ✅ Add `testudo coverage report` command
+6. ✅ Add `testudo coverage clean` command
+7. ✅ Coverage threshold enforcement with `--coverage-fail-under`
 
 **Test with:**
 ```bash
-testudo init
-testudo init --parallel
-testudo init --force
-cat justfile
-just test-all
-just --list
+testudo run --coverage
+testudo run --coverage --coverage-report html
+testudo coverage combine
+testudo coverage report --format html
 ```
 
 ### Phase 5: Polish ✅ COMPLETE
@@ -180,7 +177,6 @@ flowchart TB
     subgraph root["testudo/"]
         pyproject["pyproject.toml"]
         readme["README.md"]
-        justfile["justfile"]
 
         subgraph src["src/testudo/"]
             init["__init__.py"]
@@ -188,18 +184,16 @@ flowchart TB
             config["config.py"]
             versions["versions.py"]
             executor["executor.py"]
-            jf["justfile.py"]
-
-            subgraph templates["templates/"]
-                j2["justfile.j2"]
-            end
+            runner["runner.py"]
+            coverage["coverage.py"]
+            ui["ui.py"]
         end
 
         subgraph tests["tests/"]
             tv["test_versions.py"]
             tc["test_config.py"]
             te["test_executor.py"]
-            tj["test_justfile.py"]
+            tcov["test_coverage.py"]
             tcli["test_cli.py"]
             tint["test_integration.py"]
         end
@@ -213,8 +207,8 @@ flowchart TB
     cli --> config
     cli --> versions
     cli --> executor
-    cli --> jf
-    jf --> j2
+    cli --> runner
+    cli --> coverage
     versions --> config
 
     style src fill:#e8f5e9
@@ -226,7 +220,6 @@ flowchart TB
 testudo/
 ├── pyproject.toml
 ├── README.md
-├── justfile                 # For developing testudo itself (generated)
 ├── src/
 │   └── testudo/
 │       ├── __init__.py
@@ -234,15 +227,14 @@ testudo/
 │       ├── config.py        # TestudoConfig
 │       ├── versions.py      # Version resolution
 │       ├── executor.py      # Sequential/parallel runners
-│       ├── justfile.py      # Justfile generation
-│       └── templates/
-│           ├── __init__.py
-│           └── justfile.j2  # Jinja2 template for Justfile
+│       ├── runner.py        # TestRunner orchestration
+│       ├── coverage.py      # Coverage data management
+│       └── ui.py            # Rich UI components
 ├── tests/
 │   ├── test_versions.py
 │   ├── test_config.py
 │   ├── test_executor.py
-│   ├── test_justfile.py
+│   ├── test_coverage.py
 │   ├── test_cli.py
 │   └── test_integration.py
 └── docs/
@@ -259,13 +251,12 @@ testudo/
 [project]
 name = "testudo"
 version = "0.1.0"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "typer>=0.9.0",
     "rich>=13.0.0",
     "httpx>=0.25.0",
     "packaging>=23.0",
-    "jinja2>=3.0.0",
 ]
 
 [project.scripts]
@@ -290,13 +281,11 @@ flowchart TD
 
     subgraph D2["Decision 2: Parallel Strategy"]
         Q2{"How to run<br/>tests in parallel?"}
-        O2A["Just [parallel]"]
-        O2B["ThreadPoolExecutor"]
-        O2C["Both"]
+        O2A["ThreadPoolExecutor"]
+        O2B["asyncio"]
         Q2 --> O2A
         Q2 --> O2B
-        Q2 --> O2C
-        O2C --> C2["✓ Chosen"]
+        O2B --> C2["✓ Chosen"]
         style C2 fill:#c8e6c9
     end
 
@@ -322,12 +311,14 @@ Rationale:
 - uv's caching makes this nearly as fast
 - Avoids version conflicts between test runs
 
-### 2. Parallel strategy: Just `[parallel]` vs Python ThreadPoolExecutor
+### 2. Parallel strategy: asyncio
 
-**Chosen: Both**
+**Chosen: asyncio-based parallel execution**
 
-- ThreadPoolExecutor for `testudo run --parallel` (better control)
-- Just `[parallel]` in generated Justfile (for users who prefer just)
+Rationale:
+- Full control over concurrency
+- Better error handling
+- Rich live progress display
 
 ### 3. Version source: endoflife.date vs hardcoded list
 
@@ -357,6 +348,9 @@ testudo run [PATH] [OPTIONS]
       -P, --parallel       Run tests in parallel across Python versions
       -j, --jobs INT       Maximum number of parallel jobs (default: number of versions)
       -v, --verbose        Show verbose output
+      -c, --coverage       Collect test coverage data
+      --coverage-report    Coverage report format (term, html, xml, json, lcov)
+      --coverage-fail-under FLOAT  Fail if coverage below threshold
       --help               Show help
 
 testudo versions [PATH]
@@ -364,22 +358,19 @@ testudo versions [PATH]
 
     Arguments:
       PATH                 Path to the Python package (default: .)
-```
 
-### Init Command (Phase 4) ✅
+testudo coverage combine [PATH]
+    Combine coverage data from multiple Python versions
 
-```
-testudo init [PATH] [OPTIONS]
-    Initialize testudo for a project
-
-    Arguments:
-      PATH                     Path to the Python package (default: .)
+testudo coverage report [PATH] [OPTIONS]
+    Generate coverage report from collected data
 
     Options:
-      -P, --parallel           Use parallel execution in generated Justfile
-      --no-parallel            Use sequential execution in generated Justfile
-      -f, --force              Overwrite existing Justfile
-      --help                   Show help
+      -f, --format TEXT    Report format (term, html, xml, json, lcov)
+      --fail-under FLOAT   Fail if coverage below threshold
+
+testudo coverage clean [PATH]
+    Remove all coverage data files
 ```
 
 ---
@@ -394,8 +385,7 @@ testudo init [PATH] [OPTIONS]
 
 ## Future Enhancements
 
-- [ ] Generate GitHub Actions workflow (`testudo init --github-actions`)
+- [ ] Generate GitHub Actions workflow (`testudo ci --github-actions`)
 - [ ] Support for tox.ini migration (`testudo migrate-from-tox`)
 - [ ] Watch mode (`testudo run --watch`)
-- [ ] Coverage aggregation across versions
 - [ ] Pre-commit hook integration

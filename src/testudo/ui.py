@@ -135,22 +135,6 @@ def display_versions_table(supported: list[str], test_versions: list[str]) -> No
     console.print(f"\n[bold]Will test:[/bold] {', '.join(test_versions)}")
 
 
-def display_init_success(justfile_path: str) -> None:
-    """Display success message after Justfile initialization.
-
-    Args:
-        justfile_path: Path to the created Justfile
-    """
-    console.print(f"[green]Created Justfile at:[/green] {justfile_path}")
-    console.print()
-    console.print("[bold]Available recipes:[/bold]")
-    console.print("  just test-all    - Run tests on all Python versions")
-    console.print("  just test-311    - Run tests on Python 3.11")
-    console.print("  just versions    - Show Python versions")
-    console.print()
-    console.print("[dim]Run 'just --list' to see all available recipes.[/dim]")
-
-
 def print_error(message: str) -> None:
     """Print an error message.
 

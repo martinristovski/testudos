@@ -13,9 +13,8 @@ This document captures the key design decisions made before implementation.
 | 5 | Custom Test Runners | Configurable via `test-command` |
 | 6 | Error Handling | Fail-fast, require `requires-python` |
 | 7 | Parallel Output Handling | Rich live display |
-| 8 | Template File Location | Package resources (`importlib.resources`) |
-| 9 | Pre/Post Hooks | Not in v1 |
-| 10 | CI Integration | Justfile only for v1 |
+| 8 | Pre/Post Hooks | Not in v1 |
+| 9 | CI Integration | Future enhancement |
 
 ---
 
@@ -130,7 +129,6 @@ test-args = ["-v"]
 | Python version unavailable | Error: "Python {version} not available. Install with: uv python install {version}" |
 | Test failure on one version | **Stop immediately**, report failure |
 | `uv` not installed | Error: "uv not found. Install from https://docs.astral.sh/uv/" |
-| `just` not installed (for `init`) | Error: "just not found. Install from https://just.systems/" |
 
 **Rationale:**
 - Fail-fast prevents wasting time on subsequent versions when one fails
@@ -166,38 +164,7 @@ test-args = ["-v"]
 
 ---
 
-### 8. Template File Location
-
-**Decision:** Package resources using `importlib.resources`
-
-**Implementation:**
-- Store template in `src/testudo/templates/justfile.j2`
-- Access via `importlib.resources.files("testudo.templates")`
-- Template is bundled with the package automatically
-
-```python
-from importlib.resources import files
-
-def load_template() -> str:
-    return files("testudo.templates").joinpath("justfile.j2").read_text()
-```
-
-**File structure:**
-```
-src/testudo/
-├── __init__.py
-├── cli.py
-├── ...
-└── templates/
-    ├── __init__.py
-    └── justfile.j2
-```
-
-**Rationale:** Cleaner packaging, no need for `package_data` or `MANIFEST.in` configuration.
-
----
-
-### 9. Pre/Post Hooks
+### 8. Pre/Post Hooks
 
 **Decision:** Not in v1
 
@@ -208,18 +175,17 @@ src/testudo/
 
 ---
 
-### 10. CI Integration
+### 9. CI Integration
 
-**Decision:** Justfile only for v1
+**Decision:** Future enhancement
 
 **Rationale:**
 - Focus on core functionality first
-- GitHub Actions generation can be added in Phase 5 or later
-- Users can manually create workflows using the generated Justfile
+- GitHub Actions generation can be added later
 
 **Future consideration:**
 ```bash
-testudo init --github-actions  # Generate .github/workflows/test.yml
+testudo ci --github-actions  # Generate .github/workflows/test.yml
 ```
 
 ---
@@ -238,7 +204,6 @@ dependencies = [
     "rich>=13.0.0",
     "httpx>=0.25.0",
     "packaging>=23.0",
-    "jinja2>=3.0.0",
 ]
 ```
 
@@ -252,7 +217,6 @@ Note: `tomllib` is stdlib in Python 3.11+, no external dependency needed.
 testudo/
 ├── pyproject.toml
 ├── README.md
-├── justfile
 ├── src/
 │   └── testudo/
 │       ├── __init__.py
@@ -260,10 +224,9 @@ testudo/
 │       ├── config.py
 │       ├── versions.py
 │       ├── executor.py
-│       ├── justfile.py
-│       └── templates/
-│           ├── __init__.py
-│           └── justfile.j2
+│       ├── runner.py
+│       ├── coverage.py
+│       └── ui.py
 ├── tests/
 │   └── ...
 └── docs/
