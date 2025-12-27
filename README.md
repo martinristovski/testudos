@@ -88,6 +88,54 @@ testudo run -n
 testudo run ./path/to/project
 ```
 
+### Test Coverage
+
+Testudo can collect and aggregate test coverage data across all Python versions:
+
+```bash
+# Run tests with coverage collection
+testudo run --coverage
+
+# Run with coverage and generate HTML report
+testudo run --coverage --coverage-report html
+
+# Run with coverage threshold (fail if below 80%)
+testudo run --coverage --coverage-fail-under 80
+
+# Multiple report formats
+testudo run --coverage --coverage-report html --coverage-report xml
+
+# Available report formats: term, term-missing, html, xml, json, lcov
+```
+
+#### Coverage Commands
+
+Manage coverage data manually:
+
+```bash
+# Combine coverage from multiple Python versions
+testudo coverage combine
+
+# Generate coverage report
+testudo coverage report
+testudo coverage report --format html
+
+# Clean coverage data
+testudo coverage clean
+```
+
+#### Installing Coverage Support
+
+Coverage collection requires the `coverage` package:
+
+```bash
+# Install testudo with coverage support
+pip install testudo[coverage]
+
+# Or add coverage to your project dependencies
+uv add coverage
+```
+
 ### Viewing Versions
 
 ```bash
@@ -137,6 +185,12 @@ parallel = false
 
 # Maximum parallel jobs (default: number of versions)
 max-jobs = 4
+
+# Coverage options
+coverage = true                     # Enable coverage collection
+coverage-combine = true             # Combine coverage from all versions
+coverage-report = ["html", "xml"]   # Report formats to generate
+coverage-fail-under = 80            # Fail if coverage below threshold
 ```
 
 ### Configuration Validation
@@ -165,6 +219,7 @@ uv run --isolated --python=3.11 pytest
 - **Automatic version detection**: Fetches supported versions from endoflife.date API
 - **Smart caching**: 24-hour TTL cache for API responses with offline fallback
 - **Parallel execution**: Run tests concurrently with live progress display
+- **Coverage aggregation**: Collect and combine coverage data across all Python versions
 - **Dry-run mode**: Preview commands without execution
 - **Configuration validation**: Schema validation for `[tool.testudo]` settings
 - **Justfile generation**: Generate `just` recipes for your project

@@ -30,6 +30,8 @@ class RunOptions:
         fail_fast: Stop on first failure (sequential mode only)
         verbose: Show verbose output
         dry_run: Only show what would be executed, don't run tests
+        coverage: Whether to collect coverage data
+        coverage_source: Source directories for coverage measurement
     """
 
     parallel: bool = False
@@ -37,6 +39,8 @@ class RunOptions:
     fail_fast: bool = True
     verbose: bool = False
     dry_run: bool = False
+    coverage: bool = False
+    coverage_source: list[str] | None = None
 
 
 @dataclass
@@ -53,6 +57,8 @@ class RunPlan:
         working_dir: Working directory for test execution
         parallel: Whether tests will run in parallel
         max_jobs: Maximum parallel jobs
+        coverage: Whether coverage collection is enabled
+        coverage_source: Source directories for coverage
         commands: List of shell commands that will be executed
     """
 
@@ -62,6 +68,8 @@ class RunPlan:
     working_dir: Path
     parallel: bool
     max_jobs: int | None
+    coverage: bool = False
+    coverage_source: list[str] | None = None
     commands: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -78,8 +86,23 @@ class RunPlan:
             f"--python={version}",
             "--directory",
             str(self.working_dir),
-            self.test_command,
         ]
+
+        if self.coverage:
+            # Add coverage wrapping
+            from testudo.coverage import get_coverage_data_path
+            coverage_data_file = get_coverage_data_path(self.working_dir, version)
+            source_dirs = self.coverage_source if self.coverage_source else ["src"]
+            cmd_parts.extend([
+                "coverage",
+                "run",
+                f"--data-file={coverage_data_file}",
+                f"--source={','.join(source_dirs)}",
+                "--branch",
+                "-m",
+            ])
+
+        cmd_parts.append(self.test_command)
         cmd_parts.extend(self.test_args)
         return " ".join(cmd_parts)
 
@@ -155,6 +178,8 @@ class TestRunner:
         # Determine effective settings
         parallel = options.parallel or self._config.parallel
         max_jobs = options.max_jobs if options.max_jobs is not None else self._config.max_jobs
+        coverage = options.coverage or self._config.coverage
+        coverage_source = options.coverage_source
 
         return RunPlan(
             versions=self.versions,
@@ -163,6 +188,8 @@ class TestRunner:
             working_dir=self.project_path,
             parallel=parallel,
             max_jobs=max_jobs,
+            coverage=coverage,
+            coverage_source=coverage_source,
         )
 
     def run(
@@ -194,6 +221,8 @@ class TestRunner:
                 working_dir=plan.working_dir,
                 max_workers=plan.max_jobs,
                 on_status_change=on_status_change,
+                coverage=plan.coverage,
+                coverage_source=plan.coverage_source,
             )
         else:
             return run_tests_sequential(
@@ -203,6 +232,8 @@ class TestRunner:
                 working_dir=plan.working_dir,
                 fail_fast=options.fail_fast,
                 capture_output=False,
+                coverage=plan.coverage,
+                coverage_source=plan.coverage_source,
             )
 
     async def run_async(
@@ -236,6 +267,8 @@ class TestRunner:
                 working_dir=plan.working_dir,
                 max_concurrent=plan.max_jobs,
                 on_status_change=on_status_change,
+                coverage=plan.coverage,
+                coverage_source=plan.coverage_source,
             )
         else:
             # For sequential execution, use the sync version
@@ -247,4 +280,6 @@ class TestRunner:
                 working_dir=plan.working_dir,
                 fail_fast=options.fail_fast,
                 capture_output=False,
+                coverage=plan.coverage,
+                coverage_source=plan.coverage_source,
             )

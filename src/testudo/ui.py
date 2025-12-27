@@ -5,11 +5,13 @@ including Rich-based tables and live progress displays.
 """
 
 import threading
+from pathlib import Path
 
 from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
+from testudo.coverage import CoverageSummary
 from testudo.executor import TestResult, TestStatus
 
 # Rich console for formatted output
@@ -165,3 +167,53 @@ def print_info(message: str) -> None:
         message: Info message to display
     """
     console.print(message)
+
+
+def display_coverage_summary(summary: CoverageSummary) -> None:
+    """Display coverage summary in a formatted table.
+
+    Args:
+        summary: Coverage summary data
+    """
+    table = Table(title="Coverage Summary")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", justify="right")
+
+    table.add_row("Lines covered", str(summary.covered_lines))
+    table.add_row("Lines total", str(summary.total_lines))
+    table.add_row("Lines missed", str(summary.missed_lines))
+
+    # Show branch coverage if available
+    if summary.total_branches is not None:
+        table.add_row("Branches covered", str(summary.covered_branches or 0))
+        table.add_row("Branches total", str(summary.total_branches))
+
+    # Coverage percentage with color coding
+    percent = summary.percent_covered
+    if percent >= 80:
+        percent_style = "green"
+    elif percent >= 60:
+        percent_style = "yellow"
+    else:
+        percent_style = "red"
+
+    table.add_row(
+        "Coverage",
+        Text(f"{percent:.1f}%", style=percent_style),
+    )
+
+    console.print(table)
+
+
+def display_coverage_reports(report_paths: dict[str, Path]) -> None:
+    """Display paths to generated coverage reports.
+
+    Args:
+        report_paths: Dictionary mapping format to report path
+    """
+    if not report_paths:
+        return
+
+    console.print("\n[bold]Coverage Reports:[/bold]")
+    for fmt, path in sorted(report_paths.items()):
+        console.print(f"  {fmt}: {path}")

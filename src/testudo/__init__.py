@@ -7,6 +7,19 @@ your Python package's test suite across multiple Python versions.
 __version__ = "0.1.0"
 
 from testudo.config import ConfigValidationError, TestudoConfig, validate_config
+from testudo.coverage import (
+    CoverageError,
+    CoverageNotAvailableError,
+    CoverageResult,
+    CoverageSummary,
+    check_coverage_available,
+    clean_coverage_data,
+    generate_coverage_report,
+    get_combined_coverage_path,
+    get_coverage_data_path,
+    list_coverage_data_files,
+    run_coverage_combine,
+)
 from testudo.executor import (
     CommandValidationError,
     ExecutorError,
@@ -50,6 +63,18 @@ __all__ = [
     "ConfigValidationError",
     "TestudoConfig",
     "validate_config",
+    # Coverage
+    "CoverageError",
+    "CoverageNotAvailableError",
+    "CoverageResult",
+    "CoverageSummary",
+    "check_coverage_available",
+    "clean_coverage_data",
+    "generate_coverage_report",
+    "get_combined_coverage_path",
+    "get_coverage_data_path",
+    "list_coverage_data_files",
+    "run_coverage_combine",
     # Executor
     "CommandValidationError",
     "ExecutorError",

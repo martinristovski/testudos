@@ -24,6 +24,11 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
     "test-args": (list, False, "list of test arguments"),
     "parallel": (bool, False, "whether to run tests in parallel"),
     "max-jobs": ((int, type(None)), False, "maximum number of parallel jobs"),
+    # Coverage options
+    "coverage": (bool, False, "whether to collect coverage data"),
+    "coverage-combine": (bool, False, "whether to combine coverage from all versions"),
+    "coverage-report": (list, False, "list of report formats to generate (e.g., ['html', 'xml'])"),
+    "coverage-fail-under": ((int, float, type(None)), False, "minimum coverage percentage required"),
 }
 
 # Known valid keys
@@ -102,6 +107,25 @@ def validate_config(config: dict[str, Any]) -> list[str]:
                     f"Configuration 'max-jobs' must be at least 1, got {value}"
                 )
 
+        if key == "coverage-report" and value is not None:
+            if not all(isinstance(v, str) for v in value):
+                raise ConfigValidationError(
+                    f"Configuration 'coverage-report' must be a list of strings, got {value}"
+                )
+            valid_formats = {"term", "term-missing", "html", "xml", "json", "lcov"}
+            for fmt in value:
+                if fmt not in valid_formats:
+                    raise ConfigValidationError(
+                        f"Invalid coverage report format: '{fmt}'. "
+                        f"Valid formats are: {', '.join(sorted(valid_formats))}"
+                    )
+
+        if key == "coverage-fail-under" and value is not None:
+            if value < 0 or value > 100:
+                raise ConfigValidationError(
+                    f"Configuration 'coverage-fail-under' must be between 0 and 100, got {value}"
+                )
+
     return warnings
 
 
@@ -137,6 +161,10 @@ class TestudoConfig:
     test-args = ["-v", "--tb=short"]            # Additional arguments for test command
     parallel = false                             # Run tests in parallel (default: false)
     max-jobs = 4                                 # Max parallel jobs (default: number of versions)
+    coverage = false                             # Enable coverage collection (default: false)
+    coverage-combine = true                      # Combine coverage from all versions (default: true)
+    coverage-report = ["term"]                   # Report formats to generate
+    coverage-fail-under = 0                      # Minimum coverage percentage (0 = disabled)
     """
 
     python_versions: list[str] | None = None
@@ -144,6 +172,11 @@ class TestudoConfig:
     test_args: list[str] = field(default_factory=list)
     parallel: bool = False
     max_jobs: int | None = None
+    # Coverage options
+    coverage: bool = False
+    coverage_combine: bool = True
+    coverage_report: list[str] = field(default_factory=lambda: ["term"])
+    coverage_fail_under: float | None = None
 
     @classmethod
     def from_pyproject(
@@ -194,6 +227,11 @@ class TestudoConfig:
             test_args=tool_config.get("test-args", []),
             parallel=tool_config.get("parallel", False),
             max_jobs=tool_config.get("max-jobs"),
+            # Coverage options
+            coverage=tool_config.get("coverage", False),
+            coverage_combine=tool_config.get("coverage-combine", True),
+            coverage_report=tool_config.get("coverage-report", ["term"]),
+            coverage_fail_under=tool_config.get("coverage-fail-under"),
         )
 
     def get_effective_max_jobs(self, num_versions: int) -> int:
