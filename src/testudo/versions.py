@@ -8,8 +8,13 @@ This module handles:
 
 import json
 import os
+import sys
 import time
-import tomllib
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib
 import warnings
 from collections.abc import Generator
 from contextlib import contextmanager
