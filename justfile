@@ -1,0 +1,28 @@
+# Run all CI checks (lint, type-check, test, dogfood)
+ci: install lint type-check test dogfood
+
+# Run linting checks (ruff check + format check)
+lint:
+    uv run ruff check src tests
+    uv run ruff format --check src tests
+
+# Run type checking with mypy
+type-check:
+    uv run mypy src
+
+# Run tests with coverage
+test:
+    uv run pytest --cov=src/testudo --cov-report=xml --cov-report=term-missing
+
+# Run testudo on itself (dogfooding)
+dogfood:
+    uv run testudo run --parallel
+
+# Fix linting issues automatically
+fix:
+    uv run ruff check --fix src tests
+    uv run ruff format src tests
+
+# Install dev dependencies
+install:
+    uv sync --extra dev
