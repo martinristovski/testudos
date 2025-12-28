@@ -1,7 +1,7 @@
-"""Configuration loading for testudo.
+"""Configuration loading for testudos.
 
 This module handles loading and validating configuration from pyproject.toml.
-Configuration can be specified in [tool.testudo] section.
+Configuration can be specified in [tool.testudos] section.
 """
 
 import sys
@@ -21,7 +21,7 @@ class ConfigValidationError(ValueError):
     pass
 
 
-# Schema definition for [tool.testudo] section
+# Schema definition for [tool.testudos] section
 # Each key maps to (expected_type, is_required, description)
 CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
     "python-versions": ((list, type(None)), False, "list of version strings like ['3.11', '3.12']"),
@@ -45,10 +45,10 @@ VALID_KEYS = set(CONFIG_SCHEMA.keys())
 
 
 def validate_config(config: dict[str, Any]) -> list[str]:
-    """Validate a testudo configuration dictionary.
+    """Validate a testudos configuration dictionary.
 
     Args:
-        config: The [tool.testudo] section from pyproject.toml
+        config: The [tool.testudos] section from pyproject.toml
 
     Returns:
         List of warning messages for unknown keys (validation still passes)
@@ -159,12 +159,12 @@ def _is_valid_version_string(version: str) -> bool:
 
 
 @dataclass
-class TestudoConfig:
-    """Configuration for testudo test execution.
+class TestudosConfig:
+    """Configuration for testudos test execution.
 
-    This configuration can be specified in pyproject.toml under [tool.testudo]:
+    This configuration can be specified in pyproject.toml under [tool.testudos]:
 
-    [tool.testudo]
+    [tool.testudos]
     python-versions = ["3.11", "3.12", "3.13"]  # Optional: override auto-detection
     test-command = "pytest"                      # Test command to run (default: pytest)
     test-args = ["-v", "--tb=short"]            # Additional arguments for test command
@@ -192,7 +192,7 @@ class TestudoConfig:
         cls,
         path: Path | str = "pyproject.toml",
         validate: bool = True,
-    ) -> "TestudoConfig":
+    ) -> "TestudosConfig":
         """Load configuration from pyproject.toml.
 
         Args:
@@ -200,13 +200,13 @@ class TestudoConfig:
             validate: Whether to validate the configuration (default: True)
 
         Returns:
-            TestudoConfig instance with loaded configuration
+            TestudosConfig instance with loaded configuration
 
         Raises:
             ConfigValidationError: If validation is enabled and config is invalid
 
         Note:
-            If pyproject.toml doesn't exist or doesn't have [tool.testudo],
+            If pyproject.toml doesn't exist or doesn't have [tool.testudos],
             returns a config with default values.
         """
         import warnings as warn_module
@@ -220,8 +220,8 @@ class TestudoConfig:
         with open(path, "rb") as f:
             data = tomllib.load(f)
 
-        # Get [tool.testudo] section, or empty dict if not present
-        tool_config = data.get("tool", {}).get("testudo", {})
+        # Get [tool.testudos] section, or empty dict if not present
+        tool_config = data.get("tool", {}).get("testudos", {})
 
         # Validate configuration if enabled
         if validate and tool_config:

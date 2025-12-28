@@ -1,13 +1,13 @@
-"""Testudo - A testing harness for Python packages.
+"""Testudos - A testing harness for Python packages.
 
-Testudo simplifies running your Python package's test suite across
+Testudos simplifies running your Python package's test suite across
 multiple Python versions using uv's isolated environments.
 """
 
 __version__ = "0.9.0"
 
-from testudo.config import ConfigValidationError, TestudoConfig, validate_config
-from testudo.coverage import (
+from testudos.config import ConfigValidationError, TestudosConfig, validate_config
+from testudos.coverage import (
     CoverageError,
     CoverageNotAvailableError,
     CoverageResult,
@@ -20,7 +20,7 @@ from testudo.coverage import (
     list_coverage_data_files,
     run_coverage_combine,
 )
-from testudo.executor import (
+from testudos.executor import (
     CommandValidationError,
     ExecutorError,
     TestResult,
@@ -33,16 +33,16 @@ from testudo.executor import (
     validate_test_command,
     validate_version,
 )
-from testudo.python_version import (
+from testudos.python_version import (
     InvalidPythonVersionError,
     PythonVersion,
 )
-from testudo.runner import (
+from testudos.runner import (
     RunOptions,
     RunPlan,
     TestRunner,
 )
-from testudo.versions import (
+from testudos.versions import (
     CacheConfig,
     VersionResolutionError,
     cache_config_context,
@@ -56,7 +56,7 @@ from testudo.versions import (
 __all__ = [
     # Config
     "ConfigValidationError",
-    "TestudoConfig",
+    "TestudosConfig",
     "validate_config",
     # Coverage
     "CoverageError",

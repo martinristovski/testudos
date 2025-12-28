@@ -1,6 +1,6 @@
 # Multi-Package Parallelism Design
 
-This document describes the design for extending testudo to support testing multiple packages in parallel.
+This document describes the design for extending testudos to support testing multiple packages in parallel.
 
 ## Goals
 
@@ -144,19 +144,19 @@ TestRunner TestRunner TestRunner
 
 ```bash
 # Single package (existing behavior, unchanged)
-testudo run
-testudo run ./my-package --parallel
+testudos run
+testudos run ./my-package --parallel
 
 # Multiple packages
-testudo run --package ./pkg1 --package ./pkg2
-testudo run ./pkg1 ./pkg2 ./pkg3
+testudos run --package ./pkg1 --package ./pkg2
+testudos run ./pkg1 ./pkg2 ./pkg3
 
 # Control parallelism
-testudo run ./pkg1 ./pkg2 --parallel-packages --package-jobs 2
-testudo run ./pkg1 ./pkg2 --parallel-packages --parallel --jobs 4
+testudos run ./pkg1 ./pkg2 --parallel-packages --package-jobs 2
+testudos run ./pkg1 ./pkg2 --parallel-packages --parallel --jobs 4
 
 # Sequential packages, parallel versions within
-testudo run ./pkg1 ./pkg2 --no-parallel-packages --parallel
+testudos run ./pkg1 ./pkg2 --no-parallel-packages --parallel
 ```
 
 ## Parallelism Control Matrix
@@ -180,7 +180,7 @@ Each package's test output is captured and stored separately in `PackageResult`.
 ## Coverage Handling
 
 Coverage remains per-package:
-- Each package has its own `.testudo/coverage/` directory
+- Each package has its own `.testudos/coverage/` directory
 - Coverage combine/report operates per-package
 - Future: Optional cross-package coverage aggregation
 
@@ -188,10 +188,10 @@ Coverage remains per-package:
 
 | File | Change Type | Description |
 |------|-------------|-------------|
-| `src/testudo/workspace.py` | New | Package discovery and data structures |
-| `src/testudo/multi_runner.py` | New | Multi-package orchestration |
-| `src/testudo/ui.py` | Modified | Add `MultiPackageProgressDisplay` |
-| `src/testudo/cli.py` | Modified | Add multi-package CLI options and routing |
+| `src/testudos/workspace.py` | New | Package discovery and data structures |
+| `src/testudos/multi_runner.py` | New | Multi-package orchestration |
+| `src/testudos/ui.py` | Modified | Add `MultiPackageProgressDisplay` |
+| `src/testudos/cli.py` | Modified | Add multi-package CLI options and routing |
 
 ## Implementation Order
 

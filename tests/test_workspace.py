@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from testudo.executor import TestResult
-from testudo.workspace import (
+from testudos.executor import TestResult
+from testudos.workspace import (
     PackageResult,
     PackageSpec,
     WorkspaceConfig,

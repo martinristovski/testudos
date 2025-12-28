@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 import pytest
 from packaging.specifiers import SpecifierSet
 
-from testudo.versions import (
+from testudos.versions import (
     CacheConfig,
     VersionResolutionError,
     get_supported_python_versions,
@@ -189,7 +189,7 @@ class TestResolveTestVersions:
         pyproject = temp_pyproject(">=3.11")
 
         with patch(
-            "testudo.versions.get_supported_python_versions",
+            "testudos.versions.get_supported_python_versions",
             return_value=["3.10", "3.11", "3.12", "3.13"],
         ):
             versions = resolve_test_versions(pyproject)
@@ -230,7 +230,7 @@ class TestResolveTestVersions:
         pyproject = temp_pyproject(">=3.20")
 
         with patch(
-            "testudo.versions.get_supported_python_versions",
+            "testudos.versions.get_supported_python_versions",
             return_value=["3.10", "3.11", "3.12"],
         ):
             with pytest.raises(VersionResolutionError, match="No Python versions found"):
@@ -241,7 +241,7 @@ class TestResolveTestVersions:
         pyproject = temp_pyproject(">=3.11,<3.13")
 
         with patch(
-            "testudo.versions.get_supported_python_versions",
+            "testudos.versions.get_supported_python_versions",
             return_value=["3.10", "3.11", "3.12", "3.13"],
         ):
             versions = resolve_test_versions(pyproject)

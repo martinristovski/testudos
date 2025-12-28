@@ -4,7 +4,7 @@ import asyncio
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from testudo.executor import (
+from testudos.executor import (
     TestResult,
     TestStatus,
     _build_test_command,
@@ -211,7 +211,7 @@ class TestRunTestsSequential:
 
     def test_all_pass(self):
         """Test when all versions pass."""
-        with patch("testudo.executor.run_single_test") as mock_run:
+        with patch("testudos.executor.run_single_test") as mock_run:
             mock_run.side_effect = [
                 TestResult(version="3.11", success=True, return_code=0),
                 TestResult(version="3.12", success=True, return_code=0),
@@ -229,7 +229,7 @@ class TestRunTestsSequential:
 
     def test_one_fails_fail_fast(self):
         """Test fail-fast behavior when one version fails."""
-        with patch("testudo.executor.run_single_test") as mock_run:
+        with patch("testudos.executor.run_single_test") as mock_run:
             mock_run.side_effect = [
                 TestResult(version="3.11", success=True, return_code=0),
                 TestResult(version="3.12", success=False, return_code=1),
@@ -250,7 +250,7 @@ class TestRunTestsSequential:
 
     def test_one_fails_continue(self):
         """Test continuing after failure when fail_fast=False."""
-        with patch("testudo.executor.run_single_test") as mock_run:
+        with patch("testudos.executor.run_single_test") as mock_run:
             mock_run.side_effect = [
                 TestResult(version="3.11", success=True, return_code=0),
                 TestResult(version="3.12", success=False, return_code=1),
@@ -281,7 +281,7 @@ class TestRunTestsSequential:
 
     def test_passes_working_dir(self):
         """Test that working directory is passed correctly."""
-        with patch("testudo.executor.run_single_test") as mock_run:
+        with patch("testudos.executor.run_single_test") as mock_run:
             mock_run.return_value = TestResult(version="3.11", success=True, return_code=0)
             working_dir = Path("/test/path")
 

@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [0.10.0] - 2025-12-27
+
+### Changed
+ - Renamed project to testudos
 
 ## [0.9.0] - 2025-12-27
 
@@ -56,12 +60,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.5.0] - 2025-12-26
 
 ### Changed
-- Removed `just` integration in favor of native testudo commands
-- Simplified CLI interface - testudo now handles all commands directly
+- Removed `just` integration in favor of native testudos commands
+- Simplified CLI interface - testudos now handles all commands directly
 
 ### Removed
 - Justfile generation feature (Phase 4 functionality)
-- `testudo generate` command
+- `testudos generate` command
 
 ### Dependencies
 - Bumped `typer` to >=0.21.0
@@ -75,13 +79,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Coverage aggregation across Python versions
-- `testudo run --coverage` flag for collecting coverage data
-- `testudo coverage combine` command for merging coverage from multiple versions
-- `testudo coverage report` command with multiple format support (term, html, xml, json, lcov)
-- `testudo coverage clean` command for removing coverage artifacts
+- `testudos run --coverage` flag for collecting coverage data
+- `testudos coverage combine` command for merging coverage from multiple versions
+- `testudos coverage report` command with multiple format support (term, html, xml, json, lcov)
+- `testudos coverage clean` command for removing coverage artifacts
 - `--coverage-report` option for specifying report formats
 - `--coverage-fail-under` option for enforcing coverage thresholds
-- Coverage configuration options in `[tool.testudo]`
+- Coverage configuration options in `[tool.testudos]`
 
 ## [0.3.0] - 2025-12-26
 
@@ -110,7 +114,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0] - 2025-12-26
 
 ### Added
-- Initial release of testudo
+- Initial release of testudos
 - Core Python version detection from `pyproject.toml` `requires-python` field
 - Automatic fetching of supported Python versions from endoflife.date API
 - 24-hour TTL caching for API responses with offline fallback
@@ -120,9 +124,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--fail-fast` / `-f` flag to stop on first failure
 - `--verbose` / `-v` flag for detailed output
 - `--dry-run` / `-n` flag to preview commands
-- `testudo run` command for executing tests
-- `testudo versions` command to display compatible Python versions
-- Configuration via `[tool.testudo]` in `pyproject.toml`
+- `testudos run` command for executing tests
+- `testudos versions` command to display compatible Python versions
+- Configuration via `[tool.testudos]` in `pyproject.toml`
 - Rich terminal UI with progress display
 - Support for custom test commands and arguments
 
@@ -134,13 +138,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Architecture documentation and implementation roadmap
 - Design decisions document
 
-[0.9.0]: https://github.com/martinristovski/testudo/compare/v0.8.0...v0.9.0
-[0.8.0]: https://github.com/martinristovski/testudo/compare/v0.7.0...v0.8.0
-[0.7.0]: https://github.com/martinristovski/testudo/compare/v0.6.0...v0.7.0
-[0.6.0]: https://github.com/martinristovski/testudo/compare/v0.5.0...v0.6.0
-[0.5.0]: https://github.com/martinristovski/testudo/compare/v0.4.0...v0.5.0
-[0.4.0]: https://github.com/martinristovski/testudo/compare/v0.3.0...v0.4.0
-[0.3.0]: https://github.com/martinristovski/testudo/compare/v0.2.0...v0.3.0
-[0.2.0]: https://github.com/martinristovski/testudo/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/martinristovski/testudo/compare/v0.0.1...v0.1.0
-[0.0.1]: https://github.com/martinristovski/testudo/releases/tag/v0.0.1
+[0.9.0]: https://github.com/martinristovski/testudoss/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/martinristovski/testudoss/compare/v0.7.0...v0.8.0
+[0.7.0]: https://github.com/martinristovski/testudoss/compare/v0.6.0...v0.7.0
+[0.6.0]: https://github.com/martinristovski/testudoss/compare/v0.5.0...v0.6.0
+[0.5.0]: https://github.com/martinristovski/testudoss/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/martinristovski/testudoss/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/martinristovski/testudoss/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/martinristovski/testudoss/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/martinristovski/testudoss/compare/v0.0.1...v0.1.0
+[0.0.1]: https://github.com/martinristovski/testudoss/releases/tag/v0.0.1

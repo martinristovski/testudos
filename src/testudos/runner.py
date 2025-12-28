@@ -1,4 +1,4 @@
-"""Test runner orchestration for testudo.
+"""Test runner orchestration for testudos.
 
 This module provides a high-level TestRunner class that orchestrates
 test execution across multiple Python versions, abstracting the details
@@ -10,14 +10,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from testudo.config import TestudoConfig
-from testudo.executor import (
+from testudos.config import TestudosConfig
+from testudos.executor import (
     TestResult,
     TestStatus,
     run_tests_parallel_async,
     run_tests_sequential,
 )
-from testudo.versions import resolve_test_versions
+from testudos.versions import resolve_test_versions
 
 
 @dataclass
@@ -90,7 +90,7 @@ class RunPlan:
 
         if self.coverage:
             # Add coverage wrapping
-            from testudo.coverage import get_coverage_data_path
+            from testudos.coverage import get_coverage_data_path
 
             coverage_data_file = get_coverage_data_path(self.working_dir, version)
             source_dirs = self.coverage_source if self.coverage_source else ["src"]
@@ -125,7 +125,7 @@ class TestRunner:
     def __init__(
         self,
         project_path: Path,
-        config: TestudoConfig | None = None,
+        config: TestudosConfig | None = None,
         explicit_versions: list[str] | None = None,
     ) -> None:
         """Initialize the test runner.
@@ -141,14 +141,14 @@ class TestRunner:
 
         # Load configuration if not provided
         if config is None:
-            self._config = TestudoConfig.from_pyproject(self.pyproject_path)
+            self._config = TestudosConfig.from_pyproject(self.pyproject_path)
         else:
             self._config = config
 
         self._resolved_versions: list[str] | None = None
 
     @property
-    def config(self) -> TestudoConfig:
+    def config(self) -> TestudosConfig:
         """Get the loaded configuration."""
         return self._config
 

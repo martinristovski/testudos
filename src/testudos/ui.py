@@ -1,4 +1,4 @@
-"""UI components for testudo.
+"""UI components for testudos.
 
 This module provides the display and progress components for the CLI,
 including Rich-based tables and live progress displays.
@@ -14,11 +14,11 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
-from testudo.coverage import CoverageSummary
-from testudo.executor import TestResult, TestStatus
+from testudos.coverage import CoverageSummary
+from testudos.executor import TestResult, TestStatus
 
 if TYPE_CHECKING:
-    from testudo.workspace import PackageSpec, WorkspaceResult
+    from testudos.workspace import PackageSpec, WorkspaceResult
 
 # Rich console for formatted output
 console = Console()

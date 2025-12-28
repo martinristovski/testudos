@@ -1,10 +1,10 @@
-# Testudo Architecture Plan
+# Testudos Architecture Plan
 
 > A testing harness for Python packages using uv's isolated environments.
 
 ## Overview
 
-Testudo provides a simple way to run a Python package's test suite across multiple Python versions. It leverages:
+Testudos provides a simple way to run a Python package's test suite across multiple Python versions. It leverages:
 
 - **[uv](https://docs.astral.sh/uv/)** - Fast Python package manager with built-in version management
 
@@ -26,7 +26,7 @@ The core idea is inspired by approaches outlined in:
 
 ### Python Version Resolution
 
-Testudo determines which Python versions to test against by computing the **intersection** of:
+Testudos determines which Python versions to test against by computing the **intersection** of:
 
 1. **Currently Supported Python Versions** (from [endoflife.date API](https://endoflife.date/api/python.json))
    - Versions in "bugfix" or "security" support phase
@@ -86,9 +86,9 @@ sequenceDiagram
     participant Executor
     participant uv
 
-    User->>CLI: testudo run --parallel
+    User->>CLI: testudos run --parallel
     CLI->>Config: Load pyproject.toml
-    Config-->>CLI: TestudoConfig
+    Config-->>CLI: TestudosConfig
 
     CLI->>Versions: resolve_test_versions()
     Versions->>Versions: Fetch endoflife.date API
@@ -117,7 +117,7 @@ sequenceDiagram
 
 ```mermaid
 flowchart TB
-    subgraph testudo["testudo"]
+    subgraph testudos["testudos"]
         CLI["CLI<br/><small>cli.py</small>"]
         UI["UI Components<br/><small>ui.py</small>"]
         Config["Config<br/><small>config.py</small>"]
@@ -157,10 +157,10 @@ flowchart TB
 ### File Structure
 
 ```
-testudo/
+testudos/
 ├── pyproject.toml           # Package metadata
 ├── src/
-│   └── testudo/
+│   └── testudos/
 │       ├── __init__.py      # Public API exports
 │       ├── cli.py           # CLI entry point (typer)
 │       ├── ui.py            # UI components (Rich tables, progress)
@@ -241,7 +241,7 @@ def resolve_test_versions(
 Support configuration via `pyproject.toml`:
 
 ```toml
-[tool.testudo]
+[tool.testudos]
 # Override default Python versions (optional)
 python-versions = ["3.10", "3.11", "3.12", "3.13"]
 
@@ -262,7 +262,7 @@ max-jobs = 4
 from dataclasses import dataclass, field
 
 @dataclass
-class TestudoConfig:
+class TestudosConfig:
     python_versions: list[str] | None = None
     test_command: str = "pytest"
     test_args: list[str] = field(default_factory=list)
@@ -270,13 +270,13 @@ class TestudoConfig:
     max_jobs: int | None = None
 
     @classmethod
-    def from_pyproject(cls, path: str) -> "TestudoConfig":
+    def from_pyproject(cls, path: str) -> "TestudosConfig":
         import tomllib
 
         with open(path, "rb") as f:
             data = tomllib.load(f)
 
-        tool_config = data.get("tool", {}).get("testudo", {})
+        tool_config = data.get("tool", {}).get("testudos", {})
 
         return cls(
             python_versions=tool_config.get("python-versions"),
@@ -347,7 +347,7 @@ from pathlib import Path
 from rich.console import Console
 from rich.table import Table
 
-app = typer.Typer(help="Testudo - Multi-Python version test harness")
+app = typer.Typer(help="Testudos - Multi-Python version test harness")
 console = Console()
 
 @app.command()
@@ -358,12 +358,12 @@ def run(
     jobs: int = typer.Option(None, "--jobs", "-j", help="Max parallel jobs"),
 ):
     """Run tests across multiple Python versions."""
-    from testudo.config import TestudoConfig
-    from testudo.versions import resolve_test_versions
-    from testudo.executor import run_tests_sequential, run_tests_parallel
+    from testudos.config import TestudosConfig
+    from testudos.versions import resolve_test_versions
+    from testudos.executor import run_tests_sequential, run_tests_parallel
 
     pyproject_path = path / "pyproject.toml"
-    config = TestudoConfig.from_pyproject(str(pyproject_path))
+    config = TestudosConfig.from_pyproject(str(pyproject_path))
 
     # Resolve versions
     test_versions = versions or config.python_versions
@@ -399,7 +399,7 @@ def versions(
     path: Path = typer.Argument(Path("."), help="Path to the Python package"),
 ):
     """Show Python versions that would be tested."""
-    from testudo.versions import resolve_test_versions, get_supported_python_versions
+    from testudos.versions import resolve_test_versions, get_supported_python_versions
 
     pyproject_path = path / "pyproject.toml"
 
@@ -470,7 +470,7 @@ gantt
 
 ### Asyncio-based Parallel Execution
 
-Testudo uses asyncio for parallel test execution, providing:
+Testudos uses asyncio for parallel test execution, providing:
 
 - Full control over concurrency
 - Better error handling
@@ -513,8 +513,8 @@ flowchart LR
 - [x] Sequential executor (`executor.py`)
 - [x] Integration with uv (`uv run --isolated`)
 - [x] Basic result reporting with rich tables
-- [x] `testudo run` command
-- [x] `testudo versions` command
+- [x] `testudos run` command
+- [x] `testudos versions` command
 - [x] Fail-fast behavior
 
 ### Phase 3: Parallel Execution ✅ COMPLETE
@@ -531,7 +531,7 @@ flowchart LR
 - [x] Coverage aggregation with `coverage combine`
 - [x] Multiple report formats (term, html, xml, json, lcov)
 - [x] Coverage threshold enforcement
-- [x] `testudo coverage` subcommands
+- [x] `testudos coverage` subcommands
 
 ### Phase 5: Polish & Documentation ✅ COMPLETE
 - [x] Rich output formatting
@@ -573,28 +573,28 @@ Note: `tomllib` is included in Python 3.11+ stdlib.
 
 ```bash
 # Run tests on auto-detected Python versions
-testudo run
+testudos run
 
 # Run tests in parallel
-testudo run --parallel
+testudos run --parallel
 
 # Limit parallel jobs
-testudo run --parallel --jobs 2
+testudos run --parallel --jobs 2
 
 # Test specific versions only
-testudo run --python 3.11 --python 3.12
+testudos run --python 3.11 --python 3.12
 
 # Show which versions would be tested
-testudo versions
+testudos versions
 
 # Run with coverage
-testudo run --coverage --coverage-report html
+testudos run --coverage --coverage-report html
 ```
 
 ### With pyproject.toml Configuration
 
 ```toml
-[tool.testudo]
+[tool.testudos]
 test-command = "pytest"
 test-args = ["-v", "--cov=mypackage"]
 parallel = true
@@ -607,7 +607,7 @@ coverage-report = ["html", "xml"]
 
 ## Resolved Design Decisions
 
-1. **Caching**: ✅ API responses are cached to `~/.cache/testudo/endoflife.json` with a 24-hour TTL. The cache location respects `XDG_CACHE_HOME` if set. Cache configuration is injectable via `CacheConfig` for testing.
+1. **Caching**: ✅ API responses are cached to `~/.cache/testudos/endoflife.json` with a 24-hour TTL. The cache location respects `XDG_CACHE_HOME` if set. Cache configuration is injectable via `CacheConfig` for testing.
 
 2. **Offline mode**: ✅ Implemented a fallback chain:
    - Try cache first (if fresh)
@@ -615,7 +615,7 @@ coverage-report = ["html", "xml"]
    - Fall back to expired cache (with warning)
    - Fall back to bundled versions `["3.11", "3.12", "3.13", "3.14"]` (with warning)
 
-3. **Custom test runners**: ✅ Configurable via `test-command` in `[tool.testudo]`. Defaults to `pytest` but supports any command.
+3. **Custom test runners**: ✅ Configurable via `test-command` in `[tool.testudos]`. Defaults to `pytest` but supports any command.
 
 4. **Version validation**: ✅ Added `PythonVersion` type that validates explicit version strings, preventing invalid versions like `"foo"` or `"3.1.1"` from being passed to uv.
 
@@ -626,7 +626,7 @@ coverage-report = ["html", "xml"]
 A high-level `TestRunner` class that orchestrates test execution:
 
 ```python
-from testudo import TestRunner, RunOptions
+from testudos import TestRunner, RunOptions
 
 runner = TestRunner(project_path=Path("."))
 plan = runner.plan(RunOptions(parallel=True, dry_run=True))
@@ -644,18 +644,18 @@ results = runner.run(RunOptions(parallel=True))
 Preview commands without execution:
 
 ```bash
-testudo run --dry-run
-testudo run -n
+testudos run --dry-run
+testudos run -n
 ```
 
 Shows a table of settings and the exact commands that would be executed.
 
 ### Configuration Validation
 
-Schema-based validation for `[tool.testudo]`:
+Schema-based validation for `[tool.testudos]`:
 
 ```python
-from testudo import validate_config, ConfigValidationError
+from testudos import validate_config, ConfigValidationError
 
 config = {"test-command": "pytest", "unknown-key": "value"}
 warnings = validate_config(config)  # Returns ["Unknown configuration key: 'unknown-key'"]
@@ -669,7 +669,7 @@ validate_config(config)  # Raises ConfigValidationError
 Safe command construction with validation:
 
 ```python
-from testudo import validate_version, validate_test_command, validate_test_args
+from testudos import validate_version, validate_test_command, validate_test_args
 
 validate_version("3.11")  # OK
 validate_version("invalid")  # Raises CommandValidationError
@@ -686,11 +686,11 @@ validate_test_args(["$(whoami)"])  # Raises CommandValidationError
 For testing and temporary cache configuration changes:
 
 ```python
-from testudo import CacheConfig, cache_config_context
+from testudos import CacheConfig, cache_config_context
 
 temp_config = CacheConfig(
-    cache_dir=Path("/tmp/testudo"),
-    cache_file=Path("/tmp/testudo/cache.json"),
+    cache_dir=Path("/tmp/testudos"),
+    cache_file=Path("/tmp/testudos/cache.json"),
     ttl=timedelta(hours=1),
 )
 

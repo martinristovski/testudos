@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 from rich.console import Console
 
-from testudo.executor import TestResult, TestStatus
-from testudo.ui import MultiPackageProgressDisplay, display_multi_package_results
-from testudo.workspace import PackageResult, PackageSpec, WorkspaceResult
+from testudos.executor import TestResult, TestStatus
+from testudos.ui import MultiPackageProgressDisplay, display_multi_package_results
+from testudos.workspace import PackageResult, PackageSpec, WorkspaceResult
 
 
 def strip_ansi(text: str) -> str:
@@ -239,14 +239,14 @@ class TestDisplayMultiPackageResults:
         output_file = StringIO()
         test_console = Console(file=output_file, force_terminal=True)
 
-        import testudo.ui
+        import testudos.ui
 
-        original_console = testudo.ui.console
-        testudo.ui.console = test_console
+        original_console = testudos.ui.console
+        testudos.ui.console = test_console
         try:
             display_multi_package_results(result)
         finally:
-            testudo.ui.console = original_console
+            testudos.ui.console = original_console
 
         output = strip_ansi(output_file.getvalue())
         assert "pkg1" in output
@@ -279,14 +279,14 @@ class TestDisplayMultiPackageResults:
         output_file = StringIO()
         test_console = Console(file=output_file, force_terminal=True)
 
-        import testudo.ui
+        import testudos.ui
 
-        original_console = testudo.ui.console
-        testudo.ui.console = test_console
+        original_console = testudos.ui.console
+        testudos.ui.console = test_console
         try:
             display_multi_package_results(result)
         finally:
-            testudo.ui.console = original_console
+            testudos.ui.console = original_console
 
         output = strip_ansi(output_file.getvalue())
         assert "FAILED" in output

@@ -1,8 +1,8 @@
-# Testudo Implementation Roadmap
+# Testudos Implementation Roadmap
 
 ## Quick Summary
 
-Testudo is a multi-Python version testing harness using uv's isolated environments. It automatically determines which Python versions to test based on:
+Testudos is a multi-Python version testing harness using uv's isolated environments. It automatically determines which Python versions to test based on:
 
 1. **Currently supported Python versions** (from endoflife.date API)
 2. **Package compatibility** (from `requires-python` in pyproject.toml)
@@ -50,33 +50,33 @@ flowchart TB
 ### Phase 1: Foundation (Core) ✅ COMPLETE
 
 **Files created:**
-- ✅ `src/testudo/__init__.py` - Package init
-- ✅ `src/testudo/versions.py` - Version resolution logic
-- ✅ `src/testudo/config.py` - Configuration loading
+- ✅ `src/testudos/__init__.py` - Package init
+- ✅ `src/testudos/versions.py` - Version resolution logic
+- ✅ `src/testudos/config.py` - Configuration loading
 - ✅ `pyproject.toml` - Package metadata
 
 **Completed tasks:**
 1. ✅ Fetch supported Python versions from `https://endoflife.date/api/python.json`
 2. ✅ Parse `requires-python` from target package's pyproject.toml using `packaging.specifiers`
 3. ✅ Compute intersection of supported and compatible versions
-4. ✅ Define `TestudoConfig` dataclass for `[tool.testudo]` settings
+4. ✅ Define `TestudosConfig` dataclass for `[tool.testudos]` settings
 5. ✅ API caching with TTL (24 hours)
 6. ✅ Offline fallback to bundled versions
 
 **Test with:**
 ```bash
-python -c "from testudo.versions import resolve_test_versions; print(resolve_test_versions('.'))"
+python -c "from testudos.versions import resolve_test_versions; print(resolve_test_versions('.'))"
 ```
 
 ### Phase 2: Sequential Execution ✅ COMPLETE
 
 **Files created:**
-- ✅ `src/testudo/executor.py` - Test execution logic
-- ✅ `src/testudo/cli.py` - CLI entry point
+- ✅ `src/testudos/executor.py` - Test execution logic
+- ✅ `src/testudos/cli.py` - CLI entry point
 
 **Completed tasks:**
 1. ✅ Implement `run_tests_sequential()` using `subprocess.run()`
-2. ✅ Build basic CLI with `typer`: `testudo run`, `testudo versions`
+2. ✅ Build basic CLI with `typer`: `testudos run`, `testudos versions`
 3. ✅ Format output with `rich` tables
 4. ✅ Fail-fast behavior (stop on first failure)
 5. ✅ Check for `uv` availability
@@ -88,15 +88,15 @@ uv run --isolated --python=3.11 pytest
 
 **Test with:**
 ```bash
-testudo run ./path/to/package
-testudo versions
+testudos run ./path/to/package
+testudos versions
 ```
 
 ### Phase 3: Parallel Execution ✅ COMPLETE
 
 **Files updated:**
-- ✅ `src/testudo/executor.py` - Added parallel execution with asyncio
-- ✅ `src/testudo/cli.py` - Added parallel flags and Rich live progress display
+- ✅ `src/testudos/executor.py` - Added parallel execution with asyncio
+- ✅ `src/testudos/cli.py` - Added parallel flags and Rich live progress display
 - ✅ `tests/test_executor.py` - Added comprehensive parallel execution tests
 
 **Completed tasks:**
@@ -110,30 +110,30 @@ testudo versions
 
 **Test with:**
 ```bash
-testudo run --parallel --jobs 4
-testudo run -P -j 2
+testudos run --parallel --jobs 4
+testudos run -P -j 2
 ```
 
 ### Phase 4: Coverage ✅ COMPLETE
 
 **Files created:**
-- ✅ `src/testudo/coverage.py` - Coverage data management
+- ✅ `src/testudos/coverage.py` - Coverage data management
 
 **Completed tasks:**
 1. ✅ Collect coverage data across Python versions
 2. ✅ Combine coverage data with `coverage combine`
 3. ✅ Generate reports in multiple formats (term, html, xml, json, lcov)
-4. ✅ Add `testudo coverage combine` command
-5. ✅ Add `testudo coverage report` command
-6. ✅ Add `testudo coverage clean` command
+4. ✅ Add `testudos coverage combine` command
+5. ✅ Add `testudos coverage report` command
+6. ✅ Add `testudos coverage clean` command
 7. ✅ Coverage threshold enforcement with `--coverage-fail-under`
 
 **Test with:**
 ```bash
-testudo run --coverage
-testudo run --coverage --coverage-report html
-testudo coverage combine
-testudo coverage report --format html
+testudos run --coverage
+testudos run --coverage --coverage-report html
+testudos coverage combine
+testudos coverage report --format html
 ```
 
 ### Phase 5: Polish ✅ COMPLETE
@@ -174,11 +174,11 @@ uv run pytest -v
 
 ```mermaid
 flowchart TB
-    subgraph root["testudo/"]
+    subgraph root["testudos/"]
         pyproject["pyproject.toml"]
         readme["README.md"]
 
-        subgraph src["src/testudo/"]
+        subgraph src["src/testudos/"]
             init["__init__.py"]
             cli["cli.py"]
             config["config.py"]
@@ -217,14 +217,14 @@ flowchart TB
 ```
 
 ```
-testudo/
+testudos/
 ├── pyproject.toml
 ├── README.md
 ├── src/
-│   └── testudo/
+│   └── testudos/
 │       ├── __init__.py
 │       ├── cli.py           # typer CLI
-│       ├── config.py        # TestudoConfig
+│       ├── config.py        # TestudosConfig
 │       ├── versions.py      # Version resolution
 │       ├── executor.py      # Sequential/parallel runners
 │       ├── runner.py        # TestRunner orchestration
@@ -249,7 +249,7 @@ testudo/
 
 ```toml
 [project]
-name = "testudo"
+name = "testudos"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
@@ -260,7 +260,7 @@ dependencies = [
 ]
 
 [project.scripts]
-testudo = "testudo.cli:app"
+testudos = "testudos.cli:app"
 ```
 
 ---
@@ -335,7 +335,7 @@ Rationale:
 ### Implemented Commands
 
 ```
-testudo run [PATH] [OPTIONS]
+testudos run [PATH] [OPTIONS]
     Run tests across multiple Python versions
 
     Arguments:
@@ -353,23 +353,23 @@ testudo run [PATH] [OPTIONS]
       --coverage-fail-under FLOAT  Fail if coverage below threshold
       --help               Show help
 
-testudo versions [PATH]
+testudos versions [PATH]
     Show Python versions that would be tested
 
     Arguments:
       PATH                 Path to the Python package (default: .)
 
-testudo coverage combine [PATH]
+testudos coverage combine [PATH]
     Combine coverage data from multiple Python versions
 
-testudo coverage report [PATH] [OPTIONS]
+testudos coverage report [PATH] [OPTIONS]
     Generate coverage report from collected data
 
     Options:
       -f, --format TEXT    Report format (term, html, xml, json, lcov)
       --fail-under FLOAT   Fail if coverage below threshold
 
-testudo coverage clean [PATH]
+testudos coverage clean [PATH]
     Remove all coverage data files
 ```
 
@@ -379,13 +379,13 @@ testudo coverage clean [PATH]
 
 1. **Unit tests**: Mock httpx for API calls, use temp directories for config
 2. **Integration tests**: Test against real small package
-3. **Dogfooding**: Use testudo to test testudo itself
+3. **Dogfooding**: Use testudos to test testudos itself
 
 ---
 
 ## Future Enhancements
 
-- [ ] Generate GitHub Actions workflow (`testudo ci --github-actions`)
-- [ ] Support for tox.ini migration (`testudo migrate-from-tox`)
-- [ ] Watch mode (`testudo run --watch`)
+- [ ] Generate GitHub Actions workflow (`testudos ci --github-actions`)
+- [ ] Support for tox.ini migration (`testudos migrate-from-tox`)
+- [ ] Watch mode (`testudos run --watch`)
 - [ ] Pre-commit hook integration

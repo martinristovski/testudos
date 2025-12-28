@@ -6,10 +6,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from testudo.executor import TestResult, TestStatus
-from testudo.multi_runner import MultiPackageRunner
-from testudo.runner import RunOptions
-from testudo.workspace import WorkspaceConfig
+from testudos.executor import TestResult, TestStatus
+from testudos.multi_runner import MultiPackageRunner
+from testudos.runner import RunOptions
+from testudos.workspace import WorkspaceConfig
 
 
 @pytest.fixture
@@ -54,7 +54,7 @@ class TestMultiPackageRunner:
         """Test get_all_versions returns versions for all packages."""
         runner = MultiPackageRunner(config=workspace_config)
 
-        with patch("testudo.runner.resolve_test_versions") as mock_resolve:
+        with patch("testudos.runner.resolve_test_versions") as mock_resolve:
             mock_resolve.return_value = ["3.11", "3.12"]
             versions = runner.get_all_versions()
 
@@ -67,7 +67,7 @@ class TestMultiPackageRunner:
         runner = MultiPackageRunner(config=workspace_config)
         pkg_name = workspace_config.packages[0].display_name
 
-        with patch("testudo.runner.resolve_test_versions") as mock_resolve:
+        with patch("testudos.runner.resolve_test_versions") as mock_resolve:
             mock_resolve.return_value = ["3.11", "3.12"]
             versions = runner.get_package_versions(pkg_name)
 
@@ -77,7 +77,7 @@ class TestMultiPackageRunner:
         """Test get_package_versions raises for unknown package."""
         runner = MultiPackageRunner(config=workspace_config)
 
-        with patch("testudo.runner.resolve_test_versions") as mock_resolve:
+        with patch("testudos.runner.resolve_test_versions") as mock_resolve:
             mock_resolve.return_value = ["3.11"]
             # Initialize first
             runner._ensure_initialized()
@@ -92,7 +92,7 @@ class TestMultiPackageRunner:
         options = RunOptions(parallel=True)
 
         # Mock the TestRunner.run_async
-        with patch("testudo.runner.resolve_test_versions") as mock_resolve:
+        with patch("testudos.runner.resolve_test_versions") as mock_resolve:
             mock_resolve.return_value = ["3.11"]
 
             with patch.object(runner, "_run_package", new_callable=AsyncMock) as mock_run:
@@ -112,7 +112,7 @@ class TestMultiPackageRunner:
         runner = MultiPackageRunner(config=workspace_config)
         options = RunOptions(parallel=False)
 
-        with patch("testudo.runner.resolve_test_versions") as mock_resolve:
+        with patch("testudos.runner.resolve_test_versions") as mock_resolve:
             mock_resolve.return_value = ["3.11"]
 
             with patch.object(runner, "_run_package", new_callable=AsyncMock) as mock_run:
@@ -141,7 +141,7 @@ class TestMultiPackageRunner:
         ) -> None:
             callbacks_received.append((pkg_name, version, status))
 
-        with patch("testudo.runner.resolve_test_versions") as mock_resolve:
+        with patch("testudos.runner.resolve_test_versions") as mock_resolve:
             mock_resolve.return_value = ["3.11"]
 
             # Mock run_async to actually call the callback
@@ -155,7 +155,7 @@ class TestMultiPackageRunner:
                     )
                 return {"3.11": TestResult(version="3.11", success=True, return_code=0)}
 
-            with patch("testudo.runner.TestRunner.run_async", side_effect=mock_run_async):
+            with patch("testudos.runner.TestRunner.run_async", side_effect=mock_run_async):
                 await runner.run_all_async(options, on_status_change=callback)
 
         # Should have received callbacks for both packages
@@ -183,7 +183,7 @@ class TestMultiPackageRunner:
             running_count -= 1
             return (name, MagicMock(success=True, results={}))
 
-        with patch("testudo.runner.resolve_test_versions") as mock_resolve:
+        with patch("testudos.runner.resolve_test_versions") as mock_resolve:
             mock_resolve.return_value = ["3.11"]
 
             with patch.object(runner, "_run_package", side_effect=mock_run_package):
@@ -197,7 +197,7 @@ class TestMultiPackageRunner:
         runner = MultiPackageRunner(config=workspace_config)
         options = RunOptions(parallel=True)
 
-        with patch("testudo.runner.resolve_test_versions") as mock_resolve:
+        with patch("testudos.runner.resolve_test_versions") as mock_resolve:
             mock_resolve.return_value = ["3.11"]
 
             with patch.object(runner, "_run_package", new_callable=AsyncMock) as mock_run:
@@ -215,7 +215,7 @@ class TestMultiPackageRunner:
         explicit = ["3.11", "3.12"]
         runner = MultiPackageRunner(config=workspace_config, explicit_versions=explicit)
 
-        with patch("testudo.runner.resolve_test_versions") as mock_resolve:
+        with patch("testudos.runner.resolve_test_versions") as mock_resolve:
             mock_resolve.return_value = explicit
             runner._ensure_initialized()
 

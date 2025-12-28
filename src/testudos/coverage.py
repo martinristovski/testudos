@@ -1,11 +1,11 @@
-"""Coverage collection and aggregation for testudo.
+"""Coverage collection and aggregation for testudos.
 
 This module provides functionality for collecting test coverage data
 across multiple Python versions and combining them into unified reports.
 
 The coverage workflow:
 1. Run tests with coverage for each Python version
-2. Store coverage data per version in .testudo/coverage/
+2. Store coverage data per version in .testudos/coverage/
 3. Combine all coverage data into a single file
 4. Generate reports in requested formats
 """
@@ -32,7 +32,7 @@ class CoverageNotAvailableError(CoverageError):
 
 
 # Default directory for coverage data storage
-COVERAGE_DIR = ".testudo/coverage"
+COVERAGE_DIR = ".testudos/coverage"
 
 
 @dataclass
