@@ -1,5 +1,5 @@
-# Run all CI checks (lint, type-check, test, dogfood)
-ci: install lint type-check test dogfood
+# Run all CI checks (lint, type-check, test, dogfood, check-version)
+ci: install lint type-check test dogfood check-version
 
 # Run linting checks (ruff check + format check)
 lint:
@@ -22,6 +22,10 @@ dogfood:
 fix:
     uv run ruff check --fix src tests
     uv run ruff format src tests
+
+# Check version bump and changelog entry
+check-version:
+    uv run scripts/check_version_bump.py
 
 # Install dev dependencies
 install:

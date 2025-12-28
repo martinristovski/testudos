@@ -14,6 +14,7 @@ from rich.live import Live
 from rich.table import Table
 
 from testudo.coverage import (
+    CoverageResult,
     check_coverage_available,
     clean_coverage_data,
     generate_coverage_report,
@@ -112,7 +113,7 @@ async def _run_parallel_with_display_async(
         # Flag to signal when tests are complete
         tests_complete = asyncio.Event()
 
-        async def update_display():
+        async def update_display() -> None:
             """Background task to update the display periodically."""
             while not tests_complete.is_set():
                 live.update(progress.render())
@@ -196,7 +197,7 @@ async def _run_multi_package_with_display_async(
         # Flag to signal when tests are complete
         tests_complete = asyncio.Event()
 
-        async def update_display():
+        async def update_display() -> None:
             """Background task to update the display periodically."""
             while not tests_complete.is_set():
                 live.update(progress.render())
@@ -929,7 +930,7 @@ def coverage_combine(
     for f in data_files:
         print_info(f"  {f.name}")
 
-    async def do_combine():
+    async def do_combine() -> CoverageResult:
         return await run_coverage_combine(path, data_files)
 
     result = asyncio.run(do_combine())
@@ -998,7 +999,7 @@ def coverage_report_cmd(
         data_file = data_files[-1]  # Use most recent
         print_info(f"[bold]Using coverage data:[/bold] {data_file}")
 
-    async def do_report():
+    async def do_report() -> CoverageResult:
         return await generate_coverage_report(path, data_file, format, fail_under)
 
     result = asyncio.run(do_report())

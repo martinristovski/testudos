@@ -291,19 +291,19 @@ class TestExecutorIntegration:
         subprocess.run(["which", "uv"], capture_output=True).returncode != 0,
         reason="uv not available",
     )
-    def test_parallel_execution(self, sample_package):
+    async def test_parallel_execution(self, sample_package):
         """Test parallel test execution."""
-        from testudo.executor import run_tests_parallel
+        from testudo.executor import run_tests_parallel_async
         from testudo.versions import resolve_test_versions
 
         versions = resolve_test_versions(sample_package / "pyproject.toml")[:2]  # Limit to 2
 
-        results = run_tests_parallel(
+        results = await run_tests_parallel_async(
             versions=versions,
             test_command="pytest",
             test_args=["-v"],
             working_dir=sample_package,
-            max_workers=2,
+            max_concurrent=2,
         )
 
         # All should pass

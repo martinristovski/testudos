@@ -15,7 +15,6 @@ import re
 import subprocess
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -400,93 +399,6 @@ def run_tests_sequential(
         if fail_fast and not result.success:
             # Stop on first failure
             break
-
-    return results
-
-
-def run_tests_parallel(
-    versions: list[str],
-    test_command: str,
-    test_args: list[str],
-    working_dir: Path | None = None,
-    max_workers: int | None = None,
-    on_status_change: Callable[[str, TestStatus, TestResult | None], None] | None = None,
-    coverage: bool = False,
-    coverage_source: list[str] | None = None,
-) -> dict[str, TestResult]:
-    """Run tests in parallel across Python versions.
-
-    Uses ThreadPoolExecutor to run tests concurrently. Output is captured
-    to avoid interleaved output. Progress can be tracked via the callback.
-
-    Args:
-        versions: List of Python versions to test
-        test_command: Test command to run (e.g., "pytest")
-        test_args: Additional arguments for the test command
-        working_dir: Working directory for test execution
-        max_workers: Maximum number of parallel jobs (default: number of versions)
-        on_status_change: Optional callback for status updates.
-            Called with (version, status, result) where result is None for
-            PENDING/RUNNING status and TestResult for PASSED/FAILED.
-        coverage: Whether to run with coverage collection
-        coverage_source: Source directories for coverage
-
-    Returns:
-        Dictionary mapping version to TestResult
-    """
-    results: dict[str, TestResult] = {}
-
-    if not versions:
-        return results
-
-    # Initialize all versions as pending
-    if on_status_change:
-        for version in versions:
-            on_status_change(version, TestStatus.PENDING, None)
-
-    def run_single(version: str) -> TestResult:
-        # Notify that we're starting
-        if on_status_change:
-            on_status_change(version, TestStatus.RUNNING, None)
-
-        result = run_single_test(
-            version=version,
-            test_command=test_command,
-            test_args=test_args,
-            working_dir=working_dir,
-            capture_output=True,  # Always capture for parallel to avoid interleaving
-            coverage=coverage,
-            coverage_source=coverage_source,
-        )
-
-        # Notify completion
-        if on_status_change:
-            status = TestStatus.PASSED if result.success else TestStatus.FAILED
-            on_status_change(version, status, result)
-
-        return result
-
-    # Use the specified max_workers, or default to number of versions
-    workers = max_workers if max_workers is not None else len(versions)
-
-    with ThreadPoolExecutor(max_workers=workers) as executor:
-        # Submit all tasks
-        future_to_version = {executor.submit(run_single, version): version for version in versions}
-
-        # Collect results as they complete
-        for future in as_completed(future_to_version):
-            version = future_to_version[future]
-            try:
-                result = future.result()
-                results[version] = result
-            except Exception as e:
-                # Handle unexpected errors
-                results[version] = TestResult(
-                    version=version,
-                    success=False,
-                    return_code=-1,
-                    error=str(e),
-                )
 
     return results
 

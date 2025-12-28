@@ -5,6 +5,7 @@ test execution across multiple Python versions, abstracting the details
 of version resolution, execution strategy, and result collection.
 """
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,7 +14,6 @@ from testudo.config import TestudoConfig
 from testudo.executor import (
     TestResult,
     TestStatus,
-    run_tests_parallel,
     run_tests_parallel_async,
     run_tests_sequential,
 )
@@ -217,15 +217,17 @@ class TestRunner:
             return {}
 
         if plan.parallel:
-            return run_tests_parallel(
-                versions=plan.versions,
-                test_command=plan.test_command,
-                test_args=plan.test_args,
-                working_dir=plan.working_dir,
-                max_workers=plan.max_jobs,
-                on_status_change=on_status_change,
-                coverage=plan.coverage,
-                coverage_source=plan.coverage_source,
+            return asyncio.run(
+                run_tests_parallel_async(
+                    versions=plan.versions,
+                    test_command=plan.test_command,
+                    test_args=plan.test_args,
+                    working_dir=plan.working_dir,
+                    max_concurrent=plan.max_jobs,
+                    on_status_change=on_status_change,
+                    coverage=plan.coverage,
+                    coverage_source=plan.coverage_source,
+                )
             )
         else:
             return run_tests_sequential(

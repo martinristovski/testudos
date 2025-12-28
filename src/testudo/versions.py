@@ -14,7 +14,7 @@ import time
 if sys.version_info >= (3, 11):
     import tomllib
 else:
-    import tomli as tomllib
+    import tomli as tomllib  # type: ignore[import-not-found]
 import warnings
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -140,7 +140,7 @@ def _load_cache() -> dict[str, Any] | None:
         if datetime.now() - cached_time > _cache_config.ttl:
             return None
 
-        return data
+        return dict(data)
     except (KeyError, ValueError, json.JSONDecodeError):
         return None
 
@@ -235,7 +235,7 @@ def get_supported_python_versions(use_cache: bool = True) -> list[str]:
     if use_cache:
         cached = _load_cache()
         if cached:
-            return cached["versions"]
+            return list(cached["versions"])
 
     # Try to fetch from API
     try:
@@ -252,7 +252,7 @@ def get_supported_python_versions(use_cache: bool = True) -> list[str]:
                     UserWarning,
                     stacklevel=2,
                 )
-                return cached["versions"]
+                return list(cached["versions"])
 
         # Fall back to bundled versions
         warnings.warn(
