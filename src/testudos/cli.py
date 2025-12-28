@@ -77,6 +77,7 @@ def _display_dry_run(plan: RunPlan) -> None:
     table.add_row("Execution mode", "parallel" if plan.parallel else "sequential")
     if plan.parallel and plan.max_jobs:
         table.add_row("Max parallel jobs", str(plan.max_jobs))
+    table.add_row("Timeout", f"{plan.timeout}s per version" if plan.timeout else "disabled")
     table.add_row("Coverage", "enabled" if plan.coverage else "disabled")
 
     console.print(table)
@@ -461,6 +462,22 @@ def run(
             max=100,
         ),
     ] = None,
+    timeout: Annotated[
+        float | None,
+        typer.Option(
+            "--timeout",
+            "-t",
+            help="Timeout in seconds per Python version test run",
+            min=0.1,
+        ),
+    ] = None,
+    no_timeout: Annotated[
+        bool,
+        typer.Option(
+            "--no-timeout",
+            help="Disable timeout (overrides config file setting)",
+        ),
+    ] = False,
 ) -> None:
     """Run tests across multiple Python versions.
 
@@ -500,6 +517,8 @@ def run(
             raise typer.Exit(1)
 
         discovered_paths = [pkg.path for pkg in discovered_config.packages]
+        # Determine effective timeout for multi-package
+        mp_timeout = None if no_timeout else timeout
         _run_multi_package(
             paths=discovered_paths,
             python_versions=python,
@@ -511,6 +530,7 @@ def run(
             verbose=verbose,
             quiet=quiet,
             dry_run=dry_run,
+            timeout=mp_timeout,
             coverage=coverage,
             coverage_report=coverage_report,
             coverage_fail_under=coverage_fail_under,
@@ -529,6 +549,8 @@ def run(
 
     # Route to multi-package or single-package mode
     if len(all_paths) > 1:
+        # Determine effective timeout for multi-package
+        mp_timeout = None if no_timeout else timeout
         _run_multi_package(
             paths=all_paths,
             python_versions=python,
@@ -540,6 +562,7 @@ def run(
             verbose=verbose,
             quiet=quiet,
             dry_run=dry_run,
+            timeout=mp_timeout,
             coverage=coverage,
             coverage_report=coverage_report,
             coverage_fail_under=coverage_fail_under,
@@ -577,6 +600,16 @@ def run(
         else runner.config.coverage_fail_under
     )
 
+    # Determine timeout setting
+    # --no-timeout explicitly disables, --timeout sets value, otherwise use config
+    effective_timeout: float | None = None
+    if no_timeout:
+        effective_timeout = None
+    elif timeout is not None:
+        effective_timeout = timeout
+    else:
+        effective_timeout = runner.config.timeout
+
     # Check coverage is available if enabled
     if enable_coverage and not dry_run and not check_coverage_available():
         print_error(
@@ -592,6 +625,7 @@ def run(
         fail_fast=fail_fast,
         verbose=verbose,
         dry_run=dry_run,
+        timeout=effective_timeout,
         coverage=enable_coverage,
     )
 
@@ -608,6 +642,8 @@ def run(
     print_info(f"[bold]Testing Python versions:[/bold] {', '.join(test_versions)} ({mode})")
     if enable_coverage:
         print_info("[bold]Coverage:[/bold] enabled")
+    if effective_timeout:
+        print_info(f"[bold]Timeout:[/bold] {effective_timeout}s per version")
     if verbose:
         test_args = " ".join(runner.config.test_args)
         print_info(f"[dim]Test command:[/dim] {runner.config.test_command} {test_args}")
@@ -670,6 +706,7 @@ def _run_multi_package(
     verbose: bool,
     quiet: bool,
     dry_run: bool,
+    timeout: float | None,
     coverage: bool,
     coverage_report: list[str] | None,
     coverage_fail_under: float | None,
@@ -687,6 +724,7 @@ def _run_multi_package(
         verbose: Show verbose output
         quiet: Suppress detailed output for failed tests
         dry_run: Only show what would be executed
+        timeout: Timeout in seconds per version (None = no timeout)
         coverage: Enable coverage collection
         coverage_report: Coverage report formats
         coverage_fail_under: Minimum coverage threshold
@@ -734,12 +772,13 @@ def _run_multi_package(
         fail_fast=fail_fast,
         verbose=verbose,
         dry_run=dry_run,
+        timeout=timeout,
         coverage=coverage,
     )
 
     # Handle dry-run mode
     if dry_run:
-        _display_multi_package_dry_run(multi_runner, options)
+        _display_multi_package_dry_run(multi_runner, options, timeout=timeout)
         return
 
     # Display packages being tested
@@ -751,6 +790,8 @@ def _run_multi_package(
     print_info(f"[bold]Mode:[/bold] packages={pkg_mode}, versions={version_mode}")
     if coverage:
         print_info("[bold]Coverage:[/bold] enabled")
+    if timeout:
+        print_info(f"[bold]Timeout:[/bold] {timeout}s per version")
     if verbose:
         if parallel_packages and package_jobs:
             print_info(f"[dim]Max parallel packages:[/dim] {package_jobs}")
@@ -807,12 +848,14 @@ def _run_multi_package(
 def _display_multi_package_dry_run(
     multi_runner: MultiPackageRunner,
     options: RunOptions,
+    timeout: float | None = None,
 ) -> None:
     """Display what would be executed in multi-package dry-run mode.
 
     Args:
         multi_runner: The multi-package runner
         options: Run options
+        timeout: Timeout in seconds per version
     """
     console.print("[bold]Dry run mode - no tests will be executed[/bold]\n")
 
@@ -832,6 +875,7 @@ def _display_multi_package_dry_run(
     )
     if options.max_jobs:
         console.print(f"[bold]Max parallel versions:[/bold] {options.max_jobs}")
+    console.print(f"[bold]Timeout:[/bold] {f'{timeout}s per version' if timeout else 'disabled'}")
     console.print("")
 
     # Per-package details

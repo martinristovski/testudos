@@ -38,6 +38,11 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
         False,
         "minimum coverage percentage required",
     ),
+    "timeout": (
+        (int, float, type(None)),
+        False,
+        "timeout in seconds per Python version test run",
+    ),
 }
 
 # Known valid keys
@@ -135,6 +140,12 @@ def validate_config(config: dict[str, Any]) -> list[str]:
                     f"Configuration 'coverage-fail-under' must be between 0 and 100, got {value}"
                 )
 
+        if key == "timeout" and value is not None:
+            if value <= 0:
+                raise ConfigValidationError(
+                    f"Configuration 'timeout' must be a positive number, got {value}"
+                )
+
     return warnings
 
 
@@ -170,6 +181,7 @@ class TestudosConfig:
     test-args = ["-v", "--tb=short"]            # Additional arguments for test command
     parallel = false                             # Run tests in parallel (default: false)
     max-jobs = 4                                 # Max parallel jobs (default: number of versions)
+    timeout = 300                                # Timeout per version in seconds (default: none)
     coverage = false                             # Enable coverage collection (default: false)
     coverage-combine = true                      # Combine coverage from all versions
     coverage-report = ["term"]                   # Report formats to generate
@@ -181,6 +193,7 @@ class TestudosConfig:
     test_args: list[str] = field(default_factory=list)
     parallel: bool = False
     max_jobs: int | None = None
+    timeout: float | None = None
     # Coverage options
     coverage: bool = False
     coverage_combine: bool = True
@@ -236,6 +249,7 @@ class TestudosConfig:
             test_args=tool_config.get("test-args", []),
             parallel=tool_config.get("parallel", False),
             max_jobs=tool_config.get("max-jobs"),
+            timeout=tool_config.get("timeout"),
             # Coverage options
             coverage=tool_config.get("coverage", False),
             coverage_combine=tool_config.get("coverage-combine", True),

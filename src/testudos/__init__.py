@@ -4,8 +4,6 @@ Testudos simplifies running your Python package's test suite across
 multiple Python versions using uv's isolated environments.
 """
 
-__version__ = "0.9.0"
-
 from testudos.config import ConfigValidationError, TestudosConfig, validate_config
 from testudos.coverage import (
     CoverageError,

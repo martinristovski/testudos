@@ -239,6 +239,7 @@ def run_single_test(
     test_args: list[str],
     working_dir: Path | None = None,
     capture_output: bool = False,
+    timeout: float | None = None,
     coverage: bool = False,
     coverage_source: list[str] | None = None,
 ) -> TestResult:
@@ -250,6 +251,7 @@ def run_single_test(
         test_args: Additional arguments for the test command
         working_dir: Working directory for test execution
         capture_output: Whether to capture stdout/stderr
+        timeout: Timeout in seconds (None = no timeout)
         coverage: Whether to run with coverage collection
         coverage_source: Source directories for coverage
 
@@ -272,6 +274,7 @@ def run_single_test(
             capture_output=capture_output,
             text=True,
             cwd=working_dir,
+            timeout=timeout,
         )
         duration = time.time() - start_time
 
@@ -281,6 +284,15 @@ def run_single_test(
             return_code=result.returncode,
             output=result.stdout if capture_output else None,
             error=result.stderr if capture_output else None,
+            duration=duration,
+        )
+    except subprocess.TimeoutExpired:
+        duration = time.time() - start_time
+        return TestResult(
+            version=version,
+            success=False,
+            return_code=-1,
+            error=f"Test timed out after {timeout} seconds",
             duration=duration,
         )
     except FileNotFoundError:
@@ -299,6 +311,7 @@ async def run_single_test_async(
     test_command: str,
     test_args: list[str],
     working_dir: Path | None = None,
+    timeout: float | None = None,
     coverage: bool = False,
     coverage_source: list[str] | None = None,
 ) -> TestResult:
@@ -312,6 +325,7 @@ async def run_single_test_async(
         test_command: Test command to run (e.g., "pytest")
         test_args: Additional arguments for the test command
         working_dir: Working directory for test execution
+        timeout: Timeout in seconds (None = no timeout)
         coverage: Whether to run with coverage collection
         coverage_source: Source directories for coverage
 
@@ -335,7 +349,24 @@ async def run_single_test_async(
             stderr=asyncio.subprocess.PIPE,
             cwd=working_dir,
         )
-        stdout, stderr = await proc.communicate()
+        try:
+            stdout, stderr = await asyncio.wait_for(
+                proc.communicate(),
+                timeout=timeout,
+            )
+        except asyncio.TimeoutError:
+            # Kill the process on timeout
+            proc.kill()
+            await proc.wait()
+            duration = time.time() - start_time
+            return TestResult(
+                version=version,
+                success=False,
+                return_code=-1,
+                error=f"Test timed out after {timeout} seconds",
+                duration=duration,
+            )
+
         duration = time.time() - start_time
 
         return TestResult(
@@ -364,6 +395,7 @@ def run_tests_sequential(
     working_dir: Path | None = None,
     fail_fast: bool = True,
     capture_output: bool = False,
+    timeout: float | None = None,
     coverage: bool = False,
     coverage_source: list[str] | None = None,
 ) -> dict[str, TestResult]:
@@ -376,6 +408,7 @@ def run_tests_sequential(
         working_dir: Working directory for test execution
         fail_fast: Stop immediately when a test fails (default: True)
         capture_output: Whether to capture stdout/stderr (default: False)
+        timeout: Timeout in seconds per version (None = no timeout)
         coverage: Whether to run with coverage collection
         coverage_source: Source directories for coverage
 
@@ -391,6 +424,7 @@ def run_tests_sequential(
             test_args=test_args,
             working_dir=working_dir,
             capture_output=capture_output,
+            timeout=timeout,
             coverage=coverage,
             coverage_source=coverage_source,
         )
@@ -410,6 +444,7 @@ async def run_tests_parallel_async(
     working_dir: Path | None = None,
     max_concurrent: int | None = None,
     on_status_change: Callable[[str, TestStatus, TestResult | None], None] | None = None,
+    timeout: float | None = None,
     coverage: bool = False,
     coverage_source: list[str] | None = None,
 ) -> dict[str, TestResult]:
@@ -427,6 +462,7 @@ async def run_tests_parallel_async(
         on_status_change: Optional callback for status updates.
             Called with (version, status, result) where result is None for
             PENDING/RUNNING status and TestResult for PASSED/FAILED.
+        timeout: Timeout in seconds per version (None = no timeout)
         coverage: Whether to run with coverage collection
         coverage_source: Source directories for coverage
 
@@ -458,6 +494,7 @@ async def run_tests_parallel_async(
                     test_command=test_command,
                     test_args=test_args,
                     working_dir=working_dir,
+                    timeout=timeout,
                     coverage=coverage,
                     coverage_source=coverage_source,
                 )

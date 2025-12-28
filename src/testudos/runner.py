@@ -30,6 +30,7 @@ class RunOptions:
         fail_fast: Stop on first failure (sequential mode only)
         verbose: Show verbose output
         dry_run: Only show what would be executed, don't run tests
+        timeout: Timeout in seconds per Python version (None = no timeout)
         coverage: Whether to collect coverage data
         coverage_source: Source directories for coverage measurement
     """
@@ -39,6 +40,7 @@ class RunOptions:
     fail_fast: bool = True
     verbose: bool = False
     dry_run: bool = False
+    timeout: float | None = None
     coverage: bool = False
     coverage_source: list[str] | None = None
 
@@ -57,6 +59,7 @@ class RunPlan:
         working_dir: Working directory for test execution
         parallel: Whether tests will run in parallel
         max_jobs: Maximum parallel jobs
+        timeout: Timeout in seconds per Python version (None = no timeout)
         coverage: Whether coverage collection is enabled
         coverage_source: Source directories for coverage
         commands: List of shell commands that will be executed
@@ -68,6 +71,7 @@ class RunPlan:
     working_dir: Path
     parallel: bool
     max_jobs: int | None
+    timeout: float | None = None
     coverage: bool = False
     coverage_source: list[str] | None = None
     commands: list[str] = field(default_factory=list)
@@ -181,6 +185,7 @@ class TestRunner:
         # Determine effective settings
         parallel = options.parallel or self._config.parallel
         max_jobs = options.max_jobs if options.max_jobs is not None else self._config.max_jobs
+        timeout = options.timeout if options.timeout is not None else self._config.timeout
         coverage = options.coverage or self._config.coverage
         coverage_source = options.coverage_source
 
@@ -191,6 +196,7 @@ class TestRunner:
             working_dir=self.project_path,
             parallel=parallel,
             max_jobs=max_jobs,
+            timeout=timeout,
             coverage=coverage,
             coverage_source=coverage_source,
         )
@@ -225,6 +231,7 @@ class TestRunner:
                     working_dir=plan.working_dir,
                     max_concurrent=plan.max_jobs,
                     on_status_change=on_status_change,
+                    timeout=plan.timeout,
                     coverage=plan.coverage,
                     coverage_source=plan.coverage_source,
                 )
@@ -237,6 +244,7 @@ class TestRunner:
                 working_dir=plan.working_dir,
                 fail_fast=options.fail_fast,
                 capture_output=False,
+                timeout=plan.timeout,
                 coverage=plan.coverage,
                 coverage_source=plan.coverage_source,
             )
@@ -272,6 +280,7 @@ class TestRunner:
                 working_dir=plan.working_dir,
                 max_concurrent=plan.max_jobs,
                 on_status_change=on_status_change,
+                timeout=plan.timeout,
                 coverage=plan.coverage,
                 coverage_source=plan.coverage_source,
             )
@@ -285,6 +294,7 @@ class TestRunner:
                 working_dir=plan.working_dir,
                 fail_fast=options.fail_fast,
                 capture_output=False,
+                timeout=plan.timeout,
                 coverage=plan.coverage,
                 coverage_source=plan.coverage_source,
             )
