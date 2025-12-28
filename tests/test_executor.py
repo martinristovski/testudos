@@ -298,6 +298,7 @@ class TestRunTestsSequential:
                 test_args=["-v"],
                 working_dir=working_dir,
                 capture_output=False,
+                timeout=None,
                 coverage=False,
                 coverage_source=None,
             )
