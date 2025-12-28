@@ -1,4 +1,4 @@
-"""Workspace and multi-package support for testudo.
+"""Workspace and multi-package support for testudos.
 
 This module provides data structures and utilities for testing multiple
 packages in a workspace or monorepo setup.
@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from testudo.executor import TestResult
+    from testudos.executor import TestResult
 
 
 @dataclass

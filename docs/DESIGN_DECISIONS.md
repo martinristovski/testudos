@@ -1,4 +1,4 @@
-# Testudo Design Decisions
+# Testudos Design Decisions
 
 This document captures the key design decisions made before implementation.
 
@@ -25,13 +25,13 @@ This document captures the key design decisions made before implementation.
 **Decision:** File-based cache with TTL
 
 **Implementation:**
-- Cache location: `~/.cache/testudo/endoflife.json`
+- Cache location: `~/.cache/testudos/endoflife.json`
 - Default TTL: 24 hours
 - Cache includes timestamp for TTL validation
 - Respect `XDG_CACHE_HOME` if set
 
 ```python
-CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "testudo"
+CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "testudos"
 CACHE_FILE = CACHE_DIR / "endoflife.json"
 CACHE_TTL = timedelta(hours=24)
 ```
@@ -50,7 +50,7 @@ CACHE_TTL = timedelta(hours=24)
 
 **Implementation:**
 - Bundle a `FALLBACK_VERSIONS` list in `versions.py`
-- Update this list with each testudo release
+- Update this list with each testudos release
 - Log a warning when fallback is used
 
 ```python
@@ -77,7 +77,7 @@ def get_supported_python_versions() -> list[str]:
 **Implementation:**
 - Filter out versions where `eol` date is in the future AND no stable release exists
 - Add `--include-prerelease` / `-r` CLI flag to include them
-- Add `include-prerelease = true` config option in `[tool.testudo]`
+- Add `include-prerelease = true` config option in `[tool.testudos]`
 
 **Rationale:** Pre-release Python versions (e.g., 3.14 alpha) may cause test failures that aren't actionable for most users.
 
@@ -106,12 +106,12 @@ requires-python = ">=3.11"
 **Decision:** Configurable via `test-command` setting
 
 **Implementation:**
-- Already designed in `[tool.testudo]` config
+- Already designed in `[tool.testudos]` config
 - No validation of test command (user's responsibility)
 - Support arbitrary commands, not just pytest
 
 ```toml
-[tool.testudo]
+[tool.testudos]
 test-command = "python -m unittest discover"
 test-args = ["-v"]
 ```
@@ -170,7 +170,7 @@ test-args = ["-v"]
 
 **Rationale:**
 - Keep initial implementation simple
-- Users can wrap testudo in their own scripts if needed
+- Users can wrap testudos in their own scripts if needed
 - Reconsider for v2 based on user feedback
 
 ---
@@ -185,7 +185,7 @@ test-args = ["-v"]
 
 **Future consideration:**
 ```bash
-testudo ci --github-actions  # Generate .github/workflows/test.yml
+testudos ci --github-actions  # Generate .github/workflows/test.yml
 ```
 
 ---
@@ -196,7 +196,7 @@ Based on these decisions:
 
 ```toml
 [project]
-name = "testudo"
+name = "testudos"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
@@ -214,11 +214,11 @@ Note: `tomllib` is stdlib in Python 3.11+, no external dependency needed.
 ## Updated File Structure
 
 ```
-testudo/
+testudos/
 ├── pyproject.toml
 ├── README.md
 ├── src/
-│   └── testudo/
+│   └── testudos/
 │       ├── __init__.py
 │       ├── cli.py
 │       ├── config.py

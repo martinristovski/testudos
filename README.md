@@ -1,10 +1,10 @@
-# testudo
+# testudos
 
 A testing harness for Python packages using [uv](https://docs.astral.sh/uv/)'s isolated environments.
 
 ## Overview
 
-Testudo simplifies running your Python package's test suite across multiple Python versions. It automatically determines which versions to test based on:
+Testudos simplifies running your Python package's test suite across multiple Python versions. It automatically determines which versions to test based on:
 
 1. **Currently supported Python versions** - Fetched from [endoflife.date](https://endoflife.date/python)
 2. **Your package's compatibility** - Parsed from `requires-python` in `pyproject.toml`
@@ -14,30 +14,30 @@ Only versions that are both *still supported by Python* and *compatible with you
 ## Quick Start
 
 ```bash
-# Install testudo
-uv tool install testudo
+# Install testudos
+uv tool install testudos
 
 # Run tests on all compatible Python versions
-testudo run
+testudos run
 
 # Run tests in parallel for speed
-testudo run --parallel
+testudos run --parallel
 
 # See which versions would be tested
-testudo versions
+testudos versions
 
 # Preview commands without running (dry-run)
-testudo run --dry-run
+testudos run --dry-run
 ```
 
 ## Installation
 
 ```bash
 # Using uv (recommended)
-uv tool install testudo
+uv tool install testudos
 
 # Using pip
-pip install testudo
+pip install testudos
 ```
 
 ### Requirements
@@ -51,56 +51,56 @@ pip install testudo
 
 ```bash
 # Run tests on all compatible versions (sequential)
-testudo run
+testudos run
 
 # Run tests in parallel
-testudo run --parallel
-testudo run -P
+testudos run --parallel
+testudos run -P
 
 # Limit parallel jobs
-testudo run --parallel --jobs 4
-testudo run -P -j 4
+testudos run --parallel --jobs 4
+testudos run -P -j 4
 
 # Test specific Python versions
-testudo run --python 3.11 --python 3.12
-testudo run -p 3.11 -p 3.12
+testudos run --python 3.11 --python 3.12
+testudos run -p 3.11 -p 3.12
 
 # Fail fast (stop on first failure) - default in sequential mode
-testudo run --fail-fast
-testudo run -f
+testudos run --fail-fast
+testudos run -f
 
 # Continue on failures
-testudo run --no-fail-fast
-testudo run -F
+testudos run --no-fail-fast
+testudos run -F
 
 # Verbose output
-testudo run --verbose
-testudo run -v
+testudos run --verbose
+testudos run -v
 
 # Dry run - show what would be executed
-testudo run --dry-run
-testudo run -n
+testudos run --dry-run
+testudos run -n
 
 # Test a specific project directory
-testudo run ./path/to/project
+testudos run ./path/to/project
 ```
 
 ### Test Coverage
 
-Testudo can collect and aggregate test coverage data across all Python versions:
+Testudos can collect and aggregate test coverage data across all Python versions:
 
 ```bash
 # Run tests with coverage collection
-testudo run --coverage
+testudos run --coverage
 
 # Run with coverage and generate HTML report
-testudo run --coverage --coverage-report html
+testudos run --coverage --coverage-report html
 
 # Run with coverage threshold (fail if below 80%)
-testudo run --coverage --coverage-fail-under 80
+testudos run --coverage --coverage-fail-under 80
 
 # Multiple report formats
-testudo run --coverage --coverage-report html --coverage-report xml
+testudos run --coverage --coverage-report html --coverage-report xml
 
 # Available report formats: term, term-missing, html, xml, json, lcov
 ```
@@ -111,14 +111,14 @@ Manage coverage data manually:
 
 ```bash
 # Combine coverage from multiple Python versions
-testudo coverage combine
+testudos coverage combine
 
 # Generate coverage report
-testudo coverage report
-testudo coverage report --format html
+testudos coverage report
+testudos coverage report --format html
 
 # Clean coverage data
-testudo coverage clean
+testudos coverage clean
 ```
 
 #### Installing Coverage Support
@@ -126,8 +126,8 @@ testudo coverage clean
 Coverage collection requires the `coverage` package:
 
 ```bash
-# Install testudo with coverage support
-pip install testudo[coverage]
+# Install testudos with coverage support
+pip install testudos[coverage]
 
 # Or add coverage to your project dependencies
 uv add coverage
@@ -137,21 +137,21 @@ uv add coverage
 
 ```bash
 # Show versions that would be tested
-testudo versions
+testudos versions
 
 # Show versions for a specific project
-testudo versions ./path/to/project
+testudos versions ./path/to/project
 ```
 
 ## Configuration
 
-Configure testudo in your `pyproject.toml`:
+Configure testudos in your `pyproject.toml`:
 
 ```toml
 [project]
 requires-python = ">=3.11"
 
-[tool.testudo]
+[tool.testudos]
 # Optional: Override auto-detected Python versions
 python-versions = ["3.11", "3.12", "3.13"]
 
@@ -176,13 +176,13 @@ coverage-fail-under = 80            # Fail if coverage below threshold
 
 ### Configuration Validation
 
-Testudo validates your configuration on load and will:
+Testudos validates your configuration on load and will:
 - **Error** on invalid types or values
 - **Warn** on unknown configuration keys
 
 ## How It Works
 
-Testudo uses `uv run --isolated` to create ephemeral, isolated environments for each Python version. This ensures:
+Testudos uses `uv run --isolated` to create ephemeral, isolated environments for each Python version. This ensures:
 
 1. **Clean test environments** - No leftover state between versions
 2. **Fast execution** - uv's caching makes environment creation nearly instant
@@ -190,7 +190,7 @@ Testudo uses `uv run --isolated` to create ephemeral, isolated environments for 
 
 ### Example Command
 
-For Python 3.11, testudo runs:
+For Python 3.11, testudos runs:
 ```bash
 uv run --isolated --python=3.11 pytest
 ```
@@ -202,7 +202,7 @@ uv run --isolated --python=3.11 pytest
 - **Parallel execution**: Run tests concurrently with live progress display
 - **Coverage aggregation**: Collect and combine coverage data across all Python versions
 - **Dry-run mode**: Preview commands without execution
-- **Configuration validation**: Schema validation for `[tool.testudo]` settings
+- **Configuration validation**: Schema validation for `[tool.testudos]` settings
 - **Input validation**: Safe command construction with validation
 
 ## Documentation
@@ -215,8 +215,8 @@ uv run --isolated --python=3.11 pytest
 
 ```bash
 # Clone the repository
-git clone https://github.com/your-username/testudo.git
-cd testudo
+git clone https://github.com/martinristovski/testudos.git
+cd testudos
 
 # Install dependencies
 uv sync
@@ -224,8 +224,8 @@ uv sync
 # Run tests
 uv run pytest
 
-# Run testudo on itself
-uv run testudo run
+# Run testudos on itself
+uv run testudos run
 ```
 
 ## License

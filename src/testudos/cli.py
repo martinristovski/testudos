@@ -1,6 +1,6 @@
-"""CLI entry point for testudo.
+"""CLI entry point for testudos.
 
-This module provides the command-line interface for testudo,
+This module provides the command-line interface for testudos,
 built using typer with rich output formatting.
 """
 
@@ -13,7 +13,7 @@ import typer
 from rich.live import Live
 from rich.table import Table
 
-from testudo.coverage import (
+from testudos.coverage import (
     CoverageResult,
     check_coverage_available,
     clean_coverage_data,
@@ -22,15 +22,15 @@ from testudo.coverage import (
     list_coverage_data_files,
     run_coverage_combine,
 )
-from testudo.executor import (
+from testudos.executor import (
     ExecutorError,
     TestResult,
     TestStatus,
     check_uv_available,
 )
-from testudo.multi_runner import MultiPackageRunner
-from testudo.runner import RunOptions, RunPlan, TestRunner
-from testudo.ui import (
+from testudos.multi_runner import MultiPackageRunner
+from testudos.runner import RunOptions, RunPlan, TestRunner
+from testudos.ui import (
     MultiPackageProgressDisplay,
     ParallelProgressDisplay,
     console,
@@ -42,17 +42,17 @@ from testudo.ui import (
     print_error,
     print_info,
 )
-from testudo.versions import (
+from testudos.versions import (
     VersionResolutionError,
     get_supported_python_versions,
     resolve_test_versions,
 )
-from testudo.workspace import WorkspaceConfig, WorkspaceResult
+from testudos.workspace import WorkspaceConfig, WorkspaceResult
 
 # Create the typer app
 app = typer.Typer(
-    name="testudo",
-    help="Testudo - Multi-Python version test harness",
+    name="testudos",
+    help="Testudos - Multi-Python version test harness",
     add_completion=False,
 )
 
@@ -262,7 +262,7 @@ async def _handle_coverage_reporting_async(
     Returns:
         True if coverage check passed, False if failed
     """
-    from testudo.coverage import get_coverage_data_path
+    from testudos.coverage import get_coverage_data_path
 
     # Get coverage data files
     data_files = [get_coverage_data_path(working_dir, v) for v in versions]
@@ -468,24 +468,24 @@ def run(
     for each Python version, ensuring clean test execution.
 
     Single package examples:
-        testudo run
-        testudo run ./my-package
-        testudo run --python 3.11 --python 3.12
-        testudo run --parallel --jobs 4
+        testudos run
+        testudos run ./my-package
+        testudos run --python 3.11 --python 3.12
+        testudos run --parallel --jobs 4
 
     Multi-package examples:
-        testudo run --package ./pkg1 --package ./pkg2
-        testudo run . --package ./other-pkg
-        testudo run --package ./pkg1 --package ./pkg2 --parallel-packages
-        testudo run --package ./pkg1 --package ./pkg2 --package-jobs 2
+        testudos run --package ./pkg1 --package ./pkg2
+        testudos run . --package ./other-pkg
+        testudos run --package ./pkg1 --package ./pkg2 --parallel-packages
+        testudos run --package ./pkg1 --package ./pkg2 --package-jobs 2
 
     Auto-discover packages in a directory:
-        testudo run ./monorepo --discover
-        testudo run --discover --parallel-packages
+        testudos run ./monorepo --discover
+        testudos run --discover --parallel-packages
 
     Other options:
-        testudo run --dry-run
-        testudo run --coverage --coverage-report html
+        testudos run --dry-run
+        testudos run --coverage --coverage-report html
     """
     # Handle auto-discovery mode
     if discover:
@@ -865,8 +865,8 @@ def versions(
     and which are compatible with the package's requires-python.
 
     Example:
-        testudo versions
-        testudo versions ./my-package
+        testudos versions
+        testudos versions ./my-package
     """
     pyproject_path = path / "pyproject.toml"
 
@@ -914,8 +914,8 @@ def coverage_combine(
     tests with --coverage across multiple Python versions.
 
     Example:
-        testudo coverage combine
-        testudo coverage combine ./my-package
+        testudos coverage combine
+        testudos coverage combine ./my-package
     """
     if not check_coverage_available():
         print_error("coverage not found. Install with: pip install coverage")
@@ -978,9 +978,9 @@ def coverage_report_cmd(
     If no combined data exists, uses the most recent version-specific data.
 
     Example:
-        testudo coverage report
-        testudo coverage report --format html --format xml
-        testudo coverage report --fail-under 80
+        testudos coverage report
+        testudos coverage report --format html --format xml
+        testudos coverage report --fail-under 80
     """
     if not check_coverage_available():
         print_error("coverage not found. Install with: pip install coverage")
@@ -1031,13 +1031,13 @@ def coverage_clean(
 ) -> None:
     """Remove all coverage data files.
 
-    Removes the .testudo/coverage directory and all coverage data.
+    Removes the .testudos/coverage directory and all coverage data.
 
     Example:
-        testudo coverage clean
-        testudo coverage clean ./my-package
+        testudos coverage clean
+        testudos coverage clean ./my-package
     """
-    from testudo.coverage import COVERAGE_DIR
+    from testudos.coverage import COVERAGE_DIR
 
     coverage_dir = path / COVERAGE_DIR
     if not coverage_dir.exists():
@@ -1050,7 +1050,7 @@ def coverage_clean(
 
 @app.callback()
 def main() -> None:
-    """Testudo - Multi-Python version test harness.
+    """Testudos - Multi-Python version test harness.
 
     A testing harness for Python packages using uv's isolated environments.
     It automatically determines which Python versions to test based on

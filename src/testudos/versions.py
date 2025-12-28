@@ -1,4 +1,4 @@
-"""Python version resolution for testudo.
+"""Python version resolution for testudos.
 
 This module handles:
 1. Fetching currently supported Python versions from endoflife.date API
@@ -26,7 +26,7 @@ from typing import Any
 import httpx
 from packaging.specifiers import SpecifierSet
 
-from testudo.python_version import InvalidPythonVersionError, PythonVersion
+from testudos.python_version import InvalidPythonVersionError, PythonVersion
 
 # API endpoint for Python version data
 ENDOFLIFE_API = "https://endoflife.date/api/python.json"
@@ -54,7 +54,7 @@ class CacheConfig:
         Uses XDG_CACHE_HOME if available, otherwise ~/.cache.
         """
         base_dir = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-        cache_dir = base_dir / "testudo"
+        cache_dir = base_dir / "testudos"
         return cls(
             cache_dir=cache_dir,
             cache_file=cache_dir / "endoflife.json",

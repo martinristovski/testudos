@@ -7,11 +7,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 from typer.testing import CliRunner
 
-from testudo.cli import app
-from testudo.config import TestudoConfig
-from testudo.executor import TestResult
-from testudo.runner import RunPlan, TestRunner
-from testudo.versions import VersionResolutionError
+from testudos.cli import app
+from testudos.config import TestudosConfig
+from testudos.executor import TestResult
+from testudos.runner import RunPlan, TestRunner
+from testudos.versions import VersionResolutionError
 
 
 def strip_ansi(text: str) -> str:
@@ -32,7 +32,7 @@ name = "test-package"
 requires-python = ">=3.11"
 version = "0.1.0"
 
-[tool.testudo]
+[tool.testudos]
 test-command = "pytest"
 """
     )
@@ -44,7 +44,7 @@ def mock_runner():
     """Create a mock TestRunner."""
     mock = MagicMock(spec=TestRunner)
     mock.versions = ["3.11", "3.12"]
-    mock.config = TestudoConfig()
+    mock.config = TestudosConfig()
     mock.plan.return_value = RunPlan(
         versions=["3.11", "3.12"],
         test_command="pytest",
@@ -67,8 +67,8 @@ class TestRunCommand:
         }
 
         with (
-            patch("testudo.cli.check_uv_available", return_value=True),
-            patch("testudo.cli.TestRunner", return_value=mock_runner),
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project)])
 
@@ -84,8 +84,8 @@ class TestRunCommand:
         }
 
         with (
-            patch("testudo.cli.check_uv_available", return_value=True),
-            patch("testudo.cli.TestRunner", return_value=mock_runner),
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project)])
 
@@ -106,9 +106,9 @@ class TestRunCommand:
         )
 
         with (
-            patch("testudo.cli.check_uv_available", return_value=True),
-            patch("testudo.cli.TestRunner", return_value=mock_runner),
-            patch("testudo.cli._run_parallel_with_display") as mock_run,
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+            patch("testudos.cli._run_parallel_with_display") as mock_run,
         ):
             mock_run.return_value = {
                 "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
@@ -125,9 +125,9 @@ class TestRunCommand:
         mock_runner.config.max_jobs = None
 
         with (
-            patch("testudo.cli.check_uv_available", return_value=True),
-            patch("testudo.cli.TestRunner", return_value=mock_runner),
-            patch("testudo.cli._run_parallel_with_display") as mock_run,
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+            patch("testudos.cli._run_parallel_with_display") as mock_run,
         ):
             mock_run.return_value = {
                 "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
@@ -146,8 +146,8 @@ class TestRunCommand:
         mock_runner.versions = ["3.11"]
 
         with (
-            patch("testudo.cli.check_uv_available", return_value=True),
-            patch("testudo.cli.TestRunner", return_value=mock_runner),
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--verbose"])
 
@@ -161,9 +161,9 @@ class TestRunCommand:
         mock_runner.config.parallel = False
 
         with (
-            patch("testudo.cli.check_uv_available", return_value=True),
-            patch("testudo.cli.TestRunner", return_value=mock_runner),
-            patch("testudo.cli._run_parallel_with_display") as mock_run,
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+            patch("testudos.cli._run_parallel_with_display") as mock_run,
         ):
             mock_run.return_value = {
                 "3.11": TestResult(
@@ -186,7 +186,7 @@ class TestRunCommand:
         """Test running with specific Python version."""
         mock_runner = MagicMock(spec=TestRunner)
         mock_runner.versions = ["3.12"]
-        mock_runner.config = TestudoConfig()
+        mock_runner.config = TestudosConfig()
         mock_runner.plan.return_value = RunPlan(
             versions=["3.12"],
             test_command="pytest",
@@ -200,8 +200,8 @@ class TestRunCommand:
         }
 
         with (
-            patch("testudo.cli.check_uv_available", return_value=True),
-            patch("testudo.cli.TestRunner", return_value=mock_runner) as mock_class,
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner) as mock_class,
         ):
             result = runner.invoke(app, ["run", str(temp_project), "-p", "3.12"])
 
@@ -214,7 +214,7 @@ class TestRunCommand:
         """Test running with multiple specific Python versions."""
         mock_runner = MagicMock(spec=TestRunner)
         mock_runner.versions = ["3.11", "3.12"]
-        mock_runner.config = TestudoConfig()
+        mock_runner.config = TestudosConfig()
         mock_runner.plan.return_value = RunPlan(
             versions=["3.11", "3.12"],
             test_command="pytest",
@@ -229,8 +229,8 @@ class TestRunCommand:
         }
 
         with (
-            patch("testudo.cli.check_uv_available", return_value=True),
-            patch("testudo.cli.TestRunner", return_value=mock_runner),
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project), "-p", "3.11", "-p", "3.12"])
 
@@ -238,7 +238,7 @@ class TestRunCommand:
 
     def test_run_uv_not_available(self, temp_project):
         """Test error when uv is not available."""
-        with patch("testudo.cli.check_uv_available", return_value=False):
+        with patch("testudos.cli.check_uv_available", return_value=False):
             result = runner.invoke(app, ["run", str(temp_project)])
 
             assert result.exit_code == 1
@@ -247,9 +247,9 @@ class TestRunCommand:
     def test_run_version_resolution_error(self, temp_project):
         """Test error during version resolution."""
         with (
-            patch("testudo.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.check_uv_available", return_value=True),
             patch(
-                "testudo.cli.TestRunner",
+                "testudos.cli.TestRunner",
                 side_effect=VersionResolutionError("No compatible versions"),
             ),
         ):
@@ -262,11 +262,11 @@ class TestRunCommand:
         """Test error when no versions to test."""
         mock_runner = MagicMock(spec=TestRunner)
         mock_runner.versions = []
-        mock_runner.config = TestudoConfig()
+        mock_runner.config = TestudosConfig()
 
         with (
-            patch("testudo.cli.check_uv_available", return_value=True),
-            patch("testudo.cli.TestRunner", return_value=mock_runner),
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project)])
 
@@ -281,8 +281,8 @@ class TestRunCommand:
         mock_runner.versions = ["3.11"]
 
         with (
-            patch("testudo.cli.check_uv_available", return_value=True),
-            patch("testudo.cli.TestRunner", return_value=mock_runner),
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--fail-fast"])
 
@@ -296,8 +296,8 @@ class TestRunCommand:
         mock_runner.versions = ["3.11"]
 
         with (
-            patch("testudo.cli.check_uv_available", return_value=True),
-            patch("testudo.cli.TestRunner", return_value=mock_runner),
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--no-fail-fast"])
 
@@ -314,7 +314,7 @@ class TestRunCommand:
             max_jobs=None,
         )
 
-        with patch("testudo.cli.TestRunner", return_value=mock_runner):
+        with patch("testudos.cli.TestRunner", return_value=mock_runner):
             result = runner.invoke(app, ["run", str(temp_project), "--dry-run"])
 
             assert result.exit_code == 0
@@ -330,10 +330,10 @@ class TestVersionsCommand:
         """Test versions command displays version table."""
         with (
             patch(
-                "testudo.cli.get_supported_python_versions",
+                "testudos.cli.get_supported_python_versions",
                 return_value=["3.11", "3.12", "3.13"],
             ),
-            patch("testudo.cli.resolve_test_versions", return_value=["3.11", "3.12"]),
+            patch("testudos.cli.resolve_test_versions", return_value=["3.11", "3.12"]),
         ):
             result = runner.invoke(app, ["versions", str(temp_project)])
 
@@ -347,11 +347,11 @@ class TestVersionsCommand:
         """Test versions command with resolution error."""
         with (
             patch(
-                "testudo.cli.get_supported_python_versions",
+                "testudos.cli.get_supported_python_versions",
                 return_value=["3.11", "3.12"],
             ),
             patch(
-                "testudo.cli.resolve_test_versions",
+                "testudos.cli.resolve_test_versions",
                 side_effect=VersionResolutionError("Error resolving versions"),
             ),
         ):
@@ -363,7 +363,7 @@ class TestVersionsCommand:
     def test_versions_api_error(self, temp_project):
         """Test versions command when API fetch fails."""
         with patch(
-            "testudo.cli.get_supported_python_versions",
+            "testudos.cli.get_supported_python_versions",
             side_effect=Exception("API error"),
         ):
             result = runner.invoke(app, ["versions", str(temp_project)])
@@ -377,8 +377,8 @@ class TestParallelProgressDisplay:
 
     def test_progress_display_initialization(self):
         """Test progress display initialization."""
-        from testudo.executor import TestStatus
-        from testudo.ui import ParallelProgressDisplay
+        from testudos.executor import TestStatus
+        from testudos.ui import ParallelProgressDisplay
 
         display = ParallelProgressDisplay(["3.11", "3.12"])
 
@@ -388,8 +388,8 @@ class TestParallelProgressDisplay:
 
     def test_progress_display_update(self):
         """Test updating progress display."""
-        from testudo.executor import TestStatus
-        from testudo.ui import ParallelProgressDisplay
+        from testudos.executor import TestStatus
+        from testudos.ui import ParallelProgressDisplay
 
         display = ParallelProgressDisplay(["3.11"])
         result = TestResult(version="3.11", success=True, return_code=0, duration=1.0)
@@ -403,8 +403,8 @@ class TestParallelProgressDisplay:
 
     def test_progress_display_render(self):
         """Test rendering progress display."""
-        from testudo.executor import TestStatus
-        from testudo.ui import ParallelProgressDisplay
+        from testudos.executor import TestStatus
+        from testudos.ui import ParallelProgressDisplay
 
         display = ParallelProgressDisplay(["3.11", "3.12"])
         display.update("3.11", TestStatus.RUNNING, None)
@@ -418,8 +418,8 @@ class TestParallelProgressDisplay:
         """Test thread-safe updates to progress display."""
         import threading
 
-        from testudo.executor import TestStatus
-        from testudo.ui import ParallelProgressDisplay
+        from testudos.executor import TestStatus
+        from testudos.ui import ParallelProgressDisplay
 
         display = ParallelProgressDisplay(["3.11", "3.12"])
 
@@ -445,7 +445,7 @@ class TestDisplayResults:
 
     def test_display_results_all_passed(self, capsys):
         """Test displaying results when all tests pass."""
-        from testudo.ui import display_results
+        from testudos.ui import display_results
 
         results = {
             "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.5),
@@ -462,7 +462,7 @@ class TestDisplayResults:
 
     def test_display_results_with_failures(self, capsys):
         """Test displaying results with failures."""
-        from testudo.ui import display_results
+        from testudos.ui import display_results
 
         results = {
             "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
@@ -478,7 +478,7 @@ class TestDisplayResults:
 
     def test_display_results_sorted_by_version(self, capsys):
         """Test that results are displayed sorted by version."""
-        from testudo.ui import display_results
+        from testudos.ui import display_results
 
         results = {
             "3.13": TestResult(version="3.13", success=True, return_code=0, duration=1.0),
@@ -505,7 +505,7 @@ class TestAppCallback:
         result = runner.invoke(app, ["--help"])
 
         assert result.exit_code == 0
-        assert "Testudo" in result.stdout
+        assert "Testudos" in result.stdout
         assert "test harness" in result.stdout.lower()
 
     def test_run_help(self):

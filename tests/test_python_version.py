@@ -2,7 +2,7 @@
 
 import pytest
 
-from testudo.python_version import (
+from testudos.python_version import (
     InvalidPythonVersionError,
     PythonVersion,
     validate_version_list,

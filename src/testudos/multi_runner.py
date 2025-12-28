@@ -1,4 +1,4 @@
-"""Multi-package test runner for testudo.
+"""Multi-package test runner for testudos.
 
 This module provides the MultiPackageRunner class that orchestrates
 test execution across multiple packages, supporting parallel execution
@@ -12,9 +12,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from testudo.executor import TestResult, TestStatus
-from testudo.runner import RunOptions, TestRunner
-from testudo.workspace import (
+from testudos.executor import TestResult, TestStatus
+from testudos.runner import RunOptions, TestRunner
+from testudos.workspace import (
     PackageResult,
     PackageSpec,
     WorkspaceConfig,

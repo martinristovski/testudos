@@ -108,7 +108,7 @@ jobs:
         run: uv sync --extra dev
 
       - name: Run tests with coverage
-        run: uv run pytest --cov=src/testudo --cov-report=xml --cov-report=term-missing
+        run: uv run pytest --cov=src/testudos --cov-report=xml --cov-report=term-missing
 
       - name: Upload coverage to Codecov
         if: matrix.python-version == '3.13'
@@ -137,11 +137,11 @@ jobs:
           uv python install 3.12
           uv python install 3.13
 
-      - name: Install testudo
+      - name: Install testudos
         run: uv sync --extra dev
 
-      - name: Run testudo on itself
-        run: uv run testudo run --parallel
+      - name: Run testudos on itself
+        run: uv run testudos run --parallel
 
   status-check:
     name: Status Check

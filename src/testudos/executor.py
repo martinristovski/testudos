@@ -1,4 +1,4 @@
-"""Test execution for testudo.
+"""Test execution for testudos.
 
 This module handles running tests across multiple Python versions
 using uv's isolated environment feature.
@@ -20,10 +20,10 @@ from enum import Enum
 from pathlib import Path
 
 # Import coverage utilities
-from testudo.coverage import (
+from testudos.coverage import (
     get_coverage_data_path,
 )
-from testudo.python_version import InvalidPythonVersionError, PythonVersion
+from testudos.python_version import InvalidPythonVersionError, PythonVersion
 
 
 class CommandValidationError(ValueError):

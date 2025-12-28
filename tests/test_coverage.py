@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from testudo.coverage import (
+from testudos.coverage import (
     COVERAGE_DIR,
     CoverageResult,
     CoverageSummary,
@@ -84,13 +84,13 @@ class TestCleanCoverageData:
 class TestCheckCoverageAvailable:
     """Tests for coverage availability check."""
 
-    @patch("testudo.coverage.subprocess.run")
+    @patch("testudos.coverage.subprocess.run")
     def test_coverage_available(self, mock_run):
         """Test when coverage is available."""
         mock_run.return_value = MagicMock(returncode=0)
         assert check_coverage_available() is True
 
-    @patch("testudo.coverage.subprocess.run")
+    @patch("testudos.coverage.subprocess.run")
     def test_coverage_not_available(self, mock_run):
         """Test when coverage is not available."""
         mock_run.side_effect = FileNotFoundError()
@@ -215,7 +215,7 @@ class TestCoverageConfig:
             pyproject = tmp_path / "pyproject.toml"
             content = "[project]\nname = 'test'\n"
             if config_content:
-                content += "\n[tool.testudo]\n" + config_content
+                content += "\n[tool.testudos]\n" + config_content
             pyproject.write_text(content)
             return pyproject
 
@@ -223,9 +223,9 @@ class TestCoverageConfig:
 
     def test_default_coverage_config(self):
         """Test default coverage configuration values."""
-        from testudo.config import TestudoConfig
+        from testudos.config import TestudosConfig
 
-        config = TestudoConfig()
+        config = TestudosConfig()
 
         assert config.coverage is False
         assert config.coverage_combine is True
@@ -234,7 +234,7 @@ class TestCoverageConfig:
 
     def test_load_coverage_config(self, temp_pyproject):
         """Test loading coverage configuration."""
-        from testudo.config import TestudoConfig
+        from testudos.config import TestudosConfig
 
         config_content = """
 coverage = true
@@ -243,7 +243,7 @@ coverage-report = ["html", "xml"]
 coverage-fail-under = 80
 """
         pyproject = temp_pyproject(config_content)
-        config = TestudoConfig.from_pyproject(pyproject)
+        config = TestudosConfig.from_pyproject(pyproject)
 
         assert config.coverage is True
         assert config.coverage_combine is True
@@ -262,7 +262,7 @@ class TestCoverageConfigValidation:
             pyproject = tmp_path / "pyproject.toml"
             content = "[project]\nname = 'test'\n"
             if config_content:
-                content += "\n[tool.testudo]\n" + config_content
+                content += "\n[tool.testudos]\n" + config_content
             pyproject.write_text(content)
             return pyproject
 
@@ -270,46 +270,46 @@ class TestCoverageConfigValidation:
 
     def test_invalid_coverage_report_format(self, temp_pyproject):
         """Test that invalid report format raises error."""
-        from testudo.config import ConfigValidationError, TestudoConfig
+        from testudos.config import ConfigValidationError, TestudosConfig
 
         config_content = 'coverage-report = ["invalid_format"]'
         pyproject = temp_pyproject(config_content)
 
         with pytest.raises(ConfigValidationError) as exc_info:
-            TestudoConfig.from_pyproject(pyproject)
+            TestudosConfig.from_pyproject(pyproject)
 
         assert "invalid_format" in str(exc_info.value)
 
     def test_invalid_coverage_fail_under_negative(self, temp_pyproject):
         """Test that negative fail-under raises error."""
-        from testudo.config import ConfigValidationError, TestudoConfig
+        from testudos.config import ConfigValidationError, TestudosConfig
 
         config_content = "coverage-fail-under = -10"
         pyproject = temp_pyproject(config_content)
 
         with pytest.raises(ConfigValidationError) as exc_info:
-            TestudoConfig.from_pyproject(pyproject)
+            TestudosConfig.from_pyproject(pyproject)
 
         assert "between 0 and 100" in str(exc_info.value)
 
     def test_invalid_coverage_fail_under_over_100(self, temp_pyproject):
         """Test that fail-under over 100 raises error."""
-        from testudo.config import ConfigValidationError, TestudoConfig
+        from testudos.config import ConfigValidationError, TestudosConfig
 
         config_content = "coverage-fail-under = 150"
         pyproject = temp_pyproject(config_content)
 
         with pytest.raises(ConfigValidationError) as exc_info:
-            TestudoConfig.from_pyproject(pyproject)
+            TestudosConfig.from_pyproject(pyproject)
 
         assert "between 0 and 100" in str(exc_info.value)
 
     def test_valid_coverage_report_formats(self, temp_pyproject):
         """Test all valid report formats."""
-        from testudo.config import TestudoConfig
+        from testudos.config import TestudosConfig
 
         for fmt in ["term", "term-missing", "html", "xml", "json", "lcov"]:
             config_content = f'coverage-report = ["{fmt}"]'
             pyproject = temp_pyproject(config_content)
-            config = TestudoConfig.from_pyproject(pyproject)
+            config = TestudosConfig.from_pyproject(pyproject)
             assert config.coverage_report == [fmt]

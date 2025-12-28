@@ -1,4 +1,4 @@
-"""Integration tests for testudo.
+"""Integration tests for testudos.
 
 These tests verify end-to-end functionality using actual test projects.
 """
@@ -34,7 +34,7 @@ dev = ["pytest>=7.0.0"]
 [tool.hatch.build.targets.wheel]
 packages = ["src/sample_pkg"]
 
-[tool.testudo]
+[tool.testudos]
 test-command = "pytest"
 test-args = ["-v"]
 """
@@ -164,7 +164,7 @@ class TestVersionResolutionIntegration:
 
     def test_resolve_versions_from_project(self, sample_package):
         """Test resolving versions from a real project."""
-        from testudo.versions import resolve_test_versions
+        from testudos.versions import resolve_test_versions
 
         versions = resolve_test_versions(sample_package / "pyproject.toml")
 
@@ -177,7 +177,7 @@ class TestVersionResolutionIntegration:
 
     def test_parse_requires_python(self, sample_package):
         """Test parsing requires-python from project."""
-        from testudo.versions import parse_requires_python
+        from testudos.versions import parse_requires_python
 
         specifier = parse_requires_python(sample_package / "pyproject.toml")
 
@@ -192,15 +192,15 @@ class TestConfigIntegration:
 
     def test_load_config_from_project(self, sample_package):
         """Test loading config from a real project."""
-        from testudo.config import TestudoConfig
+        from testudos.config import TestudosConfig
 
-        config = TestudoConfig.from_pyproject(sample_package / "pyproject.toml")
+        config = TestudosConfig.from_pyproject(sample_package / "pyproject.toml")
 
         assert config.test_command == "pytest"
         assert config.test_args == ["-v"]
 
     def test_config_defaults(self, tmp_path):
-        """Test config defaults when no tool.testudo section."""
+        """Test config defaults when no tool.testudos section."""
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text(
             """[project]
@@ -209,9 +209,9 @@ requires-python = ">=3.11"
 """
         )
 
-        from testudo.config import TestudoConfig
+        from testudos.config import TestudosConfig
 
-        config = TestudoConfig.from_pyproject(pyproject)
+        config = TestudosConfig.from_pyproject(pyproject)
 
         assert config.test_command == "pytest"
         assert config.test_args == []
@@ -227,7 +227,7 @@ class TestExecutorIntegration:
     )
     def test_run_tests_on_sample_package(self, sample_package):
         """Test running actual tests on sample package."""
-        from testudo.executor import run_single_test
+        from testudos.executor import run_single_test
 
         result = run_single_test(
             version="3.11",
@@ -249,7 +249,7 @@ class TestExecutorIntegration:
     )
     def test_run_failing_tests(self, failing_package):
         """Test running tests that fail."""
-        from testudo.executor import run_single_test
+        from testudos.executor import run_single_test
 
         result = run_single_test(
             version="3.11",
@@ -269,8 +269,8 @@ class TestExecutorIntegration:
     )
     def test_sequential_execution(self, sample_package):
         """Test sequential test execution."""
-        from testudo.executor import run_tests_sequential
-        from testudo.versions import resolve_test_versions
+        from testudos.executor import run_tests_sequential
+        from testudos.versions import resolve_test_versions
 
         versions = resolve_test_versions(sample_package / "pyproject.toml")[:2]  # Limit to 2
 
@@ -293,8 +293,8 @@ class TestExecutorIntegration:
     )
     async def test_parallel_execution(self, sample_package):
         """Test parallel test execution."""
-        from testudo.executor import run_tests_parallel_async
-        from testudo.versions import resolve_test_versions
+        from testudos.executor import run_tests_parallel_async
+        from testudos.versions import resolve_test_versions
 
         versions = resolve_test_versions(sample_package / "pyproject.toml")[:2]  # Limit to 2
 
@@ -322,7 +322,7 @@ class TestCLIIntegration:
         """Test CLI versions command on real project."""
         from typer.testing import CliRunner
 
-        from testudo.cli import app
+        from testudos.cli import app
 
         runner = CliRunner()
         result = runner.invoke(app, ["versions", str(sample_package)])
@@ -340,7 +340,7 @@ class TestCachingIntegration:
         from datetime import timedelta
         from unittest.mock import Mock, patch
 
-        from testudo.versions import (
+        from testudos.versions import (
             CacheConfig,
             _save_cache,
             get_supported_python_versions,
@@ -390,7 +390,7 @@ class TestCachingIntegration:
 
         import httpx
 
-        from testudo.versions import (
+        from testudos.versions import (
             CacheConfig,
             get_supported_python_versions,
             set_cache_config,
@@ -428,7 +428,7 @@ class TestErrorHandlingIntegration:
 
     def test_missing_pyproject(self, tmp_path):
         """Test error when pyproject.toml is missing."""
-        from testudo.versions import VersionResolutionError, resolve_test_versions
+        from testudos.versions import VersionResolutionError, resolve_test_versions
 
         with pytest.raises(VersionResolutionError, match="not found"):
             resolve_test_versions(tmp_path / "nonexistent.toml")
@@ -438,7 +438,7 @@ class TestErrorHandlingIntegration:
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text("[project]\nname = 'test'\n")
 
-        from testudo.versions import VersionResolutionError, resolve_test_versions
+        from testudos.versions import VersionResolutionError, resolve_test_versions
 
         with pytest.raises(VersionResolutionError, match="not specified"):
             resolve_test_versions(pyproject)
@@ -453,7 +453,7 @@ requires-python = ">=3.99"
 """
         )
 
-        from testudo.versions import VersionResolutionError, resolve_test_versions
+        from testudos.versions import VersionResolutionError, resolve_test_versions
 
         with pytest.raises(VersionResolutionError, match="No Python versions found"):
             resolve_test_versions(pyproject)

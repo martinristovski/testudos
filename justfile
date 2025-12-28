@@ -12,11 +12,11 @@ type-check:
 
 # Run tests with coverage
 test:
-    uv run pytest --cov=src/testudo --cov-report=xml --cov-report=term-missing
+    uv run pytest --cov=src/testudos --cov-report=xml --cov-report=term-missing
 
-# Run testudo on itself (dogfooding)
+# Run testudos on itself (dogfooding)
 dogfood:
-    uv run testudo run --parallel
+    uv run testudos run --parallel
 
 # Fix linting issues automatically
 fix:

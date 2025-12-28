@@ -1,4 +1,4 @@
-"""Python version type for testudo.
+"""Python version type for testudos.
 
 This module provides a validated PythonVersion type that ensures
 version strings are properly formatted.
