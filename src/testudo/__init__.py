@@ -4,7 +4,7 @@ Testudo simplifies running your Python package's test suite across
 multiple Python versions using uv's isolated environments.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.9.0"
 
 from testudo.config import ConfigValidationError, TestudoConfig, validate_config
 from testudo.coverage import (
@@ -27,7 +27,7 @@ from testudo.executor import (
     TestStatus,
     check_uv_available,
     run_single_test,
-    run_tests_parallel,
+    run_tests_parallel_async,
     run_tests_sequential,
     validate_test_args,
     validate_test_command,
@@ -77,7 +77,7 @@ __all__ = [
     "TestStatus",
     "check_uv_available",
     "run_single_test",
-    "run_tests_parallel",
+    "run_tests_parallel_async",
     "run_tests_sequential",
     "validate_test_args",
     "validate_test_command",

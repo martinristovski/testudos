@@ -11,7 +11,7 @@ import sys
 if sys.version_info >= (3, 11):
     import tomllib
 else:
-    import tomli as tomllib
+    import tomli as tomllib  # type: ignore[import-not-found]
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -48,11 +48,11 @@ class PackageSpec:
                 # Try [project].name first (PEP 621)
                 project_name = data.get("project", {}).get("name")
                 if project_name:
-                    return project_name
+                    return str(project_name)
                 # Fallback to [tool.poetry].name for Poetry projects
                 poetry_name = data.get("tool", {}).get("poetry", {}).get("name")
                 if poetry_name:
-                    return poetry_name
+                    return str(poetry_name)
             except Exception:
                 pass
         # Fallback to directory name
