@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.11.1] - 2026-01-23
+
+### Fixed
+- Fixed dependency installation for subject projects when using `uv run --isolated`
+  - Previously, when the test command (e.g., pytest) was not a direct dependency of the
+    subject project, uv would use a globally installed tool that ran in a separate
+    environment without access to the project's dependencies
+  - Now uses `--with <test_command>` flag to ensure the test command runs in the same
+    isolated environment as the project, with full access to all dependencies
+  - Also adds `--with coverage` when coverage mode is enabled
+
+### Added
+- Comprehensive test suite for dependency installation verification
+  (`tests/test_dependency_installation.py`)
+
 ## [0.11.0] - 2025-12-27
 
 ### Added
@@ -147,6 +163,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Architecture documentation and implementation roadmap
 - Design decisions document
 
+[0.11.1]: https://github.com/martinristovski/testudos/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/martinristovski/testudos/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/martinristovski/testudos/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/martinristovski/testudos/compare/v0.8.0...v0.9.0

@@ -42,7 +42,7 @@ pip install testudos
 
 ### Requirements
 
-- Python 3.11+
+- Python 3.10+
 - [uv](https://docs.astral.sh/uv/) - Fast Python package installer
 
 ## Usage
@@ -192,8 +192,10 @@ Testudos uses `uv run --isolated` to create ephemeral, isolated environments for
 
 For Python 3.11, testudos runs:
 ```bash
-uv run --isolated --python=3.11 pytest
+uv run --isolated --python=3.11 --with pytest pytest
 ```
+
+The `--with pytest` flag ensures pytest runs in the same isolated environment as your project, with full access to all your project's dependencies.
 
 ## Features
 
