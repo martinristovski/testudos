@@ -24,6 +24,30 @@ if TYPE_CHECKING:
 console = Console()
 
 
+def configure_console(*, color: bool | None = None) -> None:
+    """Configure the global console's color output mode.
+
+    This function reconfigures the module-level console to control
+    whether colored output is emitted.
+
+    Args:
+        color: Color mode setting
+            - True: Force colored output even if not a TTY
+            - False: Disable colored output
+            - None: Auto-detect based on terminal (default behavior)
+    """
+    global console
+    if color is True:
+        # Force colored output
+        console = Console(force_terminal=True)
+    elif color is False:
+        # Disable colored output
+        console = Console(force_terminal=False, no_color=True)
+    else:
+        # Auto-detect (default)
+        console = Console()
+
+
 class ParallelProgressDisplay:
     """Manages the live display for parallel test execution.
 

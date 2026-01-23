@@ -83,7 +83,13 @@ testudos run -n
 
 # Test a specific project directory
 testudos run ./path/to/project
+
+# Control colored output
+testudos run --color       # Force colored output
+testudos run --no-color    # Disable colors (for CI, piping, etc.)
 ```
+
+> **Note:** Testudos respects the `NO_COLOR` and `FORCE_COLOR` environment variables as an alternative to CLI flags.
 
 ### Test Coverage
 

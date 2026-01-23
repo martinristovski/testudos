@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] - 2026-01-23
+
+### Added
+- `--color` / `--no-color` CLI flags to control colored output (resolves #20)
+  - `--color`: Force colored output even when not connected to a TTY
+  - `--no-color`: Disable colored output (useful for CI, piping, or accessibility)
+  - Default behavior (no flag): Auto-detect based on terminal capabilities
+  - Note: Rich also respects `NO_COLOR` and `FORCE_COLOR` environment variables
+
 ## [0.11.1] - 2026-01-23
 
 ### Fixed
@@ -163,6 +172,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Architecture documentation and implementation roadmap
 - Design decisions document
 
+[0.12.0]: https://github.com/martinristovski/testudos/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/martinristovski/testudos/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/martinristovski/testudos/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/martinristovski/testudos/compare/v0.9.0...v0.10.0
