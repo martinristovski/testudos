@@ -33,6 +33,7 @@ from testudos.runner import RunOptions, RunPlan, TestRunner
 from testudos.ui import (
     MultiPackageProgressDisplay,
     ParallelProgressDisplay,
+    configure_console,
     console,
     display_coverage_reports,
     display_coverage_summary,
@@ -1093,14 +1094,23 @@ def coverage_clean(
 
 
 @app.callback()
-def main() -> None:
+def main(
+    color: Annotated[
+        bool | None,
+        typer.Option(
+            "--color/--no-color",
+            help="Force colored or plain text output (default: auto-detect)",
+            show_default=False,
+        ),
+    ] = None,
+) -> None:
     """Testudos - Multi-Python version test harness.
 
     A testing harness for Python packages using uv's isolated environments.
     It automatically determines which Python versions to test based on
     currently supported versions and your package's requires-python setting.
     """
-    pass
+    configure_console(color=color)
 
 
 if __name__ == "__main__":
