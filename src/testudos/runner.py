@@ -88,9 +88,19 @@ class RunPlan:
             "run",
             "--isolated",
             f"--python={version}",
-            "--directory",
-            str(self.working_dir),
         ]
+
+        # Ensure the test command is installed in the isolated environment.
+        # Without --with, uv may use a globally installed tool (e.g., pytest from uv tool)
+        # which runs in a separate environment and cannot access the project's dependencies.
+        if self.test_command != "python":
+            cmd_parts.extend(["--with", self.test_command])
+
+        if self.coverage:
+            # Also ensure coverage is available in the isolated environment
+            cmd_parts.extend(["--with", "coverage"])
+
+        cmd_parts.extend(["--directory", str(self.working_dir)])
 
         if self.coverage:
             # Add coverage wrapping

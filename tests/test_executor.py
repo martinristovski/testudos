@@ -82,7 +82,9 @@ class TestBuildTestCommand:
             test_args=[],
         )
 
-        assert cmd == ["uv", "run", "--isolated", "--python=3.11", "pytest"]
+        # --with pytest ensures pytest runs in the isolated environment
+        # with access to the project's dependencies
+        assert cmd == ["uv", "run", "--isolated", "--python=3.11", "--with", "pytest", "pytest"]
 
     def test_command_with_args(self):
         """Test building command with test arguments."""
@@ -97,6 +99,8 @@ class TestBuildTestCommand:
             "run",
             "--isolated",
             "--python=3.12",
+            "--with",
+            "pytest",
             "pytest",
             "-v",
             "--tb=short",

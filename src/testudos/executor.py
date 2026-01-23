@@ -206,6 +206,18 @@ def _build_test_command(
         f"--python={validated_version}",
     ]
 
+    # Ensure the test command is installed in the isolated environment.
+    # Without --with, uv may use a globally installed tool (e.g., pytest from uv tool)
+    # which runs in a separate environment and cannot access the project's dependencies.
+    if validated_command != "python":
+        # Only add --with for non-python commands (pytest, coverage, etc.)
+        # Python is always available in the isolated environment
+        cmd.extend(["--with", validated_command])
+
+    if coverage:
+        # Also ensure coverage is available in the isolated environment
+        cmd.extend(["--with", "coverage"])
+
     if working_dir:
         cmd.extend(["--directory", str(working_dir)])
 
