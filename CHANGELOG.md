@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0] - 2026-01-23
+
+### Added
+- Shell completion support via Typer's built-in completion (resolves #21)
+  - `--install-completion`: Install completion for the current shell
+  - `--show-completion`: Show completion script for the current shell
+- Automated release workflow that creates git tags and GitHub releases on merge to main
+  - Extracts version from pyproject.toml and creates tag if it doesn't exist
+  - Triggers existing PyPI publish workflow
+- `CLAUDE.md` project guide for AI assistants with architecture, conventions, and commands
+- README status badges for CI, PyPI version, Python versions, and license (closes #28)
+
 ## [0.12.0] - 2026-01-23
 
 ### Added
@@ -172,6 +184,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Architecture documentation and implementation roadmap
 - Design decisions document
 
+[0.13.0]: https://github.com/martinristovski/testudos/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/martinristovski/testudos/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/martinristovski/testudos/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/martinristovski/testudos/compare/v0.10.0...v0.11.0
