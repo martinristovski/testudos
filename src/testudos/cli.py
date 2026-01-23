@@ -54,7 +54,7 @@ from testudos.workspace import WorkspaceConfig, WorkspaceResult
 app = typer.Typer(
     name="testudos",
     help="Testudos - Multi-Python version test harness",
-    add_completion=False,
+    add_completion=True,
 )
 
 
