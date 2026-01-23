@@ -295,8 +295,7 @@ class TestDependencyInstallation:
             print(f"STDERR:\n{result.error}")
 
         assert result.success is True, (
-            f"Package import test failed - package may not be installed.\n"
-            f"Error: {result.error}"
+            f"Package import test failed - package may not be installed.\nError: {result.error}"
         )
 
     @pytest.mark.skipif(
@@ -317,8 +316,7 @@ class TestDependencyInstallation:
         assert len(results) == 1
         for version, result in results.items():
             assert result.success is True, (
-                f"TestRunner failed for Python {version}.\n"
-                f"Error: {result.error}"
+                f"TestRunner failed for Python {version}.\nError: {result.error}"
             )
 
 
@@ -396,7 +394,4 @@ def test_certifi_available():
             print(f"STDOUT:\n{result.output}")
             print(f"STDERR:\n{result.error}")
 
-        assert result.success is True, (
-            f"Transitive dependency test failed.\n"
-            f"Error: {result.error}"
-        )
+        assert result.success is True, f"Transitive dependency test failed.\nError: {result.error}"

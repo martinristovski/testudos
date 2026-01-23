@@ -154,8 +154,8 @@ def main() -> int:
         return 1
 
     print(f"\n✓ Version bumped: {main_version} → {current_version}")
-    print(f"✓ pyproject.toml has been modified")
-    print(f"✓ CHANGELOG.md has been modified")
+    print("✓ pyproject.toml has been modified")
+    print("✓ CHANGELOG.md has been modified")
     print(f"✓ Version {current_version} is documented in CHANGELOG.md")
     return 0
 
