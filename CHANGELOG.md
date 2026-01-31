@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.0] - 2026-01-30
+
+### Added
+- Custom PyPI index URL support for private package repositories (closes #42)
+  - `--default-index`: Replace PyPI as the default package index
+  - `--index`: Additional package index URLs (repeatable)
+  - `--find-links`: Local/remote directories for packages
+  - `--no-index`: Disable registry indexes, use only find-links
+  - `--index-strategy`: Strategy for multiple indexes (first-index, unsafe-first-match, unsafe-best-match)
+  - All options available via CLI and `[tool.testudos]` in pyproject.toml
+
 ## [0.13.0] - 2026-01-23
 
 ### Added

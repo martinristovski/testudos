@@ -171,8 +171,7 @@ def validate_config(config: dict[str, Any]) -> list[str]:
             for url in value:
                 if not _is_valid_index_url(url):
                     raise ConfigValidationError(
-                        f"Invalid URL in 'index': '{url}'. "
-                        f"Must start with http:// or https://"
+                        f"Invalid URL in 'index': '{url}'. Must start with http:// or https://"
                     )
 
         if key == "find-links" and value is not None:

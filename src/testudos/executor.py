@@ -132,13 +132,9 @@ def validate_index_url(url: str) -> str:
         CommandValidationError: If the URL is invalid
     """
     if not url.startswith(("http://", "https://")):
-        raise CommandValidationError(
-            f"Index URL must start with http:// or https://, got: {url}"
-        )
+        raise CommandValidationError(f"Index URL must start with http:// or https://, got: {url}")
     if DANGEROUS_ARG_PATTERN.search(url):
-        raise CommandValidationError(
-            f"Index URL contains potentially dangerous characters: {url}"
-        )
+        raise CommandValidationError(f"Index URL contains potentially dangerous characters: {url}")
     return url
 
 
