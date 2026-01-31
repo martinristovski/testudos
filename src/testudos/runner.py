@@ -33,6 +33,11 @@ class RunOptions:
         timeout: Timeout in seconds per Python version (None = no timeout)
         coverage: Whether to collect coverage data
         coverage_source: Source directories for coverage measurement
+        default_index: URL of the default package index (replaces PyPI)
+        index: List of additional package index URLs
+        find_links: List of local/remote directories for packages
+        no_index: Whether to disable registry indexes
+        index_strategy: Strategy for resolving across multiple indexes
     """
 
     parallel: bool = False
@@ -43,6 +48,11 @@ class RunOptions:
     timeout: float | None = None
     coverage: bool = False
     coverage_source: list[str] | None = None
+    default_index: str | None = None
+    index: list[str] | None = None
+    find_links: list[str] | None = None
+    no_index: bool = False
+    index_strategy: str | None = None
 
 
 @dataclass
@@ -62,6 +72,11 @@ class RunPlan:
         timeout: Timeout in seconds per Python version (None = no timeout)
         coverage: Whether coverage collection is enabled
         coverage_source: Source directories for coverage
+        default_index: URL of the default package index (replaces PyPI)
+        index: List of additional package index URLs
+        find_links: List of local/remote directories for packages
+        no_index: Whether to disable registry indexes
+        index_strategy: Strategy for resolving across multiple indexes
         commands: List of shell commands that will be executed
     """
 
@@ -74,6 +89,11 @@ class RunPlan:
     timeout: float | None = None
     coverage: bool = False
     coverage_source: list[str] | None = None
+    default_index: str | None = None
+    index: list[str] | None = None
+    find_links: list[str] | None = None
+    no_index: bool = False
+    index_strategy: str | None = None
     commands: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -89,6 +109,18 @@ class RunPlan:
             "--isolated",
             f"--python={version}",
         ]
+
+        # Add package index options
+        if self.no_index:
+            cmd_parts.append("--no-index")
+        if self.default_index:
+            cmd_parts.extend(["--default-index", self.default_index])
+        for idx_url in self.index or []:
+            cmd_parts.extend(["--index", idx_url])
+        for fl_path in self.find_links or []:
+            cmd_parts.extend(["--find-links", fl_path])
+        if self.index_strategy:
+            cmd_parts.extend(["--index-strategy", self.index_strategy])
 
         # Ensure the test command is installed in the isolated environment.
         # Without --with, uv may use a globally installed tool (e.g., pytest from uv tool)
@@ -199,6 +231,17 @@ class TestRunner:
         coverage = options.coverage or self._config.coverage
         coverage_source = options.coverage_source
 
+        # Determine effective index settings (CLI options override config)
+        default_index = (
+            options.default_index if options.default_index else self._config.default_index
+        )
+        index = options.index if options.index else (self._config.index or None)
+        find_links = options.find_links if options.find_links else (self._config.find_links or None)
+        no_index = options.no_index or self._config.no_index
+        index_strategy = (
+            options.index_strategy if options.index_strategy else self._config.index_strategy
+        )
+
         return RunPlan(
             versions=self.versions,
             test_command=self._config.test_command,
@@ -209,6 +252,11 @@ class TestRunner:
             timeout=timeout,
             coverage=coverage,
             coverage_source=coverage_source,
+            default_index=default_index,
+            index=index,
+            find_links=find_links,
+            no_index=no_index,
+            index_strategy=index_strategy,
         )
 
     def run(
@@ -244,6 +292,11 @@ class TestRunner:
                     timeout=plan.timeout,
                     coverage=plan.coverage,
                     coverage_source=plan.coverage_source,
+                    default_index=plan.default_index,
+                    index=plan.index,
+                    find_links=plan.find_links,
+                    no_index=plan.no_index,
+                    index_strategy=plan.index_strategy,
                 )
             )
         else:
@@ -257,6 +310,11 @@ class TestRunner:
                 timeout=plan.timeout,
                 coverage=plan.coverage,
                 coverage_source=plan.coverage_source,
+                default_index=plan.default_index,
+                index=plan.index,
+                find_links=plan.find_links,
+                no_index=plan.no_index,
+                index_strategy=plan.index_strategy,
             )
 
     async def run_async(
@@ -293,6 +351,11 @@ class TestRunner:
                 timeout=plan.timeout,
                 coverage=plan.coverage,
                 coverage_source=plan.coverage_source,
+                default_index=plan.default_index,
+                index=plan.index,
+                find_links=plan.find_links,
+                no_index=plan.no_index,
+                index_strategy=plan.index_strategy,
             )
         else:
             # For sequential execution, use the sync version
@@ -307,4 +370,9 @@ class TestRunner:
                 timeout=plan.timeout,
                 coverage=plan.coverage,
                 coverage_source=plan.coverage_source,
+                default_index=plan.default_index,
+                index=plan.index,
+                find_links=plan.find_links,
+                no_index=plan.no_index,
+                index_strategy=plan.index_strategy,
             )

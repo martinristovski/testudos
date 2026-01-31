@@ -479,6 +479,41 @@ def run(
             help="Disable timeout (overrides config file setting)",
         ),
     ] = False,
+    default_index: Annotated[
+        str | None,
+        typer.Option(
+            "--default-index",
+            help="URL of the default package index (replaces PyPI)",
+        ),
+    ] = None,
+    index: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--index",
+            help="Additional package index URLs (can be repeated)",
+        ),
+    ] = None,
+    find_links: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--find-links",
+            help="Directories/URLs to search for packages (can be repeated)",
+        ),
+    ] = None,
+    no_index: Annotated[
+        bool,
+        typer.Option(
+            "--no-index",
+            help="Ignore registry indexes, use only --find-links",
+        ),
+    ] = False,
+    index_strategy: Annotated[
+        str | None,
+        typer.Option(
+            "--index-strategy",
+            help="Index resolution strategy (first-index/unsafe-first-match/unsafe-best-match)",
+        ),
+    ] = None,
 ) -> None:
     """Run tests across multiple Python versions.
 
@@ -535,6 +570,11 @@ def run(
             coverage=coverage,
             coverage_report=coverage_report,
             coverage_fail_under=coverage_fail_under,
+            default_index=default_index,
+            index=index,
+            find_links=find_links,
+            no_index=no_index,
+            index_strategy=index_strategy,
         )
         return
 
@@ -567,6 +607,11 @@ def run(
             coverage=coverage,
             coverage_report=coverage_report,
             coverage_fail_under=coverage_fail_under,
+            default_index=default_index,
+            index=index,
+            find_links=find_links,
+            no_index=no_index,
+            index_strategy=index_strategy,
         )
         return
 
@@ -628,6 +673,11 @@ def run(
         dry_run=dry_run,
         timeout=effective_timeout,
         coverage=enable_coverage,
+        default_index=default_index,
+        index=index,
+        find_links=find_links,
+        no_index=no_index,
+        index_strategy=index_strategy,
     )
 
     # Get the execution plan
@@ -711,6 +761,11 @@ def _run_multi_package(
     coverage: bool,
     coverage_report: list[str] | None,
     coverage_fail_under: float | None,
+    default_index: str | None = None,
+    index: list[str] | None = None,
+    find_links: list[str] | None = None,
+    no_index: bool = False,
+    index_strategy: str | None = None,
 ) -> None:
     """Run tests for multiple packages.
 
@@ -729,6 +784,11 @@ def _run_multi_package(
         coverage: Enable coverage collection
         coverage_report: Coverage report formats
         coverage_fail_under: Minimum coverage threshold
+        default_index: URL of the default package index (replaces PyPI)
+        index: List of additional package index URLs
+        find_links: List of local/remote directories for packages
+        no_index: Whether to disable registry indexes
+        index_strategy: Strategy for resolving across multiple indexes
     """
     # Create workspace config
     try:
@@ -775,6 +835,11 @@ def _run_multi_package(
         dry_run=dry_run,
         timeout=timeout,
         coverage=coverage,
+        default_index=default_index,
+        index=index,
+        find_links=find_links,
+        no_index=no_index,
+        index_strategy=index_strategy,
     )
 
     # Handle dry-run mode
