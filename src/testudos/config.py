@@ -43,6 +43,16 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
         False,
         "timeout in seconds per Python version test run",
     ),
+    # Package index options
+    "default-index": ((str, type(None)), False, "URL of default package index (replaces PyPI)"),
+    "index": (list, False, "list of additional package index URLs"),
+    "find-links": (list, False, "list of local/remote directories for packages"),
+    "no-index": (bool, False, "disable registry indexes, use only find-links"),
+    "index-strategy": (
+        (str, type(None)),
+        False,
+        "strategy for multiple indexes (first-index, unsafe-first-match, unsafe-best-match)",
+    ),
 }
 
 # Known valid keys
@@ -146,6 +156,38 @@ def validate_config(config: dict[str, Any]) -> list[str]:
                     f"Configuration 'timeout' must be a positive number, got {value}"
                 )
 
+        if key == "default-index" and value is not None:
+            if not _is_valid_index_url(value):
+                raise ConfigValidationError(
+                    f"Configuration 'default-index' must be a valid URL starting with "
+                    f"http:// or https://, got '{value}'"
+                )
+
+        if key == "index" and value is not None:
+            if not all(isinstance(v, str) for v in value):
+                raise ConfigValidationError(
+                    f"Configuration 'index' must be a list of strings, got {value}"
+                )
+            for url in value:
+                if not _is_valid_index_url(url):
+                    raise ConfigValidationError(
+                        f"Invalid URL in 'index': '{url}'. Must start with http:// or https://"
+                    )
+
+        if key == "find-links" and value is not None:
+            if not all(isinstance(v, str) for v in value):
+                raise ConfigValidationError(
+                    f"Configuration 'find-links' must be a list of strings, got {value}"
+                )
+
+        if key == "index-strategy" and value is not None:
+            valid_strategies = {"first-index", "unsafe-first-match", "unsafe-best-match"}
+            if value not in valid_strategies:
+                raise ConfigValidationError(
+                    f"Invalid index-strategy: '{value}'. "
+                    f"Valid strategies are: {', '.join(sorted(valid_strategies))}"
+                )
+
     return warnings
 
 
@@ -169,6 +211,18 @@ def _is_valid_version_string(version: str) -> bool:
         return False
 
 
+def _is_valid_index_url(url: str) -> bool:
+    """Check if an index URL is valid.
+
+    Args:
+        url: URL string to validate
+
+    Returns:
+        True if valid (starts with http:// or https://), False otherwise
+    """
+    return url.startswith(("http://", "https://"))
+
+
 @dataclass
 class TestudosConfig:
     """Configuration for testudos test execution.
@@ -186,6 +240,13 @@ class TestudosConfig:
     coverage-combine = true                      # Combine coverage from all versions
     coverage-report = ["term"]                   # Report formats to generate
     coverage-fail-under = 0                      # Minimum coverage percentage (0 = disabled)
+
+    # Package index options (for private/custom PyPI servers)
+    default-index = "https://pypi.internal.company.com/simple"  # Replace default PyPI
+    index = ["https://private.company.com/simple"]              # Additional indexes
+    find-links = ["/path/to/packages"]                          # Local/remote package dirs
+    no-index = false                                             # Disable registry indexes
+    index-strategy = "first-index"                               # Multiple index strategy
     """
 
     python_versions: list[str] | None = None
@@ -199,6 +260,12 @@ class TestudosConfig:
     coverage_combine: bool = True
     coverage_report: list[str] = field(default_factory=lambda: ["term"])
     coverage_fail_under: float | None = None
+    # Package index options
+    default_index: str | None = None
+    index: list[str] = field(default_factory=list)
+    find_links: list[str] = field(default_factory=list)
+    no_index: bool = False
+    index_strategy: str | None = None
 
     @classmethod
     def from_pyproject(
@@ -255,6 +322,12 @@ class TestudosConfig:
             coverage_combine=tool_config.get("coverage-combine", True),
             coverage_report=tool_config.get("coverage-report", ["term"]),
             coverage_fail_under=tool_config.get("coverage-fail-under"),
+            # Package index options
+            default_index=tool_config.get("default-index"),
+            index=tool_config.get("index", []),
+            find_links=tool_config.get("find-links", []),
+            no_index=tool_config.get("no-index", False),
+            index_strategy=tool_config.get("index-strategy"),
         )
 
     def get_effective_max_jobs(self, num_versions: int) -> int:

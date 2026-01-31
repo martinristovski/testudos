@@ -119,6 +119,65 @@ def validate_test_args(args: list[str]) -> list[str]:
     return [validate_test_arg(arg) for arg in args]
 
 
+def validate_index_url(url: str) -> str:
+    """Validate a package index URL.
+
+    Args:
+        url: URL string to validate
+
+    Returns:
+        The validated URL
+
+    Raises:
+        CommandValidationError: If the URL is invalid
+    """
+    if not url.startswith(("http://", "https://")):
+        raise CommandValidationError(f"Index URL must start with http:// or https://, got: {url}")
+    if DANGEROUS_ARG_PATTERN.search(url):
+        raise CommandValidationError(f"Index URL contains potentially dangerous characters: {url}")
+    return url
+
+
+def validate_find_links(path: str) -> str:
+    """Validate a find-links path or URL.
+
+    Args:
+        path: Path or URL string to validate
+
+    Returns:
+        The validated path/URL
+
+    Raises:
+        CommandValidationError: If the path contains dangerous patterns
+    """
+    if DANGEROUS_ARG_PATTERN.search(path):
+        raise CommandValidationError(
+            f"Find-links path contains potentially dangerous characters: {path}"
+        )
+    return path
+
+
+def validate_index_strategy(strategy: str) -> str:
+    """Validate an index strategy.
+
+    Args:
+        strategy: Strategy string to validate
+
+    Returns:
+        The validated strategy
+
+    Raises:
+        CommandValidationError: If the strategy is not valid
+    """
+    valid_strategies = {"first-index", "unsafe-first-match", "unsafe-best-match"}
+    if strategy not in valid_strategies:
+        raise CommandValidationError(
+            f"Invalid index-strategy: '{strategy}'. "
+            f"Valid strategies are: {', '.join(sorted(valid_strategies))}"
+        )
+    return strategy
+
+
 class TestStatus(Enum):
     """Status of a test run."""
 
@@ -173,6 +232,11 @@ def _build_test_command(
     working_dir: Path | None = None,
     coverage: bool = False,
     coverage_source: list[str] | None = None,
+    default_index: str | None = None,
+    index: list[str] | None = None,
+    find_links: list[str] | None = None,
+    no_index: bool = False,
+    index_strategy: str | None = None,
 ) -> list[str]:
     """Build the uv run command for a specific Python version.
 
@@ -187,6 +251,11 @@ def _build_test_command(
         working_dir: Working directory (optional, for setting --directory)
         coverage: Whether to run with coverage collection
         coverage_source: Source directories for coverage (default: ["src"])
+        default_index: URL of the default package index (replaces PyPI)
+        index: List of additional package index URLs
+        find_links: List of local/remote directories for packages
+        no_index: Whether to disable registry indexes
+        index_strategy: Strategy for resolving across multiple indexes
 
     Returns:
         List of command arguments
@@ -205,6 +274,22 @@ def _build_test_command(
         "--isolated",
         f"--python={validated_version}",
     ]
+
+    # Add package index options
+    if no_index:
+        cmd.append("--no-index")
+    if default_index:
+        validated_default_index = validate_index_url(default_index)
+        cmd.extend(["--default-index", validated_default_index])
+    for idx_url in index or []:
+        validated_idx = validate_index_url(idx_url)
+        cmd.extend(["--index", validated_idx])
+    for fl_path in find_links or []:
+        validated_fl = validate_find_links(fl_path)
+        cmd.extend(["--find-links", validated_fl])
+    if index_strategy:
+        validated_strategy = validate_index_strategy(index_strategy)
+        cmd.extend(["--index-strategy", validated_strategy])
 
     # Ensure the test command is installed in the isolated environment.
     # Without --with, uv may use a globally installed tool (e.g., pytest from uv tool)
@@ -254,6 +339,11 @@ def run_single_test(
     timeout: float | None = None,
     coverage: bool = False,
     coverage_source: list[str] | None = None,
+    default_index: str | None = None,
+    index: list[str] | None = None,
+    find_links: list[str] | None = None,
+    no_index: bool = False,
+    index_strategy: str | None = None,
 ) -> TestResult:
     """Run tests for a single Python version.
 
@@ -266,6 +356,11 @@ def run_single_test(
         timeout: Timeout in seconds (None = no timeout)
         coverage: Whether to run with coverage collection
         coverage_source: Source directories for coverage
+        default_index: URL of the default package index (replaces PyPI)
+        index: List of additional package index URLs
+        find_links: List of local/remote directories for packages
+        no_index: Whether to disable registry indexes
+        index_strategy: Strategy for resolving across multiple indexes
 
     Returns:
         TestResult with the outcome
@@ -277,6 +372,11 @@ def run_single_test(
         working_dir,
         coverage=coverage,
         coverage_source=coverage_source,
+        default_index=default_index,
+        index=index,
+        find_links=find_links,
+        no_index=no_index,
+        index_strategy=index_strategy,
     )
 
     start_time = time.time()
@@ -326,6 +426,11 @@ async def run_single_test_async(
     timeout: float | None = None,
     coverage: bool = False,
     coverage_source: list[str] | None = None,
+    default_index: str | None = None,
+    index: list[str] | None = None,
+    find_links: list[str] | None = None,
+    no_index: bool = False,
+    index_strategy: str | None = None,
 ) -> TestResult:
     """Run tests for a single Python version asynchronously.
 
@@ -340,6 +445,11 @@ async def run_single_test_async(
         timeout: Timeout in seconds (None = no timeout)
         coverage: Whether to run with coverage collection
         coverage_source: Source directories for coverage
+        default_index: URL of the default package index (replaces PyPI)
+        index: List of additional package index URLs
+        find_links: List of local/remote directories for packages
+        no_index: Whether to disable registry indexes
+        index_strategy: Strategy for resolving across multiple indexes
 
     Returns:
         TestResult with the outcome
@@ -351,6 +461,11 @@ async def run_single_test_async(
         working_dir,
         coverage=coverage,
         coverage_source=coverage_source,
+        default_index=default_index,
+        index=index,
+        find_links=find_links,
+        no_index=no_index,
+        index_strategy=index_strategy,
     )
 
     start_time = time.time()
@@ -410,6 +525,11 @@ def run_tests_sequential(
     timeout: float | None = None,
     coverage: bool = False,
     coverage_source: list[str] | None = None,
+    default_index: str | None = None,
+    index: list[str] | None = None,
+    find_links: list[str] | None = None,
+    no_index: bool = False,
+    index_strategy: str | None = None,
 ) -> dict[str, TestResult]:
     """Run tests sequentially on each Python version.
 
@@ -423,6 +543,11 @@ def run_tests_sequential(
         timeout: Timeout in seconds per version (None = no timeout)
         coverage: Whether to run with coverage collection
         coverage_source: Source directories for coverage
+        default_index: URL of the default package index (replaces PyPI)
+        index: List of additional package index URLs
+        find_links: List of local/remote directories for packages
+        no_index: Whether to disable registry indexes
+        index_strategy: Strategy for resolving across multiple indexes
 
     Returns:
         Dictionary mapping version to TestResult
@@ -439,6 +564,11 @@ def run_tests_sequential(
             timeout=timeout,
             coverage=coverage,
             coverage_source=coverage_source,
+            default_index=default_index,
+            index=index,
+            find_links=find_links,
+            no_index=no_index,
+            index_strategy=index_strategy,
         )
         results[version] = result
 
@@ -459,6 +589,11 @@ async def run_tests_parallel_async(
     timeout: float | None = None,
     coverage: bool = False,
     coverage_source: list[str] | None = None,
+    default_index: str | None = None,
+    index: list[str] | None = None,
+    find_links: list[str] | None = None,
+    no_index: bool = False,
+    index_strategy: str | None = None,
 ) -> dict[str, TestResult]:
     """Run tests in parallel across Python versions using asyncio.
 
@@ -477,6 +612,11 @@ async def run_tests_parallel_async(
         timeout: Timeout in seconds per version (None = no timeout)
         coverage: Whether to run with coverage collection
         coverage_source: Source directories for coverage
+        default_index: URL of the default package index (replaces PyPI)
+        index: List of additional package index URLs
+        find_links: List of local/remote directories for packages
+        no_index: Whether to disable registry indexes
+        index_strategy: Strategy for resolving across multiple indexes
 
     Returns:
         Dictionary mapping version to TestResult
@@ -509,6 +649,11 @@ async def run_tests_parallel_async(
                     timeout=timeout,
                     coverage=coverage,
                     coverage_source=coverage_source,
+                    default_index=default_index,
+                    index=index,
+                    find_links=find_links,
+                    no_index=no_index,
+                    index_strategy=index_strategy,
                 )
             except Exception as e:
                 # Handle unexpected errors

@@ -305,6 +305,11 @@ class TestRunTestsSequential:
                 timeout=None,
                 coverage=False,
                 coverage_source=None,
+                default_index=None,
+                index=None,
+                find_links=None,
+                no_index=False,
+                index_strategy=None,
             )
 
 
