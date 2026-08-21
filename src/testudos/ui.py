@@ -367,6 +367,15 @@ def print_info(message: str) -> None:
     console.print(message)
 
 
+def print_warning(message: str) -> None:
+    """Print a warning message.
+
+    Args:
+        message: Warning message to display
+    """
+    console.print(f"[yellow]Warning:[/yellow] {message}")
+
+
 def display_coverage_summary(summary: CoverageSummary) -> None:
     """Display coverage summary in a formatted table.
 

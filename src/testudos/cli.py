@@ -42,6 +42,7 @@ from testudos.ui import (
     display_versions_table,
     print_error,
     print_info,
+    print_warning,
 )
 from testudos.versions import (
     VersionResolutionError,
@@ -463,6 +464,13 @@ def run(
             max=100,
         ),
     ] = None,
+    coverage_source: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--coverage-source",
+            help="Source directories for coverage measurement (can be repeated, default: src)",
+        ),
+    ] = None,
     timeout: Annotated[
         float | None,
         typer.Option(
@@ -539,6 +547,7 @@ def run(
     Other options:
         testudos run --dry-run
         testudos run --coverage --coverage-report html
+        testudos run --coverage --coverage-source mypackage --coverage-source src/other
     """
     # Handle auto-discovery mode
     if discover:
@@ -570,6 +579,7 @@ def run(
             coverage=coverage,
             coverage_report=coverage_report,
             coverage_fail_under=coverage_fail_under,
+            coverage_source=coverage_source,
             default_index=default_index,
             index=index,
             find_links=find_links,
@@ -607,6 +617,7 @@ def run(
             coverage=coverage,
             coverage_report=coverage_report,
             coverage_fail_under=coverage_fail_under,
+            coverage_source=coverage_source,
             default_index=default_index,
             index=index,
             find_links=find_links,
@@ -645,6 +656,15 @@ def run(
         if coverage_fail_under is not None
         else runner.config.coverage_fail_under
     )
+    effective_coverage_source = (
+        coverage_source if coverage_source else (runner.config.coverage_source or None)
+    )
+
+    # Warn about coverage source directories that don't exist
+    if enable_coverage and effective_coverage_source:
+        for source_dir in effective_coverage_source:
+            if not (path / source_dir).exists():
+                print_warning(f"Coverage source directory not found: {source_dir}")
 
     # Determine timeout setting
     # --no-timeout explicitly disables, --timeout sets value, otherwise use config
@@ -673,6 +693,7 @@ def run(
         dry_run=dry_run,
         timeout=effective_timeout,
         coverage=enable_coverage,
+        coverage_source=effective_coverage_source,
         default_index=default_index,
         index=index,
         find_links=find_links,
@@ -761,6 +782,7 @@ def _run_multi_package(
     coverage: bool,
     coverage_report: list[str] | None,
     coverage_fail_under: float | None,
+    coverage_source: list[str] | None = None,
     default_index: str | None = None,
     index: list[str] | None = None,
     find_links: list[str] | None = None,
@@ -784,6 +806,7 @@ def _run_multi_package(
         coverage: Enable coverage collection
         coverage_report: Coverage report formats
         coverage_fail_under: Minimum coverage threshold
+        coverage_source: Source directories for coverage measurement
         default_index: URL of the default package index (replaces PyPI)
         index: List of additional package index URLs
         find_links: List of local/remote directories for packages
@@ -835,6 +858,7 @@ def _run_multi_package(
         dry_run=dry_run,
         timeout=timeout,
         coverage=coverage,
+        coverage_source=coverage_source,
         default_index=default_index,
         index=index,
         find_links=find_links,
