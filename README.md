@@ -167,6 +167,11 @@ testudos coverage report      # generate a report (--format, --fail-under)
 testudos coverage clean       # remove .testudos/coverage
 ```
 
+Combining keeps the per-version files, so it can be repeated and
+`.coverage.3.11` is still there afterwards to answer "which lines does 3.11
+miss that 3.13 covers?". `testudos coverage clean` is the only command that
+removes coverage data.
+
 ### Machine-readable output
 
 ```bash

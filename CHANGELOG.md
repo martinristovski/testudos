@@ -19,6 +19,14 @@ The four open bug reports against the coverage path and the colour flag.
   exactly as in single-package mode — and a package whose config sets
   `coverage = true` now gets a report even without `--coverage` on the command
   line. ([#51](https://github.com/martinristovski/testudos/issues/51))
+- `coverage combine` no longer destroys the per-version data it reads.
+  coverage.py deletes its inputs unless `--keep` is passed, which was not,
+  so `testudos coverage combine` worked exactly once and then answered "No
+  coverage data files found. Run tests with --coverage first." to someone who
+  had just done that — and per-version coverage was unrecoverable after any
+  `testudos run --coverage`, since that combines automatically. `testudos
+  coverage clean` is now the only thing that removes coverage data.
+  ([#52](https://github.com/martinristovski/testudos/issues/52))
 
 ## [0.21.0] - 2026-08-22
 

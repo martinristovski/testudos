@@ -140,6 +140,10 @@ async def run_coverage_combine(
     """Combine multiple coverage data files into one.
 
     This uses coverage combine to merge data from multiple Python versions.
+    The per-version inputs are kept: ``coverage combine`` deletes what it
+    reads unless told otherwise, which made this callable exactly once and
+    threw away the per-version detail the run was collected for.
+    ``testudos coverage clean`` is the only thing that removes coverage data.
 
     Args:
         working_dir: Project working directory
@@ -174,6 +178,7 @@ async def run_coverage_combine(
         proc = await asyncio.create_subprocess_exec(
             "coverage",
             "combine",
+            "--keep",
             f"--data-file={combined_path}",
             *[str(f) for f in existing_files],
             cwd=working_dir,
