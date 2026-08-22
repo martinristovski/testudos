@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.17.0] - 2026-08-22
+
+### Added
+- Support for pre-release Python versions: alpha/beta/rc (closes #25)
+  - `PythonVersion` now parses pre-release version strings like `3.14a1`, `3.14b2`,
+    `3.14rc1` (and their `.0`-patched forms, e.g. `3.14.0rc1`), and orders them
+    correctly (alpha < beta < rc < final)
+  - `testudos run --python 3.14.0rc1` tests directly against a pre-release
+    interpreter, same as any other explicit `--python` version
+  - `--include-prerelease` CLI flag (on `run` and `versions`) and
+    `include-prerelease` option in `[tool.testudos]` to include pre-release
+    versions when auto-detecting compatible versions from `requires-python`
+
 ## [0.16.0] - 2026-08-22
 
 ### Added

@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from testudos.python_version import InvalidPythonVersionError, PythonVersion
+
 
 class ConfigValidationError(ValueError):
     """Raised when configuration validation fails."""
@@ -25,6 +27,11 @@ class ConfigValidationError(ValueError):
 # Each key maps to (expected_type, is_required, description)
 CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
     "python-versions": ((list, type(None)), False, "list of version strings like ['3.11', '3.12']"),
+    "include-prerelease": (
+        bool,
+        False,
+        "whether to include pre-release Python versions (alpha/beta/rc) during auto-detection",
+    ),
     "test-command": (str, False, "test command to run (e.g., 'pytest')"),
     "test-args": (list, False, "list of test arguments"),
     "parallel": (bool, False, "whether to run tests in parallel"),
@@ -202,19 +209,15 @@ def _is_valid_version_string(version: str) -> bool:
     """Check if a version string is valid.
 
     Args:
-        version: Version string like "3.11" or "3.12"
+        version: Version string like "3.11", "3.12", or a pre-release like "3.14rc1"
 
     Returns:
         True if valid, False otherwise
     """
-    parts = version.split(".")
-    if len(parts) < 2:
-        return False
     try:
-        major = int(parts[0])
-        minor = int(parts[1])
-        return major >= 0 and minor >= 0
-    except ValueError:
+        PythonVersion.parse(version)
+        return True
+    except InvalidPythonVersionError:
         return False
 
 
@@ -238,6 +241,7 @@ class TestudosConfig:
 
     [tool.testudos]
     python-versions = ["3.11", "3.12", "3.13"]  # Optional: override auto-detection
+    include-prerelease = false                   # Include alpha/beta/rc versions (default: false)
     test-command = "pytest"                      # Test command to run (default: pytest)
     test-args = ["-v", "--tb=short"]            # Additional arguments for test command
     parallel = false                             # Run tests in parallel (default: false)
@@ -258,6 +262,7 @@ class TestudosConfig:
     """
 
     python_versions: list[str] | None = None
+    include_prerelease: bool = False
     test_command: str = "pytest"
     test_args: list[str] = field(default_factory=list)
     parallel: bool = False
@@ -321,6 +326,7 @@ class TestudosConfig:
         # Convert kebab-case keys to snake_case for Python
         return cls(
             python_versions=tool_config.get("python-versions"),
+            include_prerelease=tool_config.get("include-prerelease", False),
             test_command=tool_config.get("test-command", "pytest"),
             test_args=tool_config.get("test-args", []),
             parallel=tool_config.get("parallel", False),

@@ -84,6 +84,80 @@ class TestPythonVersionParse:
             PythonVersion.parse("invalid")
 
 
+class TestPythonVersionPrerelease:
+    """Tests for pre-release version parsing (alpha/beta/rc)."""
+
+    @pytest.mark.parametrize(
+        ("version_str", "pre_kind", "pre_num"),
+        [
+            ("3.14a1", "a", 1),
+            ("3.14.0a1", "a", 1),
+            ("3.14b2", "b", 2),
+            ("3.14.0b2", "b", 2),
+            ("3.14rc1", "rc", 1),
+            ("3.14.0rc1", "rc", 1),
+        ],
+    )
+    def test_parse_prerelease(self, version_str, pre_kind, pre_num):
+        """Test parsing pre-release version strings."""
+        version = PythonVersion.parse(version_str)
+        assert version.major == 3
+        assert version.minor == 14
+        assert version.pre_kind == pre_kind
+        assert version.pre_num == pre_num
+        assert version.is_prerelease is True
+
+    def test_stable_version_is_not_prerelease(self):
+        """Test that a stable version is not considered a pre-release."""
+        version = PythonVersion.parse("3.11")
+        assert version.is_prerelease is False
+        assert version.pre_kind is None
+        assert version.pre_num is None
+
+    def test_str_prerelease(self):
+        """Test string representation of pre-release versions."""
+        assert str(PythonVersion.parse("3.14.0rc1")) == "3.14rc1"
+        assert str(PythonVersion.parse("3.14a1")) == "3.14a1"
+
+    def test_with_patch_prerelease(self):
+        """Test with_patch includes the pre-release suffix."""
+        version = PythonVersion.parse("3.14rc1")
+        assert version.with_patch() == "3.14.0rc1"
+
+    def test_prerelease_ordering(self):
+        """Test that alpha < beta < rc < final for the same major.minor."""
+        a1 = PythonVersion.parse("3.14a1")
+        b1 = PythonVersion.parse("3.14b1")
+        rc1 = PythonVersion.parse("3.14rc1")
+        final = PythonVersion.parse("3.14")
+        assert a1 < b1 < rc1 < final
+
+    def test_prerelease_num_ordering(self):
+        """Test that pre-release numbers order correctly within the same kind."""
+        rc1 = PythonVersion.parse("3.14rc1")
+        rc2 = PythonVersion.parse("3.14rc2")
+        assert rc1 < rc2
+
+    def test_prerelease_equality_and_hash(self):
+        """Test equality and hashing for pre-release versions."""
+        v1 = PythonVersion.parse("3.14rc1")
+        v2 = PythonVersion.parse("3.14.0rc1")
+        v3 = PythonVersion.parse("3.14rc2")
+        assert v1 == v2
+        assert v1 != v3
+        assert len({v1, v2, v3}) == 2
+
+    def test_invalid_prerelease_kind_raises_error(self):
+        """Test that constructing with an invalid pre-release kind raises an error."""
+        with pytest.raises(InvalidPythonVersionError):
+            PythonVersion(3, 14, pre_kind="x", pre_num=1)
+
+    def test_mismatched_prerelease_fields_raise_error(self):
+        """Test that setting only one of pre_kind/pre_num raises an error."""
+        with pytest.raises(InvalidPythonVersionError):
+            PythonVersion(3, 14, pre_kind="rc", pre_num=None)
+
+
 class TestPythonVersionComparison:
     """Tests for PythonVersion comparison operations."""
 

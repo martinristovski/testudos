@@ -59,15 +59,19 @@ class MultiPackageRunner:
         self,
         config: WorkspaceConfig,
         explicit_versions: list[str] | None = None,
+        include_prerelease: bool = False,
     ) -> None:
         """Initialize the multi-package runner.
 
         Args:
             config: Workspace configuration with packages and parallelism settings
             explicit_versions: Optional list of Python versions to test for all packages
+            include_prerelease: Whether to include pre-release versions during
+                auto-detection for all packages
         """
         self.config = config
         self._explicit_versions = explicit_versions
+        self._include_prerelease = include_prerelease
         self._contexts: dict[str, PackageRunContext] = {}
         self._initialized = False
 
@@ -80,6 +84,7 @@ class MultiPackageRunner:
             runner = TestRunner(
                 project_path=pkg.path,
                 explicit_versions=self._explicit_versions,
+                include_prerelease=self._include_prerelease,
             )
             self._contexts[pkg.display_name] = PackageRunContext(
                 package=pkg,

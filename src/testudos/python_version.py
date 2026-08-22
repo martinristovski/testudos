@@ -4,8 +4,18 @@ This module provides a validated PythonVersion type that ensures
 version strings are properly formatted.
 """
 
+import re
 from dataclasses import dataclass
 from functools import total_ordering
+
+# Matches pre-release version strings like "3.14a1", "3.14.0a1",
+# "3.14b2", "3.14.0b2", "3.14rc1", "3.14.0rc1".
+_PRERELEASE_PATTERN = re.compile(
+    r"^(?P<base>\d+\.\d+)(?:\.\d+)?(?P<pre_kind>a|b|rc)(?P<pre_num>\d+)$"
+)
+
+# Ordering of pre-release kinds: alpha < beta < rc < final
+_PRERELEASE_ORDER = {"a": 0, "b": 1, "rc": 2}
 
 
 class InvalidPythonVersionError(ValueError):
@@ -20,17 +30,23 @@ class PythonVersion:
     """A validated Python version with major and minor components.
 
     This class ensures Python version strings are properly formatted
-    and provides comparison operations for sorting.
+    and provides comparison operations for sorting. Pre-release versions
+    (alpha, beta, release candidate) are also supported via the
+    ``pre_kind``/``pre_num`` fields.
 
     Examples:
         >>> PythonVersion.parse("3.11")
-        PythonVersion(major=3, minor=11)
+        PythonVersion(major=3, minor=11, pre_kind=None, pre_num=None)
         >>> str(PythonVersion(3, 12))
         '3.12'
+        >>> str(PythonVersion.parse("3.14.0rc1"))
+        '3.14rc1'
     """
 
     major: int
     minor: int
+    pre_kind: str | None = None
+    pre_num: int | None = None
 
     def __post_init__(self) -> None:
         """Validate version components."""
@@ -38,13 +54,26 @@ class PythonVersion:
             raise InvalidPythonVersionError(f"Major version must be non-negative, got {self.major}")
         if self.minor < 0:
             raise InvalidPythonVersionError(f"Minor version must be non-negative, got {self.minor}")
+        if (self.pre_kind is None) != (self.pre_num is None):
+            raise InvalidPythonVersionError("pre_kind and pre_num must both be set or both be None")
+        if self.pre_kind is not None and self.pre_kind not in _PRERELEASE_ORDER:
+            raise InvalidPythonVersionError(
+                f"Invalid pre-release kind '{self.pre_kind}', expected one of: "
+                f"{', '.join(sorted(_PRERELEASE_ORDER))}"
+            )
+        if self.pre_num is not None and self.pre_num < 0:
+            raise InvalidPythonVersionError(
+                f"Pre-release number must be non-negative, got {self.pre_num}"
+            )
 
     @classmethod
     def parse(cls, version_str: str) -> "PythonVersion":
         """Parse a version string into a PythonVersion.
 
         Args:
-            version_str: A version string like "3.11" or "3.12"
+            version_str: A version string like "3.11", "3.12", or a pre-release
+                like "3.14a1", "3.14b2", "3.14rc1" (patch component, if any, is
+                ignored, e.g. "3.14.0rc1" is equivalent to "3.14rc1")
 
         Returns:
             A PythonVersion instance
@@ -56,6 +85,16 @@ class PythonVersion:
 
         if not version_str:
             raise InvalidPythonVersionError("Version string cannot be empty")
+
+        pre_match = _PRERELEASE_PATTERN.match(version_str)
+        if pre_match:
+            major_str, minor_str = pre_match.group("base").split(".")
+            return cls(
+                major=int(major_str),
+                minor=int(minor_str),
+                pre_kind=pre_match.group("pre_kind"),
+                pre_num=int(pre_match.group("pre_num")),
+            )
 
         parts = version_str.split(".")
 
@@ -75,25 +114,44 @@ class PythonVersion:
 
         return cls(major=major, minor=minor)
 
+    @property
+    def is_prerelease(self) -> bool:
+        """Whether this version is a pre-release (alpha/beta/rc)."""
+        return self.pre_kind is not None
+
     def __str__(self) -> str:
         """Return the version as a string."""
-        return f"{self.major}.{self.minor}"
+        base = f"{self.major}.{self.minor}"
+        if self.pre_kind is not None:
+            return f"{base}{self.pre_kind}{self.pre_num}"
+        return base
+
+    def _sort_key(self) -> tuple[int, int, int, int, int]:
+        """Sort key ordering final releases after their pre-releases."""
+        if self.pre_kind is None:
+            return (self.major, self.minor, 1, 0, 0)
+        return (self.major, self.minor, 0, _PRERELEASE_ORDER[self.pre_kind], self.pre_num or 0)
 
     def __lt__(self, other: object) -> bool:
         """Compare versions for sorting."""
         if not isinstance(other, PythonVersion):
             return NotImplemented
-        return (self.major, self.minor) < (other.major, other.minor)
+        return self._sort_key() < other._sort_key()
 
     def __eq__(self, other: object) -> bool:
         """Check version equality."""
         if not isinstance(other, PythonVersion):
             return NotImplemented
-        return self.major == other.major and self.minor == other.minor
+        return (
+            self.major == other.major
+            and self.minor == other.minor
+            and self.pre_kind == other.pre_kind
+            and self.pre_num == other.pre_num
+        )
 
     def __hash__(self) -> int:
         """Hash the version for use in sets/dicts."""
-        return hash((self.major, self.minor))
+        return hash((self.major, self.minor, self.pre_kind, self.pre_num))
 
     def with_patch(self, patch: int = 0) -> str:
         """Return version string with patch component.
@@ -102,9 +160,12 @@ class PythonVersion:
             patch: Patch version number (default: 0)
 
         Returns:
-            Version string like "3.11.0"
+            Version string like "3.11.0", or "3.14.0rc1" for pre-releases
         """
-        return f"{self.major}.{self.minor}.{patch}"
+        base = f"{self.major}.{self.minor}.{patch}"
+        if self.pre_kind is not None:
+            return f"{base}{self.pre_kind}{self.pre_num}"
+        return base
 
 
 def validate_version_list(versions: list[str]) -> list[PythonVersion]:
