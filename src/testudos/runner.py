@@ -319,6 +319,7 @@ class TestRunner:
                 find_links=plan.find_links,
                 no_index=plan.no_index,
                 index_strategy=plan.index_strategy,
+                on_status_change=on_status_change,
             )
 
     async def run_async(
@@ -379,4 +380,5 @@ class TestRunner:
                 find_links=plan.find_links,
                 no_index=plan.no_index,
                 index_strategy=plan.index_strategy,
+                on_status_change=on_status_change,
             )

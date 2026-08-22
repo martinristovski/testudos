@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.16.0] - 2026-08-22
+
+### Added
+- Progress display for sequential mode (closes #24)
+  - Prints a "Testing Python X.Y..." line before each version starts
+  - Prints a pass/fail result line with duration and a running `N/total completed` count after each version finishes
+  - `--quiet` suppresses the "Testing Python X.Y..." header lines while still showing the compact result line
+  - Existing test output streaming behavior is unchanged
+
 ## [0.15.0] - 2026-08-21
 
 ### Added
