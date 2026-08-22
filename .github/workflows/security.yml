@@ -22,11 +22,12 @@ permissions:
 jobs:
   vulnerability-scan:
     name: OSV Vulnerability Scan
-    permissions:
-      actions: read # Needed by the reusable workflow to check workflow run status
-      contents: read
-      security-events: write # Needed to upload SARIF results to the Security tab
-    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@v2.0.1
-    with:
-      scan-args: |-
-        --lockfile=uv.lock
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run OSV Scanner
+        uses: google/osv-scanner-action/osv-scanner-action@v2.0.1
+        with:
+          scan-args: |-
+            --lockfile=uv.lock
