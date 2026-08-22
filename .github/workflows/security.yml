@@ -23,6 +23,7 @@ jobs:
   vulnerability-scan:
     name: OSV Vulnerability Scan
     permissions:
+      actions: read # Needed by the reusable workflow to check workflow run status
       contents: read
       security-events: write # Needed to upload SARIF results to the Security tab
     uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@v2.0.1
