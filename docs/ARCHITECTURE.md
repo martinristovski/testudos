@@ -229,16 +229,41 @@ The CLI routes to this path whenever more than one package is named, or
 
 ## Safety
 
-Commands are always executed as an argv list with `shell=False`, which is what
-actually prevents injection. On top of that, `executor.py` validates every
-component before building a command: the Python version, the command name,
-each argument, each index URL and each extra dependency. A rejection is a
-`CommandValidationError`, raised at plan time.
+Commands are always executed as an argv list with `shell=False`. That is the
+control that prevents injection, and it is complete on its own: with no shell
+in the picture, `$`, backticks and `&&` are ordinary bytes in an argv element.
 
-The validators are deliberately narrow about shell metacharacters (`$`,
-backticks, `&&`) even though no shell is involved. `test-command` is a single
-executable name; running a module goes through `test-command = "python"` plus
-`test-args`.
+So the remaining validation in `executor.py` is not a second security
+boundary — it is there to catch values that would otherwise produce a
+confusing `uv` failure. A rejection is a `CommandValidationError`, raised at
+plan time. What is checked, and why:
+
+| Input | Checked | Why |
+|---|---|---|
+| Python version | yes | becomes `--python=`; a malformed value fails deep inside uv |
+| `test-command` | program only | a program starting with `-` is read by `uv run` as one of its own options, which answers with a usage error |
+| `test-args` | **no** | they sit after the command name, where uv stops parsing its own flags, and pass through verbatim |
+| index URLs, `--find-links` | yes | become values of uv flags |
+| `test-dependencies` | yes | become `--with` values, so they must look like requirements |
+
+Test arguments used to be filtered for shell metacharacters. Nothing could
+reach a shell, and the filter rejected every argument containing a `$` —
+`--ignore-glob='*$py.class'`, a `-W` filter whose message regex is anchored,
+any path with a `$` in it — with no workaround but rewriting the value. It
+was removed rather than narrowed: a check that stops nothing real is worse
+than no check, because it reads as protection. Narrowing it to `` ` `` and
+`$(` would have kept that appearance while still letting `--rootdir=$PWD`
+through un-expanded, which is the mistake such a check would supposedly
+catch.
+
+`test-command` is `shlex.split`, so `"python -m unittest discover"` is a
+single setting rather than a command plus hand-split `test-args`. Only the
+first word is a package name for `--with`; an interpreter is never installed,
+and a suite run as `python -m pytest` names pytest in `test-dependencies`.
+Under `--coverage` the command is rewritten for `coverage run`, which is
+itself the interpreter: `python -m unittest` becomes `-m unittest`,
+`python script.py` becomes `script.py`, and a console script becomes
+`-m <script>`.
 
 ---
 
@@ -277,6 +302,7 @@ worse than no exception type.
 | 2026-08 | Test runners are not runtime dependencies | They belong in the isolated environments testudos creates. `test-dependencies` is how a suite names what it needs. |
 | 2026-08 | Skipped versions are reported | "0/1 passed" after a fail-fast on three versions is a lie. |
 | 2026-08 | Coverage totals come from the JSON report | The terminal report rounds, which made `--coverage-fail-under` depend on which formats were requested. |
+| 2026-08 | Test arguments are not validated | `shell=False` is the whole control; a metacharacter filter on top stopped nothing and rejected every argument containing a `$`. Validation that cannot fail usefully still reads as protection. |
 | 2026-08 | One shared limiter, defaulting to one process per CPU | Two independent semaphores each defaulting to "all of them" have an unbounded product. "At most N uv processes" is the guarantee a user can actually reason about; derived per-level defaults would still multiply. |
 | 2026-08 | One console binding, read through the module | `ui.console` is rebound by `--color` / `--no-color`. Importing it by name captures whichever console existed at import time, which is how the flag came to reach only half the output. |
 | 2026-08 | Coverage is reported even when a version fails | Gating on a clean run meant `--coverage-fail-under` never fired on a build that had any other failure, so a coverage regression could hide behind one. The report names the versions it covers instead. |

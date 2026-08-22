@@ -273,9 +273,30 @@ CLI options win over configuration. Values are validated on load: a wrong
 type or an out-of-range value is an error, and an unrecognised key is a
 warning.
 
-`test-command` is a single executable name — `pytest`, `nose2`, `./run-tests`.
-To run a module, use `test-command = "python"` with
-`test-args = ["-m", "unittest", "discover"]`.
+`test-command` is a command line, not just a program name, so a runner that
+needs arguments to name itself fits in one setting:
+
+```toml
+test-command = "pytest"
+test-command = "python -m unittest discover"
+test-command = "./run-tests"
+```
+
+It is split the way a shell would split it (quoted words stay together), but
+no shell runs it: the pieces become an argv list. Only the first word is a
+package name, so it is what gets installed into each isolated environment —
+a suite run as `python -m pytest` should name `pytest` in `test-dependencies`,
+since the interpreter is what testudos sees.
+
+`test-args` are passed to that command exactly as written, with no filtering,
+so metacharacters need no escaping and no workaround:
+
+```toml
+test-args = ["--ignore-glob=*$py.class", "-W", "error:.*deprecated$:UserWarning"]
+```
+
+By the same token nothing in them is expanded either — `--rootdir=$PWD`
+arrives as the literal string `$PWD`, not as your working directory.
 
 ## Documentation
 

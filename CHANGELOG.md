@@ -5,6 +5,38 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.24.0] - 2026-08-22
+
+### Changed
+- Test arguments are no longer filtered for shell metacharacters. Commands run
+  as an argv list with `shell=False`, and arguments sit after the command name
+  where `uv run` stops parsing its own flags — so nothing in an argument could
+  reach a shell or reconfigure uv, and the filter was rejecting every argument
+  containing a `$` — `--ignore-glob='*$py.class'`, a `-W` filter with an
+  anchored message regex, any path with a `$` in it — with no workaround but
+  rewriting the value. `--rootdir=$PWD` is accepted too, and arrives as the
+  literal `$PWD`, since nothing expands it either.
+  ([#55](https://github.com/martinristovski/testudos/issues/55))
+- `test-command` is a command line rather than a single program name. It is
+  split with `shlex`, so `test-command = "python -m unittest discover"` is one
+  setting instead of a program plus hand-split `test-args` — a papercut for
+  anyone migrating from tox. Only the first word is treated as a package name
+  for `--with`; an interpreter is never installed, so a suite run as
+  `python -m pytest` should name pytest in `test-dependencies`. Under
+  `--coverage` the command is rewritten for `coverage run`, which is itself
+  the interpreter: `python -m unittest` becomes `-m unittest`,
+  `python script.py` becomes `script.py`, and a console script keeps its
+  existing `-m <script>` form.
+- A `test-command` starting with `-` is now rejected with an explanation.
+  `uv run` reads it as one of its own options and answers with a usage error;
+  the old character-class check happened to reject `--python=3.9` but let `-c`
+  through.
+
+### Removed
+- `validate_test_args` is no longer exported from `testudos`, and
+  `validate_test_arg` is gone. `validate_test_command` now returns the command
+  split into a list of argv words rather than the string it was given.
+
 ## [0.23.0] - 2026-08-22
 
 ### Added

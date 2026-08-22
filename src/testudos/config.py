@@ -37,7 +37,7 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
         False,
         "whether to skip the endoflife.date API call and use cached/bundled versions only",
     ),
-    "test-command": (str, False, "test command to run (e.g., 'pytest')"),
+    "test-command": (str, False, "test command line (e.g., 'pytest' or 'python -m unittest')"),
     "test-args": (list, False, "list of test arguments"),
     "test-dependencies": (
         list,
@@ -270,7 +270,7 @@ class TestudosConfig:
     python-versions = ["3.11", "3.12", "3.13"]  # Optional: override auto-detection
     include-prerelease = false                   # Include alpha/beta/rc versions (default: false)
     offline = false                               # Skip API call, use cached/bundled versions only
-    test-command = "pytest"                      # Test command to run (default: pytest)
+    test-command = "pytest"                      # Test command line (default: pytest)
     test-args = ["-v", "--tb=short"]            # Additional arguments for test command
     test-dependencies = ["pytest-asyncio"]      # Extra packages for the isolated environments
     parallel = false                             # Run tests in parallel (default: false)

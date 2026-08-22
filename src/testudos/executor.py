@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import shlex
 import subprocess
 import time
 from collections.abc import Callable
@@ -84,11 +85,14 @@ class CommandValidationError(ValueError):
     pass
 
 
-# Pattern for safe command names (alphanumeric, hyphen, underscore, dots, forward slash)
-SAFE_COMMAND_PATTERN = re.compile(r"^[a-zA-Z0-9._/-]+$")
+# Interpreters that are always present in an isolated environment, and that
+# run a module or a script rather than being one.
+PYTHON_COMMANDS = frozenset({"python", "python3"})
 
-# Pattern for safe arguments (no shell metacharacters that could cause issues)
-# Allow common characters but reject potentially dangerous ones
+# Values that become part of a `uv` flag rather than being passed through to
+# the test command: index URLs and --find-links paths. A malformed one produces
+# a confusing uv failure, so they are still checked. Test arguments are not —
+# see validate_test_command for why.
 DANGEROUS_ARG_PATTERN = re.compile(r"[`$]|\$\(|;\s*[a-zA-Z]|&&|\|\|")
 
 
@@ -111,64 +115,50 @@ def validate_version(version: str) -> str:
         raise CommandValidationError(f"Invalid Python version '{version}': {e}") from e
 
 
-def validate_test_command(command: str) -> str:
-    """Validate a test command name.
+def validate_test_command(command: str) -> list[str]:
+    """Split a configured test command into the argv words it stands for.
+
+    ``"pytest"`` becomes ``["pytest"]`` and ``"python -m unittest discover"``
+    becomes ``["python", "-m", "unittest", "discover"]``, so a command that
+    needs arguments to name itself does not have to be split by hand across
+    ``test-command`` and ``test-args``.
+
+    What is *not* checked here is as deliberate as what is. Commands run as
+    an argv list with ``shell=False``, so shell metacharacters are inert
+    bytes: there is no shell for them to reach. The one input that does
+    misbehave is a command starting with ``-``, which ``uv run`` takes for
+    one of its own flags and answers with a usage error, so that is rejected
+    with an explanation instead.
 
     Args:
-        command: Command name like "pytest" or "python"
+        command: Command line like "pytest" or "python -m unittest discover"
 
     Returns:
-        The validated command string
+        The command split into argv words
 
     Raises:
-        CommandValidationError: If the command contains invalid characters
+        CommandValidationError: If the command is empty, unparseable, or
+            would be swallowed by uv as a flag
     """
-    if not command:
+    if not command or not command.strip():
         raise CommandValidationError("Test command cannot be empty")
 
-    if not SAFE_COMMAND_PATTERN.match(command):
+    try:
+        parts = shlex.split(command)
+    except ValueError as e:
+        raise CommandValidationError(f"Test command '{command}' could not be parsed: {e}") from e
+
+    if not parts:
+        raise CommandValidationError("Test command cannot be empty")
+
+    if parts[0].startswith("-"):
         raise CommandValidationError(
-            f"Test command '{command}' contains invalid characters. "
-            "Only alphanumeric, dots, hyphens, underscores, and forward slashes are allowed."
+            f"Test command '{command}' starts with '-', which `uv run` reads as one of "
+            "its own options rather than as the command to run. Name the program first, "
+            'for example test-command = "python -m pytest".'
         )
 
-    return command
-
-
-def validate_test_arg(arg: str) -> str:
-    """Validate a single test argument.
-
-    Args:
-        arg: A command-line argument
-
-    Returns:
-        The validated argument
-
-    Raises:
-        CommandValidationError: If the argument contains dangerous patterns
-    """
-    if DANGEROUS_ARG_PATTERN.search(arg):
-        raise CommandValidationError(
-            f"Test argument '{arg}' contains potentially dangerous characters. "
-            "Shell metacharacters like $, `, &&, ||, and command substitution are not allowed."
-        )
-
-    return arg
-
-
-def validate_test_args(args: list[str]) -> list[str]:
-    """Validate a list of test arguments.
-
-    Args:
-        args: List of command-line arguments
-
-    Returns:
-        The validated argument list
-
-    Raises:
-        CommandValidationError: If any argument is invalid
-    """
-    return [validate_test_arg(arg) for arg in args]
+    return parts
 
 
 # PEP 508 requirement strings: name, extras, version specifiers, environment
@@ -349,10 +339,12 @@ def build_test_command(plan: RunPlan, version: str) -> list[str]:
     Raises:
         CommandValidationError: If any input fails validation
     """
-    # Validate all inputs
+    # Validate all inputs. Test arguments are passed through untouched: they
+    # sit after the command name, where uv stops parsing its own flags, and
+    # nothing here reaches a shell.
     validated_version = validate_version(version)
-    validated_command = validate_test_command(plan.test_command)
-    validated_args = validate_test_args(plan.test_args)
+    command_parts = validate_test_command(plan.test_command)
+    program = command_parts[0]
 
     cmd = [
         "uv",
@@ -376,10 +368,10 @@ def build_test_command(plan: RunPlan, version: str) -> list[str]:
     # Ensure the test command is installed in the isolated environment.
     # Without --with, uv may use a globally installed tool (e.g., pytest from uv tool)
     # which runs in a separate environment and cannot access the project's dependencies.
-    if validated_command != "python":
-        # Only add --with for non-python commands (pytest, coverage, etc.)
-        # Python is always available in the isolated environment
-        cmd.extend(["--with", validated_command])
+    # Only the program is a package to install; the words after it are its
+    # arguments. An interpreter is always present, so it is never installed.
+    if program not in PYTHON_COMMANDS:
+        cmd.extend(["--with", program])
 
     if plan.coverage:
         # Also ensure coverage is available in the isolated environment
@@ -406,16 +398,44 @@ def build_test_command(plan: RunPlan, version: str) -> list[str]:
                 f"--data-file={coverage_data_file}",
                 f"--source={','.join(source_dirs)}",
                 "--branch",
-                "-m",
-                validated_command,
             ]
         )
+        cmd.extend(_coverage_target(command_parts))
     else:
-        cmd.append(validated_command)
+        cmd.extend(command_parts)
 
-    cmd.extend(validated_args)
+    cmd.extend(plan.test_args)
 
     return cmd
+
+
+def _coverage_target(command_parts: list[str]) -> list[str]:
+    """Render a test command as the thing ``coverage run`` should execute.
+
+    ``coverage run`` takes a script, or ``-m`` and a module — it is the
+    interpreter, so it cannot be handed one. The three shapes a test command
+    comes in each map to one of those:
+
+    * ``python -m unittest discover`` -> ``-m unittest discover``. Passing
+      this through unchanged would ask coverage to run a module named
+      ``python``.
+    * ``python script.py`` -> ``script.py``.
+    * ``pytest -x`` -> ``-m pytest -x``, since a console script is reached as
+      a module under coverage.
+
+    Args:
+        command_parts: The test command, already split into argv words
+
+    Returns:
+        The argv words to append after ``coverage run``'s own options
+    """
+    program, *rest = command_parts
+
+    if program in PYTHON_COMMANDS:
+        # Drop the interpreter; coverage is the interpreter now.
+        return rest
+
+    return ["-m", *command_parts]
 
 
 def run_single_test(plan: RunPlan, version: str) -> TestResult:
