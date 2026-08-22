@@ -15,6 +15,7 @@ import typer
 from rich.live import Live
 from rich.table import Table
 
+from testudos import ui
 from testudos.config import TestudosConfig
 from testudos.coverage import (
     CoverageResult,
@@ -38,7 +39,6 @@ from testudos.ui import (
     MultiPackageProgressDisplay,
     ParallelProgressDisplay,
     configure_console,
-    console,
     display_coverage_reports,
     display_coverage_summary,
     display_multi_package_results,
@@ -75,7 +75,7 @@ def _display_dry_run(plan: RunPlan) -> None:
     Args:
         plan: The run plan to display
     """
-    console.print("[bold]Dry run mode - no tests will be executed[/bold]\n")
+    ui.console.print("[bold]Dry run mode - no tests will be executed[/bold]\n")
 
     # Summary table
     table = Table(title="Test Plan")
@@ -92,12 +92,12 @@ def _display_dry_run(plan: RunPlan) -> None:
     table.add_row("Timeout", f"{plan.timeout}s per version" if plan.timeout else "disabled")
     table.add_row("Coverage", "enabled" if plan.coverage else "disabled")
 
-    console.print(table)
+    ui.console.print(table)
 
     # Commands that would be executed
-    console.print("\n[bold]Commands that would be executed:[/bold]")
+    ui.console.print("\n[bold]Commands that would be executed:[/bold]")
     for cmd in plan.commands:
-        console.print(f"  [dim]$[/dim] {cmd}")
+        ui.console.print(f"  [dim]$[/dim] {cmd}")
 
 
 async def _run_parallel_with_display_async(
@@ -122,7 +122,7 @@ async def _run_parallel_with_display_async(
         progress.update(version, status, result)
 
     # Run with live display
-    with Live(progress.render(), console=console, refresh_per_second=10) as live:
+    with Live(progress.render(), console=ui.console, refresh_per_second=10) as live:
         # Flag to signal when tests are complete
         tests_complete = asyncio.Event()
 
@@ -199,7 +199,7 @@ def _run_sequential_with_display(
         nonlocal completed
         if status == TestStatus.RUNNING:
             if not quiet:
-                console.print(f"[bold]Testing Python {version}...[/bold]")
+                ui.console.print(f"[bold]Testing Python {version}...[/bold]")
         elif result is not None:
             completed += 1
             duration = f" ({result.duration:.1f}s)" if result.duration else ""
@@ -207,7 +207,7 @@ def _run_sequential_with_display(
                 marker = f"[green]✓ Passed{duration}[/green]"
             else:
                 marker = f"[red]✗ Failed{duration}[/red]"
-            console.print(f"{marker}  [dim]({completed}/{total} completed)[/dim]")
+            ui.console.print(f"{marker}  [dim]({completed}/{total} completed)[/dim]")
 
     return runner.run(options, on_status_change=on_status_change)
 
@@ -248,7 +248,7 @@ async def _run_multi_package_with_display_async(
         progress.update(package_name, version, status, result)
 
     # Run with live display
-    with Live(progress.render(), console=console, refresh_per_second=10) as live:
+    with Live(progress.render(), console=ui.console, refresh_per_second=10) as live:
         # Flag to signal when tests are complete
         tests_complete = asyncio.Event()
 
@@ -943,13 +943,13 @@ def run(
     if options.parallel and not quiet and not json_mode:
         failed_results = [r for r in results.values() if not r.success and not r.skipped]
         if failed_results:
-            console.print("\n[bold red]Failed test output:[/bold red]")
+            ui.console.print("\n[bold red]Failed test output:[/bold red]")
             for result in failed_results:
-                console.print(f"\n[bold]Python {result.version}:[/bold]")
+                ui.console.print(f"\n[bold]Python {result.version}:[/bold]")
                 if result.output:
-                    console.print(result.output)
+                    ui.console.print(result.output)
                 if result.error:
-                    console.print(f"[red]{result.error}[/red]")
+                    ui.console.print(f"[red]{result.error}[/red]")
 
     # Handle coverage reporting. This used to be gated on every version
     # passing, which meant --coverage-fail-under never ran on a build that
@@ -1138,8 +1138,8 @@ def _run_multi_package(
             if not pkg_result.success:
                 failed_output = pkg_result.get_failed_output()
                 if failed_output:
-                    console.print(f"\n[bold red]Failed output for {pkg_name}:[/bold red]")
-                    console.print(failed_output)
+                    ui.console.print(f"\n[bold red]Failed output for {pkg_name}:[/bold red]")
+                    ui.console.print(failed_output)
 
     # Handle per-package coverage reporting. Reported whether or not every
     # package passed, so --coverage-fail-under is not silently skipped by an
@@ -1182,37 +1182,39 @@ def _display_multi_package_dry_run(
         options: Run options
         timeout: Timeout in seconds per version
     """
-    console.print("[bold]Dry run mode - no tests will be executed[/bold]\n")
+    ui.console.print("[bold]Dry run mode - no tests will be executed[/bold]\n")
 
     # Summary
     packages = multi_runner.packages
-    console.print(f"[bold]Packages to test:[/bold] {len(packages)}")
-    console.print(
+    ui.console.print(f"[bold]Packages to test:[/bold] {len(packages)}")
+    ui.console.print(
         f"[bold]Package parallelism:[/bold] "
         f"{'parallel' if multi_runner.config.parallel_packages else 'sequential'}"
     )
     if multi_runner.config.max_package_workers:
-        console.print(
+        ui.console.print(
             f"[bold]Max parallel packages:[/bold] {multi_runner.config.max_package_workers}"
         )
-    console.print(
+    ui.console.print(
         f"[bold]Version parallelism:[/bold] {'parallel' if options.parallel else 'sequential'}"
     )
     if options.max_jobs:
-        console.print(f"[bold]Max parallel versions:[/bold] {options.max_jobs}")
-    console.print(f"[bold]Timeout:[/bold] {f'{timeout}s per version' if timeout else 'disabled'}")
-    console.print("")
+        ui.console.print(f"[bold]Max parallel versions:[/bold] {options.max_jobs}")
+    ui.console.print(
+        f"[bold]Timeout:[/bold] {f'{timeout}s per version' if timeout else 'disabled'}"
+    )
+    ui.console.print("")
 
     # Per-package details
     for pkg in packages:
-        console.print(f"[bold cyan]{pkg.display_name}[/bold cyan]")
-        console.print(f"  Path: {pkg.path}")
+        ui.console.print(f"[bold cyan]{pkg.display_name}[/bold cyan]")
+        ui.console.print(f"  Path: {pkg.path}")
         try:
             versions = multi_runner.get_package_versions(pkg.display_name)
-            console.print(f"  Versions: {', '.join(versions)}")
+            ui.console.print(f"  Versions: {', '.join(versions)}")
         except Exception as e:
-            console.print(f"  [red]Error resolving versions: {e}[/red]")
-        console.print("")
+            ui.console.print(f"  [red]Error resolving versions: {e}[/red]")
+        ui.console.print("")
 
 
 @app.command()

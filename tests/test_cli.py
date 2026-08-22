@@ -1,13 +1,16 @@
 """Tests for CLI interface."""
 
 import re
+from io import StringIO
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from rich.console import Console
 from typer.testing import CliRunner
 
+from testudos import ui
 from testudos.cli import app
 from testudos.config import TestudosConfig
 from testudos.coverage import CoverageResult
@@ -595,6 +598,47 @@ class TestRunCommand:
             assert "Dry run mode" in result.stdout
             assert "Test Plan" in result.stdout
             assert "Commands that would be executed" in result.stdout
+
+
+class TestColorFlagReachesAllOutput:
+    """--color / --no-color must reach everything the CLI prints.
+
+    Regression: cli.py did ``from testudos.ui import console``, binding the
+    console object that existed at import time. ``configure_console()``
+    rebinds the module global, so the flag reached only what ui.py printed;
+    the dry-run table, the failed-test output and the live progress display
+    kept the console they were given at import.
+    """
+
+    def test_cli_output_goes_through_the_module_console(
+        self, temp_project, mock_runner, monkeypatch
+    ):
+        """cli.py resolves ui.console at print time, not at import time."""
+        buffer = StringIO()
+
+        with (
+            # The app callback rebinds ui.console on every invocation; hold
+            # it still so the capture console is the one that is in place.
+            patch("testudos.cli.configure_console"),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            monkeypatch.setattr(ui, "console", Console(file=buffer, width=200))
+            result = runner.invoke(app, ["run", str(temp_project), "--dry-run"])
+
+        assert result.exit_code == 0
+        assert "Dry run mode" in buffer.getvalue()
+
+    def test_color_flags_apply_to_the_dry_run_table(self, temp_project, mock_runner):
+        """The table cli.py prints itself honours both flags."""
+        with patch("testudos.cli.TestRunner", return_value=mock_runner):
+            colored = runner.invoke(app, ["--color", "run", str(temp_project), "--dry-run"])
+            plain = runner.invoke(app, ["--no-color", "run", str(temp_project), "--dry-run"])
+
+        assert colored.exit_code == 0
+        assert plain.exit_code == 0
+        assert "Dry run mode" in strip_ansi(colored.stdout)
+        assert "\x1b[" in colored.stdout
+        assert "\x1b[" not in plain.stdout
 
 
 class TestCoverageReportedAfterFailures:

@@ -28,6 +28,14 @@ The four open bug reports against the coverage path and the colour flag.
   coverage clean` is now the only thing that removes coverage data.
   ([#52](https://github.com/martinristovski/testudos/issues/52))
 
+- `--color` and `--no-color` reach all of the output. `cli.py` imported the
+  console object by value at import time, while `configure_console()` rebinds
+  the module global, so the flag only ever applied to what `ui.py` printed:
+  the dry-run table, the failed-test output and the live progress display kept
+  the console they were handed at import and stayed coloured through
+  `--no-color`. `cli.py` reads `ui.console` through the module, so there is one
+  binding. ([#56](https://github.com/martinristovski/testudos/issues/56))
+
 ### Changed
 - Coverage is reported whenever data was collected, not only when every
   version passed. Gating it on a clean run meant the data was collected and
