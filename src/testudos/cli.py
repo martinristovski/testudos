@@ -733,7 +733,7 @@ def run(
 
     if not json_mode:
         # Display versions being tested
-        mode = "parallel" if options.parallel else "sequential"
+        mode = "parallel" if plan.parallel else "sequential"
         print_info(f"[bold]Testing Python versions:[/bold] {', '.join(test_versions)} ({mode})")
         if enable_coverage:
             print_info("[bold]Coverage:[/bold] enabled")
@@ -743,9 +743,9 @@ def run(
             test_args = " ".join(runner.config.test_args)
             print_info(f"[dim]Test command:[/dim] {runner.config.test_command} {test_args}")
             print_info(f"[dim]Working directory:[/dim] {path}")
-            if options.parallel and options.max_jobs:
-                print_info(f"[dim]Max parallel jobs:[/dim] {options.max_jobs}")
-            if options.parallel:
+            if plan.parallel and plan.max_jobs:
+                print_info(f"[dim]Max parallel jobs:[/dim] {plan.max_jobs}")
+            if plan.parallel:
                 print_info(f"[dim]Max concurrent uv processes:[/dim] {plan.max_concurrency}")
         print_info("")
 
@@ -754,7 +754,7 @@ def run(
     if json_mode:
         # Skip Rich progress displays entirely so stdout stays clean JSON
         results = runner.run(options)
-    elif options.parallel:
+    elif plan.parallel:
         results = _run_parallel_with_display(runner, options)
     else:
         results = _run_sequential_with_display(runner, options, test_versions, quiet)
@@ -767,8 +767,11 @@ def run(
         print_info("")
         display_results(results, wall_clock_time=wall_clock_time)
 
-    # Show captured output for failed tests in parallel mode (unless --quiet)
-    if options.parallel and not quiet and not json_mode:
+    # Show captured output for failed tests in parallel mode (unless --quiet).
+    # Read the plan, not the flag: parallelism can come from [tool.testudos]
+    # alone, and the parallel executor always captures, so gating this on the
+    # raw flag would swallow the output of a failing run entirely.
+    if plan.parallel and not quiet and not json_mode:
         failed_results = [r for r in results.values() if not r.success and not r.skipped]
         if failed_results:
             ui.console.print("\n[bold red]Failed test output:[/bold red]")

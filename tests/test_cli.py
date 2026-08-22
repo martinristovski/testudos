@@ -50,14 +50,20 @@ def mock_runner():
     mock = MagicMock(spec=TestRunner)
     mock.versions = ["3.11", "3.12"]
     mock.config = TestudosConfig()
-    mock.plan.return_value = RunPlan(
-        versions=["3.11", "3.12"],
-        test_command="pytest",
-        test_args=[],
-        working_dir=Path("."),
-        parallel=False,
-        max_jobs=None,
-    )
+
+    # Build the plan the way the real runner does rather than returning a
+    # fixed one. cli.py reads the plan to decide what to display, so a mock
+    # plan that ignored the options could disagree with from_options and hide
+    # exactly the merge bugs these tests exist to catch.
+    def _plan(options):
+        return RunPlan.from_options(
+            versions=mock.versions,
+            working_dir=Path("."),
+            config=mock.config,
+            options=options,
+        )
+
+    mock.plan.side_effect = _plan
     return mock
 
 
@@ -160,16 +166,6 @@ class TestRunCommand:
 
     def test_run_parallel_success(self, temp_project, mock_runner):
         """Test successful parallel test run."""
-        mock_runner.config.parallel = False  # Ensure parallel comes from CLI flag
-        mock_runner.plan.return_value = RunPlan(
-            versions=["3.11", "3.12"],
-            test_command="pytest",
-            test_args=[],
-            working_dir=Path("."),
-            parallel=True,
-            max_jobs=None,
-        )
-
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.cli.TestRunner", return_value=mock_runner),
@@ -562,15 +558,6 @@ class TestRunCommand:
         """Test --format json --dry-run outputs a JSON plan instead of a Rich table."""
         import json
 
-        mock_runner.plan.return_value = RunPlan(
-            versions=["3.11", "3.12"],
-            test_command="pytest",
-            test_args=[],
-            working_dir=temp_project,
-            parallel=False,
-            max_jobs=None,
-        )
-
         with patch("testudos.cli.TestRunner", return_value=mock_runner):
             result = runner.invoke(app, ["run", str(temp_project), "--dry-run", "--format", "json"])
 
@@ -582,15 +569,6 @@ class TestRunCommand:
 
     def test_run_dry_run(self, temp_project, mock_runner):
         """Test dry-run mode."""
-        mock_runner.plan.return_value = RunPlan(
-            versions=["3.11", "3.12"],
-            test_command="pytest",
-            test_args=[],
-            working_dir=temp_project,
-            parallel=False,
-            max_jobs=None,
-        )
-
         with patch("testudos.cli.TestRunner", return_value=mock_runner):
             result = runner.invoke(app, ["run", str(temp_project), "--dry-run"])
 
@@ -693,6 +671,90 @@ python-versions = ["3.11"]
         options = mock_runner.plan.call_args.args[0]
         assert options.no_timeout is True
         assert options.timeout is None
+
+
+class TestParallelismFromConfigReachesTheDisplay:
+    """The display follows the plan, not the raw ``--parallel`` flag.
+
+    Regression: cli.py used to build ``RunOptions`` with
+    ``parallel or config.parallel``, so ``options.parallel`` already carried
+    the merged answer. Moving that merge into ``RunPlan.from_options`` left
+    the display branches reading the un-merged flag, so a project that turned
+    parallelism on through ``[tool.testudos]`` alone ran in parallel while the
+    CLI printed the sequential header, used the sequential display and — worst
+    — skipped the failed-output block. The parallel executor always captures,
+    so a failing run printed no test output at all.
+    """
+
+    @pytest.fixture
+    def parallel_config_runner(self, mock_runner):
+        mock_runner.versions = ["3.11"]
+        mock_runner.config.parallel = True
+        return mock_runner
+
+    def test_config_parallelism_takes_the_parallel_display(
+        self, temp_project, parallel_config_runner
+    ):
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=parallel_config_runner),
+            patch("testudos.cli._run_parallel_with_display") as mock_parallel,
+            patch("testudos.cli._run_sequential_with_display") as mock_sequential,
+        ):
+            mock_parallel.return_value = {
+                "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            }
+
+            result = runner.invoke(app, ["run", str(temp_project)])
+
+        assert result.exit_code == 0
+        assert mock_parallel.called
+        assert not mock_sequential.called
+        assert "(parallel)" in strip_ansi(result.stdout)
+
+    def test_config_parallelism_still_shows_failed_output(
+        self, temp_project, parallel_config_runner
+    ):
+        """Without this the output of a failing run is captured and dropped."""
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=parallel_config_runner),
+            patch("testudos.cli._run_parallel_with_display") as mock_parallel,
+        ):
+            mock_parallel.return_value = {
+                "3.11": TestResult(
+                    version="3.11",
+                    success=False,
+                    return_code=1,
+                    duration=1.0,
+                    output="assert 1 == 2",
+                    error="boom",
+                ),
+            }
+
+            result = runner.invoke(app, ["run", str(temp_project)])
+
+        assert result.exit_code == 1
+        output = strip_ansi(result.stdout)
+        assert "Failed test output:" in output
+        assert "assert 1 == 2" in output
+
+    def test_config_max_jobs_reaches_the_verbose_line(self, temp_project, parallel_config_runner):
+        parallel_config_runner.config.max_jobs = 3
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=parallel_config_runner),
+            patch("testudos.cli._run_parallel_with_display") as mock_parallel,
+        ):
+            mock_parallel.return_value = {
+                "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            }
+
+            result = runner.invoke(app, ["run", str(temp_project), "--verbose"])
+
+        assert "Max parallel jobs:" in strip_ansi(result.stdout)
+        assert "3" in strip_ansi(result.stdout)
 
 
 class TestCoverageReportedAfterFailures:

@@ -16,6 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   two are merged, so a refusal and an omission stay distinguishable. This
   affected single-package and workspace runs alike.
   ([#57](https://github.com/martinristovski/testudos/issues/57))
+- A project that enables parallelism through `[tool.testudos] parallel = true`
+  alone gets the parallel display again. Moving the CLI/config merge into
+  `RunPlan.from_options` left the single-package display branches reading the
+  un-merged `--parallel` flag, so the run went parallel while the CLI printed
+  the sequential header and took the sequential display. Worst of all it
+  skipped the failed-output block, and since the parallel executor always
+  captures, a failing run printed no test output whatsoever. Those branches
+  now read the plan, as the dry-run table already did.
 
 ### Changed
 - The CLI is three modules instead of one. `cli.py` keeps the typer command
