@@ -283,6 +283,59 @@ class TestRunTestsSequential:
 
         assert results == {}
 
+    def test_status_callback(self):
+        """Test that the status callback fires RUNNING then PASSED/FAILED per version."""
+        status_updates = []
+
+        def track_status(version, status, result):
+            status_updates.append((version, status, result))
+
+        expected_results = [
+            TestResult(version="3.11", success=True, return_code=0),
+            TestResult(version="3.12", success=False, return_code=1),
+        ]
+
+        with patch("testudos.executor.run_single_test") as mock_run:
+            mock_run.side_effect = list(expected_results)
+
+            run_tests_sequential(
+                versions=["3.11", "3.12"],
+                test_command="pytest",
+                test_args=[],
+                fail_fast=False,
+                on_status_change=track_status,
+            )
+
+        assert status_updates == [
+            ("3.11", TestStatus.RUNNING, None),
+            ("3.11", TestStatus.PASSED, expected_results[0]),
+            ("3.12", TestStatus.RUNNING, None),
+            ("3.12", TestStatus.FAILED, expected_results[1]),
+        ]
+
+    def test_status_callback_stops_after_fail_fast(self):
+        """Test that no callback fires for versions skipped by fail_fast."""
+        status_updates = []
+
+        def track_status(version, status, result):
+            status_updates.append((version, status, result))
+
+        with patch("testudos.executor.run_single_test") as mock_run:
+            mock_run.side_effect = [
+                TestResult(version="3.11", success=False, return_code=1),
+            ]
+
+            run_tests_sequential(
+                versions=["3.11", "3.12"],
+                test_command="pytest",
+                test_args=[],
+                fail_fast=True,
+                on_status_change=track_status,
+            )
+
+        versions_seen = {v for v, _, _ in status_updates}
+        assert versions_seen == {"3.11"}
+
     def test_passes_working_dir(self):
         """Test that working directory is passed correctly."""
         with patch("testudos.executor.run_single_test") as mock_run:

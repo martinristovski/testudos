@@ -93,6 +93,66 @@ class TestRunCommand:
             assert "3.11" in result.stdout
             assert "3.12" in result.stdout
 
+    def test_run_sequential_shows_progress(self, temp_project, mock_runner):
+        """Test that sequential mode prints per-version progress via the status callback."""
+        results = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.12": TestResult(version="3.12", success=False, return_code=1, duration=2.0),
+        }
+
+        def fake_run(options, on_status_change=None):
+            from testudos.executor import TestStatus
+
+            for version, result in results.items():
+                if on_status_change:
+                    on_status_change(version, TestStatus.RUNNING, None)
+                    status = TestStatus.PASSED if result.success else TestStatus.FAILED
+                    on_status_change(version, status, result)
+            return results
+
+        mock_runner.run.side_effect = fake_run
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project)])
+
+        output = strip_ansi(result.stdout)
+        assert "Testing Python 3.11..." in output
+        assert "Testing Python 3.12..." in output
+        assert "Passed" in output
+        assert "Failed" in output
+        assert "1/2 completed" in output
+        assert "2/2 completed" in output
+
+    def test_run_sequential_quiet_hides_header(self, temp_project, mock_runner):
+        """Test that --quiet suppresses the "Testing Python X..." header lines."""
+        results = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+        }
+
+        def fake_run(options, on_status_change=None):
+            from testudos.executor import TestStatus
+
+            if on_status_change:
+                on_status_change("3.11", TestStatus.RUNNING, None)
+                on_status_change("3.11", TestStatus.PASSED, results["3.11"])
+            return results
+
+        mock_runner.run.side_effect = fake_run
+        mock_runner.versions = ["3.11"]
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--quiet"])
+
+        output = strip_ansi(result.stdout)
+        assert "Testing Python 3.11..." not in output
+        assert "Passed" in output
+
     def test_run_parallel_success(self, temp_project, mock_runner):
         """Test successful parallel test run."""
         mock_runner.config.parallel = False  # Ensure parallel comes from CLI flag

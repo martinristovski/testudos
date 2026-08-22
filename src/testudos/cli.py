@@ -160,6 +160,48 @@ def _run_parallel_with_display(
     return asyncio.run(_run_parallel_with_display_async(runner, options))
 
 
+def _run_sequential_with_display(
+    runner: TestRunner,
+    options: RunOptions,
+    test_versions: list[str],
+    quiet: bool,
+) -> dict[str, TestResult]:
+    """Run tests sequentially, printing progress before/after each version.
+
+    Test output for sequential mode streams directly to the terminal
+    (capture_output=False), so a live-updating table isn't usable here.
+    Instead, a status line is printed before each version starts and a
+    result line (with running progress count) is printed after it finishes.
+
+    Args:
+        runner: The test runner instance
+        options: Run options
+        test_versions: The Python versions being tested (for progress totals)
+        quiet: Suppress the "Testing Python X..." header lines
+
+    Returns:
+        Dictionary of test results
+    """
+    total = len(test_versions)
+    completed = 0
+
+    def on_status_change(version: str, status: TestStatus, result: TestResult | None) -> None:
+        nonlocal completed
+        if status == TestStatus.RUNNING:
+            if not quiet:
+                console.print(f"[bold]Testing Python {version}...[/bold]")
+        elif result is not None:
+            completed += 1
+            duration = f" ({result.duration:.1f}s)" if result.duration else ""
+            if result.success:
+                marker = f"[green]✓ Passed{duration}[/green]"
+            else:
+                marker = f"[red]✗ Failed{duration}[/red]"
+            console.print(f"{marker}  [dim]({completed}/{total} completed)[/dim]")
+
+    return runner.run(options, on_status_change=on_status_change)
+
+
 async def _run_multi_package_with_display_async(
     multi_runner: MultiPackageRunner,
     options: RunOptions,
@@ -730,7 +772,7 @@ def run(
         if options.parallel:
             results = _run_parallel_with_display(runner, options)
         else:
-            results = runner.run(options)
+            results = _run_sequential_with_display(runner, options, test_versions, quiet)
         wall_clock_time = time.monotonic() - start_time
     except ExecutorError as e:
         print_error(str(e))

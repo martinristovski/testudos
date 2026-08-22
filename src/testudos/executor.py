@@ -530,6 +530,7 @@ def run_tests_sequential(
     find_links: list[str] | None = None,
     no_index: bool = False,
     index_strategy: str | None = None,
+    on_status_change: Callable[[str, TestStatus, TestResult | None], None] | None = None,
 ) -> dict[str, TestResult]:
     """Run tests sequentially on each Python version.
 
@@ -548,6 +549,9 @@ def run_tests_sequential(
         find_links: List of local/remote directories for packages
         no_index: Whether to disable registry indexes
         index_strategy: Strategy for resolving across multiple indexes
+        on_status_change: Optional callback for progress updates.
+            Called with (version, status, result) where result is None for
+            RUNNING status and TestResult for PASSED/FAILED.
 
     Returns:
         Dictionary mapping version to TestResult
@@ -555,6 +559,9 @@ def run_tests_sequential(
     results: dict[str, TestResult] = {}
 
     for version in versions:
+        if on_status_change:
+            on_status_change(version, TestStatus.RUNNING, None)
+
         result = run_single_test(
             version=version,
             test_command=test_command,
@@ -571,6 +578,10 @@ def run_tests_sequential(
             index_strategy=index_strategy,
         )
         results[version] = result
+
+        if on_status_change:
+            status = TestStatus.PASSED if result.success else TestStatus.FAILED
+            on_status_change(version, status, result)
 
         if fail_fast and not result.success:
             # Stop on first failure
