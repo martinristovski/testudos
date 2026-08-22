@@ -1,6 +1,6 @@
 [project]
 name = "testudos"
-version = "0.20.0"
+version = "0.21.0"
 description = "A testing harness for Python packages using uv's isolated environments"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -25,17 +25,24 @@ dependencies = [
     "rich>=14.0.0",
     "httpx>=0.28.0",
     "packaging>=25.0",
-    "pytest>=9.0.0",
-    "pytest-asyncio>=1.3.0",
-    "pytest-cov>=7.0.0",
-    "coverage>=7.13.0",
     "tomli>=2.0.0; python_version < '3.11'",
 ]
 
 [project.optional-dependencies]
+# `testudos coverage combine` and `report` shell out to coverage on the host.
+# Running tests under coverage does not need this: the isolated environment
+# gets its own copy via `uv run --with coverage`.
+coverage = [
+    "coverage>=7.13.0",
+]
+# Test runners belong in the environments testudos creates, not in testudos.
 dev = [
     "mypy>=1.19.0",
     "ruff>=0.14.0",
+    "pytest>=9.0.0",
+    "pytest-asyncio>=1.3.0",
+    "pytest-cov>=7.0.0",
+    "coverage>=7.13.0",
 ]
 
 [project.scripts]
@@ -59,8 +66,27 @@ line-length = 100
 target-version = "py310"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "N", "W", "UP"]
+# B catches the bug-prone patterns that let dead and broken code through
+# before (no-op expressions, mutable defaults); ARG catches unused arguments,
+# which is how several parameters outlived their callers.
+select = ["E", "F", "I", "N", "W", "UP", "B", "ARG"]
 ignore = []
+
+[tool.ruff.lint.per-file-ignores]
+# typer expresses CLI defaults as call expressions in the signature, and a
+# list default is the documented way to give a repeatable option a default.
+"src/testudos/cli.py" = ["B008", "B006"]
+# Test doubles routinely accept arguments they do not use.
+"tests/*" = ["ARG001", "ARG002", "ARG005"]
+
+[tool.testudos]
+# `uv run --isolated` installs testudos and its runtime dependencies; the test
+# suite needs these on top. Without them the dogfood run fails on every async
+# test, which is what kept the test runners in [project.dependencies].
+test-dependencies = [
+    "pytest-asyncio>=1.3.0",
+    "pytest-cov>=7.0.0",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -171,7 +171,7 @@ class TestMultiPackageProgressDisplay:
 
         def update_loop():
             try:
-                for i in range(100):
+                for _ in range(100):
                     display.update("pkg1", "3.11", TestStatus.RUNNING, None)
                     display.update(
                         "pkg1",
@@ -184,7 +184,7 @@ class TestMultiPackageProgressDisplay:
 
         def render_loop():
             try:
-                for i in range(100):
+                for _ in range(100):
                     display.render()
             except Exception as e:
                 errors.append(e)

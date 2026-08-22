@@ -16,7 +16,7 @@ from typer.testing import CliRunner
 
 from testudos.cli import app
 from testudos.config import ConfigValidationError, TestudosConfig, validate_config
-from testudos.executor import TestResult, _build_test_command
+from testudos.executor import TestResult, build_test_command
 from testudos.runner import RunOptions, RunPlan, TestRunner
 
 cli_runner = CliRunner()
@@ -84,33 +84,28 @@ class TestBuildTestCommand:
 
     def test_build_command_default_source(self):
         """Test that coverage defaults to 'src' when not specified."""
-        cmd = _build_test_command(
-            version="3.11",
-            test_command="pytest",
-            test_args=[],
-            coverage=True,
+        cmd = build_test_command(
+            RunPlan(test_command="pytest", test_args=[], coverage=True), "3.11"
         )
         assert "--source=src" in cmd
 
     def test_build_command_custom_source(self):
         """Test that a custom coverage source directory is used."""
-        cmd = _build_test_command(
-            version="3.11",
-            test_command="pytest",
-            test_args=[],
-            coverage=True,
-            coverage_source=["mypackage"],
+        cmd = build_test_command(
+            RunPlan(
+                test_command="pytest", test_args=[], coverage=True, coverage_source=["mypackage"]
+            ),
+            "3.11",
         )
         assert "--source=mypackage" in cmd
 
     def test_build_command_multiple_sources(self):
         """Test that multiple coverage source directories are joined."""
-        cmd = _build_test_command(
-            version="3.11",
-            test_command="pytest",
-            test_args=[],
-            coverage=True,
-            coverage_source=["pkg1", "pkg2"],
+        cmd = build_test_command(
+            RunPlan(
+                test_command="pytest", test_args=[], coverage=True, coverage_source=["pkg1", "pkg2"]
+            ),
+            "3.11",
         )
         assert "--source=pkg1,pkg2" in cmd
 

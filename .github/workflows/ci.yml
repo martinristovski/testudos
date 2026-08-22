@@ -89,10 +89,14 @@ jobs:
     needs: [lint, type-check]
     runs-on: ubuntu-latest
     strategy:
-      fail-fast: true
+      # Report every failing version, not just the first: knowing a change
+      # breaks 3.10 *and* 3.13 is worth the extra minutes.
+      fail-fast: false
       matrix:
-        # Full matrix on main, oldest supported version on PRs
-        python-version: ${{ github.ref == 'refs/heads/main' && fromJson('["3.10", "3.11", "3.12", "3.13"]') || fromJson('["3.10"]') }}
+        # The full matrix runs on pull requests too. Testing only the oldest
+        # version on PRs meant version-specific regressions landed on main
+        # before anyone saw them.
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -120,7 +124,6 @@ jobs:
 
   dogfood:
     name: Self-Test (Dogfooding)
-    if: github.ref == 'refs/heads/main'
     needs: test
     runs-on: ubuntu-latest
     steps:
@@ -132,10 +135,9 @@ jobs:
           enable-cache: true
 
       - name: Set up Python versions
-        run: |
-          uv python install 3.11
-          uv python install 3.12
-          uv python install 3.13
+        # Must cover everything requires-python admits, or testudos downloads
+        # the missing interpreter mid-run.
+        run: uv python install 3.10 3.11 3.12 3.13
 
       - name: Install testudos
         run: uv sync --extra dev
@@ -155,7 +157,7 @@ jobs:
              [[ "${{ needs.lint.result }}" != "success" ]] || \
              [[ "${{ needs.type-check.result }}" != "success" ]] || \
              [[ "${{ needs.test.result }}" != "success" ]] || \
-             [[ "${{ needs.dogfood.result }}" != "success" && "${{ needs.dogfood.result }}" != "skipped" ]]; then
+             [[ "${{ needs.dogfood.result }}" != "success" ]]; then
             echo "One or more jobs failed"
             exit 1
           fi

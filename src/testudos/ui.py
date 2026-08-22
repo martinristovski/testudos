@@ -16,6 +16,7 @@ from rich.text import Text
 
 from testudos.coverage import CoverageSummary
 from testudos.executor import TestResult, TestStatus
+from testudos.python_version import version_sort_key
 
 if TYPE_CHECKING:
     from testudos.workspace import PackageSpec, WorkspaceResult
@@ -89,7 +90,7 @@ class ParallelProgressDisplay:
         table.add_column("Status", width=30)
 
         with self._lock:
-            for version in sorted(self.versions, key=lambda v: tuple(map(int, v.split(".")))):
+            for version in sorted(self.versions, key=version_sort_key):
                 status = self.statuses[version]
                 result = self.results[version]
 
@@ -98,6 +99,8 @@ class ParallelProgressDisplay:
                 elif status == TestStatus.RUNNING:
                     # Use a spinner character for running tests
                     status_text = Text("⠋ Running...", style="yellow")
+                elif status == TestStatus.SKIPPED:
+                    status_text = Text("- Skipped", style="dim")
                 elif status == TestStatus.PASSED:
                     duration = f" ({result.duration:.1f}s)" if result and result.duration else ""
                     status_text = Text(f"✓ Passed{duration}", style="green")
@@ -248,10 +251,7 @@ class MultiPackageProgressDisplay:
                 pkg_statuses = self.statuses.get(pkg_name, {})
                 pkg_results = self.results.get(pkg_name, {})
 
-                versions = sorted(
-                    pkg_statuses.keys(),
-                    key=lambda v: tuple(map(int, v.split("."))),
-                )
+                versions = sorted(pkg_statuses.keys(), key=version_sort_key)
 
                 for i, version in enumerate(versions):
                     status = pkg_statuses[version]
@@ -265,6 +265,8 @@ class MultiPackageProgressDisplay:
                         status_text = Text("○ Pending", style="dim")
                     elif status == TestStatus.RUNNING:
                         status_text = Text("⠋ Running...", style="yellow")
+                    elif status == TestStatus.SKIPPED:
+                        status_text = Text("- Skipped", style="dim")
                     elif status == TestStatus.PASSED:
                         duration = (
                             f" ({result.duration:.1f}s)" if result and result.duration else ""
@@ -301,9 +303,11 @@ def display_results(
     table.add_column("Status")
     table.add_column("Duration", justify="right")
 
-    for version in sorted(results.keys(), key=lambda v: tuple(map(int, v.split(".")))):
+    for version in sorted(results.keys(), key=version_sort_key):
         result = results[version]
-        if result.success:
+        if result.skipped:
+            status = "[dim]SKIPPED[/dim]"
+        elif result.success:
             status = "[green]PASSED[/green]"
         else:
             status = f"[red]FAILED[/red] (exit code: {result.return_code})"
@@ -314,39 +318,60 @@ def display_results(
 
     # Summary
     passed = sum(1 for r in results.values() if r.success)
+    skipped = sum(1 for r in results.values() if r.skipped)
     total = len(results)
     # Use wall-clock time if provided, otherwise sum individual durations
     if wall_clock_time is not None:
         total_duration = wall_clock_time
     else:
         total_duration = sum(r.duration or 0 for r in results.values())
-    console.print(f"\n[bold]Summary:[/bold] {passed}/{total} passed in {total_duration:.1f}s")
+    skipped_note = f", {skipped} skipped" if skipped else ""
+    console.print(
+        f"\n[bold]Summary:[/bold] {passed}/{total} passed{skipped_note} in {total_duration:.1f}s"
+    )
 
 
-def display_versions_table(supported: list[str], test_versions: list[str]) -> None:
+def display_versions_table(
+    supported: list[str],
+    test_versions: list[str],
+    prereleases: set[str] | None = None,
+) -> None:
     """Display a table showing Python versions and their compatibility.
 
     Args:
         supported: List of all supported Python versions
         test_versions: List of versions that will be tested
+        prereleases: Versions with no stable release yet, marked as such
     """
+    prereleases = prereleases or set()
+
     table = Table(title="Python Versions")
     table.add_column("Version", style="cyan")
-    table.add_column("Supported", justify="center")
+    table.add_column("Release", justify="center")
     table.add_column("Compatible", justify="center")
     table.add_column("Will Test", justify="center", style="bold")
 
     for version in supported:
         is_compatible = version in test_versions
+        release = (
+            "[yellow]pre-release[/yellow]" if version in prereleases else "[green]stable[/green]"
+        )
         table.add_row(
             version,
-            "[green]✓[/green]",
+            release,
             "[green]✓[/green]" if is_compatible else "[red]✗[/red]",
             "[green]✓[/green]" if is_compatible else "",
         )
 
     console.print(table)
     console.print(f"\n[bold]Will test:[/bold] {', '.join(test_versions)}")
+
+    skipped_prereleases = sorted(prereleases - set(test_versions), key=version_sort_key)
+    if skipped_prereleases:
+        console.print(
+            f"[dim]Pre-release versions not tested: {', '.join(skipped_prereleases)} "
+            f"(use --include-prerelease)[/dim]"
+        )
 
 
 def print_error(message: str) -> None:

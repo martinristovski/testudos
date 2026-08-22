@@ -5,8 +5,6 @@ import pytest
 from testudos.python_version import (
     InvalidPythonVersionError,
     PythonVersion,
-    validate_version_list,
-    version_strings,
 )
 
 
@@ -210,41 +208,3 @@ class TestPythonVersionComparison:
 
         version_set = {v1, v2, v3}
         assert len(version_set) == 2
-
-
-class TestValidateVersionList:
-    """Tests for validate_version_list function."""
-
-    def test_validate_valid_list(self):
-        """Test validating a list of valid versions."""
-        versions = validate_version_list(["3.10", "3.11", "3.12"])
-        assert len(versions) == 3
-        assert all(isinstance(v, PythonVersion) for v in versions)
-
-    def test_validate_empty_list(self):
-        """Test validating an empty list."""
-        versions = validate_version_list([])
-        assert versions == []
-
-    def test_validate_invalid_version_raises_error(self):
-        """Test that invalid version in list raises error."""
-        with pytest.raises(InvalidPythonVersionError):
-            validate_version_list(["3.11", "invalid", "3.12"])
-
-
-class TestVersionStrings:
-    """Tests for version_strings function."""
-
-    def test_convert_to_strings(self):
-        """Test converting versions to strings."""
-        versions = [
-            PythonVersion(3, 10),
-            PythonVersion(3, 11),
-            PythonVersion(3, 12),
-        ]
-        strings = version_strings(versions)
-        assert strings == ["3.10", "3.11", "3.12"]
-
-    def test_empty_list(self):
-        """Test converting empty list."""
-        assert version_strings([]) == []

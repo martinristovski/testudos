@@ -18,19 +18,6 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-
-class CoverageError(Exception):
-    """Raised when coverage operations fail."""
-
-    pass
-
-
-class CoverageNotAvailableError(CoverageError):
-    """Raised when coverage.py is not installed."""
-
-    pass
-
-
 # Default directory for coverage data storage
 COVERAGE_DIR = ".testudos/coverage"
 
@@ -97,8 +84,29 @@ def check_coverage_available() -> bool:
         return False
 
 
+def ensure_coverage_dir(working_dir: Path) -> Path:
+    """Create the coverage data directory and return it.
+
+    Kept separate from the path getters so that merely asking where a
+    coverage file *would* go — as ``--dry-run`` does — never touches the
+    user's project.
+
+    Args:
+        working_dir: Project working directory
+
+    Returns:
+        Path to the coverage data directory
+    """
+    coverage_dir = working_dir / COVERAGE_DIR
+    coverage_dir.mkdir(parents=True, exist_ok=True)
+    return coverage_dir
+
+
 def get_coverage_data_path(working_dir: Path, version: str) -> Path:
     """Get the path for storing coverage data for a specific Python version.
+
+    This only computes a path. Call :func:`ensure_coverage_dir` before
+    writing to it.
 
     Args:
         working_dir: Project working directory
@@ -107,13 +115,14 @@ def get_coverage_data_path(working_dir: Path, version: str) -> Path:
     Returns:
         Path to the coverage data file
     """
-    coverage_dir = working_dir / COVERAGE_DIR
-    coverage_dir.mkdir(parents=True, exist_ok=True)
-    return coverage_dir / f".coverage.{version}"
+    return working_dir / COVERAGE_DIR / f".coverage.{version}"
 
 
 def get_combined_coverage_path(working_dir: Path) -> Path:
     """Get the path for the combined coverage data file.
+
+    This only computes a path. Call :func:`ensure_coverage_dir` before
+    writing to it.
 
     Args:
         working_dir: Project working directory
@@ -121,55 +130,7 @@ def get_combined_coverage_path(working_dir: Path) -> Path:
     Returns:
         Path to the combined coverage data file
     """
-    coverage_dir = working_dir / COVERAGE_DIR
-    coverage_dir.mkdir(parents=True, exist_ok=True)
-    return coverage_dir / ".coverage.combined"
-
-
-def build_coverage_test_args(
-    version: str,
-    test_command: str,
-    test_args: list[str],
-    working_dir: Path,
-    source_dirs: list[str] | None = None,
-) -> list[str]:
-    """Build the command arguments for running tests with coverage.
-
-    This constructs a command like:
-        uv run --isolated --python=X.Y coverage run --source=src -m pytest ...
-
-    Args:
-        version: Python version (e.g., "3.11")
-        test_command: Original test command (e.g., "pytest")
-        test_args: Additional test arguments
-        working_dir: Project working directory
-        source_dirs: Directories to measure coverage for (default: ["src"])
-
-    Returns:
-        List of command arguments
-    """
-    coverage_data_file = get_coverage_data_path(working_dir, version)
-    source = source_dirs if source_dirs else ["src"]
-
-    # Build coverage run command
-    cmd = [
-        "uv",
-        "run",
-        "--isolated",
-        f"--python={version}",
-        "--directory",
-        str(working_dir),
-        "coverage",
-        "run",
-        f"--data-file={coverage_data_file}",
-        f"--source={','.join(source)}",
-        "--branch",  # Enable branch coverage
-        "-m",  # Run as module
-        test_command,
-    ]
-    cmd.extend(test_args)
-
-    return cmd
+    return working_dir / COVERAGE_DIR / ".coverage.combined"
 
 
 async def run_coverage_combine(
@@ -201,15 +162,12 @@ async def run_coverage_combine(
             error="No coverage data files found. Did tests run with coverage?",
         )
 
+    ensure_coverage_dir(working_dir)
     combined_path = get_combined_coverage_path(working_dir)
 
     # Remove existing combined file if present
     if combined_path.exists():
         combined_path.unlink()
-
-    # Copy all data files to a temp location with sequential names
-    # coverage combine expects files to be in the same directory
-    working_dir / COVERAGE_DIR
 
     try:
         # Run coverage combine
@@ -267,23 +225,32 @@ async def generate_coverage_report(
         )
 
     report_paths: dict[str, Path] = {}
-    summary: CoverageSummary | None = None
 
     for fmt in formats:
-        result = await _generate_single_report(working_dir, data_file, fmt, fail_under)
+        result = await _generate_single_report(working_dir, data_file, fmt)
         if not result.success:
             return result
         if result.report_paths:
             report_paths.update(result.report_paths)
-        if result.summary:
-            summary = result.summary
 
-    # If no terminal format requested, get summary via JSON
-    if summary is None:
-        summary = await _get_coverage_summary(working_dir, data_file)
+    # Always read the summary from the JSON report. The terminal report rounds
+    # its percentage to a whole number, so scraping it made the fail-under
+    # check depend on which report formats happened to be requested: at 79.6%
+    # coverage a term report says 80% and --coverage-fail-under 80 passed.
+    summary = await _get_coverage_summary(working_dir, data_file)
 
     # Check fail-under threshold
-    if fail_under is not None and summary is not None:
+    if fail_under is not None:
+        if summary is None:
+            return CoverageResult(
+                success=False,
+                report_paths=report_paths,
+                error=(
+                    "Could not read coverage totals, so the "
+                    f"--coverage-fail-under {fail_under} threshold cannot be checked"
+                ),
+                data_file=data_file,
+            )
         if summary.percent_covered < fail_under:
             return CoverageResult(
                 success=False,
@@ -305,22 +272,22 @@ async def _generate_single_report(
     working_dir: Path,
     data_file: Path,
     fmt: str,
-    fail_under: float | None = None,
 ) -> CoverageResult:
     """Generate a single coverage report.
+
+    The fail-under threshold is checked by the caller against exact totals,
+    not here against a rendered report.
 
     Args:
         working_dir: Project working directory
         data_file: Path to coverage data file
         fmt: Report format
-        fail_under: Minimum coverage percentage (optional)
 
     Returns:
         CoverageResult with report path
     """
-    coverage_dir = working_dir / COVERAGE_DIR
+    coverage_dir = ensure_coverage_dir(working_dir)
     report_paths: dict[str, Path] = {}
-    summary: CoverageSummary | None = None
 
     cmd = ["coverage"]
 
@@ -372,13 +339,8 @@ async def _generate_single_report(
                 error=f"Failed to generate {fmt} report: {error_msg}",
             )
 
-        # Parse terminal output for summary
-        if fmt in ("term", "term-missing"):
-            summary = _parse_coverage_report(stdout.decode())
-
         return CoverageResult(
             success=True,
-            summary=summary,
             report_paths=report_paths,
         )
 
@@ -428,50 +390,6 @@ async def _get_coverage_summary(working_dir: Path, data_file: Path) -> CoverageS
 
     except (FileNotFoundError, json.JSONDecodeError):
         return None
-
-
-def _parse_coverage_report(output: str) -> CoverageSummary | None:
-    """Parse coverage report output to extract summary.
-
-    Args:
-        output: Coverage report terminal output
-
-    Returns:
-        CoverageSummary or None if parsing failed
-    """
-    # Look for the TOTAL line in the report
-    # Format: TOTAL    1234    567    89%
-    # Or with branches: TOTAL    1234    567    890    123    89%
-    total_pattern = r"^TOTAL\s+(\d+)\s+(\d+)(?:\s+(\d+)\s+(\d+))?\s+(\d+)%"
-
-    for line in output.split("\n"):
-        match = re.match(total_pattern, line)
-        if match:
-            groups = match.groups()
-            total_lines = int(groups[0])
-            missed_lines = int(groups[1])
-            covered_lines = total_lines - missed_lines
-
-            # Check for branch coverage
-            if groups[2] is not None and groups[3] is not None:
-                total_branches = int(groups[2])
-                missed_branches = int(groups[3])
-                covered_branches = total_branches - missed_branches
-            else:
-                total_branches = None
-                covered_branches = None
-
-            percent = int(groups[4])
-
-            return CoverageSummary(
-                covered_lines=covered_lines,
-                total_lines=total_lines,
-                percent_covered=float(percent),
-                covered_branches=covered_branches,
-                total_branches=total_branches,
-            )
-
-    return None
 
 
 def clean_coverage_data(working_dir: Path) -> None:

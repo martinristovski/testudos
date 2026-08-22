@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 from testudos.executor import TestResult
-from testudos.python_version import PythonVersion
+from testudos.python_version import version_sort_key
 from testudos.runner import RunPlan
 
 
@@ -28,7 +28,7 @@ def build_run_result_json(
         A dict matching the ``--format json`` schema: success, versions_tested,
         per-version results, and a summary.
     """
-    versions_tested = sorted(results.keys(), key=lambda v: PythonVersion.parse(v))
+    versions_tested = sorted(results.keys(), key=version_sort_key)
 
     version_results: dict[str, object] = {}
     for version in versions_tested:
@@ -37,6 +37,8 @@ def build_run_result_json(
             "success": result.success,
             "return_code": result.return_code,
         }
+        if result.skipped:
+            entry["skipped"] = True
         if result.duration is not None:
             entry["duration"] = result.duration
         if result.output:
@@ -46,6 +48,7 @@ def build_run_result_json(
         version_results[version] = entry
 
     passed = sum(1 for r in results.values() if r.success)
+    skipped = sum(1 for r in results.values() if r.skipped)
     total = len(results)
     if wall_clock_time is not None:
         total_duration = wall_clock_time
@@ -58,7 +61,8 @@ def build_run_result_json(
         "results": version_results,
         "summary": {
             "passed": passed,
-            "failed": total - passed,
+            "failed": total - passed - skipped,
+            "skipped": skipped,
             "total": total,
             "duration": total_duration,
         },

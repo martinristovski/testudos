@@ -26,13 +26,35 @@ from typing import Any
 import httpx
 from packaging.specifiers import SpecifierSet
 
-from testudos.python_version import InvalidPythonVersionError, PythonVersion
+from testudos.python_version import (
+    InvalidPythonVersionError,
+    PythonVersion,
+    version_sort_key,
+)
 
 # API endpoint for Python version data
 ENDOFLIFE_API = "https://endoflife.date/api/python.json"
 
-# Fallback versions (updated with each release)
+# Fallback versions (updated with each release). All stable: a bundled list
+# should never push an unreleased Python into somebody's test matrix.
 FALLBACK_VERSIONS = ["3.11", "3.12", "3.13", "3.14"]
+
+# How long to wait on the endoflife.date API before giving up on one attempt.
+API_TIMEOUT = 5.0
+
+
+@dataclass(frozen=True)
+class SupportedVersion:
+    """A Python cycle that endoflife.date still lists as supported.
+
+    Attributes:
+        cycle: The version string, e.g. "3.13"
+        prerelease: True when the cycle has no stable release yet (it is
+            still in alpha, beta or rc)
+    """
+
+    cycle: str
+    prerelease: bool = False
 
 
 @dataclass
@@ -108,10 +130,15 @@ def cache_config_context(config: CacheConfig) -> Generator[CacheConfig, None, No
         set_cache_config(old_config)
 
 
-# Retry configuration for API calls
-MAX_RETRIES = 3
-INITIAL_BACKOFF = 1.0  # seconds
-MAX_BACKOFF = 10.0  # seconds
+# Retry configuration for API calls.
+#
+# This runs before any test starts, and a stale cache or the bundled list is a
+# perfectly good answer, so the budget is deliberately small: two attempts at
+# API_TIMEOUT with one short pause between them, roughly 10s worst case rather
+# than the ~33s a 3x10s-plus-backoff schedule cost on every offline invocation.
+MAX_RETRIES = 2
+INITIAL_BACKOFF = 0.5  # seconds
+MAX_BACKOFF = 2.0  # seconds
 BACKOFF_MULTIPLIER = 2.0
 
 
@@ -124,6 +151,17 @@ class VersionResolutionError(Exception):
 def _ensure_cache_dir() -> None:
     """Ensure the cache directory exists."""
     _cache_config.cache_dir.mkdir(parents=True, exist_ok=True)
+
+
+def _cached_versions(data: dict[str, Any]) -> list[SupportedVersion]:
+    """Read supported versions out of a cache payload.
+
+    Caches written before pre-release tracking existed hold only a list of
+    strings; treat those cycles as stable, which is what the old behaviour
+    assumed anyway.
+    """
+    prereleases = set(data.get("prereleases", []))
+    return [SupportedVersion(cycle=v, prerelease=v in prereleases) for v in data["versions"]]
 
 
 def _load_cache(ignore_ttl: bool = False) -> dict[str, Any] | None:
@@ -152,26 +190,66 @@ def _load_cache(ignore_ttl: bool = False) -> dict[str, Any] | None:
         return None
 
 
-def _save_cache(versions: list[str]) -> None:
-    """Save version data to cache."""
+def _save_cache(versions: list[SupportedVersion]) -> None:
+    """Save version data to cache.
+
+    ``versions`` stays a plain list of strings so that a cache written by a
+    newer testudos is still readable by an older one.
+    """
     _ensure_cache_dir()
 
-    data = {"timestamp": datetime.now().isoformat(), "versions": versions}
+    data = {
+        "timestamp": datetime.now().isoformat(),
+        "versions": [v.cycle for v in versions],
+        "prereleases": [v.cycle for v in versions if v.prerelease],
+    }
 
     with open(_cache_config.cache_file, "w") as f:
         json.dump(data, f)
 
 
-def _fetch_from_api_once() -> list[str]:
+def _is_prerelease_cycle(release: dict[str, Any]) -> bool:
+    """Decide whether an endoflife.date cycle has no stable release yet.
+
+    endoflife.date lists a Python cycle from the moment it is branched, so
+    "3.15" appears while 3.15 is still in alpha and is reported as simply
+    "3.15" — the cycle string alone cannot tell you. Two fields can:
+
+    - ``latest`` is the newest release in the cycle. While the cycle is
+      pre-release this is something like "3.15.0a1".
+    - ``releaseDate`` is the cycle's *final* release date, which is still in
+      the future for a cycle that has not shipped.
+
+    ``latest`` is checked first because it reflects what actually exists;
+    ``releaseDate`` is the fallback when it is missing or unparseable.
+    """
+    latest = release.get("latest")
+    if isinstance(latest, str) and latest:
+        try:
+            return PythonVersion.parse(latest).is_prerelease
+        except InvalidPythonVersionError:
+            pass
+
+    release_date = release.get("releaseDate")
+    if isinstance(release_date, str):
+        try:
+            return datetime.fromisoformat(release_date) > datetime.now()
+        except ValueError:
+            pass
+
+    return False
+
+
+def _fetch_from_api_once() -> list[SupportedVersion]:
     """Fetch currently supported Python versions from endoflife.date API (single attempt).
 
     Returns:
-        List of Python version strings (e.g., ["3.11", "3.12", "3.13"])
+        List of supported cycles, each flagged as stable or pre-release
 
     Raises:
         httpx.HTTPError: If the API request fails
     """
-    response = httpx.get(ENDOFLIFE_API, timeout=10.0)
+    response = httpx.get(ENDOFLIFE_API, timeout=API_TIMEOUT)
     response.raise_for_status()
     data = response.json()
 
@@ -183,28 +261,35 @@ def _fetch_from_api_once() -> list[str]:
 
         if eol is False:
             # Not EOL yet
-            supported.append(release["cycle"])
+            pass
         elif isinstance(eol, str):
             # Check if EOL date is in the future
             try:
-                eol_date = datetime.fromisoformat(eol)
-                if eol_date > datetime.now():
-                    supported.append(release["cycle"])
+                if datetime.fromisoformat(eol) <= datetime.now():
+                    continue
             except ValueError:
                 # If we can't parse the date, skip this version
                 continue
+        else:
+            continue
 
-    # Sort versions by semantic version
-    return sorted(supported, key=lambda v: tuple(map(int, v.split("."))))
+        supported.append(
+            SupportedVersion(
+                cycle=release["cycle"],
+                prerelease=_is_prerelease_cycle(release),
+            )
+        )
+
+    return sorted(supported, key=lambda v: version_sort_key(v.cycle))
 
 
-def _fetch_from_api() -> list[str]:
+def _fetch_from_api() -> list[SupportedVersion]:
     """Fetch currently supported Python versions with retry and exponential backoff.
 
     Retries up to MAX_RETRIES times with exponential backoff between attempts.
 
     Returns:
-        List of Python version strings (e.g., ["3.11", "3.12", "3.13"])
+        List of supported cycles, each flagged as stable or pre-release
 
     Raises:
         httpx.HTTPError: If all retry attempts fail
@@ -226,11 +311,70 @@ def _fetch_from_api() -> list[str]:
     raise last_exception  # type: ignore[misc]
 
 
-def get_supported_python_versions(use_cache: bool = True, offline: bool = False) -> list[str]:
-    """Get currently supported Python versions.
+def get_supported_versions(use_cache: bool = True, offline: bool = False) -> list[SupportedVersion]:
+    """Get currently supported Python cycles, flagged stable or pre-release.
 
-    This function tries to fetch versions from the endoflife.date API.
-    If that fails, it falls back to cached data or bundled fallback versions.
+    Tries the endoflife.date API, then cached data, then the bundled
+    fallback list.
+
+    Args:
+        use_cache: Whether to use cached data (default: True)
+        offline: If True, skip the API call entirely and use cached data
+            (even if expired) or bundled fallback versions (default: False)
+
+    Returns:
+        List of SupportedVersion, oldest first
+    """
+    fallback = [SupportedVersion(cycle=v) for v in FALLBACK_VERSIONS]
+
+    if offline:
+        cached = _load_cache(ignore_ttl=True)
+        if cached:
+            return _cached_versions(cached)
+        warnings.warn(
+            "Offline mode: no cached version data available, using bundled fallback versions",
+            UserWarning,
+            stacklevel=2,
+        )
+        return fallback
+
+    # Try cache first if enabled
+    if use_cache:
+        cached = _load_cache()
+        if cached:
+            return _cached_versions(cached)
+
+    # Try to fetch from API
+    try:
+        versions = _fetch_from_api()
+    except (httpx.HTTPError, OSError, KeyError, ValueError):
+        pass
+    else:
+        _save_cache(versions)
+        return versions
+
+    # If the API failed, try the cache even if it has expired
+    if use_cache:
+        cached = _load_cache(ignore_ttl=True)
+        if cached:
+            warnings.warn(
+                "Could not reach endoflife.date API, using cached version data",
+                UserWarning,
+                stacklevel=2,
+            )
+            return _cached_versions(cached)
+
+    # Fall back to bundled versions
+    warnings.warn(
+        "Could not reach endoflife.date API, using bundled fallback versions",
+        UserWarning,
+        stacklevel=2,
+    )
+    return fallback
+
+
+def get_supported_python_versions(use_cache: bool = True, offline: bool = False) -> list[str]:
+    """Get currently supported Python versions as plain strings.
 
     Args:
         use_cache: Whether to use cached data (default: True)
@@ -240,47 +384,7 @@ def get_supported_python_versions(use_cache: bool = True, offline: bool = False)
     Returns:
         List of Python version strings (e.g., ["3.11", "3.12", "3.13"])
     """
-    if offline:
-        cached = _load_cache(ignore_ttl=True)
-        if cached:
-            return list(cached["versions"])
-        warnings.warn(
-            "Offline mode: no cached version data available, using bundled fallback versions",
-            UserWarning,
-            stacklevel=2,
-        )
-        return FALLBACK_VERSIONS
-
-    # Try cache first if enabled
-    if use_cache:
-        cached = _load_cache()
-        if cached:
-            return list(cached["versions"])
-
-    # Try to fetch from API
-    try:
-        versions = _fetch_from_api()
-        _save_cache(versions)
-        return versions
-    except (httpx.HTTPError, httpx.TimeoutException, KeyError, Exception):
-        # If API fails, try cache (even if expired)
-        if use_cache:
-            cached = _load_cache()
-            if cached:
-                warnings.warn(
-                    "Could not reach endoflife.date API, using cached version data",
-                    UserWarning,
-                    stacklevel=2,
-                )
-                return list(cached["versions"])
-
-        # Fall back to bundled versions
-        warnings.warn(
-            "Could not reach endoflife.date API, using bundled fallback versions",
-            UserWarning,
-            stacklevel=2,
-        )
-        return FALLBACK_VERSIONS
+    return [v.cycle for v in get_supported_versions(use_cache=use_cache, offline=offline)]
 
 
 def parse_requires_python(pyproject_path: Path | str) -> SpecifierSet:
@@ -330,8 +434,9 @@ def resolve_test_versions(
         explicit_versions: If provided, use these versions instead of auto-detection.
             Pre-release versions (e.g. "3.14rc1") are always allowed when specified
             explicitly, regardless of `include_prerelease`.
-        include_prerelease: Whether to include pre-release versions (alpha/beta/rc)
-            when auto-detecting compatible versions (default: False)
+        include_prerelease: Whether to include Python cycles that have no
+            stable release yet (still in alpha/beta/rc) when auto-detecting
+            (default: False)
         offline: Whether to skip the endoflife.date API call and use cached/bundled
             versions only (default: False)
 
@@ -350,32 +455,38 @@ def resolve_test_versions(
             raise VersionResolutionError(f"Invalid Python version: {e}") from e
 
     # Get supported versions
-    supported = get_supported_python_versions(offline=offline)
+    supported = get_supported_versions(offline=offline)
 
     # Parse requires-python specifier
     specifier = parse_requires_python(pyproject_path)
 
-    # Filter supported versions by requires-python compatibility
-    # We need to convert version strings like "3.11" to "3.11.0" for specifier matching
-    # (and "3.14rc1" to "3.14.0rc1", preserving the pre-release marker)
+    # Filter by requires-python compatibility, and by release status unless
+    # pre-releases were asked for. endoflife.date lists a cycle from the
+    # moment it is branched, so without this filter an unreleased Python
+    # silently joins the test matrix.
     compatible = []
     for version in supported:
+        if version.prerelease and not include_prerelease:
+            continue
         try:
-            version_with_patch = PythonVersion.parse(version).with_patch()
+            version_with_patch = PythonVersion.parse(version.cycle).with_patch()
         except InvalidPythonVersionError:
             continue
-        if include_prerelease:
-            matches = specifier.contains(version_with_patch, prereleases=True)
-        else:
-            matches = version_with_patch in specifier
-        if matches:
-            compatible.append(version)
+        if specifier.contains(version_with_patch, prereleases=include_prerelease):
+            compatible.append(version.cycle)
 
     if not compatible:
+        excluded = [v.cycle for v in supported if v.prerelease]
+        hint = (
+            f" Excluded pre-release versions: {', '.join(excluded)}. "
+            "Use --include-prerelease to test against them."
+            if excluded and not include_prerelease
+            else ""
+        )
         raise VersionResolutionError(
             f"No Python versions found that are both supported and compatible with "
             f"requires-python = '{specifier}'. "
-            f"Supported versions: {', '.join(supported)}"
+            f"Supported versions: {', '.join(v.cycle for v in supported)}.{hint}"
         )
 
     return compatible

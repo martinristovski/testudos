@@ -19,7 +19,7 @@ from testudos.config import (
 )
 from testudos.executor import (
     CommandValidationError,
-    _build_test_command,
+    build_test_command,
     validate_find_links,
     validate_index_strategy,
     validate_index_url,
@@ -221,22 +221,26 @@ class TestBuildTestCommand:
 
     def test_build_command_default_index(self):
         """Test that --default-index is added to command."""
-        cmd = _build_test_command(
-            version="3.11",
-            test_command="pytest",
-            test_args=[],
-            default_index="https://pypi.internal.com/simple",
+        cmd = build_test_command(
+            RunPlan(
+                test_command="pytest",
+                test_args=[],
+                default_index="https://pypi.internal.com/simple",
+            ),
+            "3.11",
         )
         assert "--default-index" in cmd
         assert "https://pypi.internal.com/simple" in cmd
 
     def test_build_command_multiple_indexes(self):
         """Test that multiple --index flags are added."""
-        cmd = _build_test_command(
-            version="3.11",
-            test_command="pytest",
-            test_args=[],
-            index=["https://idx1.com/simple", "https://idx2.com/simple"],
+        cmd = build_test_command(
+            RunPlan(
+                test_command="pytest",
+                test_args=[],
+                index=["https://idx1.com/simple", "https://idx2.com/simple"],
+            ),
+            "3.11",
         )
         # Count occurrences of --index
         index_count = cmd.count("--index")
@@ -246,11 +250,13 @@ class TestBuildTestCommand:
 
     def test_build_command_find_links(self):
         """Test that --find-links flags are added."""
-        cmd = _build_test_command(
-            version="3.11",
-            test_command="pytest",
-            test_args=[],
-            find_links=["/local/packages", "https://remote.com/packages"],
+        cmd = build_test_command(
+            RunPlan(
+                test_command="pytest",
+                test_args=[],
+                find_links=["/local/packages", "https://remote.com/packages"],
+            ),
+            "3.11",
         )
         find_links_count = cmd.count("--find-links")
         assert find_links_count == 2
@@ -259,36 +265,32 @@ class TestBuildTestCommand:
 
     def test_build_command_no_index(self):
         """Test that --no-index flag is added."""
-        cmd = _build_test_command(
-            version="3.11",
-            test_command="pytest",
-            test_args=[],
-            no_index=True,
+        cmd = build_test_command(
+            RunPlan(test_command="pytest", test_args=[], no_index=True), "3.11"
         )
         assert "--no-index" in cmd
 
     def test_build_command_index_strategy(self):
         """Test that --index-strategy is added."""
-        cmd = _build_test_command(
-            version="3.11",
-            test_command="pytest",
-            test_args=[],
-            index_strategy="first-index",
+        cmd = build_test_command(
+            RunPlan(test_command="pytest", test_args=[], index_strategy="first-index"), "3.11"
         )
         assert "--index-strategy" in cmd
         assert "first-index" in cmd
 
     def test_build_command_all_index_options(self):
         """Test command with all index options."""
-        cmd = _build_test_command(
-            version="3.11",
-            test_command="pytest",
-            test_args=["-v"],
-            default_index="https://default.com/simple",
-            index=["https://extra.com/simple"],
-            find_links=["/local"],
-            no_index=False,
-            index_strategy="unsafe-first-match",
+        cmd = build_test_command(
+            RunPlan(
+                test_command="pytest",
+                test_args=["-v"],
+                default_index="https://default.com/simple",
+                index=["https://extra.com/simple"],
+                find_links=["/local"],
+                no_index=False,
+                index_strategy="unsafe-first-match",
+            ),
+            "3.11",
         )
         assert "--default-index" in cmd
         assert "https://default.com/simple" in cmd
@@ -303,11 +305,13 @@ class TestBuildTestCommand:
 
     def test_build_command_index_options_before_with(self):
         """Test that index options appear before --with flags."""
-        cmd = _build_test_command(
-            version="3.11",
-            test_command="pytest",
-            test_args=[],
-            default_index="https://pypi.internal.com/simple",
+        cmd = build_test_command(
+            RunPlan(
+                test_command="pytest",
+                test_args=[],
+                default_index="https://pypi.internal.com/simple",
+            ),
+            "3.11",
         )
         # Find positions
         default_index_pos = cmd.index("--default-index")

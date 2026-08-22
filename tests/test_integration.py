@@ -7,6 +7,8 @@ import subprocess
 
 import pytest
 
+from testudos.runner import RunPlan
+
 
 @pytest.fixture
 def sample_package(tmp_path):
@@ -230,11 +232,13 @@ class TestExecutorIntegration:
         from testudos.executor import run_single_test
 
         result = run_single_test(
-            version="3.11",
-            test_command="pytest",
-            test_args=["-v"],
-            working_dir=sample_package,
-            capture_output=True,
+            RunPlan(
+                test_command="pytest",
+                test_args=["-v"],
+                working_dir=sample_package,
+                capture_output=True,
+            ),
+            "3.11",
         )
 
         # Tests should pass
@@ -252,11 +256,13 @@ class TestExecutorIntegration:
         from testudos.executor import run_single_test
 
         result = run_single_test(
-            version="3.11",
-            test_command="pytest",
-            test_args=["-v"],
-            working_dir=failing_package,
-            capture_output=True,
+            RunPlan(
+                test_command="pytest",
+                test_args=["-v"],
+                working_dir=failing_package,
+                capture_output=True,
+            ),
+            "3.11",
         )
 
         # Tests should fail
@@ -275,12 +281,14 @@ class TestExecutorIntegration:
         versions = resolve_test_versions(sample_package / "pyproject.toml")[:2]  # Limit to 2
 
         results = run_tests_sequential(
-            versions=versions,
-            test_command="pytest",
-            test_args=["-v"],
-            working_dir=sample_package,
-            fail_fast=True,
-            capture_output=True,
+            RunPlan(
+                versions=versions,
+                test_command="pytest",
+                test_args=["-v"],
+                working_dir=sample_package,
+                fail_fast=True,
+                capture_output=True,
+            )
         )
 
         # All should pass
@@ -299,11 +307,13 @@ class TestExecutorIntegration:
         versions = resolve_test_versions(sample_package / "pyproject.toml")[:2]  # Limit to 2
 
         results = await run_tests_parallel_async(
-            versions=versions,
-            test_command="pytest",
-            test_args=["-v"],
-            working_dir=sample_package,
-            max_concurrent=2,
+            RunPlan(
+                versions=versions,
+                test_command="pytest",
+                test_args=["-v"],
+                working_dir=sample_package,
+                max_jobs=2,
+            )
         )
 
         # All should pass
@@ -342,8 +352,7 @@ class TestCachingIntegration:
 
         from testudos.versions import (
             CacheConfig,
-            _save_cache,
-            get_supported_python_versions,
+            get_supported_versions,
             set_cache_config,
         )
 
@@ -367,15 +376,12 @@ class TestCachingIntegration:
             mock_response.raise_for_status = Mock()
 
             with patch("httpx.get", return_value=mock_response) as mock_get:
-                # First call should hit API
-                versions1 = get_supported_python_versions(use_cache=False)
+                # First call hits the API and writes the cache
+                versions1 = get_supported_versions(use_cache=False)
                 assert mock_get.call_count == 1
 
-                # Save to cache
-                _save_cache(versions1)
-
-                # Second call should use cache
-                versions2 = get_supported_python_versions(use_cache=True)
+                # Second call is served from the cache
+                versions2 = get_supported_versions(use_cache=True)
                 assert mock_get.call_count == 1  # Still 1, no new call
 
                 assert versions1 == versions2
