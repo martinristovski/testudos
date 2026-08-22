@@ -38,6 +38,7 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
         False,
         "minimum coverage percentage required",
     ),
+    "coverage-source": (list, False, "list of source directories for coverage measurement"),
     "timeout": (
         (int, float, type(None)),
         False,
@@ -150,6 +151,12 @@ def validate_config(config: dict[str, Any]) -> list[str]:
                     f"Configuration 'coverage-fail-under' must be between 0 and 100, got {value}"
                 )
 
+        if key == "coverage-source" and value is not None:
+            if not all(isinstance(v, str) for v in value):
+                raise ConfigValidationError(
+                    f"Configuration 'coverage-source' must be a list of strings, got {value}"
+                )
+
         if key == "timeout" and value is not None:
             if value <= 0:
                 raise ConfigValidationError(
@@ -240,6 +247,7 @@ class TestudosConfig:
     coverage-combine = true                      # Combine coverage from all versions
     coverage-report = ["term"]                   # Report formats to generate
     coverage-fail-under = 0                      # Minimum coverage percentage (0 = disabled)
+    coverage-source = ["src"]                     # Source directories for coverage measurement
 
     # Package index options (for private/custom PyPI servers)
     default-index = "https://pypi.internal.company.com/simple"  # Replace default PyPI
@@ -260,6 +268,7 @@ class TestudosConfig:
     coverage_combine: bool = True
     coverage_report: list[str] = field(default_factory=lambda: ["term"])
     coverage_fail_under: float | None = None
+    coverage_source: list[str] = field(default_factory=list)
     # Package index options
     default_index: str | None = None
     index: list[str] = field(default_factory=list)
@@ -322,6 +331,7 @@ class TestudosConfig:
             coverage_combine=tool_config.get("coverage-combine", True),
             coverage_report=tool_config.get("coverage-report", ["term"]),
             coverage_fail_under=tool_config.get("coverage-fail-under"),
+            coverage_source=tool_config.get("coverage-source", []),
             # Package index options
             default_index=tool_config.get("default-index"),
             index=tool_config.get("index", []),

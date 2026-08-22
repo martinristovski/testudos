@@ -229,7 +229,11 @@ class TestRunner:
         max_jobs = options.max_jobs if options.max_jobs is not None else self._config.max_jobs
         timeout = options.timeout if options.timeout is not None else self._config.timeout
         coverage = options.coverage or self._config.coverage
-        coverage_source = options.coverage_source
+        coverage_source = (
+            options.coverage_source
+            if options.coverage_source
+            else (self._config.coverage_source or None)
+        )
 
         # Determine effective index settings (CLI options override config)
         default_index = (

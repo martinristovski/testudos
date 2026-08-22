@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.0] - 2026-08-21
+
+### Added
+- Configurable coverage source directories (closes #22)
+  - `--coverage-source`: Set source directories for coverage measurement (repeatable)
+  - `coverage-source` option in `[tool.testudos]` in pyproject.toml
+  - Defaults to `["src"]` when not specified, preserving existing behavior
+  - Warns when a configured coverage source directory does not exist
+
 ## [0.14.0] - 2026-01-30
 
 ### Added
