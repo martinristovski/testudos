@@ -353,14 +353,3 @@ class TestudosConfig:
             no_index=tool_config.get("no-index", False),
             index_strategy=tool_config.get("index-strategy"),
         )
-
-    def get_effective_max_jobs(self, num_versions: int) -> int:
-        """Get the effective maximum number of parallel jobs.
-
-        Args:
-            num_versions: Number of Python versions to test
-
-        Returns:
-            Maximum number of parallel jobs (defaults to num_versions if not specified)
-        """
-        return self.max_jobs if self.max_jobs is not None else num_versions

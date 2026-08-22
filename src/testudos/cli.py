@@ -25,7 +25,6 @@ from testudos.coverage import (
 )
 from testudos.executor import (
     CommandValidationError,
-    ExecutorError,
     TestResult,
     TestStatus,
     check_uv_available,
@@ -636,16 +635,16 @@ def run(
     """
     if format not in ("text", "json"):
         print_error(f"Invalid --format '{format}'. Must be 'text' or 'json'.")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
     json_mode = format == "json"
 
     if output is not None and not json_mode:
         print_error("--output is only supported with --format json")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
     if json_mode and (discover or package):
         print_error("--format json is only supported for single-package runs")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
     effective_offline = offline or _offline_from_env()
     if effective_offline and not json_mode:
@@ -656,12 +655,12 @@ def run(
         discovered_config = WorkspaceConfig.auto_discover(path)
         if not discovered_config.packages:
             print_error(f"No packages found under {path}")
-            raise typer.Exit(1)
+            raise typer.Exit(1) from None
 
         # Check uv is available (skip for dry-run)
         if not dry_run and not check_uv_available():
             print_error("uv not found. Install from [link]https://docs.astral.sh/uv/[/link]")
-            raise typer.Exit(1)
+            raise typer.Exit(1) from None
 
         discovered_paths = [pkg.path for pkg in discovered_config.packages]
         # Determine effective timeout for multi-package
@@ -700,7 +699,7 @@ def run(
     # Check uv is available (skip for dry-run)
     if not dry_run and not check_uv_available():
         print_error("uv not found. Install from [link]https://docs.astral.sh/uv/[/link]")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
     # Route to multi-package or single-package mode
     if len(all_paths) > 1:
@@ -743,24 +742,24 @@ def run(
         )
     except Exception as e:
         print_error(f"Loading config: {e}")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
     # Resolve versions
     try:
         test_versions = runner.versions
     except VersionResolutionError as e:
         print_error(str(e))
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
     if not test_versions:
         print_error("No Python versions to test")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
     # Determine coverage settings
     enable_coverage = coverage or runner.config.coverage
     if json_mode and enable_coverage:
         print_error("--format json cannot be combined with --coverage")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
     report_formats = coverage_report if coverage_report else runner.config.coverage_report
     fail_under = (
         coverage_fail_under
@@ -793,7 +792,7 @@ def run(
             "coverage not found. Install with: pip install coverage\n"
             "Or add coverage to your project dependencies."
         )
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
     # Create run options
     options = RunOptions(
@@ -818,7 +817,7 @@ def run(
         plan = runner.plan(options)
     except CommandValidationError as e:
         print_error(str(e))
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
     # Handle dry-run mode
     if dry_run:
@@ -845,19 +844,15 @@ def run(
         print_info("")
 
     # Run tests
-    try:
-        start_time = time.monotonic()
-        if json_mode:
-            # Skip Rich progress displays entirely so stdout stays clean JSON
-            results = runner.run(options)
-        elif options.parallel:
-            results = _run_parallel_with_display(runner, options)
-        else:
-            results = _run_sequential_with_display(runner, options, test_versions, quiet)
-        wall_clock_time = time.monotonic() - start_time
-    except ExecutorError as e:
-        print_error(str(e))
-        raise typer.Exit(1)
+    start_time = time.monotonic()
+    if json_mode:
+        # Skip Rich progress displays entirely so stdout stays clean JSON
+        results = runner.run(options)
+    elif options.parallel:
+        results = _run_parallel_with_display(runner, options)
+    else:
+        results = _run_sequential_with_display(runner, options, test_versions, quiet)
+    wall_clock_time = time.monotonic() - start_time
 
     if json_mode:
         write_json_output(build_run_result_json(results, wall_clock_time=wall_clock_time), output)
@@ -890,7 +885,7 @@ def run(
 
     # Exit with error if any tests failed or coverage check failed
     if not all(r.success for r in results.values()) or coverage_failed:
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
 
 def _run_multi_package(
@@ -952,14 +947,14 @@ def _run_multi_package(
         )
     except ValueError as e:
         print_error(str(e))
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
     # Validate workspace
     errors = workspace_config.validate()
     if errors:
         for error in errors:
             print_error(error)
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
     # Create multi-package runner
     try:
@@ -971,7 +966,7 @@ def _run_multi_package(
         )
     except Exception as e:
         print_error(f"Initializing multi-package runner: {e}")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
     # Check coverage availability if enabled
     if coverage and not dry_run and not check_coverage_available():
@@ -979,7 +974,7 @@ def _run_multi_package(
             "coverage not found. Install with: pip install coverage\n"
             "Or add coverage to your project dependencies."
         )
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
     # Create run options
     options = RunOptions(
@@ -1028,7 +1023,7 @@ def _run_multi_package(
         )
     except Exception as e:
         print_error(f"Test execution failed: {e}")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
     # Display results
     print_info("")
@@ -1064,7 +1059,7 @@ def _run_multi_package(
 
     # Exit with error if any tests failed or coverage check failed
     if not workspace_result.all_passed or coverage_failed:
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
 
 def _display_multi_package_dry_run(
@@ -1161,7 +1156,7 @@ def versions(
         supported_versions = get_supported_versions(offline=effective_offline)
     except Exception as e:
         print_error(f"Fetching supported versions: {e}")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
     supported = [v.cycle for v in supported_versions]
     prereleases = {v.cycle for v in supported_versions if v.prerelease}
@@ -1173,7 +1168,7 @@ def versions(
         )
     except VersionResolutionError as e:
         print_error(str(e))
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
     display_versions_table(supported, test_versions, prereleases)
 
@@ -1210,12 +1205,12 @@ def coverage_combine(
     """
     if not check_coverage_available():
         print_error("coverage not found. Install with: pip install coverage")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
     data_files = list_coverage_data_files(path)
     if not data_files:
         print_error("No coverage data files found. Run tests with --coverage first.")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
     print_info(f"[bold]Found {len(data_files)} coverage data file(s)[/bold]")
     for f in data_files:
@@ -1230,7 +1225,7 @@ def coverage_combine(
         print_info(f"\n[green]Combined coverage data:[/green] {result.data_file}")
     else:
         print_error(result.error or "Failed to combine coverage data")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
 
 @coverage_app.command("report")
@@ -1275,7 +1270,7 @@ def coverage_report_cmd(
     """
     if not check_coverage_available():
         print_error("coverage not found. Install with: pip install coverage")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
     # Try to find coverage data
     combined_path = get_combined_coverage_path(path)
@@ -1286,7 +1281,7 @@ def coverage_report_cmd(
         data_files = list_coverage_data_files(path)
         if not data_files:
             print_error("No coverage data found. Run tests with --coverage first.")
-            raise typer.Exit(1)
+            raise typer.Exit(1) from None
         data_file = data_files[-1]  # Use most recent
         print_info(f"[bold]Using coverage data:[/bold] {data_file}")
 
@@ -1304,7 +1299,7 @@ def coverage_report_cmd(
 
     if not result.success:
         print_error(result.error or "Coverage check failed")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
 
 @coverage_app.command("clean")

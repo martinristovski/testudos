@@ -133,17 +133,3 @@ max-jobs = 3
         assert config.test_args == ["-v", "--cov=mypackage"]
         assert config.parallel is True
         assert config.max_jobs == 3
-
-    def test_get_effective_max_jobs_default(self):
-        """Test get_effective_max_jobs with no max-jobs set."""
-        config = TestudosConfig()
-
-        assert config.get_effective_max_jobs(4) == 4
-        assert config.get_effective_max_jobs(2) == 2
-
-    def test_get_effective_max_jobs_explicit(self):
-        """Test get_effective_max_jobs with explicit max-jobs."""
-        config = TestudosConfig(max_jobs=2)
-
-        assert config.get_effective_max_jobs(4) == 2
-        assert config.get_effective_max_jobs(10) == 2

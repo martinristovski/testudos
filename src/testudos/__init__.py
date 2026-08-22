@@ -6,8 +6,6 @@ multiple Python versions using uv's isolated environments.
 
 from testudos.config import ConfigValidationError, TestudosConfig, validate_config
 from testudos.coverage import (
-    CoverageError,
-    CoverageNotAvailableError,
     CoverageResult,
     CoverageSummary,
     check_coverage_available,
@@ -20,7 +18,6 @@ from testudos.coverage import (
 )
 from testudos.executor import (
     CommandValidationError,
-    ExecutorError,
     TestResult,
     TestStatus,
     check_uv_available,
@@ -61,8 +58,6 @@ __all__ = [
     "TestudosConfig",
     "validate_config",
     # Coverage
-    "CoverageError",
-    "CoverageNotAvailableError",
     "CoverageResult",
     "CoverageSummary",
     "check_coverage_available",
@@ -74,7 +69,6 @@ __all__ = [
     "run_coverage_combine",
     # Executor
     "CommandValidationError",
-    "ExecutorError",
     "TestResult",
     "TestStatus",
     "check_uv_available",

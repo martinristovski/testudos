@@ -18,19 +18,6 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-
-class CoverageError(Exception):
-    """Raised when coverage operations fail."""
-
-    pass
-
-
-class CoverageNotAvailableError(CoverageError):
-    """Raised when coverage.py is not installed."""
-
-    pass
-
-
 # Default directory for coverage data storage
 COVERAGE_DIR = ".testudos/coverage"
 
@@ -240,7 +227,7 @@ async def generate_coverage_report(
     report_paths: dict[str, Path] = {}
 
     for fmt in formats:
-        result = await _generate_single_report(working_dir, data_file, fmt, fail_under)
+        result = await _generate_single_report(working_dir, data_file, fmt)
         if not result.success:
             return result
         if result.report_paths:
@@ -285,15 +272,16 @@ async def _generate_single_report(
     working_dir: Path,
     data_file: Path,
     fmt: str,
-    fail_under: float | None = None,
 ) -> CoverageResult:
     """Generate a single coverage report.
+
+    The fail-under threshold is checked by the caller against exact totals,
+    not here against a rendered report.
 
     Args:
         working_dir: Project working directory
         data_file: Path to coverage data file
         fmt: Report format
-        fail_under: Minimum coverage percentage (optional)
 
     Returns:
         CoverageResult with report path

@@ -615,9 +615,3 @@ def _record_skipped(
         )
         results[version] = result
         _notify(on_status_change, version, TestStatus.SKIPPED, result)
-
-
-class ExecutorError(Exception):
-    """Raised when test execution fails."""
-
-    pass

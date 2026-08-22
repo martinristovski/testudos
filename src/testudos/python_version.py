@@ -187,30 +187,3 @@ def version_sort_key(version: str) -> tuple[int, int, int, int, int]:
         return PythonVersion.parse(version)._sort_key()
     except InvalidPythonVersionError:
         return (sys.maxsize, 0, 0, 0, 0)
-
-
-def validate_version_list(versions: list[str]) -> list[PythonVersion]:
-    """Validate a list of version strings.
-
-    Args:
-        versions: List of version strings to validate
-
-    Returns:
-        List of validated PythonVersion objects
-
-    Raises:
-        InvalidPythonVersionError: If any version string is invalid
-    """
-    return [PythonVersion.parse(v) for v in versions]
-
-
-def version_strings(versions: list[PythonVersion]) -> list[str]:
-    """Convert a list of PythonVersion objects to strings.
-
-    Args:
-        versions: List of PythonVersion objects
-
-    Returns:
-        List of version strings
-    """
-    return [str(v) for v in versions]

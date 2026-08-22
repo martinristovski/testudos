@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 from testudos.executor import TestResult, TestStatus
 from testudos.runner import RunOptions, TestRunner
@@ -20,10 +19,6 @@ from testudos.workspace import (
     WorkspaceConfig,
     WorkspaceResult,
 )
-
-if TYPE_CHECKING:
-    pass
-
 
 # Type alias for the multi-package status callback
 # Signature: (package_name, version, status, result)
@@ -243,9 +238,3 @@ class MultiPackageRunner:
             WorkspaceResult with results for all packages
         """
         return asyncio.run(self.run_all_async(options, on_status_change))
-
-
-class MultiPackageRunnerError(Exception):
-    """Raised when multi-package test execution fails."""
-
-    pass
