@@ -1,6 +1,7 @@
 """Tests for multi_runner module."""
 
 import asyncio
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -222,3 +223,59 @@ class TestMultiPackageRunner:
         # Verify runners were created with explicit versions
         for ctx in runner._contexts.values():
             assert ctx.runner._explicit_versions == explicit
+
+
+class TestPackageLevelConcurrency:
+    """Packages must actually run concurrently, whatever the version-level mode.
+
+    Regression: TestRunner.run_async() used to fall through to the blocking
+    run_tests_sequential(), which stalled the event loop and silently
+    serialised every package.
+    """
+
+    @staticmethod
+    async def _elapsed_for(
+        workspace_config: WorkspaceConfig,
+        *,
+        versions_parallel: bool,
+    ) -> float:
+        delay = 0.3
+
+        async def fake_async(version: str, *args: object, **kwargs: object) -> TestResult:
+            await asyncio.sleep(delay)
+            return TestResult(version=version, success=True, return_code=0, duration=delay)
+
+        def fake_sync(version: str, *args: object, **kwargs: object) -> TestResult:
+            # A blocking call, exactly like the real subprocess.run() path.
+            time.sleep(delay)
+            return TestResult(version=version, success=True, return_code=0, duration=delay)
+
+        runner = MultiPackageRunner(config=workspace_config, explicit_versions=["3.11"])
+        options = RunOptions(parallel=versions_parallel)
+
+        with (
+            patch("testudos.executor.run_single_test_async", fake_async),
+            patch("testudos.executor.run_single_test", fake_sync),
+        ):
+            start = time.monotonic()
+            await runner.run_all_async(options)
+            return time.monotonic() - start
+
+    async def test_packages_run_concurrently_with_parallel_versions(
+        self, workspace_config: WorkspaceConfig
+    ) -> None:
+        elapsed = await self._elapsed_for(workspace_config, versions_parallel=True)
+        # Two packages x 0.3s each: concurrent is ~0.3s, serialised would be ~0.6s.
+        assert elapsed < 0.5
+
+    async def test_packages_run_concurrently_with_sequential_versions(
+        self, workspace_config: WorkspaceConfig
+    ) -> None:
+        elapsed = await self._elapsed_for(workspace_config, versions_parallel=False)
+        assert elapsed < 0.5
+
+    async def test_sequential_packages_do_not_overlap(self, sample_packages: list[Path]) -> None:
+        """--no-parallel-packages must still serialise them."""
+        config = WorkspaceConfig.from_paths(sample_packages[:2], parallel=False)
+        elapsed = await self._elapsed_for(config, versions_parallel=False)
+        assert elapsed >= 0.55

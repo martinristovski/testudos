@@ -16,6 +16,7 @@ from testudos.executor import (
     TestStatus,
     run_tests_parallel_async,
     run_tests_sequential,
+    run_tests_sequential_async,
 )
 from testudos.versions import resolve_test_versions
 
@@ -379,15 +380,16 @@ class TestRunner:
                 index_strategy=plan.index_strategy,
             )
         else:
-            # For sequential execution, use the sync version
-            # (async would provide no benefit here)
-            return run_tests_sequential(
+            # Sequential *within* this runner, but still awaited: a caller may be
+            # running several TestRunners concurrently (the multi-package runner
+            # does exactly that), and a blocking subprocess.run() here would
+            # serialise them and stall the live display.
+            return await run_tests_sequential_async(
                 versions=plan.versions,
                 test_command=plan.test_command,
                 test_args=plan.test_args,
                 working_dir=plan.working_dir,
                 fail_fast=options.fail_fast,
-                capture_output=options.capture_output,
                 timeout=plan.timeout,
                 coverage=plan.coverage,
                 coverage_source=plan.coverage_source,

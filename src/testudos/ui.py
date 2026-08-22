@@ -16,6 +16,7 @@ from rich.text import Text
 
 from testudos.coverage import CoverageSummary
 from testudos.executor import TestResult, TestStatus
+from testudos.python_version import version_sort_key
 
 if TYPE_CHECKING:
     from testudos.workspace import PackageSpec, WorkspaceResult
@@ -89,7 +90,7 @@ class ParallelProgressDisplay:
         table.add_column("Status", width=30)
 
         with self._lock:
-            for version in sorted(self.versions, key=lambda v: tuple(map(int, v.split(".")))):
+            for version in sorted(self.versions, key=version_sort_key):
                 status = self.statuses[version]
                 result = self.results[version]
 
@@ -248,10 +249,7 @@ class MultiPackageProgressDisplay:
                 pkg_statuses = self.statuses.get(pkg_name, {})
                 pkg_results = self.results.get(pkg_name, {})
 
-                versions = sorted(
-                    pkg_statuses.keys(),
-                    key=lambda v: tuple(map(int, v.split("."))),
-                )
+                versions = sorted(pkg_statuses.keys(), key=version_sort_key)
 
                 for i, version in enumerate(versions):
                     status = pkg_statuses[version]
@@ -301,7 +299,7 @@ def display_results(
     table.add_column("Status")
     table.add_column("Duration", justify="right")
 
-    for version in sorted(results.keys(), key=lambda v: tuple(map(int, v.split(".")))):
+    for version in sorted(results.keys(), key=version_sort_key):
         result = results[version]
         if result.success:
             status = "[green]PASSED[/green]"

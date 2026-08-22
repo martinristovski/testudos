@@ -590,6 +590,80 @@ def run_tests_sequential(
     return results
 
 
+async def run_tests_sequential_async(
+    versions: list[str],
+    test_command: str,
+    test_args: list[str],
+    working_dir: Path | None = None,
+    fail_fast: bool = True,
+    timeout: float | None = None,
+    coverage: bool = False,
+    coverage_source: list[str] | None = None,
+    default_index: str | None = None,
+    index: list[str] | None = None,
+    find_links: list[str] | None = None,
+    no_index: bool = False,
+    index_strategy: str | None = None,
+    on_status_change: Callable[[str, TestStatus, TestResult | None], None] | None = None,
+) -> dict[str, TestResult]:
+    """Run tests one version at a time without blocking the event loop.
+
+    Behaves like :func:`run_tests_sequential`, but awaits each subprocess so
+    that concurrent callers (notably the multi-package runner, which runs one
+    coroutine per package) keep making progress. Output is always captured,
+    since a shared event loop rules out streaming to the terminal.
+
+    Args:
+        versions: List of Python versions to test
+        test_command: Test command to run (e.g., "pytest")
+        test_args: Additional arguments for the test command
+        working_dir: Working directory for test execution
+        fail_fast: Stop immediately when a test fails (default: True)
+        timeout: Timeout in seconds per version (None = no timeout)
+        coverage: Whether to run with coverage collection
+        coverage_source: Source directories for coverage
+        default_index: URL of the default package index (replaces PyPI)
+        index: List of additional package index URLs
+        find_links: List of local/remote directories for packages
+        no_index: Whether to disable registry indexes
+        index_strategy: Strategy for resolving across multiple indexes
+        on_status_change: Optional callback for progress updates
+
+    Returns:
+        Dictionary mapping version to TestResult
+    """
+    results: dict[str, TestResult] = {}
+
+    for version in versions:
+        if on_status_change:
+            on_status_change(version, TestStatus.RUNNING, None)
+
+        result = await run_single_test_async(
+            version=version,
+            test_command=test_command,
+            test_args=test_args,
+            working_dir=working_dir,
+            timeout=timeout,
+            coverage=coverage,
+            coverage_source=coverage_source,
+            default_index=default_index,
+            index=index,
+            find_links=find_links,
+            no_index=no_index,
+            index_strategy=index_strategy,
+        )
+        results[version] = result
+
+        if on_status_change:
+            status = TestStatus.PASSED if result.success else TestStatus.FAILED
+            on_status_change(version, status, result)
+
+        if fail_fast and not result.success:
+            break
+
+    return results
+
+
 async def run_tests_parallel_async(
     versions: list[str],
     test_command: str,

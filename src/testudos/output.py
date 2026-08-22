@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 from testudos.executor import TestResult
-from testudos.python_version import PythonVersion
+from testudos.python_version import version_sort_key
 from testudos.runner import RunPlan
 
 
@@ -28,7 +28,7 @@ def build_run_result_json(
         A dict matching the ``--format json`` schema: success, versions_tested,
         per-version results, and a summary.
     """
-    versions_tested = sorted(results.keys(), key=lambda v: PythonVersion.parse(v))
+    versions_tested = sorted(results.keys(), key=version_sort_key)
 
     version_results: dict[str, object] = {}
     for version in versions_tested:

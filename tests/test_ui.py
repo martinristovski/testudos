@@ -1,0 +1,141 @@
+"""Tests for the single-package UI components in testudos.ui."""
+
+import re
+from io import StringIO
+
+import pytest
+from rich.console import Console
+
+import testudos.ui as ui_module
+from testudos.executor import TestResult, TestStatus
+from testudos.python_version import version_sort_key
+from testudos.ui import ParallelProgressDisplay, display_results, display_versions_table
+
+
+def strip_ansi(text: str) -> str:
+    """Remove ANSI escape codes from text."""
+    ansi_escape = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
+    return ansi_escape.sub("", text)
+
+
+def render_to_text(renderable: object) -> str:
+    """Render a Rich renderable to plain text."""
+    console = Console(file=StringIO(), width=100)
+    console.print(renderable)
+    return strip_ansi(console.file.getvalue())  # type: ignore[attr-defined]
+
+
+def capture_console_output(func: object, *args: object, **kwargs: object) -> str:
+    """Run a display function against a temporary console and capture its output."""
+    original = ui_module.console
+    buffer = StringIO()
+    ui_module.console = Console(file=buffer, width=100)
+    try:
+        func(*args, **kwargs)  # type: ignore[operator]
+    finally:
+        ui_module.console = original
+    return strip_ansi(buffer.getvalue())
+
+
+class TestVersionSortKey:
+    """Tests for the shared version sort key."""
+
+    def test_orders_by_major_minor(self) -> None:
+        assert sorted(["3.13", "3.9", "3.11"], key=version_sort_key) == ["3.9", "3.11", "3.13"]
+
+    def test_prerelease_sorts_before_final(self) -> None:
+        versions = ["3.14", "3.14rc1", "3.14a1", "3.14b2", "3.13"]
+        assert sorted(versions, key=version_sort_key) == [
+            "3.13",
+            "3.14a1",
+            "3.14b2",
+            "3.14rc1",
+            "3.14",
+        ]
+
+    def test_unparseable_sorts_last_without_raising(self) -> None:
+        assert sorted(["nonsense", "3.11"], key=version_sort_key) == ["3.11", "nonsense"]
+
+
+class TestParallelProgressDisplay:
+    """Tests for ParallelProgressDisplay."""
+
+    def test_renders_pending_rows(self) -> None:
+        display = ParallelProgressDisplay(["3.11", "3.12"])
+        text = render_to_text(display.render())
+        assert "3.11" in text
+        assert "Pending" in text
+
+    def test_renders_status_transitions(self) -> None:
+        display = ParallelProgressDisplay(["3.11", "3.12"])
+        display.update("3.11", TestStatus.RUNNING, None)
+        display.update(
+            "3.12",
+            TestStatus.PASSED,
+            TestResult(version="3.12", success=True, return_code=0, duration=2.5),
+        )
+        text = render_to_text(display.render())
+        assert "Running" in text
+        assert "Passed" in text
+        assert "2.5s" in text
+
+    def test_renders_failure(self) -> None:
+        display = ParallelProgressDisplay(["3.11"])
+        display.update(
+            "3.11",
+            TestStatus.FAILED,
+            TestResult(version="3.11", success=False, return_code=1, duration=1.0),
+        )
+        assert "Failed" in render_to_text(display.render())
+
+    @pytest.mark.parametrize("version", ["3.14a1", "3.14b2", "3.14rc1", "3.14.0rc1"])
+    def test_prerelease_versions_render(self, version: str) -> None:
+        """Regression: pre-release versions used to raise ValueError while sorting."""
+        display = ParallelProgressDisplay(["3.13", version])
+        text = render_to_text(display.render())
+        assert "3.13" in text
+
+    def test_prerelease_sorted_after_stable_minor(self) -> None:
+        display = ParallelProgressDisplay(["3.14rc1", "3.13"])
+        text = render_to_text(display.render())
+        assert text.index("3.13") < text.index("3.14rc1")
+
+
+class TestDisplayResults:
+    """Tests for display_results."""
+
+    def test_summary_counts(self) -> None:
+        results = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.12": TestResult(version="3.12", success=False, return_code=1, duration=2.0),
+        }
+        text = capture_console_output(display_results, results)
+        assert "PASSED" in text
+        assert "FAILED" in text
+        assert "1/2 passed" in text
+
+    def test_uses_wall_clock_time_when_given(self) -> None:
+        results = {"3.11": TestResult(version="3.11", success=True, return_code=0, duration=9.0)}
+        text = capture_console_output(display_results, results, wall_clock_time=3.0)
+        assert "in 3.0s" in text
+
+    def test_prerelease_version_does_not_crash(self) -> None:
+        """Regression: `testudos run --python 3.14.0rc1` crashed rendering its own results."""
+        results = {
+            "3.14rc1": TestResult(version="3.14rc1", success=True, return_code=0, duration=1.0),
+            "3.13": TestResult(version="3.13", success=True, return_code=0, duration=1.0),
+        }
+        text = capture_console_output(display_results, results)
+        assert "3.14rc1" in text
+        assert "2/2 passed" in text
+
+
+class TestDisplayVersionsTable:
+    """Tests for display_versions_table."""
+
+    def test_marks_incompatible_versions(self) -> None:
+        text = capture_console_output(
+            display_versions_table, ["3.10", "3.11", "3.12"], ["3.11", "3.12"]
+        )
+        assert "3.10" in text
+        assert "Will test: 3.11, 3.12" in text

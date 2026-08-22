@@ -5,6 +5,7 @@ version strings are properly formatted.
 """
 
 import re
+import sys
 from dataclasses import dataclass
 from functools import total_ordering
 
@@ -166,6 +167,26 @@ class PythonVersion:
         if self.pre_kind is not None:
             return f"{base}{self.pre_kind}{self.pre_num}"
         return base
+
+
+def version_sort_key(version: str) -> tuple[int, int, int, int, int]:
+    """Return a sort key for a Python version string.
+
+    Handles pre-release versions (e.g. "3.14rc1") correctly, unlike a naive
+    ``tuple(map(int, v.split(".")))``. Version strings that cannot be parsed
+    sort last rather than raising, so a display can never crash on unexpected
+    input.
+
+    Args:
+        version: A version string like "3.11" or "3.14rc1"
+
+    Returns:
+        A tuple suitable for use as a ``sorted()`` key
+    """
+    try:
+        return PythonVersion.parse(version)._sort_key()
+    except InvalidPythonVersionError:
+        return (sys.maxsize, 0, 0, 0, 0)
 
 
 def validate_version_list(versions: list[str]) -> list[PythonVersion]:

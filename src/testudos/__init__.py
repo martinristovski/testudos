@@ -27,6 +27,7 @@ from testudos.executor import (
     run_single_test,
     run_tests_parallel_async,
     run_tests_sequential,
+    run_tests_sequential_async,
     validate_test_args,
     validate_test_command,
     validate_version,
@@ -34,6 +35,7 @@ from testudos.executor import (
 from testudos.python_version import (
     InvalidPythonVersionError,
     PythonVersion,
+    version_sort_key,
 )
 from testudos.runner import (
     RunOptions,
@@ -77,12 +79,14 @@ __all__ = [
     "run_single_test",
     "run_tests_parallel_async",
     "run_tests_sequential",
+    "run_tests_sequential_async",
     "validate_test_args",
     "validate_test_command",
     "validate_version",
     # Python Version
     "InvalidPythonVersionError",
     "PythonVersion",
+    "version_sort_key",
     # Runner
     "RunOptions",
     "RunPlan",
