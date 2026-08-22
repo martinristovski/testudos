@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.20.0] - 2026-08-22
+
+### Added
+- Periodic dependency vulnerability scanning workflow (closes #37)
+  - `.github/workflows/security.yml` runs [OSV Scanner](https://github.com/google/osv-scanner)
+    against `uv.lock` weekly, on `pyproject.toml`/`uv.lock` changes, and via manual dispatch
+  - Uploads results to the repository's Security tab (SARIF) and fails the workflow when
+    known vulnerabilities are detected
+
 ## [0.19.0] - 2026-08-22
 
 ### Added

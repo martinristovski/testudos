@@ -1,0 +1,31 @@
+name: Security Scan
+
+on:
+  schedule:
+    # Run weekly on Mondays at 9:00 UTC
+    - cron: '0 9 * * 1'
+  push:
+    branches: [main]
+    paths:
+      - 'pyproject.toml'
+      - 'uv.lock'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'pyproject.toml'
+      - 'uv.lock'
+  workflow_dispatch: # Allow manual triggers
+
+permissions:
+  contents: read
+
+jobs:
+  vulnerability-scan:
+    name: OSV Vulnerability Scan
+    permissions:
+      contents: read
+      security-events: write # Needed to upload SARIF results to the Security tab
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@v2.0.1
+    with:
+      scan-args: |-
+        --lockfile=uv.lock
