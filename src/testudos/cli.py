@@ -24,6 +24,7 @@ from testudos.coverage import (
     run_coverage_combine,
 )
 from testudos.executor import (
+    CommandValidationError,
     ExecutorError,
     TestResult,
     TestStatus,
@@ -813,7 +814,11 @@ def run(
     )
 
     # Get the execution plan
-    plan = runner.plan(options)
+    try:
+        plan = runner.plan(options)
+    except CommandValidationError as e:
+        print_error(str(e))
+        raise typer.Exit(1)
 
     # Handle dry-run mode
     if dry_run:

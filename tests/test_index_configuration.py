@@ -19,7 +19,7 @@ from testudos.config import (
 )
 from testudos.executor import (
     CommandValidationError,
-    _build_test_command,
+    build_test_command,
     validate_find_links,
     validate_index_strategy,
     validate_index_url,
@@ -221,7 +221,7 @@ class TestBuildTestCommand:
 
     def test_build_command_default_index(self):
         """Test that --default-index is added to command."""
-        cmd = _build_test_command(
+        cmd = build_test_command(
             version="3.11",
             test_command="pytest",
             test_args=[],
@@ -232,7 +232,7 @@ class TestBuildTestCommand:
 
     def test_build_command_multiple_indexes(self):
         """Test that multiple --index flags are added."""
-        cmd = _build_test_command(
+        cmd = build_test_command(
             version="3.11",
             test_command="pytest",
             test_args=[],
@@ -246,7 +246,7 @@ class TestBuildTestCommand:
 
     def test_build_command_find_links(self):
         """Test that --find-links flags are added."""
-        cmd = _build_test_command(
+        cmd = build_test_command(
             version="3.11",
             test_command="pytest",
             test_args=[],
@@ -259,7 +259,7 @@ class TestBuildTestCommand:
 
     def test_build_command_no_index(self):
         """Test that --no-index flag is added."""
-        cmd = _build_test_command(
+        cmd = build_test_command(
             version="3.11",
             test_command="pytest",
             test_args=[],
@@ -269,7 +269,7 @@ class TestBuildTestCommand:
 
     def test_build_command_index_strategy(self):
         """Test that --index-strategy is added."""
-        cmd = _build_test_command(
+        cmd = build_test_command(
             version="3.11",
             test_command="pytest",
             test_args=[],
@@ -280,7 +280,7 @@ class TestBuildTestCommand:
 
     def test_build_command_all_index_options(self):
         """Test command with all index options."""
-        cmd = _build_test_command(
+        cmd = build_test_command(
             version="3.11",
             test_command="pytest",
             test_args=["-v"],
@@ -303,7 +303,7 @@ class TestBuildTestCommand:
 
     def test_build_command_index_options_before_with(self):
         """Test that index options appear before --with flags."""
-        cmd = _build_test_command(
+        cmd = build_test_command(
             version="3.11",
             test_command="pytest",
             test_args=[],

@@ -6,6 +6,7 @@ of version resolution, execution strategy, and result collection.
 """
 
 import asyncio
+import shlex
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -14,6 +15,7 @@ from testudos.config import TestudosConfig
 from testudos.executor import (
     TestResult,
     TestStatus,
+    build_test_command,
     run_tests_parallel_async,
     run_tests_sequential,
     run_tests_sequential_async,
@@ -81,7 +83,8 @@ class RunPlan:
         find_links: List of local/remote directories for packages
         no_index: Whether to disable registry indexes
         index_strategy: Strategy for resolving across multiple indexes
-        commands: List of shell commands that will be executed
+        command_args: The argv list that will be executed, per version
+        commands: Shell-quoted rendering of ``command_args``, for display
     """
 
     versions: list[str]
@@ -98,66 +101,34 @@ class RunPlan:
     find_links: list[str] | None = None
     no_index: bool = False
     index_strategy: str | None = None
-    commands: list[str] = field(default_factory=list)
+    command_args: list[list[str]] = field(init=False, default_factory=list)
+    commands: list[str] = field(init=False, default_factory=list)
 
     def __post_init__(self) -> None:
-        """Generate the commands that will be executed."""
-        if not self.commands:
-            self.commands = [self._build_command(version) for version in self.versions]
+        """Build the commands that will be executed.
 
-    def _build_command(self, version: str) -> str:
-        """Build the command string for a given version."""
-        cmd_parts = [
-            "uv",
-            "run",
-            "--isolated",
-            f"--python={version}",
-        ]
-
-        # Add package index options
-        if self.no_index:
-            cmd_parts.append("--no-index")
-        if self.default_index:
-            cmd_parts.extend(["--default-index", self.default_index])
-        for idx_url in self.index or []:
-            cmd_parts.extend(["--index", idx_url])
-        for fl_path in self.find_links or []:
-            cmd_parts.extend(["--find-links", fl_path])
-        if self.index_strategy:
-            cmd_parts.extend(["--index-strategy", self.index_strategy])
-
-        # Ensure the test command is installed in the isolated environment.
-        # Without --with, uv may use a globally installed tool (e.g., pytest from uv tool)
-        # which runs in a separate environment and cannot access the project's dependencies.
-        if self.test_command != "python":
-            cmd_parts.extend(["--with", self.test_command])
-
-        if self.coverage:
-            # Also ensure coverage is available in the isolated environment
-            cmd_parts.extend(["--with", "coverage"])
-
-        cmd_parts.extend(["--directory", str(self.working_dir)])
-
-        if self.coverage:
-            # Add coverage wrapping
-            from testudos.coverage import get_coverage_data_path
-
-            coverage_data_file = get_coverage_data_path(self.working_dir, version)
-            source_dirs = self.coverage_source if self.coverage_source else ["src"]
-            cmd_parts.extend(
-                [
-                    "coverage",
-                    "run",
-                    f"--data-file={coverage_data_file}",
-                    f"--source={','.join(source_dirs)}",
-                    "--branch",
-                    "-m",
-                ]
+        These come from the same builder the executor uses, so a dry-run
+        previews the real command rather than a re-implementation of it, and
+        an invalid command or argument is rejected here instead of only once
+        tests start.
+        """
+        self.command_args = [
+            build_test_command(
+                version=version,
+                test_command=self.test_command,
+                test_args=self.test_args,
+                working_dir=self.working_dir,
+                coverage=self.coverage,
+                coverage_source=self.coverage_source,
+                default_index=self.default_index,
+                index=self.index,
+                find_links=self.find_links,
+                no_index=self.no_index,
+                index_strategy=self.index_strategy,
             )
-
-        cmd_parts.append(self.test_command)
-        cmd_parts.extend(self.test_args)
-        return " ".join(cmd_parts)
+            for version in self.versions
+        ]
+        self.commands = [shlex.join(args) for args in self.command_args]
 
 
 class TestRunner:

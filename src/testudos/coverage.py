@@ -126,52 +126,6 @@ def get_combined_coverage_path(working_dir: Path) -> Path:
     return coverage_dir / ".coverage.combined"
 
 
-def build_coverage_test_args(
-    version: str,
-    test_command: str,
-    test_args: list[str],
-    working_dir: Path,
-    source_dirs: list[str] | None = None,
-) -> list[str]:
-    """Build the command arguments for running tests with coverage.
-
-    This constructs a command like:
-        uv run --isolated --python=X.Y coverage run --source=src -m pytest ...
-
-    Args:
-        version: Python version (e.g., "3.11")
-        test_command: Original test command (e.g., "pytest")
-        test_args: Additional test arguments
-        working_dir: Project working directory
-        source_dirs: Directories to measure coverage for (default: ["src"])
-
-    Returns:
-        List of command arguments
-    """
-    coverage_data_file = get_coverage_data_path(working_dir, version)
-    source = source_dirs if source_dirs else ["src"]
-
-    # Build coverage run command
-    cmd = [
-        "uv",
-        "run",
-        "--isolated",
-        f"--python={version}",
-        "--directory",
-        str(working_dir),
-        "coverage",
-        "run",
-        f"--data-file={coverage_data_file}",
-        f"--source={','.join(source)}",
-        "--branch",  # Enable branch coverage
-        "-m",  # Run as module
-        test_command,
-    ]
-    cmd.extend(test_args)
-
-    return cmd
-
-
 async def run_coverage_combine(
     working_dir: Path,
     data_files: list[Path],

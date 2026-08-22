@@ -4,10 +4,13 @@ import asyncio
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from testudos.executor import (
+    CommandValidationError,
     TestResult,
     TestStatus,
-    _build_test_command,
+    build_test_command,
     check_uv_available,
     run_single_test,
     run_single_test_async,
@@ -72,11 +75,11 @@ class TestCheckUvAvailable:
 
 
 class TestBuildTestCommand:
-    """Tests for _build_test_command."""
+    """Tests for build_test_command."""
 
     def test_basic_command(self):
         """Test building a basic test command."""
-        cmd = _build_test_command(
+        cmd = build_test_command(
             version="3.11",
             test_command="pytest",
             test_args=[],
@@ -88,7 +91,7 @@ class TestBuildTestCommand:
 
     def test_command_with_args(self):
         """Test building command with test arguments."""
-        cmd = _build_test_command(
+        cmd = build_test_command(
             version="3.12",
             test_command="pytest",
             test_args=["-v", "--tb=short"],
@@ -108,7 +111,7 @@ class TestBuildTestCommand:
 
     def test_command_with_working_dir(self):
         """Test building command with working directory."""
-        cmd = _build_test_command(
+        cmd = build_test_command(
             version="3.11",
             test_command="pytest",
             test_args=[],
@@ -120,7 +123,7 @@ class TestBuildTestCommand:
 
     def test_custom_test_command(self):
         """Test with custom test command."""
-        cmd = _build_test_command(
+        cmd = build_test_command(
             version="3.11",
             test_command="python",
             test_args=["-m", "unittest", "discover"],
@@ -636,3 +639,60 @@ class TestRunTestsParallelAsync:
 
             assert results["3.11"].output == "captured stdout"
             assert results["3.11"].error == "captured stderr"
+
+
+class TestSingleCommandBuilder:
+    """The dry-run preview and the executed command must come from one builder.
+
+    Regression: RunPlan used to re-implement command construction, so the two
+    could (and did) drift apart, and a dry-run skipped validation entirely.
+    """
+
+    def test_plan_command_args_match_build_test_command(self, tmp_path):
+        from testudos.runner import RunPlan
+
+        plan = RunPlan(
+            versions=["3.11", "3.12"],
+            test_command="pytest",
+            test_args=["-v", "--tb=short"],
+            working_dir=tmp_path,
+            parallel=True,
+            max_jobs=2,
+            index=["https://example.com/simple"],
+        )
+
+        for version, argv in zip(plan.versions, plan.command_args, strict=True):
+            assert argv == build_test_command(
+                version=version,
+                test_command="pytest",
+                test_args=["-v", "--tb=short"],
+                working_dir=tmp_path,
+                index=["https://example.com/simple"],
+            )
+
+    def test_displayed_command_is_shell_quoted(self, tmp_path):
+        from testudos.runner import RunPlan
+
+        plan = RunPlan(
+            versions=["3.11"],
+            test_command="pytest",
+            test_args=["-k", "slow tests"],
+            working_dir=tmp_path,
+            parallel=False,
+            max_jobs=None,
+        )
+        # A bare join would print `-k slow tests`, which is two arguments.
+        assert "'slow tests'" in plan.commands[0]
+
+    def test_plan_rejects_what_execution_would_reject(self, tmp_path):
+        from testudos.runner import RunPlan
+
+        with pytest.raises(CommandValidationError):
+            RunPlan(
+                versions=["3.11"],
+                test_command="pytest",
+                test_args=["$(whoami)"],
+                working_dir=tmp_path,
+                parallel=False,
+                max_jobs=None,
+            )

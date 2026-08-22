@@ -225,7 +225,7 @@ def check_uv_available() -> bool:
         return False
 
 
-def _build_test_command(
+def build_test_command(
     version: str,
     test_command: str,
     test_args: list[str],
@@ -365,7 +365,7 @@ def run_single_test(
     Returns:
         TestResult with the outcome
     """
-    cmd = _build_test_command(
+    cmd = build_test_command(
         version,
         test_command,
         test_args,
@@ -454,7 +454,7 @@ async def run_single_test_async(
     Returns:
         TestResult with the outcome
     """
-    cmd = _build_test_command(
+    cmd = build_test_command(
         version,
         test_command,
         test_args,
