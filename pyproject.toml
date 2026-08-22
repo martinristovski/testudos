@@ -25,17 +25,24 @@ dependencies = [
     "rich>=14.0.0",
     "httpx>=0.28.0",
     "packaging>=25.0",
-    "pytest>=9.0.0",
-    "pytest-asyncio>=1.3.0",
-    "pytest-cov>=7.0.0",
-    "coverage>=7.13.0",
     "tomli>=2.0.0; python_version < '3.11'",
 ]
 
 [project.optional-dependencies]
+# `testudos coverage combine` and `report` shell out to coverage on the host.
+# Running tests under coverage does not need this: the isolated environment
+# gets its own copy via `uv run --with coverage`.
+coverage = [
+    "coverage>=7.13.0",
+]
+# Test runners belong in the environments testudos creates, not in testudos.
 dev = [
     "mypy>=1.19.0",
     "ruff>=0.14.0",
+    "pytest>=9.0.0",
+    "pytest-asyncio>=1.3.0",
+    "pytest-cov>=7.0.0",
+    "coverage>=7.13.0",
 ]
 
 [project.scripts]
