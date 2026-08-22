@@ -11,6 +11,7 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from testudos.config import TestudosConfig
 from testudos.executor import TestResult, TestStatus
 from testudos.runner import RunOptions, TestRunner
 from testudos.workspace import (
@@ -29,12 +30,18 @@ PackageStatusCallback = Callable[[str, str, TestStatus, TestResult | None], None
 class PackageRunContext:
     """Context for a single package test run.
 
-    Holds the package specification, its TestRunner, and resolved versions.
+    Holds the package specification and its TestRunner. Versions are read
+    from the runner on demand — asking a package for its configuration must
+    not force a version resolution (and the network call behind it).
     """
 
     package: PackageSpec
     runner: TestRunner
-    versions: list[str]
+
+    @property
+    def versions(self) -> list[str]:
+        """The Python versions this package will be tested against."""
+        return self.runner.versions
 
 
 class MultiPackageRunner:
@@ -75,7 +82,11 @@ class MultiPackageRunner:
         self._initialized = False
 
     def _ensure_initialized(self) -> None:
-        """Lazily initialize TestRunners for all packages."""
+        """Lazily create a TestRunner for each package.
+
+        Creating a runner loads that package's configuration but does not
+        resolve its versions; that happens on first access.
+        """
         if self._initialized:
             return
 
@@ -89,7 +100,6 @@ class MultiPackageRunner:
             self._contexts[pkg.display_name] = PackageRunContext(
                 package=pkg,
                 runner=runner,
-                versions=runner.versions,
             )
 
         self._initialized = True
@@ -113,6 +123,26 @@ class MultiPackageRunner:
         """
         self._ensure_initialized()
         return self._contexts[package_name].versions
+
+    def get_package_config(self, package_name: str) -> TestudosConfig:
+        """Get the loaded configuration for a package.
+
+        Each package keeps its own ``[tool.testudos]`` settings; callers that
+        act on a package after the run (coverage reporting, for one) need
+        that package's config rather than the workspace's or the first
+        package's.
+
+        Args:
+            package_name: Name of the package
+
+        Returns:
+            The package's TestudosConfig
+
+        Raises:
+            KeyError: If package is not found
+        """
+        self._ensure_initialized()
+        return self._contexts[package_name].runner.config
 
     def get_all_versions(self) -> dict[str, list[str]]:
         """Get all Python versions for all packages.

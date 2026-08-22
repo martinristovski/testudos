@@ -596,6 +596,134 @@ class TestRunCommand:
             assert "Commands that would be executed" in result.stdout
 
 
+class TestMultiPackageCoverageSettings:
+    """Each package's own coverage configuration is honoured in a workspace.
+
+    Regression: multi-package mode hardcoded ``["term"]``, no threshold and
+    ``combine=True``, so a package that asked for HTML reports and a 90%
+    gate got neither once it was tested alongside another package.
+    """
+
+    @staticmethod
+    def _make_package(root, name, testudos_section):
+        pkg = root / name
+        pkg.mkdir()
+        (pkg / "pyproject.toml").write_text(
+            f"""[project]
+name = "{name}"
+requires-python = ">=3.11"
+version = "0.1.0"
+
+[tool.testudos]
+python-versions = ["3.11"]
+{testudos_section}
+"""
+        )
+        return pkg
+
+    @staticmethod
+    def _workspace_result(packages):
+        from testudos.workspace import PackageResult, PackageSpec, WorkspaceResult
+
+        return WorkspaceResult(
+            package_results={
+                pkg.name: PackageResult(
+                    package=PackageSpec(path=pkg),
+                    results={"3.11": TestResult(version="3.11", success=True, return_code=0)},
+                )
+                for pkg in packages
+            }
+        )
+
+    def test_per_package_report_settings_are_used(self, tmp_path):
+        """Report formats, threshold and combine come from each package."""
+        pkg_a = self._make_package(
+            tmp_path,
+            "pkg-a",
+            'coverage-report = ["html", "xml"]\ncoverage-fail-under = 90\ncoverage-combine = false',
+        )
+        pkg_b = self._make_package(tmp_path, "pkg-b", 'coverage-report = ["json"]')
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.check_coverage_available", return_value=True),
+            patch(
+                "testudos.cli._run_multi_package_with_display",
+                return_value=self._workspace_result([pkg_a, pkg_b]),
+            ),
+            patch("testudos.cli._handle_coverage_reporting", return_value=True) as mock_report,
+        ):
+            result = runner.invoke(
+                app,
+                ["run", str(pkg_a), "--package", str(pkg_b), "--coverage"],
+            )
+
+        assert result.exit_code == 0
+        calls = {call.args[0].name: call.args for call in mock_report.call_args_list}
+        assert calls["pkg-a"][2] == ["html", "xml"]
+        assert calls["pkg-a"][3] == 90
+        assert calls["pkg-a"][4] is False
+        assert calls["pkg-b"][2] == ["json"]
+        assert calls["pkg-b"][3] is None
+        assert calls["pkg-b"][4] is True
+
+    def test_cli_options_override_package_config(self, tmp_path):
+        """--coverage-report and --coverage-fail-under win over config."""
+        pkg_a = self._make_package(
+            tmp_path, "pkg-a", 'coverage-report = ["html"]\ncoverage-fail-under = 90'
+        )
+        pkg_b = self._make_package(tmp_path, "pkg-b", 'coverage-report = ["json"]')
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.check_coverage_available", return_value=True),
+            patch(
+                "testudos.cli._run_multi_package_with_display",
+                return_value=self._workspace_result([pkg_a, pkg_b]),
+            ),
+            patch("testudos.cli._handle_coverage_reporting", return_value=True) as mock_report,
+        ):
+            result = runner.invoke(
+                app,
+                [
+                    "run",
+                    str(pkg_a),
+                    "--package",
+                    str(pkg_b),
+                    "--coverage",
+                    "--coverage-report",
+                    "lcov",
+                    "--coverage-fail-under",
+                    "50",
+                ],
+            )
+
+        assert result.exit_code == 0
+        for call in mock_report.call_args_list:
+            assert call.args[2] == ["lcov"]
+            assert call.args[3] == 50
+
+    def test_package_config_alone_enables_coverage_reporting(self, tmp_path):
+        """A package with coverage = true is reported without --coverage."""
+        pkg_a = self._make_package(tmp_path, "pkg-a", 'coverage = true\ncoverage-report = ["xml"]')
+        pkg_b = self._make_package(tmp_path, "pkg-b", "")
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.check_coverage_available", return_value=True),
+            patch(
+                "testudos.cli._run_multi_package_with_display",
+                return_value=self._workspace_result([pkg_a, pkg_b]),
+            ),
+            patch("testudos.cli._handle_coverage_reporting", return_value=True) as mock_report,
+        ):
+            result = runner.invoke(app, ["run", str(pkg_a), "--package", str(pkg_b)])
+
+        assert result.exit_code == 0
+        reported = [call.args[0].name for call in mock_report.call_args_list]
+        assert reported == ["pkg-a"]
+
+
 class TestVersionsCommand:
     """Tests for the versions command."""
 

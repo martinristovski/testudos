@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.22.0] - 2026-08-22
+
+The four open bug reports against the coverage path and the colour flag.
+
+### Fixed
+- Multi-package mode honours each package's coverage configuration. Report
+  formats, `coverage-fail-under` and `coverage-combine` were hardcoded to
+  `["term"]`, no threshold and always-combine, so a package that asked for
+  HTML and a 90% gate in its own `pyproject.toml` got a plain terminal report
+  and no gate as soon as it was tested alongside another package. Settings are
+  now read from the package being reported on, with CLI options overriding,
+  exactly as in single-package mode — and a package whose config sets
+  `coverage = true` now gets a report even without `--coverage` on the command
+  line. ([#51](https://github.com/martinristovski/testudos/issues/51))
+
 ## [0.21.0] - 2026-08-22
 
 Follow-up to an architecture review. Two advertised features were broken, the

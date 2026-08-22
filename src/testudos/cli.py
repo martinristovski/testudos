@@ -7,6 +7,7 @@ built using typer with rich output formatting.
 import asyncio
 import os
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 
@@ -14,6 +15,7 @@ import typer
 from rich.live import Live
 from rich.table import Table
 
+from testudos.config import TestudosConfig
 from testudos.coverage import (
     CoverageResult,
     check_coverage_available,
@@ -294,6 +296,60 @@ def _run_multi_package_with_display(
         WorkspaceResult with all package results
     """
     return asyncio.run(_run_multi_package_with_display_async(multi_runner, options, show_versions))
+
+
+@dataclass
+class CoverageSettings:
+    """The coverage settings in force for one package.
+
+    CLI options merged over that package's ``[tool.testudos]`` section. Both
+    the single-package and the multi-package paths resolve their settings
+    here so a package is treated the same way whether it is tested on its
+    own or as part of a workspace.
+
+    Attributes:
+        enabled: Whether coverage is collected
+        report_formats: Report formats to generate
+        fail_under: Minimum coverage percentage (None = no threshold)
+        combine: Whether per-version data is combined before reporting
+        source: Source directories for coverage measurement
+    """
+
+    enabled: bool
+    report_formats: list[str]
+    fail_under: float | None
+    combine: bool
+    source: list[str] | None
+
+
+def _resolve_coverage_settings(
+    config: TestudosConfig,
+    coverage: bool,
+    coverage_report: list[str] | None,
+    coverage_fail_under: float | None,
+    coverage_source: list[str] | None = None,
+) -> CoverageSettings:
+    """Merge coverage CLI options over a package's configuration.
+
+    Args:
+        config: The package's loaded configuration
+        coverage: Whether --coverage was passed
+        coverage_report: Report formats from --coverage-report
+        coverage_fail_under: Threshold from --coverage-fail-under
+        coverage_source: Source directories from --coverage-source
+
+    Returns:
+        The settings that apply to this package
+    """
+    return CoverageSettings(
+        enabled=coverage or config.coverage,
+        report_formats=coverage_report if coverage_report else config.coverage_report,
+        fail_under=(
+            coverage_fail_under if coverage_fail_under is not None else config.coverage_fail_under
+        ),
+        combine=config.coverage_combine,
+        source=coverage_source if coverage_source else (config.coverage_source or None),
+    )
 
 
 async def _handle_coverage_reporting_async(
@@ -766,19 +822,18 @@ def run(
         raise typer.Exit(1) from None
 
     # Determine coverage settings
-    enable_coverage = coverage or runner.config.coverage
+    coverage_settings = _resolve_coverage_settings(
+        config=runner.config,
+        coverage=coverage,
+        coverage_report=coverage_report,
+        coverage_fail_under=coverage_fail_under,
+        coverage_source=coverage_source,
+    )
+    enable_coverage = coverage_settings.enabled
     if json_mode and enable_coverage:
         print_error("--format json cannot be combined with --coverage")
         raise typer.Exit(1) from None
-    report_formats = coverage_report if coverage_report else runner.config.coverage_report
-    fail_under = (
-        coverage_fail_under
-        if coverage_fail_under is not None
-        else runner.config.coverage_fail_under
-    )
-    effective_coverage_source = (
-        coverage_source if coverage_source else (runner.config.coverage_source or None)
-    )
+    effective_coverage_source = coverage_settings.source
 
     # Warn about coverage source directories that don't exist
     if enable_coverage and effective_coverage_source:
@@ -889,7 +944,11 @@ def run(
     if enable_coverage and all(r.success for r in results.values()):
         print_info("")
         coverage_success = _handle_coverage_reporting(
-            path, test_versions, report_formats, fail_under, runner.config.coverage_combine
+            path,
+            test_versions,
+            coverage_settings.report_formats,
+            coverage_settings.fail_under,
+            coverage_settings.combine,
         )
         if not coverage_success:
             coverage_failed = True
@@ -981,8 +1040,22 @@ def _run_multi_package(
         print_error(f"Initializing multi-package runner: {e}")
         raise typer.Exit(1) from None
 
-    # Check coverage availability if enabled
-    if coverage and not dry_run and not check_coverage_available():
+    # Resolve coverage settings per package: CLI options win, and each
+    # package's own [tool.testudos] supplies the rest, exactly as the
+    # single-package path does.
+    package_coverage = {
+        pkg.display_name: _resolve_coverage_settings(
+            config=multi_runner.get_package_config(pkg.display_name),
+            coverage=coverage,
+            coverage_report=coverage_report,
+            coverage_fail_under=coverage_fail_under,
+        )
+        for pkg in workspace_config.packages
+    }
+
+    # Check coverage availability if any package will collect it
+    any_coverage = any(s.enabled for s in package_coverage.values())
+    if any_coverage and not dry_run and not check_coverage_available():
         print_error(
             "coverage not found. Install with: pip install coverage\n"
             "Or add coverage to your project dependencies."
@@ -1019,7 +1092,7 @@ def _run_multi_package(
 
     print_info(f"[bold]Testing {len(pkg_names)} packages:[/bold] {', '.join(pkg_names)}")
     print_info(f"[bold]Mode:[/bold] packages={pkg_mode}, versions={version_mode}")
-    if coverage:
+    if any_coverage:
         print_info("[bold]Coverage:[/bold] enabled")
     if timeout:
         print_info(f"[bold]Timeout:[/bold] {timeout}s per version")
@@ -1054,19 +1127,22 @@ def _run_multi_package(
 
     # Handle per-package coverage reporting
     coverage_failed = False
-    if coverage and workspace_result.all_passed:
+    if any_coverage and workspace_result.all_passed:
         print_info("\n[bold]Coverage Reports:[/bold]")
         for pkg_name, pkg_result in workspace_result.package_results.items():
+            settings = package_coverage[pkg_name]
+            if not settings.enabled:
+                continue
             pkg_path = pkg_result.package.path
             versions = list(pkg_result.results.keys())
 
-            # Determine report formats from first package's config (or use defaults)
-            report_formats = coverage_report if coverage_report else ["term"]
-            fail_under = coverage_fail_under
-
             print_info(f"\n[cyan]{pkg_name}:[/cyan]")
             success = _handle_coverage_reporting(
-                pkg_path, versions, report_formats, fail_under, combine=True
+                pkg_path,
+                versions,
+                settings.report_formats,
+                settings.fail_under,
+                settings.combine,
             )
             if not success:
                 coverage_failed = True

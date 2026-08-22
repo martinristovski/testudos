@@ -195,8 +195,12 @@ independent:
 | `--parallel-packages`, `--package-jobs` (`-J`) | packages |
 
 Each package keeps its own configuration, its own results and its own
-`.testudos/coverage/`. Output is captured per package and only shown after the
-run, so nothing interleaves. `workspace.py` holds the value types
+`.testudos/coverage/`. That includes the coverage settings: report formats,
+`coverage-fail-under` and `coverage-combine` are read from the package being
+reported on (`MultiPackageRunner.get_package_config()`), with CLI options
+overriding, exactly as in single-package mode. Output is captured per package
+and only shown after the run, so nothing interleaves. `workspace.py` holds the
+value types
 (`PackageSpec`, `PackageResult`, `WorkspaceResult`, `WorkspaceConfig`) and the
 `--discover` search.
 
