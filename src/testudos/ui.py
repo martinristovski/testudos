@@ -331,30 +331,47 @@ def display_results(
     )
 
 
-def display_versions_table(supported: list[str], test_versions: list[str]) -> None:
+def display_versions_table(
+    supported: list[str],
+    test_versions: list[str],
+    prereleases: set[str] | None = None,
+) -> None:
     """Display a table showing Python versions and their compatibility.
 
     Args:
         supported: List of all supported Python versions
         test_versions: List of versions that will be tested
+        prereleases: Versions with no stable release yet, marked as such
     """
+    prereleases = prereleases or set()
+
     table = Table(title="Python Versions")
     table.add_column("Version", style="cyan")
-    table.add_column("Supported", justify="center")
+    table.add_column("Release", justify="center")
     table.add_column("Compatible", justify="center")
     table.add_column("Will Test", justify="center", style="bold")
 
     for version in supported:
         is_compatible = version in test_versions
+        release = (
+            "[yellow]pre-release[/yellow]" if version in prereleases else "[green]stable[/green]"
+        )
         table.add_row(
             version,
-            "[green]✓[/green]",
+            release,
             "[green]✓[/green]" if is_compatible else "[red]✗[/red]",
             "[green]✓[/green]" if is_compatible else "",
         )
 
     console.print(table)
     console.print(f"\n[bold]Will test:[/bold] {', '.join(test_versions)}")
+
+    skipped_prereleases = sorted(prereleases - set(test_versions), key=version_sort_key)
+    if skipped_prereleases:
+        console.print(
+            f"[dim]Pre-release versions not tested: {', '.join(skipped_prereleases)} "
+            f"(use --include-prerelease)[/dim]"
+        )
 
 
 def print_error(message: str) -> None:

@@ -352,8 +352,7 @@ class TestCachingIntegration:
 
         from testudos.versions import (
             CacheConfig,
-            _save_cache,
-            get_supported_python_versions,
+            get_supported_versions,
             set_cache_config,
         )
 
@@ -377,15 +376,12 @@ class TestCachingIntegration:
             mock_response.raise_for_status = Mock()
 
             with patch("httpx.get", return_value=mock_response) as mock_get:
-                # First call should hit API
-                versions1 = get_supported_python_versions(use_cache=False)
+                # First call hits the API and writes the cache
+                versions1 = get_supported_versions(use_cache=False)
                 assert mock_get.call_count == 1
 
-                # Save to cache
-                _save_cache(versions1)
-
-                # Second call should use cache
-                versions2 = get_supported_python_versions(use_cache=True)
+                # Second call is served from the cache
+                versions2 = get_supported_versions(use_cache=True)
                 assert mock_get.call_count == 1  # Still 1, no new call
 
                 assert versions1 == versions2

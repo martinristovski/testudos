@@ -4,13 +4,17 @@ import json
 from datetime import datetime, timedelta
 from unittest.mock import Mock, patch
 
+import httpx
 import pytest
 from packaging.specifiers import SpecifierSet
 
 from testudos.versions import (
     CacheConfig,
+    SupportedVersion,
     VersionResolutionError,
+    _is_prerelease_cycle,
     get_supported_python_versions,
+    get_supported_versions,
     parse_requires_python,
     resolve_test_versions,
     set_cache_config,
@@ -83,7 +87,7 @@ class TestGetSupportedPythonVersions:
 
     def test_fallback_on_api_failure(self, temp_cache_config):
         """Test fallback to bundled versions when API fails."""
-        with patch("httpx.get", side_effect=Exception("Network error")):
+        with patch("httpx.get", side_effect=httpx.ConnectError("Network error")):
             with pytest.warns(UserWarning, match="bundled fallback"):
                 versions = get_supported_python_versions(use_cache=False)
                 assert isinstance(versions, list)
@@ -227,8 +231,13 @@ class TestResolveTestVersions:
         pyproject = temp_pyproject(">=3.11")
 
         with patch(
-            "testudos.versions.get_supported_python_versions",
-            return_value=["3.10", "3.11", "3.12", "3.13"],
+            "testudos.versions.get_supported_versions",
+            return_value=[
+                SupportedVersion("3.10"),
+                SupportedVersion("3.11"),
+                SupportedVersion("3.12"),
+                SupportedVersion("3.13"),
+            ],
         ):
             versions = resolve_test_versions(pyproject)
 
@@ -268,8 +277,12 @@ class TestResolveTestVersions:
         pyproject = temp_pyproject(">=3.20")
 
         with patch(
-            "testudos.versions.get_supported_python_versions",
-            return_value=["3.10", "3.11", "3.12"],
+            "testudos.versions.get_supported_versions",
+            return_value=[
+                SupportedVersion("3.10"),
+                SupportedVersion("3.11"),
+                SupportedVersion("3.12"),
+            ],
         ):
             with pytest.raises(VersionResolutionError, match="No Python versions found"):
                 resolve_test_versions(pyproject)
@@ -283,36 +296,63 @@ class TestResolveTestVersions:
         assert versions == ["3.13", "3.14rc1"]
 
     def test_include_prerelease_false_excludes_prerelease(self, temp_pyproject):
-        """Test that pre-release versions are excluded by default during auto-detection."""
+        """A cycle with no stable release is excluded by default.
+
+        endoflife.date lists a cycle as soon as it is branched, reporting it
+        as a bare "3.15" while 3.15 is still in alpha. Without the release
+        status this looks identical to a stable cycle.
+        """
         pyproject = temp_pyproject(">=3.11")
 
         with patch(
-            "testudos.versions.get_supported_python_versions",
-            return_value=["3.11", "3.12", "3.14.0rc1"],
+            "testudos.versions.get_supported_versions",
+            return_value=[
+                SupportedVersion("3.13"),
+                SupportedVersion("3.14"),
+                SupportedVersion("3.15", prerelease=True),
+            ],
         ):
             versions = resolve_test_versions(pyproject)
 
-            assert "3.14.0rc1" not in versions
+        assert versions == ["3.13", "3.14"]
 
     def test_include_prerelease_true_includes_prerelease(self, temp_pyproject):
-        """Test that pre-release versions are included when include_prerelease=True."""
+        """--include-prerelease opts back in to unreleased cycles."""
         pyproject = temp_pyproject(">=3.11")
 
         with patch(
-            "testudos.versions.get_supported_python_versions",
-            return_value=["3.11", "3.12", "3.14.0rc1"],
+            "testudos.versions.get_supported_versions",
+            return_value=[
+                SupportedVersion("3.13"),
+                SupportedVersion("3.14"),
+                SupportedVersion("3.15", prerelease=True),
+            ],
         ):
             versions = resolve_test_versions(pyproject, include_prerelease=True)
 
-            assert "3.14.0rc1" in versions
+        assert versions == ["3.13", "3.14", "3.15"]
+
+    def test_error_mentions_excluded_prereleases(self, temp_pyproject):
+        """If only pre-releases match, say so instead of just 'none found'."""
+        pyproject = temp_pyproject(">=3.15")
+
+        with patch(
+            "testudos.versions.get_supported_versions",
+            return_value=[
+                SupportedVersion("3.14"),
+                SupportedVersion("3.15", prerelease=True),
+            ],
+        ):
+            with pytest.raises(VersionResolutionError, match="include-prerelease"):
+                resolve_test_versions(pyproject)
 
     def test_offline_passed_to_get_supported_versions(self, temp_pyproject):
         """Test that offline=True is forwarded to get_supported_python_versions."""
         pyproject = temp_pyproject(">=3.11")
 
         with patch(
-            "testudos.versions.get_supported_python_versions",
-            return_value=["3.11", "3.12"],
+            "testudos.versions.get_supported_versions",
+            return_value=[SupportedVersion("3.11"), SupportedVersion("3.12")],
         ) as mock_get_supported:
             resolve_test_versions(pyproject, offline=True)
 
@@ -323,11 +363,69 @@ class TestResolveTestVersions:
         pyproject = temp_pyproject(">=3.11,<3.13")
 
         with patch(
-            "testudos.versions.get_supported_python_versions",
-            return_value=["3.10", "3.11", "3.12", "3.13"],
+            "testudos.versions.get_supported_versions",
+            return_value=[
+                SupportedVersion("3.10"),
+                SupportedVersion("3.11"),
+                SupportedVersion("3.12"),
+                SupportedVersion("3.13"),
+            ],
         ):
             versions = resolve_test_versions(pyproject)
 
             assert versions == ["3.11", "3.12"]
             assert "3.10" not in versions
             assert "3.13" not in versions
+
+
+class TestPrereleaseCycleDetection:
+    """Tests for reading release status out of an endoflife.date entry."""
+
+    def test_latest_alpha_marks_cycle_prerelease(self):
+        assert _is_prerelease_cycle({"cycle": "3.15", "latest": "3.15.0a1"}) is True
+
+    def test_latest_rc_marks_cycle_prerelease(self):
+        assert _is_prerelease_cycle({"cycle": "3.15", "latest": "3.15.0rc2"}) is True
+
+    def test_stable_latest_is_not_prerelease(self):
+        assert _is_prerelease_cycle({"cycle": "3.13", "latest": "3.13.2"}) is False
+
+    def test_future_release_date_marks_cycle_prerelease(self):
+        future = (datetime.now() + timedelta(days=200)).date().isoformat()
+        assert _is_prerelease_cycle({"cycle": "3.15", "releaseDate": future}) is True
+
+    def test_past_release_date_is_not_prerelease(self):
+        past = (datetime.now() - timedelta(days=200)).date().isoformat()
+        assert _is_prerelease_cycle({"cycle": "3.13", "releaseDate": past}) is False
+
+    def test_latest_wins_over_release_date(self):
+        past = (datetime.now() - timedelta(days=10)).date().isoformat()
+        entry = {"cycle": "3.15", "latest": "3.15.0rc1", "releaseDate": past}
+        assert _is_prerelease_cycle(entry) is True
+
+    def test_missing_fields_default_to_stable(self):
+        assert _is_prerelease_cycle({"cycle": "3.13"}) is False
+
+    def test_unparseable_fields_default_to_stable(self):
+        assert _is_prerelease_cycle({"cycle": "3.13", "latest": "??", "releaseDate": "??"}) is False
+
+
+class TestSupportedVersionCache:
+    """The cache must round-trip release status, and tolerate older caches."""
+
+    def test_prerelease_flag_survives_the_cache(self, temp_cache_config):
+        fetched = [SupportedVersion("3.14"), SupportedVersion("3.15", prerelease=True)]
+        with patch("testudos.versions._fetch_from_api", return_value=fetched):
+            get_supported_versions()
+
+        cached = get_supported_versions()
+        assert cached == fetched
+
+    def test_cache_without_prerelease_key_reads_as_stable(self, temp_cache_config):
+        """A cache written before release status existed still loads."""
+        temp_cache_config.cache_dir.mkdir(parents=True, exist_ok=True)
+        temp_cache_config.cache_file.write_text(
+            json.dumps({"timestamp": datetime.now().isoformat(), "versions": ["3.13", "3.14"]})
+        )
+
+        assert get_supported_versions() == [SupportedVersion("3.13"), SupportedVersion("3.14")]

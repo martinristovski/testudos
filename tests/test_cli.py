@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 from typer.testing import CliRunner
 
@@ -11,7 +12,7 @@ from testudos.cli import app
 from testudos.config import TestudosConfig
 from testudos.executor import TestResult
 from testudos.runner import RunPlan, TestRunner
-from testudos.versions import VersionResolutionError
+from testudos.versions import SupportedVersion, VersionResolutionError
 
 
 def strip_ansi(text: str) -> str:
@@ -602,8 +603,12 @@ class TestVersionsCommand:
         """Test versions command displays version table."""
         with (
             patch(
-                "testudos.cli.get_supported_python_versions",
-                return_value=["3.11", "3.12", "3.13"],
+                "testudos.cli.get_supported_versions",
+                return_value=[
+                    SupportedVersion("3.11"),
+                    SupportedVersion("3.12"),
+                    SupportedVersion("3.13"),
+                ],
             ),
             patch("testudos.cli.resolve_test_versions", return_value=["3.11", "3.12"]),
         ):
@@ -619,8 +624,8 @@ class TestVersionsCommand:
         """Test that --offline is forwarded to version resolution functions."""
         with (
             patch(
-                "testudos.cli.get_supported_python_versions",
-                return_value=["3.11", "3.12"],
+                "testudos.cli.get_supported_versions",
+                return_value=[SupportedVersion("3.11"), SupportedVersion("3.12")],
             ) as mock_get_supported,
             patch(
                 "testudos.cli.resolve_test_versions", return_value=["3.11", "3.12"]
@@ -637,8 +642,8 @@ class TestVersionsCommand:
         """Test versions command with resolution error."""
         with (
             patch(
-                "testudos.cli.get_supported_python_versions",
-                return_value=["3.11", "3.12"],
+                "testudos.cli.get_supported_versions",
+                return_value=[SupportedVersion("3.11"), SupportedVersion("3.12")],
             ),
             patch(
                 "testudos.cli.resolve_test_versions",
@@ -653,8 +658,8 @@ class TestVersionsCommand:
     def test_versions_api_error(self, temp_project):
         """Test versions command when API fetch fails."""
         with patch(
-            "testudos.cli.get_supported_python_versions",
-            side_effect=Exception("API error"),
+            "testudos.cli.get_supported_versions",
+            side_effect=httpx.ConnectError("API error"),
         ):
             result = runner.invoke(app, ["versions", str(temp_project)])
 

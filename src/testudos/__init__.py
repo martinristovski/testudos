@@ -44,10 +44,12 @@ from testudos.runner import (
 )
 from testudos.versions import (
     CacheConfig,
+    SupportedVersion,
     VersionResolutionError,
     cache_config_context,
     get_cache_config,
     get_supported_python_versions,
+    get_supported_versions,
     parse_requires_python,
     resolve_test_versions,
     set_cache_config,
@@ -93,10 +95,12 @@ __all__ = [
     "TestRunner",
     # Versions
     "CacheConfig",
+    "SupportedVersion",
     "VersionResolutionError",
     "cache_config_context",
     "get_cache_config",
     "get_supported_python_versions",
+    "get_supported_versions",
     "parse_requires_python",
     "resolve_test_versions",
     "set_cache_config",

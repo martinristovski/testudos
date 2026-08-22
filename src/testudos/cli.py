@@ -49,7 +49,7 @@ from testudos.ui import (
 )
 from testudos.versions import (
     VersionResolutionError,
-    get_supported_python_versions,
+    get_supported_versions,
     resolve_test_versions,
 )
 from testudos.workspace import WorkspaceConfig, WorkspaceResult
@@ -1158,10 +1158,13 @@ def versions(
 
     # Get supported versions
     try:
-        supported = get_supported_python_versions(offline=effective_offline)
+        supported_versions = get_supported_versions(offline=effective_offline)
     except Exception as e:
         print_error(f"Fetching supported versions: {e}")
         raise typer.Exit(1)
+
+    supported = [v.cycle for v in supported_versions]
+    prereleases = {v.cycle for v in supported_versions if v.prerelease}
 
     # Get versions that would be tested
     try:
@@ -1172,7 +1175,7 @@ def versions(
         print_error(str(e))
         raise typer.Exit(1)
 
-    display_versions_table(supported, test_versions)
+    display_versions_table(supported, test_versions, prereleases)
 
 
 # Coverage subcommand group
