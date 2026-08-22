@@ -1,7 +1,8 @@
 """Tests for coverage collection and aggregation."""
 
+import json
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -9,9 +10,10 @@ from testudos.coverage import (
     COVERAGE_DIR,
     CoverageResult,
     CoverageSummary,
-    _parse_coverage_report,
     check_coverage_available,
     clean_coverage_data,
+    ensure_coverage_dir,
+    generate_coverage_report,
     get_combined_coverage_path,
     get_coverage_data_path,
     list_coverage_data_files,
@@ -26,10 +28,21 @@ class TestCoveragePaths:
         path = get_coverage_data_path(tmp_path, "3.11")
         assert path == tmp_path / COVERAGE_DIR / ".coverage.3.11"
 
-    def test_get_coverage_data_path_creates_directory(self, tmp_path):
-        """Test that coverage directory is created."""
+    def test_path_getters_do_not_touch_the_filesystem(self, tmp_path):
+        """Asking where a file would go must not create anything.
+
+        Regression: the getters used to mkdir, so `--dry-run --coverage`
+        left a .testudos/coverage directory in the user's project.
+        """
         get_coverage_data_path(tmp_path, "3.12")
-        assert (tmp_path / COVERAGE_DIR).exists()
+        get_combined_coverage_path(tmp_path)
+        assert not (tmp_path / COVERAGE_DIR).exists()
+
+    def test_ensure_coverage_dir_creates_directory(self, tmp_path):
+        """The explicit creator is what makes the directory."""
+        created = ensure_coverage_dir(tmp_path)
+        assert created == tmp_path / COVERAGE_DIR
+        assert created.exists()
 
     def test_get_combined_coverage_path(self, tmp_path):
         """Test combined coverage path generation."""
@@ -97,56 +110,54 @@ class TestCheckCoverageAvailable:
         assert check_coverage_available() is False
 
 
-class TestParseCoverageReport:
-    """Tests for coverage report parsing."""
+class TestCoverageThresholdPrecision:
+    """The fail-under threshold must use exact totals, not a rounded report.
 
-    def test_parse_simple_report(self):
-        """Test parsing a simple coverage report."""
-        output = """
-Name                 Stmts   Miss  Cover
-----------------------------------------
-src/module.py           50     10    80%
-src/other.py            30      5    83%
-----------------------------------------
-TOTAL                   80     15    81%
-"""
-        summary = _parse_coverage_report(output)
-        assert summary is not None
-        assert summary.total_lines == 80
-        assert summary.missed_lines == 15
-        assert summary.covered_lines == 65
-        assert summary.percent_covered == 81.0
+    Regression: the summary was scraped from the terminal report, whose
+    percentage is rounded to a whole number, so 79.6% coverage passed
+    --coverage-fail-under 80 whenever a term format was also requested.
+    """
 
-    def test_parse_report_with_branches(self):
-        """Test parsing report with branch coverage."""
-        output = """
-Name                 Stmts   Miss Branch BrPart  Cover
---------------------------------------------------------
-src/module.py           50     10     20      5    75%
---------------------------------------------------------
-TOTAL                   50     10     20      5    75%
-"""
-        summary = _parse_coverage_report(output)
-        assert summary is not None
-        assert summary.total_lines == 50
-        assert summary.missed_lines == 10
-        assert summary.total_branches == 20
-        assert summary.covered_branches == 15
+    @staticmethod
+    def _totals_json(percent: float) -> str:
+        return json.dumps(
+            {
+                "totals": {
+                    "covered_lines": 796,
+                    "num_statements": 1000,
+                    "percent_covered": percent,
+                }
+            }
+        )
 
-    def test_parse_empty_report(self):
-        """Test parsing empty report."""
-        summary = _parse_coverage_report("")
-        assert summary is None
+    async def _report(self, tmp_path, formats, percent):
+        data_file = tmp_path / ".coverage"
+        data_file.write_text("")
 
-    def test_parse_report_no_total(self):
-        """Test parsing report without TOTAL line."""
-        output = """
-Name                 Stmts   Miss  Cover
-----------------------------------------
-src/module.py           50     10    80%
-"""
-        summary = _parse_coverage_report(output)
-        assert summary is None
+        async def fake_exec(*cmd, **kwargs):
+            proc = MagicMock()
+            proc.returncode = 0
+            is_json_to_stdout = "json" in cmd and "-" in cmd
+            payload = self._totals_json(percent) if is_json_to_stdout else "TOTAL 1000 204 80%"
+            proc.communicate = AsyncMock(return_value=(payload.encode(), b""))
+            return proc
+
+        with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
+            return await generate_coverage_report(tmp_path, data_file, formats, fail_under=80)
+
+    async def test_rounded_up_percentage_still_fails(self, tmp_path):
+        result = await self._report(tmp_path, ["term"], 79.6)
+        assert result.success is False
+        assert "79.6" in (result.error or "")
+
+    async def test_threshold_verdict_is_independent_of_report_format(self, tmp_path):
+        with_term = await self._report(tmp_path, ["term"], 79.6)
+        without_term = await self._report(tmp_path, ["xml"], 79.6)
+        assert with_term.success == without_term.success is False
+
+    async def test_coverage_above_threshold_passes(self, tmp_path):
+        result = await self._report(tmp_path, ["term"], 80.4)
+        assert result.success is True
 
 
 class TestCoverageSummary:

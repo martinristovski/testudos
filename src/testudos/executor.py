@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, TypeAlias
 
 # Import coverage utilities
 from testudos.coverage import (
+    ensure_coverage_dir,
     get_coverage_data_path,
 )
 from testudos.python_version import InvalidPythonVersionError, PythonVersion
@@ -338,6 +339,8 @@ def run_single_test(plan: RunPlan, version: str) -> TestResult:
     """
     cmd = plan.command_for(version)
     capture_output = plan.capture_output
+    if plan.coverage:
+        ensure_coverage_dir(plan.working_dir or Path("."))
 
     start_time = time.time()
     try:
@@ -392,6 +395,8 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
         TestResult with the outcome
     """
     cmd = plan.command_for(version)
+    if plan.coverage:
+        ensure_coverage_dir(plan.working_dir or Path("."))
 
     start_time = time.time()
     try:
