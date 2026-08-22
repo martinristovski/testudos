@@ -21,15 +21,21 @@ from testudos.python_version import version_sort_key
 if TYPE_CHECKING:
     from testudos.workspace import PackageSpec, WorkspaceResult
 
-# Rich console for formatted output
+# Rich console for formatted output.
+#
+# Read it as ``ui.console`` — through the module — never
+# ``from testudos.ui import console``. configure_console() rebinds this name,
+# and a by-value import keeps whichever console existed at import time:
+# `--no-color` used to reach only the half of the output that went through
+# ui.py, while everything cli.py printed itself stayed coloured.
 console = Console()
 
 
 def configure_console(*, color: bool | None = None) -> None:
     """Configure the global console's color output mode.
 
-    This function reconfigures the module-level console to control
-    whether colored output is emitted.
+    This rebinds the module-level ``console``, so every caller has to reach
+    it through the module for the new setting to apply.
 
     Args:
         color: Color mode setting

@@ -17,6 +17,7 @@ from testudos.coverage import (
     get_combined_coverage_path,
     get_coverage_data_path,
     list_coverage_data_files,
+    run_coverage_combine,
 )
 
 
@@ -72,6 +73,69 @@ class TestListCoverageDataFiles:
         assert len(files) == 2
         assert coverage_dir / ".coverage.3.11" in files
         assert coverage_dir / ".coverage.3.12" in files
+
+
+class TestRunCoverageCombine:
+    """Combining must not consume the per-version data it reads.
+
+    Regression: `coverage combine` deletes its inputs unless `--keep` is
+    passed, so `testudos coverage combine` worked exactly once and then
+    reported "No coverage data files found. Run tests with --coverage
+    first." to someone who had just done that. It also made per-version
+    coverage unrecoverable after any `testudos run --coverage`.
+    """
+
+    @staticmethod
+    def _write_data_file(path: Path, measured: Path, lines: list[int]) -> None:
+        """Write a real coverage data file recording `lines` in `measured`."""
+        from coverage import CoverageData
+
+        data = CoverageData(basename=str(path))
+        data.add_lines({str(measured): lines})
+        data.write()
+
+    async def test_combine_passes_keep(self, tmp_path):
+        """The combine invocation asks coverage to keep its inputs."""
+        coverage_dir = ensure_coverage_dir(tmp_path)
+        data_file = coverage_dir / ".coverage.3.11"
+        data_file.touch()
+
+        proc = AsyncMock()
+        proc.communicate.return_value = (b"", b"")
+        proc.returncode = 0
+
+        with patch("asyncio.create_subprocess_exec", return_value=proc) as mock_exec:
+            result = await run_coverage_combine(tmp_path, [data_file])
+
+        assert result.success
+        assert "--keep" in mock_exec.call_args.args
+
+    async def test_per_version_files_survive_and_combine_repeats(self, tmp_path):
+        """Combining twice works, and leaves the per-version data in place."""
+        if not check_coverage_available():
+            pytest.skip("coverage is not installed")
+
+        module = tmp_path / "measured.py"
+        module.write_text("a = 1\nb = 2\nc = 3\n")
+
+        coverage_dir = ensure_coverage_dir(tmp_path)
+        file_311 = coverage_dir / ".coverage.3.11"
+        file_312 = coverage_dir / ".coverage.3.12"
+        self._write_data_file(file_311, module, [1, 2])
+        self._write_data_file(file_312, module, [3])
+
+        first = await run_coverage_combine(tmp_path, [file_311, file_312])
+        assert first.success, first.error
+        assert file_311.exists()
+        assert file_312.exists()
+        assert list_coverage_data_files(tmp_path) == [file_311, file_312]
+
+        # The second run has something to work with, rather than failing with
+        # advice to re-run the tests that produced the data it deleted.
+        second = await run_coverage_combine(tmp_path, [file_311, file_312])
+        assert second.success, second.error
+        assert file_311.exists()
+        assert file_312.exists()
 
 
 class TestCleanCoverageData:

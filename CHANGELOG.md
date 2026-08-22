@@ -5,6 +5,47 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.22.0] - 2026-08-22
+
+The four open bug reports against the coverage path and the colour flag.
+
+### Fixed
+- Multi-package mode honours each package's coverage configuration. Report
+  formats, `coverage-fail-under` and `coverage-combine` were hardcoded to
+  `["term"]`, no threshold and always-combine, so a package that asked for
+  HTML and a 90% gate in its own `pyproject.toml` got a plain terminal report
+  and no gate as soon as it was tested alongside another package. Settings are
+  now read from the package being reported on, with CLI options overriding,
+  exactly as in single-package mode — and a package whose config sets
+  `coverage = true` now gets a report even without `--coverage` on the command
+  line. ([#51](https://github.com/martinristovski/testudos/issues/51))
+- `coverage combine` no longer destroys the per-version data it reads.
+  coverage.py deletes its inputs unless `--keep` is passed, which was not,
+  so `testudos coverage combine` worked exactly once and then answered "No
+  coverage data files found. Run tests with --coverage first." to someone who
+  had just done that — and per-version coverage was unrecoverable after any
+  `testudos run --coverage`, since that combines automatically. `testudos
+  coverage clean` is now the only thing that removes coverage data.
+  ([#52](https://github.com/martinristovski/testudos/issues/52))
+
+- `--color` and `--no-color` reach all of the output. `cli.py` imported the
+  console object by value at import time, while `configure_console()` rebinds
+  the module global, so the flag only ever applied to what `ui.py` printed:
+  the dry-run table, the failed-test output and the live progress display kept
+  the console they were handed at import and stayed coloured through
+  `--no-color`. `cli.py` reads `ui.console` through the module, so there is one
+  binding. ([#56](https://github.com/martinristovski/testudos/issues/56))
+
+### Changed
+- Coverage is reported whenever data was collected, not only when every
+  version passed. Gating it on a clean run meant the data was collected and
+  then thrown away, no report was generated in any requested format, and
+  **`--coverage-fail-under` did not run at all** — a coverage regression could
+  hide behind an unrelated test failure. The test verdict and the coverage
+  gate are now independent and both feed the exit code, and a report that
+  covers only some of the versions tested says which ones.
+  ([#53](https://github.com/martinristovski/testudos/issues/53))
+
 ## [0.21.0] - 2026-08-22
 
 Follow-up to an architecture review. Two advertised features were broken, the

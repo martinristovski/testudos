@@ -1,15 +1,19 @@
 """Tests for CLI interface."""
 
 import re
+from io import StringIO
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from rich.console import Console
 from typer.testing import CliRunner
 
+from testudos import ui
 from testudos.cli import app
 from testudos.config import TestudosConfig
+from testudos.coverage import CoverageResult
 from testudos.executor import TestResult
 from testudos.runner import RunPlan, TestRunner
 from testudos.versions import SupportedVersion, VersionResolutionError
@@ -594,6 +598,241 @@ class TestRunCommand:
             assert "Dry run mode" in result.stdout
             assert "Test Plan" in result.stdout
             assert "Commands that would be executed" in result.stdout
+
+
+class TestColorFlagReachesAllOutput:
+    """--color / --no-color must reach everything the CLI prints.
+
+    Regression: cli.py did ``from testudos.ui import console``, binding the
+    console object that existed at import time. ``configure_console()``
+    rebinds the module global, so the flag reached only what ui.py printed;
+    the dry-run table, the failed-test output and the live progress display
+    kept the console they were given at import.
+    """
+
+    def test_cli_output_goes_through_the_module_console(
+        self, temp_project, mock_runner, monkeypatch
+    ):
+        """cli.py resolves ui.console at print time, not at import time."""
+        buffer = StringIO()
+
+        with (
+            # The app callback rebinds ui.console on every invocation; hold
+            # it still so the capture console is the one that is in place.
+            patch("testudos.cli.configure_console"),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            monkeypatch.setattr(ui, "console", Console(file=buffer, width=200))
+            result = runner.invoke(app, ["run", str(temp_project), "--dry-run"])
+
+        assert result.exit_code == 0
+        assert "Dry run mode" in buffer.getvalue()
+
+    def test_color_flags_apply_to_the_dry_run_table(self, temp_project, mock_runner):
+        """The table cli.py prints itself honours both flags."""
+        with patch("testudos.cli.TestRunner", return_value=mock_runner):
+            colored = runner.invoke(app, ["--color", "run", str(temp_project), "--dry-run"])
+            plain = runner.invoke(app, ["--no-color", "run", str(temp_project), "--dry-run"])
+
+        assert colored.exit_code == 0
+        assert plain.exit_code == 0
+        assert "Dry run mode" in strip_ansi(colored.stdout)
+        assert "\x1b[" in colored.stdout
+        assert "\x1b[" not in plain.stdout
+
+
+class TestCoverageReportedAfterFailures:
+    """Coverage is reported whatever the test verdict was.
+
+    Regression: reporting was gated on every version passing, so
+    ``--coverage-fail-under`` never ran on a build that had any other
+    failure — a coverage regression could hide behind an unrelated test
+    failure — and nothing in the output said coverage had been skipped.
+    """
+
+    def test_coverage_reported_when_a_version_fails(self, temp_project, mock_runner):
+        """A failing version does not suppress the report or the gate."""
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.12": TestResult(version="3.12", success=False, return_code=1, duration=1.0),
+        }
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.check_coverage_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+            patch("testudos.cli._handle_coverage_reporting", return_value=True) as mock_report,
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--coverage"])
+
+        assert result.exit_code == 1  # the test failure still fails the build
+        mock_report.assert_called_once()
+
+    def test_failed_coverage_gate_fails_an_otherwise_failing_build(self, temp_project, mock_runner):
+        """The coverage verdict is reached even when tests already failed."""
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=False, return_code=1, duration=1.0),
+        }
+        mock_runner.versions = ["3.11"]
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.check_coverage_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+            patch("testudos.cli._handle_coverage_reporting", return_value=False) as mock_report,
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--coverage"])
+
+        assert result.exit_code == 1
+        mock_report.assert_called_once()
+
+    async def test_report_names_the_versions_it_covers(self, tmp_path):
+        """Versions that produced no data are named rather than glossed over."""
+        from testudos.cli import _handle_coverage_reporting_async
+        from testudos.coverage import ensure_coverage_dir, get_coverage_data_path
+
+        ensure_coverage_dir(tmp_path)
+        get_coverage_data_path(tmp_path, "3.11").touch()
+
+        with patch("testudos.cli.generate_coverage_report", new_callable=AsyncMock) as mock_gen:
+            mock_gen.return_value = CoverageResult(success=True)
+            with patch("testudos.cli.print_warning") as mock_warning:
+                ok = await _handle_coverage_reporting_async(
+                    tmp_path, ["3.11", "3.12"], ["term"], None, combine=True
+                )
+
+        assert ok
+        message = mock_warning.call_args.args[0]
+        assert "No coverage data for 3.12" in message
+        assert "covers 3.11 only" in message
+
+
+class TestMultiPackageCoverageSettings:
+    """Each package's own coverage configuration is honoured in a workspace.
+
+    Regression: multi-package mode hardcoded ``["term"]``, no threshold and
+    ``combine=True``, so a package that asked for HTML reports and a 90%
+    gate got neither once it was tested alongside another package.
+    """
+
+    @staticmethod
+    def _make_package(root, name, testudos_section):
+        pkg = root / name
+        pkg.mkdir()
+        (pkg / "pyproject.toml").write_text(
+            f"""[project]
+name = "{name}"
+requires-python = ">=3.11"
+version = "0.1.0"
+
+[tool.testudos]
+python-versions = ["3.11"]
+{testudos_section}
+"""
+        )
+        return pkg
+
+    @staticmethod
+    def _workspace_result(packages):
+        from testudos.workspace import PackageResult, PackageSpec, WorkspaceResult
+
+        return WorkspaceResult(
+            package_results={
+                pkg.name: PackageResult(
+                    package=PackageSpec(path=pkg),
+                    results={"3.11": TestResult(version="3.11", success=True, return_code=0)},
+                )
+                for pkg in packages
+            }
+        )
+
+    def test_per_package_report_settings_are_used(self, tmp_path):
+        """Report formats, threshold and combine come from each package."""
+        pkg_a = self._make_package(
+            tmp_path,
+            "pkg-a",
+            'coverage-report = ["html", "xml"]\ncoverage-fail-under = 90\ncoverage-combine = false',
+        )
+        pkg_b = self._make_package(tmp_path, "pkg-b", 'coverage-report = ["json"]')
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.check_coverage_available", return_value=True),
+            patch(
+                "testudos.cli._run_multi_package_with_display",
+                return_value=self._workspace_result([pkg_a, pkg_b]),
+            ),
+            patch("testudos.cli._handle_coverage_reporting", return_value=True) as mock_report,
+        ):
+            result = runner.invoke(
+                app,
+                ["run", str(pkg_a), "--package", str(pkg_b), "--coverage"],
+            )
+
+        assert result.exit_code == 0
+        calls = {call.args[0].name: call.args for call in mock_report.call_args_list}
+        assert calls["pkg-a"][2] == ["html", "xml"]
+        assert calls["pkg-a"][3] == 90
+        assert calls["pkg-a"][4] is False
+        assert calls["pkg-b"][2] == ["json"]
+        assert calls["pkg-b"][3] is None
+        assert calls["pkg-b"][4] is True
+
+    def test_cli_options_override_package_config(self, tmp_path):
+        """--coverage-report and --coverage-fail-under win over config."""
+        pkg_a = self._make_package(
+            tmp_path, "pkg-a", 'coverage-report = ["html"]\ncoverage-fail-under = 90'
+        )
+        pkg_b = self._make_package(tmp_path, "pkg-b", 'coverage-report = ["json"]')
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.check_coverage_available", return_value=True),
+            patch(
+                "testudos.cli._run_multi_package_with_display",
+                return_value=self._workspace_result([pkg_a, pkg_b]),
+            ),
+            patch("testudos.cli._handle_coverage_reporting", return_value=True) as mock_report,
+        ):
+            result = runner.invoke(
+                app,
+                [
+                    "run",
+                    str(pkg_a),
+                    "--package",
+                    str(pkg_b),
+                    "--coverage",
+                    "--coverage-report",
+                    "lcov",
+                    "--coverage-fail-under",
+                    "50",
+                ],
+            )
+
+        assert result.exit_code == 0
+        for call in mock_report.call_args_list:
+            assert call.args[2] == ["lcov"]
+            assert call.args[3] == 50
+
+    def test_package_config_alone_enables_coverage_reporting(self, tmp_path):
+        """A package with coverage = true is reported without --coverage."""
+        pkg_a = self._make_package(tmp_path, "pkg-a", 'coverage = true\ncoverage-report = ["xml"]')
+        pkg_b = self._make_package(tmp_path, "pkg-b", "")
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.check_coverage_available", return_value=True),
+            patch(
+                "testudos.cli._run_multi_package_with_display",
+                return_value=self._workspace_result([pkg_a, pkg_b]),
+            ),
+            patch("testudos.cli._handle_coverage_reporting", return_value=True) as mock_report,
+        ):
+            result = runner.invoke(app, ["run", str(pkg_a), "--package", str(pkg_b)])
+
+        assert result.exit_code == 0
+        reported = [call.args[0].name for call in mock_report.call_args_list]
+        assert reported == ["pkg-a"]
 
 
 class TestVersionsCommand:

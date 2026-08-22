@@ -195,8 +195,12 @@ independent:
 | `--parallel-packages`, `--package-jobs` (`-J`) | packages |
 
 Each package keeps its own configuration, its own results and its own
-`.testudos/coverage/`. Output is captured per package and only shown after the
-run, so nothing interleaves. `workspace.py` holds the value types
+`.testudos/coverage/`. That includes the coverage settings: report formats,
+`coverage-fail-under` and `coverage-combine` are read from the package being
+reported on (`MultiPackageRunner.get_package_config()`), with CLI options
+overriding, exactly as in single-package mode. Output is captured per package
+and only shown after the run, so nothing interleaves. `workspace.py` holds the
+value types
 (`PackageSpec`, `PackageResult`, `WorkspaceResult`, `WorkspaceConfig`) and the
 `--discover` search.
 
@@ -255,6 +259,8 @@ worse than no exception type.
 | 2026-08 | Test runners are not runtime dependencies | They belong in the isolated environments testudos creates. `test-dependencies` is how a suite names what it needs. |
 | 2026-08 | Skipped versions are reported | "0/1 passed" after a fail-fast on three versions is a lie. |
 | 2026-08 | Coverage totals come from the JSON report | The terminal report rounds, which made `--coverage-fail-under` depend on which formats were requested. |
+| 2026-08 | One console binding, read through the module | `ui.console` is rebound by `--color` / `--no-color`. Importing it by name captures whichever console existed at import time, which is how the flag came to reach only half the output. |
+| 2026-08 | Coverage is reported even when a version fails | Gating on a clean run meant `--coverage-fail-under` never fired on a build that had any other failure, so a coverage regression could hide behind one. The report names the versions it covers instead. |
 
 ---
 

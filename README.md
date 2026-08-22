@@ -159,6 +159,13 @@ Formats: `term`, `term-missing`, `html`, `xml`, `json`, `lcov`. Data lands in
 against exact totals, so it gives the same verdict whichever report formats
 you asked for.
 
+Coverage is reported whenever data was collected, including when a version
+failed its tests. The two verdicts are independent and both feed the exit
+code, so a coverage regression cannot hide behind an unrelated test failure.
+A failing version still measured the code it ran; one that fail-fast never
+reached measured nothing, and the report names the versions it actually
+covers.
+
 Coverage data can also be managed directly:
 
 ```bash
@@ -166,6 +173,11 @@ testudos coverage combine     # merge per-version data
 testudos coverage report      # generate a report (--format, --fail-under)
 testudos coverage clean       # remove .testudos/coverage
 ```
+
+Combining keeps the per-version files, so it can be repeated and
+`.coverage.3.11` is still there afterwards to answer "which lines does 3.11
+miss that 3.13 covers?". `testudos coverage clean` is the only command that
+removes coverage data.
 
 ### Machine-readable output
 

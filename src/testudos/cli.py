@@ -7,6 +7,7 @@ built using typer with rich output formatting.
 import asyncio
 import os
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 
@@ -14,6 +15,8 @@ import typer
 from rich.live import Live
 from rich.table import Table
 
+from testudos import ui
+from testudos.config import TestudosConfig
 from testudos.coverage import (
     CoverageResult,
     check_coverage_available,
@@ -36,7 +39,6 @@ from testudos.ui import (
     MultiPackageProgressDisplay,
     ParallelProgressDisplay,
     configure_console,
-    console,
     display_coverage_reports,
     display_coverage_summary,
     display_multi_package_results,
@@ -73,7 +75,7 @@ def _display_dry_run(plan: RunPlan) -> None:
     Args:
         plan: The run plan to display
     """
-    console.print("[bold]Dry run mode - no tests will be executed[/bold]\n")
+    ui.console.print("[bold]Dry run mode - no tests will be executed[/bold]\n")
 
     # Summary table
     table = Table(title="Test Plan")
@@ -90,12 +92,12 @@ def _display_dry_run(plan: RunPlan) -> None:
     table.add_row("Timeout", f"{plan.timeout}s per version" if plan.timeout else "disabled")
     table.add_row("Coverage", "enabled" if plan.coverage else "disabled")
 
-    console.print(table)
+    ui.console.print(table)
 
     # Commands that would be executed
-    console.print("\n[bold]Commands that would be executed:[/bold]")
+    ui.console.print("\n[bold]Commands that would be executed:[/bold]")
     for cmd in plan.commands:
-        console.print(f"  [dim]$[/dim] {cmd}")
+        ui.console.print(f"  [dim]$[/dim] {cmd}")
 
 
 async def _run_parallel_with_display_async(
@@ -120,7 +122,7 @@ async def _run_parallel_with_display_async(
         progress.update(version, status, result)
 
     # Run with live display
-    with Live(progress.render(), console=console, refresh_per_second=10) as live:
+    with Live(progress.render(), console=ui.console, refresh_per_second=10) as live:
         # Flag to signal when tests are complete
         tests_complete = asyncio.Event()
 
@@ -197,7 +199,7 @@ def _run_sequential_with_display(
         nonlocal completed
         if status == TestStatus.RUNNING:
             if not quiet:
-                console.print(f"[bold]Testing Python {version}...[/bold]")
+                ui.console.print(f"[bold]Testing Python {version}...[/bold]")
         elif result is not None:
             completed += 1
             duration = f" ({result.duration:.1f}s)" if result.duration else ""
@@ -205,7 +207,7 @@ def _run_sequential_with_display(
                 marker = f"[green]✓ Passed{duration}[/green]"
             else:
                 marker = f"[red]✗ Failed{duration}[/red]"
-            console.print(f"{marker}  [dim]({completed}/{total} completed)[/dim]")
+            ui.console.print(f"{marker}  [dim]({completed}/{total} completed)[/dim]")
 
     return runner.run(options, on_status_change=on_status_change)
 
@@ -246,7 +248,7 @@ async def _run_multi_package_with_display_async(
         progress.update(package_name, version, status, result)
 
     # Run with live display
-    with Live(progress.render(), console=console, refresh_per_second=10) as live:
+    with Live(progress.render(), console=ui.console, refresh_per_second=10) as live:
         # Flag to signal when tests are complete
         tests_complete = asyncio.Event()
 
@@ -296,6 +298,60 @@ def _run_multi_package_with_display(
     return asyncio.run(_run_multi_package_with_display_async(multi_runner, options, show_versions))
 
 
+@dataclass
+class CoverageSettings:
+    """The coverage settings in force for one package.
+
+    CLI options merged over that package's ``[tool.testudos]`` section. Both
+    the single-package and the multi-package paths resolve their settings
+    here so a package is treated the same way whether it is tested on its
+    own or as part of a workspace.
+
+    Attributes:
+        enabled: Whether coverage is collected
+        report_formats: Report formats to generate
+        fail_under: Minimum coverage percentage (None = no threshold)
+        combine: Whether per-version data is combined before reporting
+        source: Source directories for coverage measurement
+    """
+
+    enabled: bool
+    report_formats: list[str]
+    fail_under: float | None
+    combine: bool
+    source: list[str] | None
+
+
+def _resolve_coverage_settings(
+    config: TestudosConfig,
+    coverage: bool,
+    coverage_report: list[str] | None,
+    coverage_fail_under: float | None,
+    coverage_source: list[str] | None = None,
+) -> CoverageSettings:
+    """Merge coverage CLI options over a package's configuration.
+
+    Args:
+        config: The package's loaded configuration
+        coverage: Whether --coverage was passed
+        coverage_report: Report formats from --coverage-report
+        coverage_fail_under: Threshold from --coverage-fail-under
+        coverage_source: Source directories from --coverage-source
+
+    Returns:
+        The settings that apply to this package
+    """
+    return CoverageSettings(
+        enabled=coverage or config.coverage,
+        report_formats=coverage_report if coverage_report else config.coverage_report,
+        fail_under=(
+            coverage_fail_under if coverage_fail_under is not None else config.coverage_fail_under
+        ),
+        combine=config.coverage_combine,
+        source=coverage_source if coverage_source else (config.coverage_source or None),
+    )
+
+
 async def _handle_coverage_reporting_async(
     working_dir: Path,
     versions: list[str],
@@ -304,6 +360,11 @@ async def _handle_coverage_reporting_async(
     combine: bool,
 ) -> bool:
     """Handle coverage combining and reporting after tests complete.
+
+    Reports on whatever data exists. A version that failed its tests still
+    measured them, and a version fail-fast never reached measured nothing;
+    either way the report says which versions it covers rather than
+    presenting partial data as the whole picture.
 
     Args:
         working_dir: Project working directory
@@ -318,12 +379,19 @@ async def _handle_coverage_reporting_async(
     from testudos.coverage import get_coverage_data_path
 
     # Get coverage data files
-    data_files = [get_coverage_data_path(working_dir, v) for v in versions]
-    existing_files = [f for f in data_files if f.exists()]
+    covered = [v for v in versions if get_coverage_data_path(working_dir, v).exists()]
+    existing_files = [get_coverage_data_path(working_dir, v) for v in covered]
 
     if not existing_files:
         print_error("No coverage data files found")
         return False
+
+    if len(covered) < len(versions):
+        missing = [v for v in versions if v not in covered]
+        print_warning(
+            f"No coverage data for {', '.join(missing)}; "
+            f"the report covers {', '.join(covered)} only"
+        )
 
     # Combine coverage if multiple versions or if explicitly requested
     if combine and len(existing_files) > 1:
@@ -766,19 +834,18 @@ def run(
         raise typer.Exit(1) from None
 
     # Determine coverage settings
-    enable_coverage = coverage or runner.config.coverage
+    coverage_settings = _resolve_coverage_settings(
+        config=runner.config,
+        coverage=coverage,
+        coverage_report=coverage_report,
+        coverage_fail_under=coverage_fail_under,
+        coverage_source=coverage_source,
+    )
+    enable_coverage = coverage_settings.enabled
     if json_mode and enable_coverage:
         print_error("--format json cannot be combined with --coverage")
         raise typer.Exit(1) from None
-    report_formats = coverage_report if coverage_report else runner.config.coverage_report
-    fail_under = (
-        coverage_fail_under
-        if coverage_fail_under is not None
-        else runner.config.coverage_fail_under
-    )
-    effective_coverage_source = (
-        coverage_source if coverage_source else (runner.config.coverage_source or None)
-    )
+    effective_coverage_source = coverage_settings.source
 
     # Warn about coverage source directories that don't exist
     if enable_coverage and effective_coverage_source:
@@ -876,20 +943,28 @@ def run(
     if options.parallel and not quiet and not json_mode:
         failed_results = [r for r in results.values() if not r.success and not r.skipped]
         if failed_results:
-            console.print("\n[bold red]Failed test output:[/bold red]")
+            ui.console.print("\n[bold red]Failed test output:[/bold red]")
             for result in failed_results:
-                console.print(f"\n[bold]Python {result.version}:[/bold]")
+                ui.console.print(f"\n[bold]Python {result.version}:[/bold]")
                 if result.output:
-                    console.print(result.output)
+                    ui.console.print(result.output)
                 if result.error:
-                    console.print(f"[red]{result.error}[/red]")
+                    ui.console.print(f"[red]{result.error}[/red]")
 
-    # Handle coverage reporting
+    # Handle coverage reporting. This used to be gated on every version
+    # passing, which meant --coverage-fail-under never ran on a build that
+    # had any other failure: a coverage regression could hide behind an
+    # unrelated test failure, and nothing said coverage had been skipped.
+    # The two verdicts are independent, and both feed the exit code.
     coverage_failed = False
-    if enable_coverage and all(r.success for r in results.values()):
+    if enable_coverage:
         print_info("")
         coverage_success = _handle_coverage_reporting(
-            path, test_versions, report_formats, fail_under, runner.config.coverage_combine
+            path,
+            test_versions,
+            coverage_settings.report_formats,
+            coverage_settings.fail_under,
+            coverage_settings.combine,
         )
         if not coverage_success:
             coverage_failed = True
@@ -981,8 +1056,22 @@ def _run_multi_package(
         print_error(f"Initializing multi-package runner: {e}")
         raise typer.Exit(1) from None
 
-    # Check coverage availability if enabled
-    if coverage and not dry_run and not check_coverage_available():
+    # Resolve coverage settings per package: CLI options win, and each
+    # package's own [tool.testudos] supplies the rest, exactly as the
+    # single-package path does.
+    package_coverage = {
+        pkg.display_name: _resolve_coverage_settings(
+            config=multi_runner.get_package_config(pkg.display_name),
+            coverage=coverage,
+            coverage_report=coverage_report,
+            coverage_fail_under=coverage_fail_under,
+        )
+        for pkg in workspace_config.packages
+    }
+
+    # Check coverage availability if any package will collect it
+    any_coverage = any(s.enabled for s in package_coverage.values())
+    if any_coverage and not dry_run and not check_coverage_available():
         print_error(
             "coverage not found. Install with: pip install coverage\n"
             "Or add coverage to your project dependencies."
@@ -1019,7 +1108,7 @@ def _run_multi_package(
 
     print_info(f"[bold]Testing {len(pkg_names)} packages:[/bold] {', '.join(pkg_names)}")
     print_info(f"[bold]Mode:[/bold] packages={pkg_mode}, versions={version_mode}")
-    if coverage:
+    if any_coverage:
         print_info("[bold]Coverage:[/bold] enabled")
     if timeout:
         print_info(f"[bold]Timeout:[/bold] {timeout}s per version")
@@ -1049,24 +1138,29 @@ def _run_multi_package(
             if not pkg_result.success:
                 failed_output = pkg_result.get_failed_output()
                 if failed_output:
-                    console.print(f"\n[bold red]Failed output for {pkg_name}:[/bold red]")
-                    console.print(failed_output)
+                    ui.console.print(f"\n[bold red]Failed output for {pkg_name}:[/bold red]")
+                    ui.console.print(failed_output)
 
-    # Handle per-package coverage reporting
+    # Handle per-package coverage reporting. Reported whether or not every
+    # package passed, so --coverage-fail-under is not silently skipped by an
+    # unrelated test failure elsewhere in the workspace.
     coverage_failed = False
-    if coverage and workspace_result.all_passed:
+    if any_coverage:
         print_info("\n[bold]Coverage Reports:[/bold]")
         for pkg_name, pkg_result in workspace_result.package_results.items():
+            settings = package_coverage[pkg_name]
+            if not settings.enabled:
+                continue
             pkg_path = pkg_result.package.path
             versions = list(pkg_result.results.keys())
 
-            # Determine report formats from first package's config (or use defaults)
-            report_formats = coverage_report if coverage_report else ["term"]
-            fail_under = coverage_fail_under
-
             print_info(f"\n[cyan]{pkg_name}:[/cyan]")
             success = _handle_coverage_reporting(
-                pkg_path, versions, report_formats, fail_under, combine=True
+                pkg_path,
+                versions,
+                settings.report_formats,
+                settings.fail_under,
+                settings.combine,
             )
             if not success:
                 coverage_failed = True
@@ -1088,37 +1182,39 @@ def _display_multi_package_dry_run(
         options: Run options
         timeout: Timeout in seconds per version
     """
-    console.print("[bold]Dry run mode - no tests will be executed[/bold]\n")
+    ui.console.print("[bold]Dry run mode - no tests will be executed[/bold]\n")
 
     # Summary
     packages = multi_runner.packages
-    console.print(f"[bold]Packages to test:[/bold] {len(packages)}")
-    console.print(
+    ui.console.print(f"[bold]Packages to test:[/bold] {len(packages)}")
+    ui.console.print(
         f"[bold]Package parallelism:[/bold] "
         f"{'parallel' if multi_runner.config.parallel_packages else 'sequential'}"
     )
     if multi_runner.config.max_package_workers:
-        console.print(
+        ui.console.print(
             f"[bold]Max parallel packages:[/bold] {multi_runner.config.max_package_workers}"
         )
-    console.print(
+    ui.console.print(
         f"[bold]Version parallelism:[/bold] {'parallel' if options.parallel else 'sequential'}"
     )
     if options.max_jobs:
-        console.print(f"[bold]Max parallel versions:[/bold] {options.max_jobs}")
-    console.print(f"[bold]Timeout:[/bold] {f'{timeout}s per version' if timeout else 'disabled'}")
-    console.print("")
+        ui.console.print(f"[bold]Max parallel versions:[/bold] {options.max_jobs}")
+    ui.console.print(
+        f"[bold]Timeout:[/bold] {f'{timeout}s per version' if timeout else 'disabled'}"
+    )
+    ui.console.print("")
 
     # Per-package details
     for pkg in packages:
-        console.print(f"[bold cyan]{pkg.display_name}[/bold cyan]")
-        console.print(f"  Path: {pkg.path}")
+        ui.console.print(f"[bold cyan]{pkg.display_name}[/bold cyan]")
+        ui.console.print(f"  Path: {pkg.path}")
         try:
             versions = multi_runner.get_package_versions(pkg.display_name)
-            console.print(f"  Versions: {', '.join(versions)}")
+            ui.console.print(f"  Versions: {', '.join(versions)}")
         except Exception as e:
-            console.print(f"  [red]Error resolving versions: {e}[/red]")
-        console.print("")
+            ui.console.print(f"  [red]Error resolving versions: {e}[/red]")
+        ui.console.print("")
 
 
 @app.command()
