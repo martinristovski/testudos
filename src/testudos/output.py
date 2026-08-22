@@ -86,6 +86,7 @@ def build_dry_run_json(plan: RunPlan) -> dict[str, object]:
         "working_dir": str(plan.working_dir),
         "parallel": plan.parallel,
         "max_jobs": plan.max_jobs,
+        "max_concurrency": plan.max_concurrency,
         "timeout": plan.timeout,
         "coverage": plan.coverage,
         "commands": plan.commands,

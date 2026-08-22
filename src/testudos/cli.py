@@ -89,6 +89,8 @@ def _display_dry_run(plan: RunPlan) -> None:
     table.add_row("Execution mode", "parallel" if plan.parallel else "sequential")
     if plan.parallel and plan.max_jobs:
         table.add_row("Max parallel jobs", str(plan.max_jobs))
+    if plan.parallel:
+        table.add_row("Max concurrent uv processes", str(plan.max_concurrency))
     table.add_row("Timeout", f"{plan.timeout}s per version" if plan.timeout else "disabled")
     table.add_row("Coverage", "enabled" if plan.coverage else "disabled")
 
@@ -549,6 +551,16 @@ def run(
             min=1,
         ),
     ] = None,
+    max_concurrency: Annotated[
+        int | None,
+        typer.Option(
+            "--max-concurrency",
+            "-C",
+            help="Ceiling on uv processes running at once, packages and versions "
+            "together (default: one per CPU)",
+            min=1,
+        ),
+    ] = None,
     verbose: Annotated[
         bool,
         typer.Option(
@@ -750,6 +762,7 @@ def run(
             jobs=jobs,
             parallel_packages=parallel_packages,
             package_jobs=package_jobs,
+            max_concurrency=max_concurrency,
             fail_fast=fail_fast,
             verbose=verbose,
             quiet=quiet,
@@ -791,6 +804,7 @@ def run(
             jobs=jobs,
             parallel_packages=parallel_packages,
             package_jobs=package_jobs,
+            max_concurrency=max_concurrency,
             fail_fast=fail_fast,
             verbose=verbose,
             quiet=quiet,
@@ -875,6 +889,7 @@ def run(
     options = RunOptions(
         parallel=parallel or runner.config.parallel,
         max_jobs=jobs if jobs is not None else runner.config.max_jobs,
+        max_concurrency=max_concurrency,
         fail_fast=fail_fast,
         verbose=verbose,
         dry_run=dry_run,
@@ -919,6 +934,8 @@ def run(
             print_info(f"[dim]Working directory:[/dim] {path}")
             if options.parallel and options.max_jobs:
                 print_info(f"[dim]Max parallel jobs:[/dim] {options.max_jobs}")
+            if options.parallel:
+                print_info(f"[dim]Max concurrent uv processes:[/dim] {plan.max_concurrency}")
         print_info("")
 
     # Run tests
@@ -983,6 +1000,7 @@ def _run_multi_package(
     jobs: int | None,
     parallel_packages: bool,
     package_jobs: int | None,
+    max_concurrency: int | None,
     fail_fast: bool,
     verbose: bool,
     quiet: bool,
@@ -1010,6 +1028,8 @@ def _run_multi_package(
         jobs: Max parallel version jobs per package
         parallel_packages: Whether to run packages in parallel
         package_jobs: Max parallel package jobs
+        max_concurrency: Ceiling on uv processes in flight at once across the
+            whole workspace (None = one per CPU)
         fail_fast: Stop on first failure (sequential mode only)
         verbose: Show verbose output
         quiet: Suppress detailed output for failed tests
@@ -1082,6 +1102,7 @@ def _run_multi_package(
     options = RunOptions(
         parallel=parallel,
         max_jobs=jobs,
+        max_concurrency=max_concurrency,
         fail_fast=fail_fast,
         verbose=verbose,
         dry_run=dry_run,
@@ -1112,6 +1133,7 @@ def _run_multi_package(
         print_info("[bold]Coverage:[/bold] enabled")
     if timeout:
         print_info(f"[bold]Timeout:[/bold] {timeout}s per version")
+    print_info(f"[bold]Max concurrent uv processes:[/bold] {multi_runner.max_concurrency(options)}")
     if verbose:
         if parallel_packages and package_jobs:
             print_info(f"[dim]Max parallel packages:[/dim] {package_jobs}")
@@ -1200,6 +1222,9 @@ def _display_multi_package_dry_run(
     )
     if options.max_jobs:
         ui.console.print(f"[bold]Max parallel versions:[/bold] {options.max_jobs}")
+    ui.console.print(
+        f"[bold]Max concurrent uv processes:[/bold] {multi_runner.max_concurrency(options)}"
+    )
     ui.console.print(
         f"[bold]Timeout:[/bold] {f'{timeout}s per version' if timeout else 'disabled'}"
     )

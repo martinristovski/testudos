@@ -17,6 +17,8 @@ from testudos.executor import (
     StatusCallback,
     TestResult,
     build_test_command,
+    default_max_concurrency,
+    resolve_max_concurrency,
     run_tests_parallel_async,
     run_tests_sequential,
     run_tests_sequential_async,
@@ -31,6 +33,8 @@ class RunOptions:
     Attributes:
         parallel: Whether to run tests in parallel
         max_jobs: Maximum number of parallel jobs (None = number of versions)
+        max_concurrency: Ceiling on uv processes in flight at once across the
+            whole run, packages included (None = one per CPU)
         fail_fast: Stop on first failure (sequential mode only)
         verbose: Show verbose output
         dry_run: Only show what would be executed, don't run tests
@@ -50,6 +54,7 @@ class RunOptions:
 
     parallel: bool = False
     max_jobs: int | None = None
+    max_concurrency: int | None = None
     fail_fast: bool = True
     verbose: bool = False
     dry_run: bool = False
@@ -85,6 +90,10 @@ class RunPlan:
         working_dir: Working directory for test execution
         parallel: Whether tests will run in parallel
         max_jobs: Maximum parallel jobs (None = one per version)
+        max_concurrency: Ceiling on uv processes in flight at once. Unlike
+            ``max_jobs`` this is a property of the run rather than of this
+            package: in a workspace one limiter is shared by every package,
+            so the guarantee holds however many packages there are.
         timeout: Timeout in seconds per Python version (None = no timeout)
         fail_fast: Stop after the first failing version (sequential modes only)
         capture_output: Capture stdout/stderr rather than streaming it
@@ -107,6 +116,7 @@ class RunPlan:
     working_dir: Path = Path(".")
     parallel: bool = False
     max_jobs: int | None = None
+    max_concurrency: int = field(default_factory=default_max_concurrency)
     timeout: float | None = None
     fail_fast: bool = True
     capture_output: bool = False
@@ -169,6 +179,9 @@ class RunPlan:
             working_dir=working_dir,
             parallel=options.parallel or config.parallel,
             max_jobs=options.max_jobs if options.max_jobs is not None else config.max_jobs,
+            max_concurrency=resolve_max_concurrency(
+                options.max_concurrency, config.max_concurrency
+            ),
             timeout=options.timeout if options.timeout is not None else config.timeout,
             fail_fast=options.fail_fast,
             capture_output=options.capture_output,
@@ -298,12 +311,18 @@ class TestRunner:
         self,
         options: RunOptions | None = None,
         on_status_change: StatusCallback | None = None,
+        limiter: asyncio.Semaphore | None = None,
     ) -> dict[str, TestResult]:
         """Run tests asynchronously across all resolved Python versions.
 
         Args:
             options: Run options (uses defaults if None)
             on_status_change: Optional callback for status updates
+            limiter: A ceiling on concurrent uv processes to run under. A
+                caller running several TestRunners at once passes one limiter
+                to all of them, so the ceiling covers the whole run rather
+                than each package separately. One is created from the plan
+                when omitted.
 
         Returns:
             Dictionary mapping version string to TestResult
@@ -315,9 +334,9 @@ class TestRunner:
             return {}
 
         if plan.parallel:
-            return await run_tests_parallel_async(plan, on_status_change)
+            return await run_tests_parallel_async(plan, on_status_change, limiter)
         # Sequential *within* this runner, but still awaited: a caller may be
         # running several TestRunners concurrently (the multi-package runner
         # does exactly that), and a blocking subprocess.run() here would
         # serialise them and stall the live display.
-        return await run_tests_sequential_async(plan, on_status_change)
+        return await run_tests_sequential_async(plan, on_status_change, limiter)

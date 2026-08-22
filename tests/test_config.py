@@ -2,7 +2,7 @@
 
 import pytest
 
-from testudos.config import TestudosConfig
+from testudos.config import ConfigValidationError, TestudosConfig
 
 
 @pytest.fixture
@@ -115,6 +115,20 @@ class TestTestudosConfig:
         config = TestudosConfig.from_pyproject(pyproject)
 
         assert config.max_jobs == 4
+
+    def test_load_max_concurrency(self, temp_pyproject):
+        """Test loading max-concurrency from config."""
+        pyproject = temp_pyproject("max-concurrency = 6")
+        config = TestudosConfig.from_pyproject(pyproject)
+
+        assert config.max_concurrency == 6
+
+    def test_max_concurrency_must_be_at_least_one(self, temp_pyproject):
+        """A ceiling of zero would stall the run rather than bound it."""
+        pyproject = temp_pyproject("max-concurrency = 0")
+
+        with pytest.raises(ConfigValidationError, match="must be at least 1"):
+            TestudosConfig.from_pyproject(pyproject)
 
     def test_load_full_config(self, temp_pyproject):
         """Test loading complete configuration."""

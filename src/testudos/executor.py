@@ -13,6 +13,7 @@ Security Note:
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import subprocess
 import time
@@ -37,6 +38,44 @@ StatusCallback: TypeAlias = Callable[[str, "TestStatus", "TestResult | None"], N
 
 # Return code recorded for a version that fail-fast prevented from running.
 SKIPPED_RETURN_CODE = -2
+
+# Ceiling used when nothing else says how many uv processes a run may have in
+# flight, and the machine will not say how many CPUs it has.
+FALLBACK_MAX_CONCURRENCY = 4
+
+
+def default_max_concurrency() -> int:
+    """How many concurrent ``uv`` processes a run gets by default.
+
+    One per CPU. Each process resolves and builds an isolated environment,
+    which is CPU- and IO-heavy enough that oversubscribing shows up as
+    timeouts rather than as throughput.
+    """
+    return os.cpu_count() or FALLBACK_MAX_CONCURRENCY
+
+
+def resolve_max_concurrency(*values: int | None) -> int:
+    """Pick the first ceiling that was actually specified.
+
+    Callers pass their sources in precedence order (CLI option, then
+    configuration); the default applies when none of them said anything.
+    Both the plan builder and the multi-package runner resolve through here,
+    so what a dry-run prints is the ceiling that will be enforced.
+    """
+    for value in values:
+        if value is not None:
+            return value
+    return default_max_concurrency()
+
+
+def make_limiter(limit: int) -> asyncio.Semaphore:
+    """Create the semaphore that bounds concurrent ``uv`` processes.
+
+    One of these is shared by every level of a run — see
+    :func:`run_tests_parallel_async` for why the per-level semaphores are
+    not enough on their own.
+    """
+    return asyncio.Semaphore(limit)
 
 
 class CommandValidationError(ValueError):
@@ -552,6 +591,7 @@ def run_tests_sequential(
 async def run_tests_sequential_async(
     plan: RunPlan,
     on_status_change: StatusCallback | None = None,
+    limiter: asyncio.Semaphore | None = None,
 ) -> dict[str, TestResult]:
     """Run tests one version at a time without blocking the event loop.
 
@@ -560,19 +600,26 @@ async def run_tests_sequential_async(
     coroutine per package) keep making progress. Output is always captured,
     since a shared event loop rules out streaming to the terminal.
 
+    This path takes the run's limiter too: one version at a time is only one
+    process *per package*, and a workspace running its packages in parallel
+    is running one of these per package.
+
     Args:
         plan: The execution plan
         on_status_change: Optional callback for progress updates
+        limiter: The run's ceiling on concurrent uv processes, shared with
+            every other package. One is created from the plan if omitted.
 
     Returns:
         Dictionary mapping version to TestResult
     """
     results: dict[str, TestResult] = {}
+    limiter = limiter or make_limiter(plan.max_concurrency)
 
     for index, version in enumerate(plan.versions):
-        _notify(on_status_change, version, TestStatus.RUNNING)
-
-        result = await run_single_test_async(plan, version)
+        async with limiter:
+            _notify(on_status_change, version, TestStatus.RUNNING)
+            result = await run_single_test_async(plan, version)
         results[version] = result
 
         _notify(on_status_change, version, _completion_status(result), result)
@@ -587,11 +634,19 @@ async def run_tests_sequential_async(
 async def run_tests_parallel_async(
     plan: RunPlan,
     on_status_change: StatusCallback | None = None,
+    limiter: asyncio.Semaphore | None = None,
 ) -> dict[str, TestResult]:
     """Run tests in parallel across Python versions using asyncio.
 
     Uses asyncio for concurrent subprocess execution with lower overhead
     than threading. Progress can be tracked via the callback.
+
+    Two semaphores are held, in this order for every version everywhere:
+    ``max_jobs``, which caps versions within this package, and the run's
+    ``limiter``, which caps uv processes across the whole run. The per-level
+    cap alone bounds nothing useful in a workspace — twenty packages of four
+    versions each asked for eighty simultaneous environment builds, because
+    the package-level and version-level semaphores never saw each other.
 
     Fail-fast does not apply here: every version is already in flight by the
     time the first failure is known.
@@ -601,6 +656,8 @@ async def run_tests_parallel_async(
         on_status_change: Optional callback for status updates.
             Called with (version, status, result) where result is None for
             PENDING/RUNNING status and TestResult for PASSED/FAILED.
+        limiter: The run's ceiling on concurrent uv processes, shared with
+            every other package. One is created from the plan if omitted.
 
     Returns:
         Dictionary mapping version to TestResult
@@ -614,11 +671,12 @@ async def run_tests_parallel_async(
     for version in plan.versions:
         _notify(on_status_change, version, TestStatus.PENDING)
 
-    # Semaphore to limit concurrency
+    # Semaphore to limit concurrency within this package
     semaphore = asyncio.Semaphore(plan.max_jobs or len(plan.versions))
+    limiter = limiter or make_limiter(plan.max_concurrency)
 
     async def run_with_semaphore(version: str) -> tuple[str, TestResult]:
-        async with semaphore:
+        async with semaphore, limiter:
             _notify(on_status_change, version, TestStatus.RUNNING)
 
             try:

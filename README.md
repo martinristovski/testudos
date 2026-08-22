@@ -144,6 +144,24 @@ Package-level and version-level concurrency are independent: `--parallel` /
 `--package-jobs` control packages. Each package keeps its own configuration,
 results and coverage data.
 
+Those two multiply, so a run is bounded by a third number that does not:
+
+```bash
+testudos run ./monorepo --discover --parallel --max-concurrency 4   # (-C)
+```
+
+**At most `--max-concurrency` `uv` processes run at any moment, however many
+packages and versions there are.** It defaults to one per CPU. `--jobs` and
+`--package-jobs` remain per-level caps within it: they can lower a level's
+share, never raise the total. Without it, twenty packages across four Python
+versions would ask for eighty simultaneous environment builds, which on a
+laptop or a 2-core runner shows up as timeouts and OOM kills that look like
+flaky tests.
+
+A package's own `max-concurrency` setting applies when it is tested on its
+own. In a workspace the packages share one machine, so only `--max-concurrency`
+moves the limit.
+
 ### Coverage
 
 ```bash
@@ -234,6 +252,7 @@ timeout = 300                                 # seconds per version
 # How to run it
 parallel = false
 max-jobs = 4
+max-concurrency = 8                           # uv processes at once (default: CPUs)
 
 # Coverage
 coverage = false
