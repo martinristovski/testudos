@@ -10,6 +10,8 @@ Security Note:
     dangerous input patterns.
 """
 
+from __future__ import annotations
+
 import asyncio
 import re
 import subprocess
@@ -18,12 +20,22 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import TYPE_CHECKING, TypeAlias
 
 # Import coverage utilities
 from testudos.coverage import (
     get_coverage_data_path,
 )
 from testudos.python_version import InvalidPythonVersionError, PythonVersion
+
+if TYPE_CHECKING:
+    from testudos.runner import RunPlan
+
+# Called with (version, status, result); result is None until the run finishes.
+StatusCallback: TypeAlias = Callable[[str, "TestStatus", "TestResult | None"], None]
+
+# Return code recorded for a version that fail-fast prevented from running.
+SKIPPED_RETURN_CODE = -2
 
 
 class CommandValidationError(ValueError):
@@ -185,6 +197,7 @@ class TestStatus(Enum):
     RUNNING = "running"
     PASSED = "passed"
     FAILED = "failed"
+    SKIPPED = "skipped"
 
 
 @dataclass
@@ -198,6 +211,9 @@ class TestResult:
         output: Captured stdout from the test run (if captured)
         error: Captured stderr from the test run (if captured)
         duration: How long the test took in seconds (if measured)
+        skipped: True when fail-fast stopped the run before this version
+            was reached. Skipped versions are not successes, but they are
+            not failures either, and reports distinguish the two.
     """
 
     version: str
@@ -206,6 +222,7 @@ class TestResult:
     output: str | None = None
     error: str | None = None
     duration: float | None = None
+    skipped: bool = False
 
 
 def check_uv_available() -> bool:
@@ -225,37 +242,20 @@ def check_uv_available() -> bool:
         return False
 
 
-def build_test_command(
-    version: str,
-    test_command: str,
-    test_args: list[str],
-    working_dir: Path | None = None,
-    coverage: bool = False,
-    coverage_source: list[str] | None = None,
-    default_index: str | None = None,
-    index: list[str] | None = None,
-    find_links: list[str] | None = None,
-    no_index: bool = False,
-    index_strategy: str | None = None,
-) -> list[str]:
-    """Build the uv run command for a specific Python version.
+def build_test_command(plan: RunPlan, version: str) -> list[str]:
+    """Build the uv run command for one Python version of a plan.
+
+    This is the only place a `uv run` invocation is constructed. Both the
+    executor and the dry-run preview go through it, so what is printed is
+    always what would be run.
 
     All inputs are validated before building the command to prevent
     injection attacks, even though subprocess.run() without shell=True
     is already safe against shell injection.
 
     Args:
-        version: Python version (e.g., "3.11")
-        test_command: Test command to run (e.g., "pytest")
-        test_args: Additional arguments for the test command
-        working_dir: Working directory (optional, for setting --directory)
-        coverage: Whether to run with coverage collection
-        coverage_source: Source directories for coverage (default: ["src"])
-        default_index: URL of the default package index (replaces PyPI)
-        index: List of additional package index URLs
-        find_links: List of local/remote directories for packages
-        no_index: Whether to disable registry indexes
-        index_strategy: Strategy for resolving across multiple indexes
+        plan: The execution plan supplying the command, args and uv options
+        version: Python version to build the command for (e.g., "3.11")
 
     Returns:
         List of command arguments
@@ -265,8 +265,8 @@ def build_test_command(
     """
     # Validate all inputs
     validated_version = validate_version(version)
-    validated_command = validate_test_command(test_command)
-    validated_args = validate_test_args(test_args)
+    validated_command = validate_test_command(plan.test_command)
+    validated_args = validate_test_args(plan.test_args)
 
     cmd = [
         "uv",
@@ -276,20 +276,16 @@ def build_test_command(
     ]
 
     # Add package index options
-    if no_index:
+    if plan.no_index:
         cmd.append("--no-index")
-    if default_index:
-        validated_default_index = validate_index_url(default_index)
-        cmd.extend(["--default-index", validated_default_index])
-    for idx_url in index or []:
-        validated_idx = validate_index_url(idx_url)
-        cmd.extend(["--index", validated_idx])
-    for fl_path in find_links or []:
-        validated_fl = validate_find_links(fl_path)
-        cmd.extend(["--find-links", validated_fl])
-    if index_strategy:
-        validated_strategy = validate_index_strategy(index_strategy)
-        cmd.extend(["--index-strategy", validated_strategy])
+    if plan.default_index:
+        cmd.extend(["--default-index", validate_index_url(plan.default_index)])
+    for idx_url in plan.index or []:
+        cmd.extend(["--index", validate_index_url(idx_url)])
+    for fl_path in plan.find_links or []:
+        cmd.extend(["--find-links", validate_find_links(fl_path)])
+    if plan.index_strategy:
+        cmd.extend(["--index-strategy", validate_index_strategy(plan.index_strategy)])
 
     # Ensure the test command is installed in the isolated environment.
     # Without --with, uv may use a globally installed tool (e.g., pytest from uv tool)
@@ -299,17 +295,17 @@ def build_test_command(
         # Python is always available in the isolated environment
         cmd.extend(["--with", validated_command])
 
-    if coverage:
+    if plan.coverage:
         # Also ensure coverage is available in the isolated environment
         cmd.extend(["--with", "coverage"])
 
-    if working_dir:
-        cmd.extend(["--directory", str(working_dir)])
+    if plan.working_dir:
+        cmd.extend(["--directory", str(plan.working_dir)])
 
-    if coverage:
+    if plan.coverage:
         # Run tests through coverage
-        coverage_data_file = get_coverage_data_path(working_dir or Path("."), version)
-        source_dirs = coverage_source if coverage_source else ["src"]
+        coverage_data_file = get_coverage_data_path(plan.working_dir or Path("."), version)
+        source_dirs = plan.coverage_source if plan.coverage_source else ["src"]
 
         cmd.extend(
             [
@@ -330,54 +326,18 @@ def build_test_command(
     return cmd
 
 
-def run_single_test(
-    version: str,
-    test_command: str,
-    test_args: list[str],
-    working_dir: Path | None = None,
-    capture_output: bool = False,
-    timeout: float | None = None,
-    coverage: bool = False,
-    coverage_source: list[str] | None = None,
-    default_index: str | None = None,
-    index: list[str] | None = None,
-    find_links: list[str] | None = None,
-    no_index: bool = False,
-    index_strategy: str | None = None,
-) -> TestResult:
+def run_single_test(plan: RunPlan, version: str) -> TestResult:
     """Run tests for a single Python version.
 
     Args:
+        plan: The execution plan
         version: Python version to test (e.g., "3.11")
-        test_command: Test command to run (e.g., "pytest")
-        test_args: Additional arguments for the test command
-        working_dir: Working directory for test execution
-        capture_output: Whether to capture stdout/stderr
-        timeout: Timeout in seconds (None = no timeout)
-        coverage: Whether to run with coverage collection
-        coverage_source: Source directories for coverage
-        default_index: URL of the default package index (replaces PyPI)
-        index: List of additional package index URLs
-        find_links: List of local/remote directories for packages
-        no_index: Whether to disable registry indexes
-        index_strategy: Strategy for resolving across multiple indexes
 
     Returns:
         TestResult with the outcome
     """
-    cmd = build_test_command(
-        version,
-        test_command,
-        test_args,
-        working_dir,
-        coverage=coverage,
-        coverage_source=coverage_source,
-        default_index=default_index,
-        index=index,
-        find_links=find_links,
-        no_index=no_index,
-        index_strategy=index_strategy,
-    )
+    cmd = plan.command_for(version)
+    capture_output = plan.capture_output
 
     start_time = time.time()
     try:
@@ -385,8 +345,8 @@ def run_single_test(
             cmd,
             capture_output=capture_output,
             text=True,
-            cwd=working_dir,
-            timeout=timeout,
+            cwd=plan.working_dir,
+            timeout=plan.timeout,
         )
         duration = time.time() - start_time
 
@@ -404,7 +364,7 @@ def run_single_test(
             version=version,
             success=False,
             return_code=-1,
-            error=f"Test timed out after {timeout} seconds",
+            error=f"Test timed out after {plan.timeout} seconds",
             duration=duration,
         )
     except FileNotFoundError:
@@ -418,55 +378,20 @@ def run_single_test(
         )
 
 
-async def run_single_test_async(
-    version: str,
-    test_command: str,
-    test_args: list[str],
-    working_dir: Path | None = None,
-    timeout: float | None = None,
-    coverage: bool = False,
-    coverage_source: list[str] | None = None,
-    default_index: str | None = None,
-    index: list[str] | None = None,
-    find_links: list[str] | None = None,
-    no_index: bool = False,
-    index_strategy: str | None = None,
-) -> TestResult:
+async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
     """Run tests for a single Python version asynchronously.
 
     Uses asyncio.create_subprocess_exec() for non-blocking subprocess execution.
-    Output is always captured to avoid interleaving when running multiple tests.
+    Output is always captured, since concurrent runs would otherwise interleave.
 
     Args:
+        plan: The execution plan
         version: Python version to test (e.g., "3.11")
-        test_command: Test command to run (e.g., "pytest")
-        test_args: Additional arguments for the test command
-        working_dir: Working directory for test execution
-        timeout: Timeout in seconds (None = no timeout)
-        coverage: Whether to run with coverage collection
-        coverage_source: Source directories for coverage
-        default_index: URL of the default package index (replaces PyPI)
-        index: List of additional package index URLs
-        find_links: List of local/remote directories for packages
-        no_index: Whether to disable registry indexes
-        index_strategy: Strategy for resolving across multiple indexes
 
     Returns:
         TestResult with the outcome
     """
-    cmd = build_test_command(
-        version,
-        test_command,
-        test_args,
-        working_dir,
-        coverage=coverage,
-        coverage_source=coverage_source,
-        default_index=default_index,
-        index=index,
-        find_links=find_links,
-        no_index=no_index,
-        index_strategy=index_strategy,
-    )
+    cmd = plan.command_for(version)
 
     start_time = time.time()
     try:
@@ -474,12 +399,12 @@ async def run_single_test_async(
             *cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            cwd=working_dir,
+            cwd=plan.working_dir,
         )
         try:
             stdout, stderr = await asyncio.wait_for(
                 proc.communicate(),
-                timeout=timeout,
+                timeout=plan.timeout,
             )
         except asyncio.TimeoutError:
             # Kill the process on timeout
@@ -490,7 +415,7 @@ async def run_single_test_async(
                 version=version,
                 success=False,
                 return_code=-1,
-                error=f"Test timed out after {timeout} seconds",
+                error=f"Test timed out after {plan.timeout} seconds",
                 duration=duration,
             )
 
@@ -515,96 +440,61 @@ async def run_single_test_async(
         )
 
 
+def _notify(
+    on_status_change: StatusCallback | None,
+    version: str,
+    status: TestStatus,
+    result: TestResult | None = None,
+) -> None:
+    """Invoke a status callback if one was supplied."""
+    if on_status_change is not None:
+        on_status_change(version, status, result)
+
+
+def _completion_status(result: TestResult) -> TestStatus:
+    """Map a finished result to its terminal status."""
+    return TestStatus.PASSED if result.success else TestStatus.FAILED
+
+
 def run_tests_sequential(
-    versions: list[str],
-    test_command: str,
-    test_args: list[str],
-    working_dir: Path | None = None,
-    fail_fast: bool = True,
-    capture_output: bool = False,
-    timeout: float | None = None,
-    coverage: bool = False,
-    coverage_source: list[str] | None = None,
-    default_index: str | None = None,
-    index: list[str] | None = None,
-    find_links: list[str] | None = None,
-    no_index: bool = False,
-    index_strategy: str | None = None,
-    on_status_change: Callable[[str, TestStatus, TestResult | None], None] | None = None,
+    plan: RunPlan,
+    on_status_change: StatusCallback | None = None,
 ) -> dict[str, TestResult]:
-    """Run tests sequentially on each Python version.
+    """Run tests one Python version at a time.
+
+    Unlike the async variants, this streams test output straight to the
+    terminal unless the plan asks for it to be captured.
 
     Args:
-        versions: List of Python versions to test
-        test_command: Test command to run (e.g., "pytest")
-        test_args: Additional arguments for the test command
-        working_dir: Working directory for test execution
-        fail_fast: Stop immediately when a test fails (default: True)
-        capture_output: Whether to capture stdout/stderr (default: False)
-        timeout: Timeout in seconds per version (None = no timeout)
-        coverage: Whether to run with coverage collection
-        coverage_source: Source directories for coverage
-        default_index: URL of the default package index (replaces PyPI)
-        index: List of additional package index URLs
-        find_links: List of local/remote directories for packages
-        no_index: Whether to disable registry indexes
-        index_strategy: Strategy for resolving across multiple indexes
+        plan: The execution plan
         on_status_change: Optional callback for progress updates.
             Called with (version, status, result) where result is None for
             RUNNING status and TestResult for PASSED/FAILED.
 
     Returns:
-        Dictionary mapping version to TestResult
+        Dictionary mapping version to TestResult. Versions skipped by
+        fail-fast are recorded with :attr:`TestStatus.SKIPPED`, not omitted.
     """
     results: dict[str, TestResult] = {}
 
-    for version in versions:
-        if on_status_change:
-            on_status_change(version, TestStatus.RUNNING, None)
+    for index, version in enumerate(plan.versions):
+        _notify(on_status_change, version, TestStatus.RUNNING)
 
-        result = run_single_test(
-            version=version,
-            test_command=test_command,
-            test_args=test_args,
-            working_dir=working_dir,
-            capture_output=capture_output,
-            timeout=timeout,
-            coverage=coverage,
-            coverage_source=coverage_source,
-            default_index=default_index,
-            index=index,
-            find_links=find_links,
-            no_index=no_index,
-            index_strategy=index_strategy,
-        )
+        result = run_single_test(plan, version)
         results[version] = result
 
-        if on_status_change:
-            status = TestStatus.PASSED if result.success else TestStatus.FAILED
-            on_status_change(version, status, result)
+        _notify(on_status_change, version, _completion_status(result), result)
 
-        if fail_fast and not result.success:
-            # Stop on first failure
+        if plan.fail_fast and not result.success:
+            _record_skipped(plan.versions[index + 1 :], results, on_status_change)
             break
 
     return results
 
 
 async def run_tests_sequential_async(
-    versions: list[str],
-    test_command: str,
-    test_args: list[str],
-    working_dir: Path | None = None,
-    fail_fast: bool = True,
-    timeout: float | None = None,
-    coverage: bool = False,
-    coverage_source: list[str] | None = None,
-    default_index: str | None = None,
-    index: list[str] | None = None,
-    find_links: list[str] | None = None,
-    no_index: bool = False,
-    index_strategy: str | None = None,
-    on_status_change: Callable[[str, TestStatus, TestResult | None], None] | None = None,
+    plan: RunPlan,
+    on_status_change: StatusCallback | None = None,
 ) -> dict[str, TestResult]:
     """Run tests one version at a time without blocking the event loop.
 
@@ -614,19 +504,7 @@ async def run_tests_sequential_async(
     since a shared event loop rules out streaming to the terminal.
 
     Args:
-        versions: List of Python versions to test
-        test_command: Test command to run (e.g., "pytest")
-        test_args: Additional arguments for the test command
-        working_dir: Working directory for test execution
-        fail_fast: Stop immediately when a test fails (default: True)
-        timeout: Timeout in seconds per version (None = no timeout)
-        coverage: Whether to run with coverage collection
-        coverage_source: Source directories for coverage
-        default_index: URL of the default package index (replaces PyPI)
-        index: List of additional package index URLs
-        find_links: List of local/remote directories for packages
-        no_index: Whether to disable registry indexes
-        index_strategy: Strategy for resolving across multiple indexes
+        plan: The execution plan
         on_status_change: Optional callback for progress updates
 
     Returns:
@@ -634,112 +512,60 @@ async def run_tests_sequential_async(
     """
     results: dict[str, TestResult] = {}
 
-    for version in versions:
-        if on_status_change:
-            on_status_change(version, TestStatus.RUNNING, None)
+    for index, version in enumerate(plan.versions):
+        _notify(on_status_change, version, TestStatus.RUNNING)
 
-        result = await run_single_test_async(
-            version=version,
-            test_command=test_command,
-            test_args=test_args,
-            working_dir=working_dir,
-            timeout=timeout,
-            coverage=coverage,
-            coverage_source=coverage_source,
-            default_index=default_index,
-            index=index,
-            find_links=find_links,
-            no_index=no_index,
-            index_strategy=index_strategy,
-        )
+        result = await run_single_test_async(plan, version)
         results[version] = result
 
-        if on_status_change:
-            status = TestStatus.PASSED if result.success else TestStatus.FAILED
-            on_status_change(version, status, result)
+        _notify(on_status_change, version, _completion_status(result), result)
 
-        if fail_fast and not result.success:
+        if plan.fail_fast and not result.success:
+            _record_skipped(plan.versions[index + 1 :], results, on_status_change)
             break
 
     return results
 
 
 async def run_tests_parallel_async(
-    versions: list[str],
-    test_command: str,
-    test_args: list[str],
-    working_dir: Path | None = None,
-    max_concurrent: int | None = None,
-    on_status_change: Callable[[str, TestStatus, TestResult | None], None] | None = None,
-    timeout: float | None = None,
-    coverage: bool = False,
-    coverage_source: list[str] | None = None,
-    default_index: str | None = None,
-    index: list[str] | None = None,
-    find_links: list[str] | None = None,
-    no_index: bool = False,
-    index_strategy: str | None = None,
+    plan: RunPlan,
+    on_status_change: StatusCallback | None = None,
 ) -> dict[str, TestResult]:
     """Run tests in parallel across Python versions using asyncio.
 
     Uses asyncio for concurrent subprocess execution with lower overhead
     than threading. Progress can be tracked via the callback.
 
+    Fail-fast does not apply here: every version is already in flight by the
+    time the first failure is known.
+
     Args:
-        versions: List of Python versions to test
-        test_command: Test command to run (e.g., "pytest")
-        test_args: Additional arguments for the test command
-        working_dir: Working directory for test execution
-        max_concurrent: Maximum number of concurrent tests (default: number of versions)
+        plan: The execution plan
         on_status_change: Optional callback for status updates.
             Called with (version, status, result) where result is None for
             PENDING/RUNNING status and TestResult for PASSED/FAILED.
-        timeout: Timeout in seconds per version (None = no timeout)
-        coverage: Whether to run with coverage collection
-        coverage_source: Source directories for coverage
-        default_index: URL of the default package index (replaces PyPI)
-        index: List of additional package index URLs
-        find_links: List of local/remote directories for packages
-        no_index: Whether to disable registry indexes
-        index_strategy: Strategy for resolving across multiple indexes
 
     Returns:
         Dictionary mapping version to TestResult
     """
     results: dict[str, TestResult] = {}
 
-    if not versions:
+    if not plan.versions:
         return results
 
     # Initialize all versions as pending
-    if on_status_change:
-        for version in versions:
-            on_status_change(version, TestStatus.PENDING, None)
+    for version in plan.versions:
+        _notify(on_status_change, version, TestStatus.PENDING)
 
     # Semaphore to limit concurrency
-    semaphore = asyncio.Semaphore(max_concurrent or len(versions))
+    semaphore = asyncio.Semaphore(plan.max_jobs or len(plan.versions))
 
     async def run_with_semaphore(version: str) -> tuple[str, TestResult]:
         async with semaphore:
-            # Notify that we're starting
-            if on_status_change:
-                on_status_change(version, TestStatus.RUNNING, None)
+            _notify(on_status_change, version, TestStatus.RUNNING)
 
             try:
-                result = await run_single_test_async(
-                    version=version,
-                    test_command=test_command,
-                    test_args=test_args,
-                    working_dir=working_dir,
-                    timeout=timeout,
-                    coverage=coverage,
-                    coverage_source=coverage_source,
-                    default_index=default_index,
-                    index=index,
-                    find_links=find_links,
-                    no_index=no_index,
-                    index_strategy=index_strategy,
-                )
+                result = await run_single_test_async(plan, version)
             except Exception as e:
                 # Handle unexpected errors
                 result = TestResult(
@@ -749,15 +575,12 @@ async def run_tests_parallel_async(
                     error=str(e),
                 )
 
-            # Notify completion
-            if on_status_change:
-                status = TestStatus.PASSED if result.success else TestStatus.FAILED
-                on_status_change(version, status, result)
+            _notify(on_status_change, version, _completion_status(result), result)
 
             return version, result
 
     # Run all tests concurrently
-    tasks = [run_with_semaphore(v) for v in versions]
+    tasks = [run_with_semaphore(v) for v in plan.versions]
     task_results = await asyncio.gather(*tasks)
 
     # Convert to dictionary
@@ -765,6 +588,28 @@ async def run_tests_parallel_async(
         results[version] = result
 
     return results
+
+
+def _record_skipped(
+    versions: list[str],
+    results: dict[str, TestResult],
+    on_status_change: StatusCallback | None,
+) -> None:
+    """Record versions that fail-fast prevented from running.
+
+    Skipped versions stay in the results so reports and JSON output can say
+    "3 requested, 1 failed, 2 skipped" instead of quietly losing them.
+    """
+    for version in versions:
+        result = TestResult(
+            version=version,
+            success=False,
+            return_code=SKIPPED_RETURN_CODE,
+            skipped=True,
+            error="Skipped: an earlier Python version failed and fail-fast is enabled",
+        )
+        results[version] = result
+        _notify(on_status_change, version, TestStatus.SKIPPED, result)
 
 
 class ExecutorError(Exception):

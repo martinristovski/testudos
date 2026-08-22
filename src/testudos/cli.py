@@ -868,7 +868,7 @@ def run(
 
     # Show captured output for failed tests in parallel mode (unless --quiet)
     if options.parallel and not quiet and not json_mode:
-        failed_results = [r for r in results.values() if not r.success]
+        failed_results = [r for r in results.values() if not r.success and not r.skipped]
         if failed_results:
             console.print("\n[bold red]Failed test output:[/bold red]")
             for result in failed_results:

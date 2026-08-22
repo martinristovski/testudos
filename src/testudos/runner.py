@@ -5,16 +5,17 @@ test execution across multiple Python versions, abstracting the details
 of version resolution, execution strategy, and result collection.
 """
 
+from __future__ import annotations
+
 import asyncio
 import shlex
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from testudos.config import TestudosConfig
 from testudos.executor import (
+    StatusCallback,
     TestResult,
-    TestStatus,
     build_test_command,
     run_tests_parallel_async,
     run_tests_sequential,
@@ -63,10 +64,13 @@ class RunOptions:
 
 @dataclass
 class RunPlan:
-    """A planned test run before execution.
+    """A fully resolved test run: everything the executor needs.
 
-    This represents what will be executed, useful for dry-run mode
-    and for displaying information to the user.
+    A plan is what :class:`RunOptions` becomes once it has been merged with
+    the project's configuration. The executor takes a plan and nothing else,
+    so there is exactly one description of a run rather than one per layer.
+    It also drives dry-run output, since the commands it holds are the ones
+    that would actually be executed.
 
     Attributes:
         versions: Python versions that will be tested
@@ -74,8 +78,11 @@ class RunPlan:
         test_args: Additional arguments for the test command
         working_dir: Working directory for test execution
         parallel: Whether tests will run in parallel
-        max_jobs: Maximum parallel jobs
+        max_jobs: Maximum parallel jobs (None = one per version)
         timeout: Timeout in seconds per Python version (None = no timeout)
+        fail_fast: Stop after the first failing version (sequential modes only)
+        capture_output: Capture stdout/stderr rather than streaming it
+            (sequential mode only; the async paths always capture)
         coverage: Whether coverage collection is enabled
         coverage_source: Source directories for coverage
         default_index: URL of the default package index (replaces PyPI)
@@ -87,13 +94,15 @@ class RunPlan:
         commands: Shell-quoted rendering of ``command_args``, for display
     """
 
-    versions: list[str]
-    test_command: str
-    test_args: list[str]
-    working_dir: Path
-    parallel: bool
-    max_jobs: int | None
+    versions: list[str] = field(default_factory=list)
+    test_command: str = "pytest"
+    test_args: list[str] = field(default_factory=list)
+    working_dir: Path = Path(".")
+    parallel: bool = False
+    max_jobs: int | None = None
     timeout: float | None = None
+    fail_fast: bool = True
+    capture_output: bool = False
     coverage: bool = False
     coverage_source: list[str] | None = None
     default_index: str | None = None
@@ -112,23 +121,55 @@ class RunPlan:
         an invalid command or argument is rejected here instead of only once
         tests start.
         """
-        self.command_args = [
-            build_test_command(
-                version=version,
-                test_command=self.test_command,
-                test_args=self.test_args,
-                working_dir=self.working_dir,
-                coverage=self.coverage,
-                coverage_source=self.coverage_source,
-                default_index=self.default_index,
-                index=self.index,
-                find_links=self.find_links,
-                no_index=self.no_index,
-                index_strategy=self.index_strategy,
-            )
-            for version in self.versions
-        ]
+        # uv resolves --directory relative to the process's cwd, and the
+        # executor also runs the subprocess with cwd=working_dir. A relative
+        # path would therefore be applied twice ("pkg" -> "pkg/pkg"), so pin
+        # it to an absolute path once, here.
+        self.working_dir = self.working_dir.resolve()
+        self.command_args = [build_test_command(self, version) for version in self.versions]
         self.commands = [shlex.join(args) for args in self.command_args]
+
+    def command_for(self, version: str) -> list[str]:
+        """Return the argv to execute for one Python version.
+
+        Falls back to building it on demand for a version that was not part
+        of the plan when it was created.
+        """
+        try:
+            return self.command_args[self.versions.index(version)]
+        except ValueError:
+            return build_test_command(self, version)
+
+    @classmethod
+    def from_options(
+        cls,
+        versions: list[str],
+        working_dir: Path,
+        config: TestudosConfig,
+        options: RunOptions,
+    ) -> RunPlan:
+        """Resolve CLI options against project configuration into a plan.
+
+        CLI options win where they were given; the config supplies the rest.
+        """
+        return cls(
+            versions=versions,
+            test_command=config.test_command,
+            test_args=config.test_args,
+            working_dir=working_dir,
+            parallel=options.parallel or config.parallel,
+            max_jobs=options.max_jobs if options.max_jobs is not None else config.max_jobs,
+            timeout=options.timeout if options.timeout is not None else config.timeout,
+            fail_fast=options.fail_fast,
+            capture_output=options.capture_output,
+            coverage=options.coverage or config.coverage,
+            coverage_source=options.coverage_source or (config.coverage_source or None),
+            default_index=options.default_index or config.default_index,
+            index=options.index or (config.index or None),
+            find_links=options.find_links or (config.find_links or None),
+            no_index=options.no_index or config.no_index,
+            index_strategy=options.index_strategy or config.index_strategy,
+        )
 
 
 class TestRunner:
@@ -211,56 +252,23 @@ class TestRunner:
             RunPlan describing what will be executed
         """
         options = options or RunOptions()
-
-        # Determine effective settings
-        parallel = options.parallel or self._config.parallel
-        max_jobs = options.max_jobs if options.max_jobs is not None else self._config.max_jobs
-        timeout = options.timeout if options.timeout is not None else self._config.timeout
-        coverage = options.coverage or self._config.coverage
-        coverage_source = (
-            options.coverage_source
-            if options.coverage_source
-            else (self._config.coverage_source or None)
-        )
-
-        # Determine effective index settings (CLI options override config)
-        default_index = (
-            options.default_index if options.default_index else self._config.default_index
-        )
-        index = options.index if options.index else (self._config.index or None)
-        find_links = options.find_links if options.find_links else (self._config.find_links or None)
-        no_index = options.no_index or self._config.no_index
-        index_strategy = (
-            options.index_strategy if options.index_strategy else self._config.index_strategy
-        )
-
-        return RunPlan(
+        return RunPlan.from_options(
             versions=self.versions,
-            test_command=self._config.test_command,
-            test_args=self._config.test_args,
             working_dir=self.project_path,
-            parallel=parallel,
-            max_jobs=max_jobs,
-            timeout=timeout,
-            coverage=coverage,
-            coverage_source=coverage_source,
-            default_index=default_index,
-            index=index,
-            find_links=find_links,
-            no_index=no_index,
-            index_strategy=index_strategy,
+            config=self._config,
+            options=options,
         )
 
     def run(
         self,
         options: RunOptions | None = None,
-        on_status_change: Callable[[str, TestStatus, TestResult | None], None] | None = None,
+        on_status_change: StatusCallback | None = None,
     ) -> dict[str, TestResult]:
         """Run tests across all resolved Python versions.
 
         Args:
             options: Run options (uses defaults if None)
-            on_status_change: Optional callback for parallel execution status updates
+            on_status_change: Optional callback for status updates
 
         Returns:
             Dictionary mapping version string to TestResult
@@ -273,52 +281,15 @@ class TestRunner:
             return {}
 
         if plan.parallel:
-            return asyncio.run(
-                run_tests_parallel_async(
-                    versions=plan.versions,
-                    test_command=plan.test_command,
-                    test_args=plan.test_args,
-                    working_dir=plan.working_dir,
-                    max_concurrent=plan.max_jobs,
-                    on_status_change=on_status_change,
-                    timeout=plan.timeout,
-                    coverage=plan.coverage,
-                    coverage_source=plan.coverage_source,
-                    default_index=plan.default_index,
-                    index=plan.index,
-                    find_links=plan.find_links,
-                    no_index=plan.no_index,
-                    index_strategy=plan.index_strategy,
-                )
-            )
-        else:
-            return run_tests_sequential(
-                versions=plan.versions,
-                test_command=plan.test_command,
-                test_args=plan.test_args,
-                working_dir=plan.working_dir,
-                fail_fast=options.fail_fast,
-                capture_output=options.capture_output,
-                timeout=plan.timeout,
-                coverage=plan.coverage,
-                coverage_source=plan.coverage_source,
-                default_index=plan.default_index,
-                index=plan.index,
-                find_links=plan.find_links,
-                no_index=plan.no_index,
-                index_strategy=plan.index_strategy,
-                on_status_change=on_status_change,
-            )
+            return asyncio.run(run_tests_parallel_async(plan, on_status_change))
+        return run_tests_sequential(plan, on_status_change)
 
     async def run_async(
         self,
         options: RunOptions | None = None,
-        on_status_change: Callable[[str, TestStatus, TestResult | None], None] | None = None,
+        on_status_change: StatusCallback | None = None,
     ) -> dict[str, TestResult]:
         """Run tests asynchronously across all resolved Python versions.
-
-        This method uses asyncio for parallel execution, providing better
-        resource utilization than the thread-based run() method.
 
         Args:
             options: Run options (uses defaults if None)
@@ -334,40 +305,9 @@ class TestRunner:
             return {}
 
         if plan.parallel:
-            return await run_tests_parallel_async(
-                versions=plan.versions,
-                test_command=plan.test_command,
-                test_args=plan.test_args,
-                working_dir=plan.working_dir,
-                max_concurrent=plan.max_jobs,
-                on_status_change=on_status_change,
-                timeout=plan.timeout,
-                coverage=plan.coverage,
-                coverage_source=plan.coverage_source,
-                default_index=plan.default_index,
-                index=plan.index,
-                find_links=plan.find_links,
-                no_index=plan.no_index,
-                index_strategy=plan.index_strategy,
-            )
-        else:
-            # Sequential *within* this runner, but still awaited: a caller may be
-            # running several TestRunners concurrently (the multi-package runner
-            # does exactly that), and a blocking subprocess.run() here would
-            # serialise them and stall the live display.
-            return await run_tests_sequential_async(
-                versions=plan.versions,
-                test_command=plan.test_command,
-                test_args=plan.test_args,
-                working_dir=plan.working_dir,
-                fail_fast=options.fail_fast,
-                timeout=plan.timeout,
-                coverage=plan.coverage,
-                coverage_source=plan.coverage_source,
-                default_index=plan.default_index,
-                index=plan.index,
-                find_links=plan.find_links,
-                no_index=plan.no_index,
-                index_strategy=plan.index_strategy,
-                on_status_change=on_status_change,
-            )
+            return await run_tests_parallel_async(plan, on_status_change)
+        # Sequential *within* this runner, but still awaited: a caller may be
+        # running several TestRunners concurrently (the multi-package runner
+        # does exactly that), and a blocking subprocess.run() here would
+        # serialise them and stall the live display.
+        return await run_tests_sequential_async(plan, on_status_change)

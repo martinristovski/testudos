@@ -7,6 +7,8 @@ import subprocess
 
 import pytest
 
+from testudos.runner import RunPlan
+
 
 @pytest.fixture
 def sample_package(tmp_path):
@@ -230,11 +232,13 @@ class TestExecutorIntegration:
         from testudos.executor import run_single_test
 
         result = run_single_test(
-            version="3.11",
-            test_command="pytest",
-            test_args=["-v"],
-            working_dir=sample_package,
-            capture_output=True,
+            RunPlan(
+                test_command="pytest",
+                test_args=["-v"],
+                working_dir=sample_package,
+                capture_output=True,
+            ),
+            "3.11",
         )
 
         # Tests should pass
@@ -252,11 +256,13 @@ class TestExecutorIntegration:
         from testudos.executor import run_single_test
 
         result = run_single_test(
-            version="3.11",
-            test_command="pytest",
-            test_args=["-v"],
-            working_dir=failing_package,
-            capture_output=True,
+            RunPlan(
+                test_command="pytest",
+                test_args=["-v"],
+                working_dir=failing_package,
+                capture_output=True,
+            ),
+            "3.11",
         )
 
         # Tests should fail
@@ -275,12 +281,14 @@ class TestExecutorIntegration:
         versions = resolve_test_versions(sample_package / "pyproject.toml")[:2]  # Limit to 2
 
         results = run_tests_sequential(
-            versions=versions,
-            test_command="pytest",
-            test_args=["-v"],
-            working_dir=sample_package,
-            fail_fast=True,
-            capture_output=True,
+            RunPlan(
+                versions=versions,
+                test_command="pytest",
+                test_args=["-v"],
+                working_dir=sample_package,
+                fail_fast=True,
+                capture_output=True,
+            )
         )
 
         # All should pass
@@ -299,11 +307,13 @@ class TestExecutorIntegration:
         versions = resolve_test_versions(sample_package / "pyproject.toml")[:2]  # Limit to 2
 
         results = await run_tests_parallel_async(
-            versions=versions,
-            test_command="pytest",
-            test_args=["-v"],
-            working_dir=sample_package,
-            max_concurrent=2,
+            RunPlan(
+                versions=versions,
+                test_command="pytest",
+                test_args=["-v"],
+                working_dir=sample_package,
+                max_jobs=2,
+            )
         )
 
         # All should pass

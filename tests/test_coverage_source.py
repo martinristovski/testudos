@@ -85,32 +85,27 @@ class TestBuildTestCommand:
     def test_build_command_default_source(self):
         """Test that coverage defaults to 'src' when not specified."""
         cmd = build_test_command(
-            version="3.11",
-            test_command="pytest",
-            test_args=[],
-            coverage=True,
+            RunPlan(test_command="pytest", test_args=[], coverage=True), "3.11"
         )
         assert "--source=src" in cmd
 
     def test_build_command_custom_source(self):
         """Test that a custom coverage source directory is used."""
         cmd = build_test_command(
-            version="3.11",
-            test_command="pytest",
-            test_args=[],
-            coverage=True,
-            coverage_source=["mypackage"],
+            RunPlan(
+                test_command="pytest", test_args=[], coverage=True, coverage_source=["mypackage"]
+            ),
+            "3.11",
         )
         assert "--source=mypackage" in cmd
 
     def test_build_command_multiple_sources(self):
         """Test that multiple coverage source directories are joined."""
         cmd = build_test_command(
-            version="3.11",
-            test_command="pytest",
-            test_args=[],
-            coverage=True,
-            coverage_source=["pkg1", "pkg2"],
+            RunPlan(
+                test_command="pytest", test_args=[], coverage=True, coverage_source=["pkg1", "pkg2"]
+            ),
+            "3.11",
         )
         assert "--source=pkg1,pkg2" in cmd
 

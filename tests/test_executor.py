@@ -17,6 +17,7 @@ from testudos.executor import (
     run_tests_parallel_async,
     run_tests_sequential,
 )
+from testudos.runner import RunPlan
 
 
 class TestTestResult:
@@ -77,68 +78,71 @@ class TestCheckUvAvailable:
 class TestBuildTestCommand:
     """Tests for build_test_command."""
 
-    def test_basic_command(self):
+    def test_basic_command(self, tmp_path):
         """Test building a basic test command."""
-        cmd = build_test_command(
-            version="3.11",
-            test_command="pytest",
-            test_args=[],
-        )
+        cmd = build_test_command(RunPlan(test_command="pytest", working_dir=tmp_path), "3.11")
 
         # --with pytest ensures pytest runs in the isolated environment
         # with access to the project's dependencies
-        assert cmd == ["uv", "run", "--isolated", "--python=3.11", "--with", "pytest", "pytest"]
-
-    def test_command_with_args(self):
-        """Test building command with test arguments."""
-        cmd = build_test_command(
-            version="3.12",
-            test_command="pytest",
-            test_args=["-v", "--tb=short"],
-        )
-
-        assert cmd == [
-            "uv",
-            "run",
-            "--isolated",
-            "--python=3.12",
-            "--with",
-            "pytest",
-            "pytest",
-            "-v",
-            "--tb=short",
-        ]
-
-    def test_command_with_working_dir(self):
-        """Test building command with working directory."""
-        cmd = build_test_command(
-            version="3.11",
-            test_command="pytest",
-            test_args=[],
-            working_dir=Path("/path/to/project"),
-        )
-
-        assert "--directory" in cmd
-        assert "/path/to/project" in cmd
-
-    def test_custom_test_command(self):
-        """Test with custom test command."""
-        cmd = build_test_command(
-            version="3.11",
-            test_command="python",
-            test_args=["-m", "unittest", "discover"],
-        )
-
         assert cmd == [
             "uv",
             "run",
             "--isolated",
             "--python=3.11",
-            "python",
-            "-m",
-            "unittest",
-            "discover",
+            "--with",
+            "pytest",
+            "--directory",
+            str(tmp_path),
+            "pytest",
         ]
+
+    def test_command_with_args(self, tmp_path):
+        """Test building command with test arguments."""
+        cmd = build_test_command(
+            RunPlan(test_command="pytest", test_args=["-v", "--tb=short"], working_dir=tmp_path),
+            "3.12",
+        )
+
+        assert cmd[-3:] == ["pytest", "-v", "--tb=short"]
+
+    def test_command_with_working_dir(self):
+        """Test building command with working directory."""
+        cmd = build_test_command(
+            RunPlan(test_command="pytest", working_dir=Path("/path/to/project")),
+            "3.11",
+        )
+
+        assert "--directory" in cmd
+        assert "/path/to/project" in cmd
+
+    def test_relative_working_dir_is_resolved(self, tmp_path, monkeypatch):
+        """uv resolves --directory against cwd, and the executor also sets cwd.
+
+        Regression: a relative working_dir was applied twice, so "pkg" became
+        "pkg/pkg" once the subprocess started.
+        """
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "pkg").mkdir()
+
+        plan = RunPlan(versions=["3.11"], working_dir=Path("pkg"))
+
+        assert plan.working_dir == (tmp_path / "pkg").resolve()
+        assert str((tmp_path / "pkg").resolve()) in plan.command_args[0]
+
+    def test_custom_test_command(self, tmp_path):
+        """Test with custom test command."""
+        cmd = build_test_command(
+            RunPlan(
+                test_command="python",
+                test_args=["-m", "unittest", "discover"],
+                working_dir=tmp_path,
+            ),
+            "3.11",
+        )
+
+        # No --with for "python": it is always present in the isolated env.
+        assert "--with" not in cmd
+        assert cmd[-4:] == ["python", "-m", "unittest", "discover"]
 
 
 class TestRunSingleTest:
@@ -154,10 +158,7 @@ class TestRunSingleTest:
             )
 
             result = run_single_test(
-                version="3.11",
-                test_command="pytest",
-                test_args=[],
-                capture_output=True,
+                RunPlan(test_command="pytest", test_args=[], capture_output=True), "3.11"
             )
 
             assert result.success is True
@@ -175,10 +176,7 @@ class TestRunSingleTest:
             )
 
             result = run_single_test(
-                version="3.11",
-                test_command="pytest",
-                test_args=[],
-                capture_output=True,
+                RunPlan(test_command="pytest", test_args=[], capture_output=True), "3.11"
             )
 
             assert result.success is False
@@ -187,11 +185,7 @@ class TestRunSingleTest:
     def test_uv_not_found(self):
         """Test when uv is not found."""
         with patch("subprocess.run", side_effect=FileNotFoundError):
-            result = run_single_test(
-                version="3.11",
-                test_command="pytest",
-                test_args=[],
-            )
+            result = run_single_test(RunPlan(test_command="pytest", test_args=[]), "3.11")
 
             assert result.success is False
             assert result.return_code == -1
@@ -203,10 +197,7 @@ class TestRunSingleTest:
             mock_run.return_value = MagicMock(returncode=0)
 
             result = run_single_test(
-                version="3.11",
-                test_command="pytest",
-                test_args=[],
-                capture_output=False,
+                RunPlan(test_command="pytest", test_args=[], capture_output=False), "3.11"
             )
 
             assert result.output is None
@@ -226,9 +217,7 @@ class TestRunTestsSequential:
             ]
 
             results = run_tests_sequential(
-                versions=["3.11", "3.12", "3.13"],
-                test_command="pytest",
-                test_args=[],
+                RunPlan(versions=["3.11", "3.12", "3.13"], test_command="pytest", test_args=[])
             )
 
             assert len(results) == 3
@@ -244,16 +233,22 @@ class TestRunTestsSequential:
             ]
 
             results = run_tests_sequential(
-                versions=["3.11", "3.12", "3.13"],
-                test_command="pytest",
-                test_args=[],
-                fail_fast=True,
+                RunPlan(
+                    versions=["3.11", "3.12", "3.13"],
+                    test_command="pytest",
+                    test_args=[],
+                    fail_fast=True,
+                )
             )
 
-            assert len(results) == 2
+            # 3.13 never ran, but it is recorded as skipped rather than
+            # silently dropped, so reports can say what was not tested.
+            assert len(results) == 3
             assert results["3.11"].success is True
             assert results["3.12"].success is False
-            assert "3.13" not in results
+            assert results["3.12"].skipped is False
+            assert results["3.13"].skipped is True
+            assert results["3.13"].success is False
 
     def test_one_fails_continue(self):
         """Test continuing after failure when fail_fast=False."""
@@ -265,10 +260,12 @@ class TestRunTestsSequential:
             ]
 
             results = run_tests_sequential(
-                versions=["3.11", "3.12", "3.13"],
-                test_command="pytest",
-                test_args=[],
-                fail_fast=False,
+                RunPlan(
+                    versions=["3.11", "3.12", "3.13"],
+                    test_command="pytest",
+                    test_args=[],
+                    fail_fast=False,
+                )
             )
 
             assert len(results) == 3
@@ -278,11 +275,7 @@ class TestRunTestsSequential:
 
     def test_empty_versions(self):
         """Test with empty versions list."""
-        results = run_tests_sequential(
-            versions=[],
-            test_command="pytest",
-            test_args=[],
-        )
+        results = run_tests_sequential(RunPlan(versions=[], test_command="pytest", test_args=[]))
 
         assert results == {}
 
@@ -302,11 +295,10 @@ class TestRunTestsSequential:
             mock_run.side_effect = list(expected_results)
 
             run_tests_sequential(
-                versions=["3.11", "3.12"],
-                test_command="pytest",
-                test_args=[],
-                fail_fast=False,
-                on_status_change=track_status,
+                RunPlan(
+                    versions=["3.11", "3.12"], test_command="pytest", test_args=[], fail_fast=False
+                ),
+                track_status,
             )
 
         assert status_updates == [
@@ -316,8 +308,8 @@ class TestRunTestsSequential:
             ("3.12", TestStatus.FAILED, expected_results[1]),
         ]
 
-    def test_status_callback_stops_after_fail_fast(self):
-        """Test that no callback fires for versions skipped by fail_fast."""
+    def test_status_callback_reports_skipped_after_fail_fast(self):
+        """Versions skipped by fail-fast are reported as SKIPPED."""
         status_updates = []
 
         def track_status(version, status, result):
@@ -329,44 +321,30 @@ class TestRunTestsSequential:
             ]
 
             run_tests_sequential(
-                versions=["3.11", "3.12"],
-                test_command="pytest",
-                test_args=[],
-                fail_fast=True,
-                on_status_change=track_status,
+                RunPlan(
+                    versions=["3.11", "3.12"], test_command="pytest", test_args=[], fail_fast=True
+                ),
+                track_status,
             )
 
-        versions_seen = {v for v, _, _ in status_updates}
-        assert versions_seen == {"3.11"}
+        assert {v for v, _, _ in status_updates} == {"3.11", "3.12"}
+        skipped = [(v, s) for v, s, _ in status_updates if s is TestStatus.SKIPPED]
+        assert skipped == [("3.12", TestStatus.SKIPPED)]
 
-    def test_passes_working_dir(self):
-        """Test that working directory is passed correctly."""
+    def test_passes_plan_to_each_run(self):
+        """The plan is handed to the executor whole, not unpacked field by field."""
         with patch("testudos.executor.run_single_test") as mock_run:
             mock_run.return_value = TestResult(version="3.11", success=True, return_code=0)
-            working_dir = Path("/test/path")
-
-            run_tests_sequential(
+            plan = RunPlan(
                 versions=["3.11"],
                 test_command="pytest",
                 test_args=["-v"],
-                working_dir=working_dir,
+                working_dir=Path("/test/path"),
             )
 
-            mock_run.assert_called_once_with(
-                version="3.11",
-                test_command="pytest",
-                test_args=["-v"],
-                working_dir=working_dir,
-                capture_output=False,
-                timeout=None,
-                coverage=False,
-                coverage_source=None,
-                default_index=None,
-                index=None,
-                find_links=None,
-                no_index=False,
-                index_strategy=None,
-            )
+            run_tests_sequential(plan)
+
+            mock_run.assert_called_once_with(plan, "3.11")
 
 
 class TestTestStatus:
@@ -392,9 +370,7 @@ class TestRunSingleTestAsync:
 
         with patch("asyncio.create_subprocess_exec", return_value=mock_proc):
             result = await run_single_test_async(
-                version="3.11",
-                test_command="pytest",
-                test_args=[],
+                RunPlan(test_command="pytest", test_args=[]), "3.11"
             )
 
             assert result.success is True
@@ -410,9 +386,7 @@ class TestRunSingleTestAsync:
 
         with patch("asyncio.create_subprocess_exec", return_value=mock_proc):
             result = await run_single_test_async(
-                version="3.11",
-                test_command="pytest",
-                test_args=[],
+                RunPlan(test_command="pytest", test_args=[]), "3.11"
             )
 
             assert result.success is False
@@ -423,9 +397,7 @@ class TestRunSingleTestAsync:
         """Test when uv is not found."""
         with patch("asyncio.create_subprocess_exec", side_effect=FileNotFoundError):
             result = await run_single_test_async(
-                version="3.11",
-                test_command="pytest",
-                test_args=[],
+                RunPlan(test_command="pytest", test_args=[]), "3.11"
             )
 
             assert result.success is False
@@ -440,9 +412,7 @@ class TestRunSingleTestAsync:
 
         with patch("asyncio.create_subprocess_exec", return_value=mock_proc):
             result = await run_single_test_async(
-                version="3.11",
-                test_command="pytest",
-                test_args=[],
+                RunPlan(test_command="pytest", test_args=[]), "3.11"
             )
 
             assert result.duration is not None
@@ -460,9 +430,7 @@ class TestRunTestsParallelAsync:
 
         with patch("asyncio.create_subprocess_exec", return_value=mock_proc):
             results = await run_tests_parallel_async(
-                versions=["3.11", "3.12", "3.13"],
-                test_command="pytest",
-                test_args=[],
+                RunPlan(versions=["3.11", "3.12", "3.13"], test_command="pytest", test_args=[])
             )
 
             assert len(results) == 3
@@ -496,9 +464,7 @@ class TestRunTestsParallelAsync:
 
         with patch("asyncio.create_subprocess_exec", side_effect=create_mock_proc):
             results = await run_tests_parallel_async(
-                versions=["3.11", "3.12", "3.13"],
-                test_command="pytest",
-                test_args=[],
+                RunPlan(versions=["3.11", "3.12", "3.13"], test_command="pytest", test_args=[])
             )
 
             # All versions should be tested (no fail-fast in parallel)
@@ -510,9 +476,7 @@ class TestRunTestsParallelAsync:
     async def test_empty_versions(self):
         """Test with empty versions list."""
         results = await run_tests_parallel_async(
-            versions=[],
-            test_command="pytest",
-            test_args=[],
+            RunPlan(versions=[], test_command="pytest", test_args=[])
         )
 
         assert results == {}
@@ -539,10 +503,12 @@ class TestRunTestsParallelAsync:
 
         with patch("asyncio.create_subprocess_exec", side_effect=create_mock_proc):
             results = await run_tests_parallel_async(
-                versions=["3.11", "3.12", "3.13", "3.14"],
-                test_command="pytest",
-                test_args=[],
-                max_concurrent=2,  # Limit to 2 concurrent
+                RunPlan(
+                    versions=["3.11", "3.12", "3.13", "3.14"],
+                    test_command="pytest",
+                    test_args=[],
+                    max_jobs=2,
+                )
             )
 
             assert len(results) == 4
@@ -562,10 +528,7 @@ class TestRunTestsParallelAsync:
 
         with patch("asyncio.create_subprocess_exec", return_value=mock_proc):
             await run_tests_parallel_async(
-                versions=["3.11"],
-                test_command="pytest",
-                test_args=[],
-                on_status_change=track_status,
+                RunPlan(versions=["3.11"], test_command="pytest", test_args=[]), track_status
             )
 
         # Should have PENDING, RUNNING, and PASSED updates
@@ -590,9 +553,7 @@ class TestRunTestsParallelAsync:
 
         with patch("asyncio.create_subprocess_exec", side_effect=create_mock_proc):
             results = await run_tests_parallel_async(
-                versions=["3.11", "3.12", "3.13"],
-                test_command="pytest",
-                test_args=[],
+                RunPlan(versions=["3.11", "3.12", "3.13"], test_command="pytest", test_args=[])
             )
 
             # All versions should have results
@@ -616,10 +577,12 @@ class TestRunTestsParallelAsync:
 
         with patch("asyncio.create_subprocess_exec", side_effect=create_mock_proc):
             await run_tests_parallel_async(
-                versions=["3.11"],
-                test_command="pytest",
-                test_args=[],
-                working_dir=Path("/test/path"),
+                RunPlan(
+                    versions=["3.11"],
+                    test_command="pytest",
+                    test_args=[],
+                    working_dir=Path("/test/path"),
+                )
             )
 
             assert captured_cwd == Path("/test/path")
@@ -632,9 +595,7 @@ class TestRunTestsParallelAsync:
 
         with patch("asyncio.create_subprocess_exec", return_value=mock_proc):
             results = await run_tests_parallel_async(
-                versions=["3.11"],
-                test_command="pytest",
-                test_args=[],
+                RunPlan(versions=["3.11"], test_command="pytest", test_args=[])
             )
 
             assert results["3.11"].output == "captured stdout"
@@ -663,11 +624,13 @@ class TestSingleCommandBuilder:
 
         for version, argv in zip(plan.versions, plan.command_args, strict=True):
             assert argv == build_test_command(
-                version=version,
-                test_command="pytest",
-                test_args=["-v", "--tb=short"],
-                working_dir=tmp_path,
-                index=["https://example.com/simple"],
+                RunPlan(
+                    test_command="pytest",
+                    test_args=["-v", "--tb=short"],
+                    working_dir=tmp_path,
+                    index=["https://example.com/simple"],
+                ),
+                version,
             )
 
     def test_displayed_command_is_shell_quoted(self, tmp_path):

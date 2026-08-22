@@ -104,8 +104,13 @@ class PackageResult:
 
     @property
     def failed_count(self) -> int:
-        """Number of versions that failed."""
-        return sum(1 for r in self.results.values() if not r.success)
+        """Number of versions that ran and failed."""
+        return sum(1 for r in self.results.values() if not r.success and not r.skipped)
+
+    @property
+    def skipped_count(self) -> int:
+        """Number of versions fail-fast prevented from running."""
+        return sum(1 for r in self.results.values() if r.skipped)
 
     def get_failed_output(self) -> str:
         """Get formatted output for failed tests.
@@ -115,7 +120,7 @@ class PackageResult:
         """
         lines: list[str] = []
         for version, result in sorted(self.results.items()):
-            if not result.success:
+            if not result.success and not result.skipped:
                 lines.append(f"\n{'=' * 60}")
                 lines.append(f"Package: {self.package.display_name}")
                 lines.append(f"Python {version}")
@@ -173,11 +178,13 @@ class WorkspaceResult:
         total_versions = 0
         passed_versions = 0
         failed_versions = 0
+        skipped_versions = 0
 
         for pr in self.package_results.values():
             total_versions += len(pr.results)
             passed_versions += pr.passed_count
             failed_versions += pr.failed_count
+            skipped_versions += pr.skipped_count
 
         return {
             "total_packages": self.total_packages,
@@ -186,6 +193,7 @@ class WorkspaceResult:
             "total_versions": total_versions,
             "passed_versions": passed_versions,
             "failed_versions": failed_versions,
+            "skipped_versions": skipped_versions,
         }
 
 

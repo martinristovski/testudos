@@ -99,6 +99,8 @@ class ParallelProgressDisplay:
                 elif status == TestStatus.RUNNING:
                     # Use a spinner character for running tests
                     status_text = Text("⠋ Running...", style="yellow")
+                elif status == TestStatus.SKIPPED:
+                    status_text = Text("- Skipped", style="dim")
                 elif status == TestStatus.PASSED:
                     duration = f" ({result.duration:.1f}s)" if result and result.duration else ""
                     status_text = Text(f"✓ Passed{duration}", style="green")
@@ -263,6 +265,8 @@ class MultiPackageProgressDisplay:
                         status_text = Text("○ Pending", style="dim")
                     elif status == TestStatus.RUNNING:
                         status_text = Text("⠋ Running...", style="yellow")
+                    elif status == TestStatus.SKIPPED:
+                        status_text = Text("- Skipped", style="dim")
                     elif status == TestStatus.PASSED:
                         duration = (
                             f" ({result.duration:.1f}s)" if result and result.duration else ""
@@ -301,7 +305,9 @@ def display_results(
 
     for version in sorted(results.keys(), key=version_sort_key):
         result = results[version]
-        if result.success:
+        if result.skipped:
+            status = "[dim]SKIPPED[/dim]"
+        elif result.success:
             status = "[green]PASSED[/green]"
         else:
             status = f"[red]FAILED[/red] (exit code: {result.return_code})"
@@ -312,13 +318,17 @@ def display_results(
 
     # Summary
     passed = sum(1 for r in results.values() if r.success)
+    skipped = sum(1 for r in results.values() if r.skipped)
     total = len(results)
     # Use wall-clock time if provided, otherwise sum individual durations
     if wall_clock_time is not None:
         total_duration = wall_clock_time
     else:
         total_duration = sum(r.duration or 0 for r in results.values())
-    console.print(f"\n[bold]Summary:[/bold] {passed}/{total} passed in {total_duration:.1f}s")
+    skipped_note = f", {skipped} skipped" if skipped else ""
+    console.print(
+        f"\n[bold]Summary:[/bold] {passed}/{total} passed{skipped_note} in {total_duration:.1f}s"
+    )
 
 
 def display_versions_table(supported: list[str], test_versions: list[str]) -> None:

@@ -9,6 +9,8 @@ import sys
 
 import pytest
 
+from testudos.runner import RunPlan
+
 
 @pytest.fixture
 def package_with_dependencies(tmp_path):
@@ -228,11 +230,13 @@ class TestDependencyInstallation:
         from testudos.executor import run_single_test
 
         result = run_single_test(
-            version=f"3.{sys.version_info.minor}",  # Use current Python version
-            test_command="pytest",
-            test_args=["-v"],
-            working_dir=package_with_dependencies,
-            capture_output=True,
+            RunPlan(
+                test_command="pytest",
+                test_args=["-v"],
+                working_dir=package_with_dependencies,
+                capture_output=True,
+            ),
+            f"3.{sys.version_info.minor}",
         )
 
         # Print output for debugging if test fails
@@ -255,11 +259,13 @@ class TestDependencyInstallation:
         from testudos.executor import run_single_test
 
         result = run_single_test(
-            version=f"3.{sys.version_info.minor}",
-            test_command="pytest",
-            test_args=["-v"],
-            working_dir=package_with_multiple_dependencies,
-            capture_output=True,
+            RunPlan(
+                test_command="pytest",
+                test_args=["-v"],
+                working_dir=package_with_multiple_dependencies,
+                capture_output=True,
+            ),
+            f"3.{sys.version_info.minor}",
         )
 
         if not result.success:
@@ -283,11 +289,13 @@ class TestDependencyInstallation:
         from testudos.executor import run_single_test
 
         result = run_single_test(
-            version=f"3.{sys.version_info.minor}",
-            test_command="pytest",
-            test_args=["-v", "-k", "test_package_module_uses_dependency"],
-            working_dir=package_with_dependencies,
-            capture_output=True,
+            RunPlan(
+                test_command="pytest",
+                test_args=["-v", "-k", "test_package_module_uses_dependency"],
+                working_dir=package_with_dependencies,
+                capture_output=True,
+            ),
+            f"3.{sys.version_info.minor}",
         )
 
         if not result.success:
@@ -383,11 +391,13 @@ def test_certifi_available():
         from testudos.executor import run_single_test
 
         result = run_single_test(
-            version=f"3.{sys.version_info.minor}",
-            test_command="pytest",
-            test_args=["-v"],
-            working_dir=package_with_transitive_dependencies,
-            capture_output=True,
+            RunPlan(
+                test_command="pytest",
+                test_args=["-v"],
+                working_dir=package_with_transitive_dependencies,
+                capture_output=True,
+            ),
+            f"3.{sys.version_info.minor}",
         )
 
         if not result.success:
