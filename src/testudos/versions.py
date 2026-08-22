@@ -130,10 +130,15 @@ def cache_config_context(config: CacheConfig) -> Generator[CacheConfig, None, No
         set_cache_config(old_config)
 
 
-# Retry configuration for API calls
-MAX_RETRIES = 3
-INITIAL_BACKOFF = 1.0  # seconds
-MAX_BACKOFF = 10.0  # seconds
+# Retry configuration for API calls.
+#
+# This runs before any test starts, and a stale cache or the bundled list is a
+# perfectly good answer, so the budget is deliberately small: two attempts at
+# API_TIMEOUT with one short pause between them, roughly 10s worst case rather
+# than the ~33s a 3x10s-plus-backoff schedule cost on every offline invocation.
+MAX_RETRIES = 2
+INITIAL_BACKOFF = 0.5  # seconds
+MAX_BACKOFF = 2.0  # seconds
 BACKOFF_MULTIPLIER = 2.0
 
 

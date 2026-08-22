@@ -16,6 +16,7 @@ from testudos.executor import (
     run_single_test_async,
     run_tests_parallel_async,
     run_tests_sequential,
+    validate_test_dependency,
 )
 from testudos.runner import RunPlan
 
@@ -659,3 +660,54 @@ class TestSingleCommandBuilder:
                 parallel=False,
                 max_jobs=None,
             )
+
+
+class TestTestDependencies:
+    """Extra packages for the isolated environment.
+
+    `uv run --isolated` installs the project and its runtime dependencies
+    only, so a suite needing pytest plugins has to name them.
+    """
+
+    def test_dependencies_become_with_flags(self, tmp_path):
+        cmd = build_test_command(
+            RunPlan(test_dependencies=["pytest-asyncio", "pytest-cov>=7"], working_dir=tmp_path),
+            "3.11",
+        )
+        assert cmd.count("--with") == 3  # pytest, plus the two named packages
+        assert "pytest-asyncio" in cmd
+        assert "pytest-cov>=7" in cmd
+
+    def test_no_dependencies_adds_nothing(self, tmp_path):
+        cmd = build_test_command(RunPlan(working_dir=tmp_path), "3.11")
+        assert cmd.count("--with") == 1
+
+    @pytest.mark.parametrize(
+        "requirement",
+        [
+            "pytest-asyncio",
+            "pytest-cov>=7.0.0",
+            "pkg[extra]",
+            "pkg==1.2.3",
+            "pkg; python_version < '3.11'",
+        ],
+    )
+    def test_accepts_pep508_requirements(self, requirement):
+        assert validate_test_dependency(requirement) == requirement
+
+    @pytest.mark.parametrize("requirement", ["", "   ", "pkg`whoami`", "pkg$(id)", "pkg&&ls"])
+    def test_rejects_shell_metacharacters(self, requirement):
+        with pytest.raises(CommandValidationError):
+            validate_test_dependency(requirement)
+
+    def test_cli_with_flag_adds_to_configured_dependencies(self, tmp_path):
+        from testudos.config import TestudosConfig
+        from testudos.runner import RunOptions
+
+        plan = RunPlan.from_options(
+            versions=["3.11"],
+            working_dir=tmp_path,
+            config=TestudosConfig(test_dependencies=["from-config"]),
+            options=RunOptions(test_dependencies=["from-cli"]),
+        )
+        assert plan.test_dependencies == ["from-config", "from-cli"]

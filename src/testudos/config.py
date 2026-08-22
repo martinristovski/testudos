@@ -39,6 +39,11 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
     ),
     "test-command": (str, False, "test command to run (e.g., 'pytest')"),
     "test-args": (list, False, "list of test arguments"),
+    "test-dependencies": (
+        list,
+        False,
+        "extra packages to install in each isolated environment (e.g. pytest plugins)",
+    ),
     "parallel": (bool, False, "whether to run tests in parallel"),
     "max-jobs": ((int, type(None)), False, "maximum number of parallel jobs"),
     # Coverage options
@@ -136,6 +141,12 @@ def validate_config(config: dict[str, Any]) -> list[str]:
             if not all(isinstance(v, str) for v in value):
                 raise ConfigValidationError(
                     f"Configuration 'test-args' must be a list of strings, got {value}"
+                )
+
+        if key == "test-dependencies" and value is not None:
+            if not all(isinstance(v, str) for v in value):
+                raise ConfigValidationError(
+                    f"Configuration 'test-dependencies' must be a list of strings, got {value}"
                 )
 
         if key == "max-jobs" and value is not None:
@@ -250,6 +261,7 @@ class TestudosConfig:
     offline = false                               # Skip API call, use cached/bundled versions only
     test-command = "pytest"                      # Test command to run (default: pytest)
     test-args = ["-v", "--tb=short"]            # Additional arguments for test command
+    test-dependencies = ["pytest-asyncio"]      # Extra packages for the isolated environments
     parallel = false                             # Run tests in parallel (default: false)
     max-jobs = 4                                 # Max parallel jobs (default: number of versions)
     timeout = 300                                # Timeout per version in seconds (default: none)
@@ -272,6 +284,7 @@ class TestudosConfig:
     offline: bool = False
     test_command: str = "pytest"
     test_args: list[str] = field(default_factory=list)
+    test_dependencies: list[str] = field(default_factory=list)
     parallel: bool = False
     max_jobs: int | None = None
     timeout: float | None = None
@@ -337,6 +350,7 @@ class TestudosConfig:
             offline=tool_config.get("offline", False),
             test_command=tool_config.get("test-command", "pytest"),
             test_args=tool_config.get("test-args", []),
+            test_dependencies=tool_config.get("test-dependencies", []),
             parallel=tool_config.get("parallel", False),
             max_jobs=tool_config.get("max-jobs"),
             timeout=tool_config.get("timeout"),

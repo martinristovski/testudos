@@ -37,6 +37,8 @@ class RunOptions:
         timeout: Timeout in seconds per Python version (None = no timeout)
         coverage: Whether to collect coverage data
         coverage_source: Source directories for coverage measurement
+        test_dependencies: Extra packages to install in each isolated
+            environment, added to any configured in pyproject.toml
         default_index: URL of the default package index (replaces PyPI)
         index: List of additional package index URLs
         find_links: List of local/remote directories for packages
@@ -54,6 +56,7 @@ class RunOptions:
     timeout: float | None = None
     coverage: bool = False
     coverage_source: list[str] | None = None
+    test_dependencies: list[str] | None = None
     default_index: str | None = None
     index: list[str] | None = None
     find_links: list[str] | None = None
@@ -76,6 +79,9 @@ class RunPlan:
         versions: Python versions that will be tested
         test_command: The test command to run
         test_args: Additional arguments for the test command
+        test_dependencies: Extra packages to install in each isolated
+            environment, for test suites that need more than the project's
+            own runtime dependencies (pytest plugins, for instance)
         working_dir: Working directory for test execution
         parallel: Whether tests will run in parallel
         max_jobs: Maximum parallel jobs (None = one per version)
@@ -97,6 +103,7 @@ class RunPlan:
     versions: list[str] = field(default_factory=list)
     test_command: str = "pytest"
     test_args: list[str] = field(default_factory=list)
+    test_dependencies: list[str] = field(default_factory=list)
     working_dir: Path = Path(".")
     parallel: bool = False
     max_jobs: int | None = None
@@ -156,6 +163,9 @@ class RunPlan:
             versions=versions,
             test_command=config.test_command,
             test_args=config.test_args,
+            test_dependencies=(
+                list(config.test_dependencies) + list(options.test_dependencies or [])
+            ),
             working_dir=working_dir,
             parallel=options.parallel or config.parallel,
             max_jobs=options.max_jobs if options.max_jobs is not None else config.max_jobs,

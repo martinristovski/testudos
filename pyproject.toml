@@ -79,6 +79,15 @@ ignore = []
 # Test doubles routinely accept arguments they do not use.
 "tests/*" = ["ARG001", "ARG002", "ARG005"]
 
+[tool.testudos]
+# `uv run --isolated` installs testudos and its runtime dependencies; the test
+# suite needs these on top. Without them the dogfood run fails on every async
+# test, which is what kept the test runners in [project.dependencies].
+test-dependencies = [
+    "pytest-asyncio>=1.3.0",
+    "pytest-cov>=7.0.0",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]

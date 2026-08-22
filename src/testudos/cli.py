@@ -529,6 +529,14 @@ def run(
             max=100,
         ),
     ] = None,
+    test_dependency: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--with",
+            help="Extra package to install in each isolated environment "
+            "(repeatable, e.g. --with pytest-asyncio)",
+        ),
+    ] = None,
     coverage_source: Annotated[
         list[str] | None,
         typer.Option(
@@ -683,6 +691,7 @@ def run(
             coverage_report=coverage_report,
             coverage_fail_under=coverage_fail_under,
             coverage_source=coverage_source,
+            test_dependencies=test_dependency,
             default_index=default_index,
             index=index,
             find_links=find_links,
@@ -723,6 +732,7 @@ def run(
             coverage_report=coverage_report,
             coverage_fail_under=coverage_fail_under,
             coverage_source=coverage_source,
+            test_dependencies=test_dependency,
             default_index=default_index,
             index=index,
             find_links=find_links,
@@ -804,6 +814,7 @@ def run(
         timeout=effective_timeout,
         coverage=enable_coverage,
         coverage_source=effective_coverage_source,
+        test_dependencies=test_dependency,
         default_index=default_index,
         index=index,
         find_links=find_links,
@@ -906,6 +917,7 @@ def _run_multi_package(
     coverage_report: list[str] | None,
     coverage_fail_under: float | None,
     coverage_source: list[str] | None = None,
+    test_dependencies: list[str] | None = None,
     default_index: str | None = None,
     index: list[str] | None = None,
     find_links: list[str] | None = None,
@@ -932,6 +944,7 @@ def _run_multi_package(
         coverage_report: Coverage report formats
         coverage_fail_under: Minimum coverage threshold
         coverage_source: Source directories for coverage measurement
+        test_dependencies: Extra packages to install in each isolated environment
         default_index: URL of the default package index (replaces PyPI)
         index: List of additional package index URLs
         find_links: List of local/remote directories for packages
@@ -986,6 +999,7 @@ def _run_multi_package(
         timeout=timeout,
         coverage=coverage,
         coverage_source=coverage_source,
+        test_dependencies=test_dependencies,
         default_index=default_index,
         index=index,
         find_links=find_links,

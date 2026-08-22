@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 import httpx
 import pytest
+from conftest import PRERELEASE_CYCLES, STABLE_CYCLES, SUPPORTED_CYCLES
 from packaging.specifiers import SpecifierSet
 
 from testudos.versions import (
@@ -429,3 +430,44 @@ class TestSupportedVersionCache:
         )
 
         assert get_supported_versions() == [SupportedVersion("3.13"), SupportedVersion("3.14")]
+
+
+class TestEndoflifeApiContract:
+    """Exercise the real parsing path against a canned API response.
+
+    These used to reach the network and pass only because the bundled
+    fallback caught the failure, so a wrong assumption about the response
+    shape was invisible.
+    """
+
+    def test_supported_cycles_parsed_from_response(self, temp_cache_config):
+        assert [v.cycle for v in get_supported_versions()] == SUPPORTED_CYCLES
+
+    def test_eol_cycles_are_dropped(self, temp_cache_config):
+        assert "3.9" not in [v.cycle for v in get_supported_versions()]
+
+    def test_release_status_read_from_response(self, temp_cache_config):
+        versions = get_supported_versions()
+        assert [v.cycle for v in versions if v.prerelease] == PRERELEASE_CYCLES
+        assert [v.cycle for v in versions if not v.prerelease] == STABLE_CYCLES
+
+    def test_resolution_excludes_unreleased_cycle(self, temp_pyproject, temp_cache_config):
+        pyproject = temp_pyproject(">=3.11")
+        assert resolve_test_versions(pyproject) == ["3.11", "3.12", "3.13", "3.14"]
+
+    def test_resolution_includes_unreleased_cycle_on_request(
+        self, temp_pyproject, temp_cache_config
+    ):
+        pyproject = temp_pyproject(">=3.11")
+        assert resolve_test_versions(pyproject, include_prerelease=True) == [
+            "3.11",
+            "3.12",
+            "3.13",
+            "3.14",
+            "3.15",
+        ]
+
+    def test_no_real_http_request_is_attempted(self, temp_cache_config):
+        """The autouse stub fails loudly on any other host."""
+        with pytest.raises(AssertionError, match="real HTTP request"):
+            httpx.get("https://example.com/whatever")

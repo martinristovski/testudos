@@ -132,6 +132,52 @@ def validate_test_args(args: list[str]) -> list[str]:
     return [validate_test_arg(arg) for arg in args]
 
 
+# PEP 508 requirement strings: name, extras, version specifiers, environment
+# markers, URLs. The semicolon separating a marker is fine here — this becomes
+# one element of an argv list and never reaches a shell — but $ and backticks
+# are not, so a requirement can never be a command substitution.
+SAFE_REQUIREMENT_PATTERN = re.compile(r"^[A-Za-z0-9._\-\[\],<>=!~^*+:/@;' \"()]+$")
+
+
+def validate_test_dependency(requirement: str) -> str:
+    """Validate an extra dependency to install into the isolated environment.
+
+    Args:
+        requirement: A PEP 508 requirement, e.g. "pytest-asyncio>=1.3"
+
+    Returns:
+        The validated requirement
+
+    Raises:
+        CommandValidationError: If the requirement is empty or malformed
+    """
+    if not requirement.strip():
+        raise CommandValidationError("Test dependency cannot be empty")
+
+    if not SAFE_REQUIREMENT_PATTERN.match(requirement):
+        raise CommandValidationError(
+            f"Test dependency '{requirement}' contains invalid characters. "
+            "Expected a requirement like 'pytest-asyncio' or 'pytest-cov>=7'."
+        )
+
+    return requirement
+
+
+def validate_test_dependencies(requirements: list[str]) -> list[str]:
+    """Validate a list of extra dependencies.
+
+    Args:
+        requirements: List of PEP 508 requirement strings
+
+    Returns:
+        The validated list
+
+    Raises:
+        CommandValidationError: If any requirement is invalid
+    """
+    return [validate_test_dependency(r) for r in requirements]
+
+
 def validate_index_url(url: str) -> str:
     """Validate a package index URL.
 
@@ -299,6 +345,12 @@ def build_test_command(plan: RunPlan, version: str) -> list[str]:
     if plan.coverage:
         # Also ensure coverage is available in the isolated environment
         cmd.extend(["--with", "coverage"])
+
+    # `uv run --isolated` installs the project and its *runtime* dependencies.
+    # Anything the test suite needs on top — pytest plugins, fixtures packages —
+    # has to be named explicitly or it will not be there.
+    for requirement in validate_test_dependencies(plan.test_dependencies):
+        cmd.extend(["--with", requirement])
 
     if plan.working_dir:
         cmd.extend(["--directory", str(plan.working_dir)])
