@@ -25,7 +25,6 @@ from testudos.executor import (
     run_tests_parallel_async,
     run_tests_sequential,
     run_tests_sequential_async,
-    validate_test_args,
     validate_test_command,
     validate_version,
 )
@@ -76,7 +75,6 @@ __all__ = [
     "run_tests_parallel_async",
     "run_tests_sequential",
     "run_tests_sequential_async",
-    "validate_test_args",
     "validate_test_command",
     "validate_version",
     # Python Version

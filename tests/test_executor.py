@@ -21,6 +21,7 @@ from testudos.executor import (
     run_tests_parallel_async,
     run_tests_sequential,
     run_tests_sequential_async,
+    validate_test_command,
     validate_test_dependency,
 )
 from testudos.runner import RunPlan
@@ -804,12 +805,144 @@ class TestSingleCommandBuilder:
         with pytest.raises(CommandValidationError):
             RunPlan(
                 versions=["3.11"],
-                test_command="pytest",
-                test_args=["$(whoami)"],
+                test_command="-c",
+                test_args=[],
                 working_dir=tmp_path,
                 parallel=False,
                 max_jobs=None,
             )
+
+
+class TestCommandValidation:
+    """What is validated, and what is deliberately not.
+
+    Commands run as an argv list with shell=False and test arguments sit
+    after the command name, where uv stops parsing its own flags. Nothing in
+    an argument can reach a shell or reconfigure uv, so arguments are passed
+    through untouched. Regression: a regex validator rejected every argument
+    containing a `$`, and rejected any command containing a space, which broke
+    `python -m unittest discover`.
+    """
+
+    @pytest.mark.parametrize(
+        "arg",
+        [
+            "--ignore-glob=*$py.class",  # a documented pytest idiom
+            "-W",
+            "error:.*deprecated$:UserWarning",  # an anchored warning-filter regex
+            "not (slow or net)",
+            "--deselect=tests/test_x.py::test_y",
+            "--rootdir=$PWD",
+            "$(whoami)",
+            "`whoami`",
+            "a && b",
+        ],
+    )
+    def test_arguments_are_passed_through(self, arg, tmp_path):
+        """Every argument reaches the command as written."""
+        cmd = build_test_command(
+            RunPlan(test_command="pytest", test_args=[arg], working_dir=tmp_path), "3.11"
+        )
+
+        assert cmd[-1] == arg
+        # And it lands after the command name, where uv passes it through.
+        assert cmd.index(arg) > cmd.index("pytest")
+
+    def test_command_may_carry_its_own_arguments(self, tmp_path):
+        """`python -m unittest discover` no longer has to be split by hand."""
+        cmd = build_test_command(
+            RunPlan(test_command="python -m unittest discover", working_dir=tmp_path), "3.11"
+        )
+
+        assert cmd[-4:] == ["python", "-m", "unittest", "discover"]
+
+    def test_interpreter_is_not_installed_as_a_package(self, tmp_path):
+        """Only the program is a package, and an interpreter is always there."""
+        cmd = build_test_command(
+            RunPlan(test_command="python -m unittest discover", working_dir=tmp_path), "3.11"
+        )
+
+        assert "--with" not in cmd
+
+    def test_only_the_program_is_installed(self, tmp_path):
+        """A command's arguments are not package names."""
+        cmd = build_test_command(
+            RunPlan(test_command="pytest --strict-markers", working_dir=tmp_path), "3.11"
+        )
+
+        assert cmd[cmd.index("--with") + 1] == "pytest"
+        assert "--strict-markers" not in cmd[: cmd.index("--directory")]
+
+    def test_quoted_words_survive_splitting(self, tmp_path):
+        """shlex keeps a quoted argument as one word."""
+        cmd = build_test_command(
+            RunPlan(test_command='pytest -k "slow tests"', working_dir=tmp_path), "3.11"
+        )
+
+        assert cmd[-3:] == ["pytest", "-k", "slow tests"]
+
+    @pytest.mark.parametrize("command", ["", "   "])
+    def test_empty_command_is_rejected(self, command):
+        with pytest.raises(CommandValidationError, match="cannot be empty"):
+            validate_test_command(command)
+
+    def test_unbalanced_quotes_are_rejected(self):
+        """shlex cannot split it, so say so rather than raising ValueError."""
+        with pytest.raises(CommandValidationError, match="could not be parsed"):
+            validate_test_command("pytest -k 'unclosed")
+
+    @pytest.mark.parametrize("command", ["-c", "--python=3.9"])
+    def test_command_starting_with_a_dash_is_rejected(self, command):
+        """uv run would read it as one of its own options, not as the command.
+
+        This is the one command-side input that genuinely misbehaves, and the
+        old character-class check let `-c` through.
+        """
+        with pytest.raises(CommandValidationError, match="uv run"):
+            validate_test_command(command)
+
+
+class TestCoverageTarget:
+    """`coverage run` is the interpreter, so it cannot be handed one."""
+
+    def test_module_command_drops_the_interpreter(self, tmp_path):
+        """`python -m unittest` must not become `-m python -m unittest`."""
+        cmd = build_test_command(
+            RunPlan(
+                test_command="python -m unittest discover",
+                working_dir=tmp_path,
+                coverage=True,
+            ),
+            "3.11",
+        )
+
+        assert cmd[-3:] == ["-m", "unittest", "discover"]
+        assert "python" not in cmd[cmd.index("coverage") :]
+
+    def test_script_command_drops_the_interpreter(self, tmp_path):
+        """A script is run directly, with no -m."""
+        cmd = build_test_command(
+            RunPlan(test_command="python run_tests.py", working_dir=tmp_path, coverage=True),
+            "3.11",
+        )
+
+        assert cmd[-1] == "run_tests.py"
+        assert cmd[-2] != "-m"
+
+    def test_console_script_is_run_as_a_module(self, tmp_path):
+        """The existing pytest shape is unchanged."""
+        cmd = build_test_command(
+            RunPlan(test_command="pytest", working_dir=tmp_path, coverage=True), "3.11"
+        )
+
+        assert cmd[-2:] == ["-m", "pytest"]
+
+    def test_console_script_keeps_its_own_arguments(self, tmp_path):
+        cmd = build_test_command(
+            RunPlan(test_command="pytest -x", working_dir=tmp_path, coverage=True), "3.11"
+        )
+
+        assert cmd[-3:] == ["-m", "pytest", "-x"]
 
 
 class TestTestDependencies:
