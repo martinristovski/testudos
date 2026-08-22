@@ -5,6 +5,88 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.21.0] - 2026-08-22
+
+Follow-up to an architecture review. Two advertised features were broken, the
+option-threading that caused them is gone, and the docs now describe what
+actually ships.
+
+### Fixed
+- `testudos run --python 3.14.0rc1` — an example in the CLI's own help —
+  crashed with an unhandled `ValueError`. Three sort keys in `ui.py` split each
+  version on `.` and called `int()` on the parts, so `"3.14rc1"` raised while
+  rendering the results table. A shared `version_sort_key()` now parses
+  properly and sorts unparseable input last instead of raising.
+- `--parallel-packages` did not run packages in parallel. `TestRunner.run_async()`
+  fell through to the blocking `run_tests_sequential()`, stalling the event
+  loop and serialising every package (and freezing the live display).
+  `run_tests_sequential_async()` awaits each subprocess instead.
+- Pre-release Python cycles are now genuinely excluded by default. The
+  `--include-prerelease` flag previously had no effect at all: endoflife.date
+  reports an in-development cycle as a bare `"3.15"`, so both branches of the
+  check returned the same answer and unreleased Pythons could silently join a
+  test matrix. Release status is now read from the API's `latest` and
+  `releaseDate` fields.
+- `--dry-run --coverage` no longer creates `.testudos/coverage/` in a project
+  it promised not to touch. The coverage path getters created directories as a
+  side effect; creation moved to an explicit `ensure_coverage_dir()`.
+- Fail-fast no longer erases the versions it never reached. A three-version run
+  that failed on the first reported `0/1 passed` and dropped the rest; skipped
+  versions are now recorded with `TestStatus.SKIPPED`, rendered as `SKIPPED`,
+  counted separately in the summary, and reported in `--format json`.
+- `--coverage-fail-under` is checked against exact totals. The summary was
+  scraped from the terminal report when a `term` format was requested, and that
+  report rounds — at 79.6% coverage it says 80%, and the threshold passed.
+- A relative `working_dir` was applied twice. uv resolves `--directory` against
+  the process cwd and the executor also sets `cwd`, so
+  `TestRunner(project_path=Path("pkg"))` looked for `pkg/pkg`. Plans now resolve
+  it to an absolute path.
+
+### Added
+- `test-dependencies` config key and a matching `--with` flag, injecting extra
+  packages into each isolated environment. `uv run --isolated` installs only a
+  project's *runtime* dependencies, so a suite needing pytest plugins
+  previously had no way to get them.
+- `testudos versions` shows whether each cycle is stable or pre-release, and
+  names any pre-release it excluded.
+- `tests/conftest.py` stubs the endoflife.date API and isolates the version
+  cache per test.
+
+### Changed
+- `RunPlan` is now the single fully resolved execution spec, built by
+  `RunPlan.from_options()`, and the executor takes nothing else:
+  `run_tests_sequential` went from 15 parameters to 2,
+  `run_tests_parallel_async` from 14 to 2, `build_test_command` from 11 to 2.
+  A single option like `index-strategy` appeared 46 times across four modules;
+  it now appears 23.
+- Every `uv run` command comes from `executor.build_test_command()`. `RunPlan`
+  re-implemented it (without validation, and joining argv on spaces) and
+  `coverage.build_coverage_test_args()` was a third, unreferenced copy. Dry-run
+  output is now the real command, shell-quoted.
+- `pytest`, `pytest-asyncio` and `pytest-cov` are dev dependencies rather than
+  runtime dependencies, so installing testudos no longer pulls a test stack
+  into the tool environment. `coverage` moved to a `coverage` extra — the one
+  the README already documented.
+- The endoflife.date retry budget is two attempts at a 5s timeout, down from
+  three at 10s plus 3s of backoff; an offline invocation blocked for up to ~33s
+  before falling back.
+- CI runs the full 3.10–3.13 matrix and the dogfood job on pull requests, not
+  only on `main`.
+- Documentation rewritten to describe what ships. `docs/ARCHITECTURE.md` is now
+  a single reference with a dated decision log; `DESIGN_DECISIONS.md`,
+  `MULTI_PACKAGE_DESIGN.md` and `IMPLEMENTATION_ROADMAP.md` folded into it. The
+  README documents every current flag, and no longer suggests
+  `pip install testudos[coverage]` against a non-existent extra or
+  `testudos run --no-color` against an option that lives on the app.
+
+### Removed
+- `ExecutorError`, `CoverageError`, `CoverageNotAvailableError` and
+  `MultiPackageRunnerError`, none of which were ever raised, plus a dead
+  `except ExecutorError` handler.
+- `TestudosConfig.get_effective_max_jobs()`, `validate_version_list()` and
+  `version_strings()`, none of which had a caller outside their own tests.
+- `coverage.build_coverage_test_args()` and `_parse_coverage_report()`.
+
 ## [0.20.0] - 2026-08-22
 
 ### Added

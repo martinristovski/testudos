@@ -9,237 +9,263 @@ A testing harness for Python packages using [uv](https://docs.astral.sh/uv/)'s i
 
 ## Overview
 
-Testudos simplifies running your Python package's test suite across multiple Python versions. It automatically determines which versions to test based on:
+Testudos runs your test suite across every Python version that is both still
+supported upstream and compatible with your package. It works out which
+versions those are by intersecting two sources:
 
-1. **Currently supported Python versions** - Fetched from [endoflife.date](https://endoflife.date/python)
-2. **Your package's compatibility** - Parsed from `requires-python` in `pyproject.toml`
+1. **Currently supported Python versions** — from [endoflife.date](https://endoflife.date/python)
+2. **Your package's compatibility** — the `requires-python` field in your `pyproject.toml`
 
-Only versions that are both *still supported by Python* and *compatible with your package* are tested.
+Cycles that endoflife.date lists but that have no stable release yet (a
+Python still in alpha, beta or rc) are left out unless you ask for them with
+`--include-prerelease`.
 
-## Quick Start
+## Quick start
 
 ```bash
-# Install testudos
+# Install
 uv tool install testudos
 
-# Run tests on all compatible Python versions
-testudos run
-
-# Run tests in parallel for speed
-testudos run --parallel
-
-# See which versions would be tested
+# See which versions would be tested, and why
 testudos versions
 
-# Preview commands without running (dry-run)
+# Run the suite on all of them
+testudos run
+
+# Run them concurrently
+testudos run --parallel
+
+# Show the exact commands without running anything
 testudos run --dry-run
 ```
 
 ## Installation
 
 ```bash
-# Using uv (recommended)
-uv tool install testudos
-
-# Using pip
+uv tool install testudos    # recommended
 pip install testudos
 ```
 
+To use `testudos coverage combine` and `testudos coverage report`, which shell
+out to coverage.py on your machine, install the extra:
+
+```bash
+uv tool install 'testudos[coverage]'
+pip install 'testudos[coverage]'
+```
+
+Collecting coverage during `testudos run` does **not** need this — each
+isolated environment gets its own copy of coverage.
+
 ### Requirements
 
-- Python 3.10+
-- [uv](https://docs.astral.sh/uv/) - Fast Python package installer
+- Python 3.10 or newer
+- [uv](https://docs.astral.sh/uv/)
+
+## How it works
+
+For each Python version, testudos runs your tests in an ephemeral environment
+created by `uv run --isolated`:
+
+```bash
+uv run --isolated --python=3.12 --with pytest --directory /path/to/project pytest
+```
+
+- `--isolated` builds a throwaway environment, so nothing leaks between versions
+- `--python=X.Y` selects the interpreter, downloading it if needed
+- `--with pytest` puts the test runner *inside* that environment, where it can
+  see your project's dependencies
+
+`--dry-run` prints exactly these commands, built by the same code that runs
+them, so what you see is what would execute.
+
+### Test dependencies
+
+`uv run --isolated` installs your project and its **runtime** dependencies. If
+your suite needs anything more — pytest plugins, fixture packages — name it,
+either per-invocation or in config:
+
+```bash
+testudos run --with pytest-asyncio --with pytest-mock
+```
+
+```toml
+[tool.testudos]
+test-dependencies = ["pytest-asyncio", "pytest-cov>=7"]
+```
 
 ## Usage
 
-### Running Tests
+### Choosing versions
 
 ```bash
-# Run tests on all compatible versions (sequential)
-testudos run
-
-# Run tests in parallel
-testudos run --parallel
-testudos run -P
-
-# Limit parallel jobs
-testudos run --parallel --jobs 4
-testudos run -P -j 4
-
-# Test specific Python versions
-testudos run --python 3.11 --python 3.12
-testudos run -p 3.11 -p 3.12
-
-# Fail fast (stop on first failure) - default in sequential mode
-testudos run --fail-fast
-testudos run -f
-
-# Continue on failures
-testudos run --no-fail-fast
-testudos run -F
-
-# Verbose output
-testudos run --verbose
-testudos run -v
-
-# Dry run - show what would be executed
-testudos run --dry-run
-testudos run -n
-
-# Test a specific project directory
-testudos run ./path/to/project
-
-# Control colored output
-testudos run --color       # Force colored output
-testudos run --no-color    # Disable colors (for CI, piping, etc.)
+testudos run                                # auto-detect
+testudos run --python 3.11 --python 3.12    # explicit (-p)
+testudos run --python 3.14.0rc1             # pre-releases are allowed explicitly
+testudos run --include-prerelease           # include unreleased cycles when auto-detecting
+testudos run --offline                      # skip the API, use cached or bundled data
+testudos run ./path/to/project              # a project other than the cwd
 ```
 
-> **Note:** Testudos respects the `NO_COLOR` and `FORCE_COLOR` environment variables as an alternative to CLI flags.
+`testudos versions` shows the same resolution as a table, marking each cycle
+stable or pre-release and naming any pre-release it left out.
 
-### Test Coverage
+Offline mode is also enabled by setting `TESTUDOS_OFFLINE`.
 
-Testudos can collect and aggregate test coverage data across all Python versions:
+### Execution
 
 ```bash
-# Run tests with coverage collection
-testudos run --coverage
+testudos run --parallel                     # concurrent across versions (-P)
+testudos run --parallel --jobs 4            # cap concurrency (-j)
+testudos run --no-fail-fast                 # keep going after a failure (-F)
+testudos run --timeout 300                  # seconds per version (-t)
+testudos run --no-timeout                   # override a configured timeout
+testudos run --verbose                      # more detail (-v)
+testudos run --quiet                        # suppress failed-test output (-q)
+testudos run --dry-run                      # print commands, run nothing (-n)
+```
 
-# Run with coverage and generate HTML report
+Fail-fast is on by default in sequential mode. Versions it skips are reported
+as `SKIPPED` rather than dropped, so the summary always accounts for every
+version you asked for. It does not apply in parallel mode, where every version
+is already running by the time the first failure is known.
+
+### Multiple packages
+
+```bash
+testudos run --package ./pkg1 --package ./pkg2   # explicit packages (-k)
+testudos run ./monorepo --discover               # every dir with a pyproject.toml (-d)
+testudos run ./pkg1 --package ./pkg2 --package-jobs 2   # cap package concurrency (-J)
+testudos run --package ./pkg2 --no-parallel-packages    # one package at a time
+```
+
+Package-level and version-level concurrency are independent: `--parallel` /
+`--jobs` control versions within a package, `--parallel-packages` /
+`--package-jobs` control packages. Each package keeps its own configuration,
+results and coverage data.
+
+### Coverage
+
+```bash
+testudos run --coverage                                  # collect (-c)
 testudos run --coverage --coverage-report html
-
-# Run with coverage threshold (fail if below 80%)
-testudos run --coverage --coverage-fail-under 80
-
-# Multiple report formats
 testudos run --coverage --coverage-report html --coverage-report xml
-
-# Available report formats: term, term-missing, html, xml, json, lcov
+testudos run --coverage --coverage-fail-under 80
+testudos run --coverage --coverage-source mypackage      # default: src
 ```
 
-#### Coverage Commands
+Formats: `term`, `term-missing`, `html`, `xml`, `json`, `lcov`. Data lands in
+`.testudos/coverage/`. The `--coverage-fail-under` threshold is checked
+against exact totals, so it gives the same verdict whichever report formats
+you asked for.
 
-Manage coverage data manually:
+Coverage data can also be managed directly:
 
 ```bash
-# Combine coverage from multiple Python versions
-testudos coverage combine
-
-# Generate coverage report
-testudos coverage report
-testudos coverage report --format html
-
-# Clean coverage data
-testudos coverage clean
+testudos coverage combine     # merge per-version data
+testudos coverage report      # generate a report (--format, --fail-under)
+testudos coverage clean       # remove .testudos/coverage
 ```
 
-#### Installing Coverage Support
-
-Coverage collection requires the `coverage` package:
+### Machine-readable output
 
 ```bash
-# Install testudos with coverage support
-pip install testudos[coverage]
-
-# Or add coverage to your project dependencies
-uv add coverage
+testudos run --format json
+testudos run --format json --output results.json    # (-o)
+testudos run --format json --dry-run
 ```
 
-### Viewing Versions
+JSON output covers single-package runs, and reports per-version results plus a
+summary of passed, failed and skipped counts. It is not available with
+`--coverage` or in multi-package mode.
+
+### Private indexes
 
 ```bash
-# Show versions that would be tested
-testudos versions
-
-# Show versions for a specific project
-testudos versions ./path/to/project
+testudos run --default-index https://pypi.internal.example.com/simple
+testudos run --index https://extra.example.com/simple
+testudos run --find-links /path/to/wheels
+testudos run --no-index --find-links /path/to/wheels
+testudos run --index-strategy first-index
 ```
+
+### Colour
+
+```bash
+testudos --color run      # force colour
+testudos --no-color run   # disable it
+```
+
+These are options on `testudos` itself, so they go **before** the subcommand.
+`NO_COLOR` and `FORCE_COLOR` are respected too.
 
 ## Configuration
 
-Configure testudos in your `pyproject.toml`:
+Everything above can be set in `[tool.testudos]`:
 
 ```toml
 [project]
 requires-python = ">=3.11"
 
 [tool.testudos]
-# Optional: Override auto-detected Python versions
-python-versions = ["3.11", "3.12", "3.13"]
+# Version selection
+python-versions = ["3.11", "3.12", "3.13"]   # override auto-detection
+include-prerelease = false                    # include unreleased cycles
+offline = false                               # never call endoflife.date
 
-# Test command to run (default: "pytest")
+# What to run
 test-command = "pytest"
-
-# Additional arguments for test command
 test-args = ["-v", "--tb=short"]
+test-dependencies = ["pytest-asyncio"]        # extra packages per isolated env
+timeout = 300                                 # seconds per version
 
-# Run tests in parallel by default
+# How to run it
 parallel = false
-
-# Maximum parallel jobs (default: number of versions)
 max-jobs = 4
 
-# Coverage options
-coverage = true                     # Enable coverage collection
-coverage-combine = true             # Combine coverage from all versions
-coverage-report = ["html", "xml"]   # Report formats to generate
-coverage-fail-under = 80            # Fail if coverage below threshold
+# Coverage
+coverage = false
+coverage-combine = true
+coverage-report = ["term"]
+coverage-fail-under = 80
+coverage-source = ["src"]
+
+# Package indexes
+default-index = "https://pypi.internal.example.com/simple"
+index = ["https://extra.example.com/simple"]
+find-links = ["/path/to/wheels"]
+no-index = false
+index-strategy = "first-index"
 ```
 
-### Configuration Validation
+CLI options win over configuration. Values are validated on load: a wrong
+type or an out-of-range value is an error, and an unrecognised key is a
+warning.
 
-Testudos validates your configuration on load and will:
-- **Error** on invalid types or values
-- **Warn** on unknown configuration keys
-
-## How It Works
-
-Testudos uses `uv run --isolated` to create ephemeral, isolated environments for each Python version. This ensures:
-
-1. **Clean test environments** - No leftover state between versions
-2. **Fast execution** - uv's caching makes environment creation nearly instant
-3. **No version conflicts** - Each version is completely isolated
-
-### Example Command
-
-For Python 3.11, testudos runs:
-```bash
-uv run --isolated --python=3.11 --with pytest pytest
-```
-
-The `--with pytest` flag ensures pytest runs in the same isolated environment as your project, with full access to all your project's dependencies.
-
-## Features
-
-- **Automatic version detection**: Fetches supported versions from endoflife.date API
-- **Smart caching**: 24-hour TTL cache for API responses with offline fallback
-- **Parallel execution**: Run tests concurrently with live progress display
-- **Coverage aggregation**: Collect and combine coverage data across all Python versions
-- **Dry-run mode**: Preview commands without execution
-- **Configuration validation**: Schema validation for `[tool.testudos]` settings
-- **Input validation**: Safe command construction with validation
+`test-command` is a single executable name — `pytest`, `nose2`, `./run-tests`.
+To run a module, use `test-command = "python"` with
+`test-args = ["-m", "unittest", "discover"]`.
 
 ## Documentation
 
-- [Architecture](docs/ARCHITECTURE.md) - Detailed design and component overview
-- [Implementation Roadmap](docs/IMPLEMENTATION_ROADMAP.md) - Development phases and tasks
-- [Future Enhancements](docs/ISSUES.md) - Planned features and issue descriptions
+- [Architecture](docs/ARCHITECTURE.md) — how the pieces fit together, and the decisions behind them
 
 ## Development
 
 ```bash
-# Clone the repository
 git clone https://github.com/martinristovski/testudos.git
 cd testudos
+uv sync --extra dev
 
-# Install dependencies
-uv sync
-
-# Run tests
-uv run pytest
-
-# Run testudos on itself
-uv run testudos run
+just ci            # lint, type-check, test, dogfood, version check
+just test          # pytest with coverage
+just fix           # auto-fix lint and formatting
+just dogfood       # run testudos on itself
 ```
+
+The test suite is hermetic: the endoflife.date API is stubbed and the version
+cache is redirected per test, so no test touches the network or your real
+`~/.cache/testudos`.
 
 ## License
 

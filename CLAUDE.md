@@ -18,7 +18,7 @@
 - **typer** - CLI framework
 - **rich** - Terminal formatting and progress displays
 - **httpx** - HTTP client for API requests
-- **pytest** + **pytest-asyncio** - Testing
+- **pytest** + **pytest-asyncio** - Testing (dev only; not runtime dependencies)
 - **mypy** (strict mode) - Static type checking
 - **ruff** - Linting and formatting
 - **uv** - Package management and isolated environments (required at runtime)
@@ -58,17 +58,18 @@ src/testudos/
 ├── ui.py             # Rich-based UI components
 ├── python_version.py # Validated PythonVersion type
 ├── multi_runner.py   # Multi-package orchestration
-└── workspace.py      # Workspace/monorepo data structures
+├── workspace.py      # Workspace/monorepo data structures
+└── output.py         # --format json payload
 
-tests/                # 11 test files, comprehensive coverage
-docs/                 # ARCHITECTURE.md, DESIGN_DECISIONS.md, etc.
+tests/                # 14 files incl. conftest.py; 347 tests
+docs/ARCHITECTURE.md  # Single design reference, with a decision log
 ```
 
 ## Code Style & Patterns
 
 ### Formatting
 - **Line length:** 100 characters
-- **Ruff rules:** E, F, I (isort), N (naming), W, UP (upgrades)
+- **Ruff rules:** E, F, I (isort), N (naming), W, UP (upgrades), B (bugbear), ARG (unused args)
 - **MyPy:** Strict mode with all optional checks enabled
 
 ### Key Patterns
@@ -80,17 +81,32 @@ docs/                 # ARCHITECTURE.md, DESIGN_DECISIONS.md, etc.
 
 2. **Type Safety:** All code uses type hints; dataclasses for data structures; enums for states
 
-3. **Error Handling:** Custom exception hierarchy (`ExecutorError`, `VersionResolutionError`, `ConfigValidationError`)
+3. **Error Handling:** Two conventions, one per failure kind. Raise for
+   problems that stop a run before it starts (`VersionResolutionError`,
+   `ConfigValidationError`, `CommandValidationError`); return a result object
+   (`TestResult`, `CoverageResult`) for problems that are part of the outcome.
+   Do not add exception types nothing raises.
 
 4. **Security:** Subprocess calls use list-based arguments (no `shell=True`); command validation rejects shell metacharacters
 
 5. **Caching:** File-based JSON cache at `~/.cache/testudos/` with 24-hour TTL
 
-6. **Async Execution:** Parallel test execution uses `asyncio` with `run_tests_parallel_async()`
+6. **Async Execution:** `run_tests_parallel_async()` for versions;
+   `run_tests_sequential_async()` when a caller runs several `TestRunner`s at
+   once (a blocking `subprocess.run()` in a coroutine serialises them)
+
+7. **One plan, one builder:** `RunOptions` (user intent) is merged with config
+   into a `RunPlan` (what will happen) by `RunPlan.from_options()`. The
+   executor takes only a plan. Every `uv run` command comes from
+   `executor.build_test_command()` — never construct one anywhere else, or
+   dry-run and execution will drift apart.
 
 ## Testing Conventions
 
 - Test files mirror source structure: `test_executor.py` tests `executor.py`
+- The suite is hermetic. `tests/conftest.py` stubs the endoflife.date API and
+  redirects the version cache per test; the stub raises on any other host.
+  Never add a test that reaches the network.
 - Use `strip_ansi()` helper when testing Rich output
 - Use `CliRunner` from typer.testing for CLI tests
 - Async tests work automatically (asyncio_mode="auto")
@@ -106,7 +122,12 @@ testudos coverage report      # Generate coverage reports
 testudos coverage clean       # Clean coverage files
 ```
 
-Common flags: `--parallel`, `--jobs`, `--timeout`, `--coverage`, `--dry-run`, `--verbose`, `--color/--no-color`
+Common flags: `--parallel`, `--jobs`, `--timeout`, `--coverage`, `--dry-run`,
+`--verbose`, `--offline`, `--include-prerelease`, `--with`, `--format json`,
+`--package`, `--discover`.
+
+`--color` / `--no-color` are options on `testudos` itself and go **before** the
+subcommand.
 
 ## Configuration
 
@@ -115,24 +136,36 @@ Testudos reads from `[tool.testudos]` in pyproject.toml:
 ```toml
 [tool.testudos]
 python-versions = ["3.10", "3.11", "3.12"]  # Override auto-detection
+include-prerelease = false                   # Include unreleased cycles
+offline = false                              # Never call endoflife.date
 test-command = "pytest"
 test-args = ["-v", "--tb=short"]
+test-dependencies = ["pytest-asyncio"]       # Extra packages per isolated env
 parallel = true
 max-jobs = 4
 coverage = true
 timeout = 300
 ```
 
+`uv run --isolated` installs only runtime dependencies, so anything the suite
+needs on top (pytest plugins) must be listed in `test-dependencies` or passed
+with `--with`. This project uses it for `pytest-asyncio` and `pytest-cov`.
+
 ## CI/CD
 
 - **Version Check:** PRs must bump version in pyproject.toml and update CHANGELOG.md
-- **Test Matrix:** Python 3.10-3.13
-- **Dogfood:** Main branch runs testudos on itself
+- **Test Matrix:** Python 3.10-3.13, on PRs as well as main
+- **Dogfood:** Every run of CI runs testudos on itself
 - **Publishing:** Automated PyPI release on version tags
 
 ## Important Notes
 
-- Always validate version strings with `PythonVersion.parse()` (enforces "X.Y" format)
+- Always validate version strings with `PythonVersion.parse()`, and sort them
+  with `version_sort_key()` — a naive `int(v.split("."))` crashes on `3.14rc1`
+- Pre-release cycles are excluded from auto-detection unless
+  `--include-prerelease` is passed
+- Fail-fast records skipped versions (`TestStatus.SKIPPED`) rather than
+  dropping them from the results
 - Coverage data stored in `.testudos/coverage/` directory
 - Fallback versions `["3.11", "3.12", "3.13", "3.14"]` used when API/cache unavailable
 - Respects `NO_COLOR` and `FORCE_COLOR` environment variables
