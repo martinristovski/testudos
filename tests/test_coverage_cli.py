@@ -1,0 +1,238 @@
+"""Tests for the coverage subcommands and shared reporting helpers.
+
+These paths were the largest untested region of the CLI: every branch of
+`testudos coverage combine`, `report` and `clean` was unexercised, which is
+the same gap that let the `coverage combine` and coverage-gating bugs ship.
+"""
+
+import re
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from typer.testing import CliRunner
+
+from testudos.cli import app
+from testudos.config import TestudosConfig
+from testudos.coverage import COVERAGE_DIR, CoverageResult, CoverageSummary, ensure_coverage_dir
+from testudos.coverage_cli import resolve_coverage_settings
+
+runner = CliRunner()
+
+
+def strip_ansi(text: str) -> str:
+    """Remove ANSI escape codes from text."""
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+
+def make_data_files(root: Path, *versions: str) -> list[Path]:
+    """Create empty per-version coverage data files."""
+    ensure_coverage_dir(root)
+    files = []
+    for version in versions:
+        f = root / COVERAGE_DIR / f".coverage.{version}"
+        f.touch()
+        files.append(f)
+    return files
+
+
+class TestCoverageCombineCommand:
+    """`testudos coverage combine`."""
+
+    def test_reports_missing_coverage_tool(self, tmp_path):
+        with patch("testudos.coverage_cli.check_coverage_available", return_value=False):
+            result = runner.invoke(app, ["coverage", "combine", str(tmp_path)])
+
+        assert result.exit_code == 1
+        assert "coverage not found" in strip_ansi(result.stdout)
+
+    def test_reports_no_data_files(self, tmp_path):
+        with patch("testudos.coverage_cli.check_coverage_available", return_value=True):
+            result = runner.invoke(app, ["coverage", "combine", str(tmp_path)])
+
+        assert result.exit_code == 1
+        assert "No coverage data files found" in strip_ansi(result.stdout)
+
+    def test_combines_and_names_the_files(self, tmp_path):
+        make_data_files(tmp_path, "3.11", "3.12")
+        combined = tmp_path / COVERAGE_DIR / ".coverage.combined"
+
+        with (
+            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
+            patch(
+                "testudos.coverage_cli.run_coverage_combine",
+                new_callable=AsyncMock,
+                return_value=CoverageResult(success=True, data_file=combined),
+            ),
+        ):
+            result = runner.invoke(app, ["coverage", "combine", str(tmp_path)])
+
+        output = strip_ansi(result.stdout)
+        assert result.exit_code == 0
+        assert "Found 2 coverage data file(s)" in output
+        assert ".coverage.3.11" in output
+        assert ".coverage.combined" in output
+
+    def test_reports_a_combine_failure(self, tmp_path):
+        make_data_files(tmp_path, "3.11")
+
+        with (
+            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
+            patch(
+                "testudos.coverage_cli.run_coverage_combine",
+                new_callable=AsyncMock,
+                return_value=CoverageResult(success=False, error="disk full"),
+            ),
+        ):
+            result = runner.invoke(app, ["coverage", "combine", str(tmp_path)])
+
+        assert result.exit_code == 1
+        assert "disk full" in strip_ansi(result.stdout)
+
+
+class TestCoverageReportCommand:
+    """`testudos coverage report`."""
+
+    def test_reports_missing_coverage_tool(self, tmp_path):
+        with patch("testudos.coverage_cli.check_coverage_available", return_value=False):
+            result = runner.invoke(app, ["coverage", "report", str(tmp_path)])
+
+        assert result.exit_code == 1
+        assert "coverage not found" in strip_ansi(result.stdout)
+
+    def test_reports_no_data(self, tmp_path):
+        with patch("testudos.coverage_cli.check_coverage_available", return_value=True):
+            result = runner.invoke(app, ["coverage", "report", str(tmp_path)])
+
+        assert result.exit_code == 1
+        assert "No coverage data found" in strip_ansi(result.stdout)
+
+    def test_prefers_the_combined_data_file(self, tmp_path):
+        make_data_files(tmp_path, "3.11")
+        combined = tmp_path / COVERAGE_DIR / ".coverage.combined"
+        combined.touch()
+
+        with (
+            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
+            patch(
+                "testudos.coverage_cli.generate_coverage_report",
+                new_callable=AsyncMock,
+                return_value=CoverageResult(success=True),
+            ) as mock_report,
+        ):
+            result = runner.invoke(app, ["coverage", "report", str(tmp_path)])
+
+        assert result.exit_code == 0
+        assert "Using combined coverage data" in strip_ansi(result.stdout)
+        assert mock_report.call_args.args[1] == combined
+
+    def test_falls_back_to_per_version_data(self, tmp_path):
+        files = make_data_files(tmp_path, "3.11", "3.12")
+
+        with (
+            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
+            patch(
+                "testudos.coverage_cli.generate_coverage_report",
+                new_callable=AsyncMock,
+                return_value=CoverageResult(success=True),
+            ) as mock_report,
+        ):
+            result = runner.invoke(app, ["coverage", "report", str(tmp_path)])
+
+        assert result.exit_code == 0
+        assert mock_report.call_args.args[1] == files[-1]
+
+    def test_shows_the_summary_and_report_paths(self, tmp_path):
+        make_data_files(tmp_path, "3.11")
+        html = tmp_path / COVERAGE_DIR / "htmlcov" / "index.html"
+
+        with (
+            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
+            patch(
+                "testudos.coverage_cli.generate_coverage_report",
+                new_callable=AsyncMock,
+                return_value=CoverageResult(
+                    success=True,
+                    summary=CoverageSummary(
+                        covered_lines=80, total_lines=100, percent_covered=80.0
+                    ),
+                    report_paths={"html": html},
+                ),
+            ),
+        ):
+            result = runner.invoke(app, ["coverage", "report", str(tmp_path), "-f", "html"])
+
+        output = strip_ansi(result.stdout)
+        assert result.exit_code == 0
+        assert "80.0%" in output
+        assert "index.html" in output
+
+    def test_a_failed_gate_exits_nonzero(self, tmp_path):
+        make_data_files(tmp_path, "3.11")
+
+        with (
+            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
+            patch(
+                "testudos.coverage_cli.generate_coverage_report",
+                new_callable=AsyncMock,
+                return_value=CoverageResult(success=False, error="Coverage 40.0% is below 80%"),
+            ),
+        ):
+            result = runner.invoke(app, ["coverage", "report", str(tmp_path), "--fail-under", "80"])
+
+        assert result.exit_code == 1
+        assert "below 80%" in strip_ansi(result.stdout)
+
+
+class TestCoverageCleanCommand:
+    """`testudos coverage clean`."""
+
+    def test_says_so_when_there_is_nothing_to_clean(self, tmp_path):
+        result = runner.invoke(app, ["coverage", "clean", str(tmp_path)])
+
+        assert result.exit_code == 0
+        assert "No coverage data to clean" in strip_ansi(result.stdout)
+
+    def test_removes_the_coverage_directory(self, tmp_path):
+        make_data_files(tmp_path, "3.11", "3.12")
+
+        result = runner.invoke(app, ["coverage", "clean", str(tmp_path)])
+
+        assert result.exit_code == 0
+        assert "Cleaned coverage data" in strip_ansi(result.stdout)
+        assert not (tmp_path / COVERAGE_DIR).exists()
+
+
+class TestResolveCoverageSettings:
+    """CLI options over a package's own configuration."""
+
+    def test_config_supplies_what_the_cli_omits(self):
+        config = TestudosConfig(
+            coverage=True,
+            coverage_report=["html"],
+            coverage_fail_under=90,
+            coverage_combine=False,
+            coverage_source=["mypkg"],
+        )
+
+        settings = resolve_coverage_settings(config, False, None, None, None)
+
+        assert settings.enabled is True
+        assert settings.report_formats == ["html"]
+        assert settings.fail_under == 90
+        assert settings.combine is False
+        assert settings.source == ["mypkg"]
+
+    def test_cli_wins_where_it_was_given(self):
+        config = TestudosConfig(coverage_report=["html"], coverage_fail_under=90)
+
+        settings = resolve_coverage_settings(config, True, ["xml"], 50, ["src"])
+
+        assert settings.report_formats == ["xml"]
+        assert settings.fail_under == 50
+        assert settings.source == ["src"]
+
+    def test_a_zero_threshold_is_not_mistaken_for_unset(self):
+        """`--coverage-fail-under 0` is a real value, not a missing one."""
+        config = TestudosConfig(coverage_fail_under=90)
+
+        assert resolve_coverage_settings(config, True, None, 0, None).fail_under == 0

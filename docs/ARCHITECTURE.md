@@ -25,6 +25,8 @@ The approach is drawn from:
 | Module | Responsibility |
 |---|---|
 | `cli.py` | Typer commands, option parsing, output routing |
+| `multi_cli.py` | The workspace half of the CLI: `WorkspaceRequest`, display |
+| `coverage_cli.py` | Coverage settings, report rendering, `coverage` subcommands |
 | `runner.py` | `RunOptions` → `RunPlan` resolution, and `TestRunner` |
 | `executor.py` | Command construction, validation, subprocess execution |
 | `versions.py` | endoflife.date fetch, caching, version resolution |
@@ -39,6 +41,8 @@ The approach is drawn from:
 ```mermaid
 flowchart TB
     CLI["cli.py"]
+    MultiCLI["multi_cli.py"]
+    CovCLI["coverage_cli.py"]
     Runner["runner.py<br/><small>RunOptions → RunPlan</small>"]
     Multi["multi_runner.py"]
     Exec["executor.py"]
@@ -48,8 +52,12 @@ flowchart TB
     UI["ui.py / output.py"]
 
     CLI --> Runner
-    CLI --> Multi
+    CLI --> MultiCLI
+    CLI --> CovCLI
     CLI --> UI
+    MultiCLI --> Multi
+    MultiCLI --> CovCLI
+    CovCLI --> Cov
     Multi --> Runner
     Runner --> Config
     Runner --> Versions
@@ -118,6 +126,15 @@ previous configuration on exit.
 `RunOptions` merged with `[tool.testudos]` by `RunPlan.from_options()`. The
 executor takes a plan and nothing else, so there is one description of a run
 rather than one per layer.
+
+`from_options()` is the *only* place that merge happens. It ran in two places
+once, and the second copy could not tell an option that was deliberately
+turned off from one that was never given: `cli.py` resolved `--no-timeout` to
+`None`, and `from_options()` read that `None` as "unset" and substituted
+`config.timeout`, so a project with a configured timeout ignored the flag.
+That is why `RunOptions` carries `no_timeout` alongside `timeout` — an
+absence and a refusal are different pieces of intent, and only the merge point
+may collapse them.
 
 `RunPlan.__post_init__` builds the argv for every version through
 `executor.build_test_command()` and stores it, alongside a `shlex`-quoted
@@ -302,6 +319,8 @@ worse than no exception type.
 | 2026-08 | Test runners are not runtime dependencies | They belong in the isolated environments testudos creates. `test-dependencies` is how a suite names what it needs. |
 | 2026-08 | Skipped versions are reported | "0/1 passed" after a fail-fast on three versions is a lie. |
 | 2026-08 | Coverage totals come from the JSON report | The terminal report rounds, which made `--coverage-fail-under` depend on which formats were requested. |
+| 2026-08 | One merge point, and intent kept distinct from value | Merging CLI options over config in two layers made `--no-timeout` unrepresentable: the second layer could not tell "off" from "unset". |
+| 2026-08 | The CLI is three modules, not one | `cli.py` owns the typer signatures — which cannot be collapsed, since typer derives the CLI from them — while the workspace and coverage paths live next to what they orchestrate. |
 | 2026-08 | Test arguments are not validated | `shell=False` is the whole control; a metacharacter filter on top stopped nothing and rejected every argument containing a `$`. Validation that cannot fail usefully still reads as protection. |
 | 2026-08 | One shared limiter, defaulting to one process per CPU | Two independent semaphores each defaulting to "all of them" have an unbounded product. "At most N uv processes" is the guarantee a user can actually reason about; derived per-level defaults would still multiply. |
 | 2026-08 | One console binding, read through the module | `ui.console` is rebound by `--color` / `--no-color`. Importing it by name captures whichever console existed at import time, which is how the flag came to reach only half the output. |

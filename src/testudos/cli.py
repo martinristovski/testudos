@@ -7,7 +7,6 @@ built using typer with rich output formatting.
 import asyncio
 import os
 import time
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 
@@ -16,15 +15,11 @@ from rich.live import Live
 from rich.table import Table
 
 from testudos import ui
-from testudos.config import TestudosConfig
-from testudos.coverage import (
-    CoverageResult,
-    check_coverage_available,
-    clean_coverage_data,
-    generate_coverage_report,
-    get_combined_coverage_path,
-    list_coverage_data_files,
-    run_coverage_combine,
+from testudos.coverage import check_coverage_available
+from testudos.coverage_cli import (
+    coverage_app,
+    handle_coverage_reporting,
+    resolve_coverage_settings,
 )
 from testudos.executor import (
     CommandValidationError,
@@ -32,16 +27,12 @@ from testudos.executor import (
     TestStatus,
     check_uv_available,
 )
-from testudos.multi_runner import MultiPackageRunner
+from testudos.multi_cli import WorkspaceRequest, run_workspace
 from testudos.output import build_dry_run_json, build_run_result_json, write_json_output
 from testudos.runner import RunOptions, RunPlan, TestRunner
 from testudos.ui import (
-    MultiPackageProgressDisplay,
     ParallelProgressDisplay,
     configure_console,
-    display_coverage_reports,
-    display_coverage_summary,
-    display_multi_package_results,
     display_results,
     display_versions_table,
     print_error,
@@ -53,7 +44,7 @@ from testudos.versions import (
     get_supported_versions,
     resolve_test_versions,
 )
-from testudos.workspace import WorkspaceConfig, WorkspaceResult
+from testudos.workspace import WorkspaceConfig
 
 # Create the typer app
 app = typer.Typer(
@@ -61,6 +52,7 @@ app = typer.Typer(
     help="Testudos - Multi-Python version test harness",
     add_completion=True,
 )
+app.add_typer(coverage_app, name="coverage")
 
 
 def _offline_from_env() -> bool:
@@ -214,244 +206,68 @@ def _run_sequential_with_display(
     return runner.run(options, on_status_change=on_status_change)
 
 
-async def _run_multi_package_with_display_async(
-    multi_runner: MultiPackageRunner,
-    options: RunOptions,
-    show_versions: bool = False,
-) -> WorkspaceResult:
-    """Run tests for multiple packages with a live progress display.
-
-    Args:
-        multi_runner: The multi-package runner instance
-        options: Run options
-        show_versions: Whether to show individual version status
-
-    Returns:
-        WorkspaceResult with all package results
-    """
-    packages = multi_runner.packages
-    progress = MultiPackageProgressDisplay(packages, show_versions=show_versions)
-
-    # Register versions for each package before starting
-    for pkg in packages:
-        try:
-            versions = multi_runner.get_package_versions(pkg.display_name)
-            progress.register_versions(pkg.display_name, versions)
-        except Exception:
-            # Will be handled during execution
-            pass
-
-    def on_status_change(
-        package_name: str,
-        version: str,
-        status: TestStatus,
-        result: TestResult | None,
-    ) -> None:
-        progress.update(package_name, version, status, result)
-
-    # Run with live display
-    with Live(progress.render(), console=ui.console, refresh_per_second=10) as live:
-        # Flag to signal when tests are complete
-        tests_complete = asyncio.Event()
-
-        async def update_display() -> None:
-            """Background task to update the display periodically."""
-            while not tests_complete.is_set():
-                live.update(progress.render())
-                await asyncio.sleep(0.1)
-
-        # Start display updates in background
-        display_task = asyncio.create_task(update_display())
-
-        try:
-            # Run tests asynchronously
-            results = await multi_runner.run_all_async(
-                options=options,
-                on_status_change=on_status_change,
-            )
-        finally:
-            # Signal display task to stop and wait for it
-            tests_complete.set()
-            await display_task
-
-        # Final update
-        live.update(progress.render())
-
-    return results
-
-
-def _run_multi_package_with_display(
-    multi_runner: MultiPackageRunner,
-    options: RunOptions,
-    show_versions: bool = False,
-) -> WorkspaceResult:
-    """Run tests for multiple packages with a live progress display.
-
-    This is a synchronous wrapper around the async implementation.
-
-    Args:
-        multi_runner: The multi-package runner instance
-        options: Run options
-        show_versions: Whether to show individual version status
-
-    Returns:
-        WorkspaceResult with all package results
-    """
-    return asyncio.run(_run_multi_package_with_display_async(multi_runner, options, show_versions))
-
-
-@dataclass
-class CoverageSettings:
-    """The coverage settings in force for one package.
-
-    CLI options merged over that package's ``[tool.testudos]`` section. Both
-    the single-package and the multi-package paths resolve their settings
-    here so a package is treated the same way whether it is tested on its
-    own or as part of a workspace.
-
-    Attributes:
-        enabled: Whether coverage is collected
-        report_formats: Report formats to generate
-        fail_under: Minimum coverage percentage (None = no threshold)
-        combine: Whether per-version data is combined before reporting
-        source: Source directories for coverage measurement
-    """
-
-    enabled: bool
-    report_formats: list[str]
-    fail_under: float | None
-    combine: bool
-    source: list[str] | None
-
-
-def _resolve_coverage_settings(
-    config: TestudosConfig,
+def _workspace_request(
+    paths: list[Path],
+    *,
+    python: list[str] | None,
+    include_prerelease: bool,
+    offline: bool,
+    parallel: bool,
+    jobs: int | None,
+    parallel_packages: bool,
+    package_jobs: int | None,
+    max_concurrency: int | None,
+    fail_fast: bool,
+    verbose: bool,
+    quiet: bool,
+    dry_run: bool,
+    timeout: float | None,
+    no_timeout: bool,
     coverage: bool,
     coverage_report: list[str] | None,
     coverage_fail_under: float | None,
-    coverage_source: list[str] | None = None,
-) -> CoverageSettings:
-    """Merge coverage CLI options over a package's configuration.
+    coverage_source: list[str] | None,
+    test_dependencies: list[str] | None,
+    default_index: str | None,
+    index: list[str] | None,
+    find_links: list[str] | None,
+    no_index: bool,
+    index_strategy: str | None,
+) -> WorkspaceRequest:
+    """Pack the run command's options into one workspace request.
 
-    Args:
-        config: The package's loaded configuration
-        coverage: Whether --coverage was passed
-        coverage_report: Report formats from --coverage-report
-        coverage_fail_under: Threshold from --coverage-fail-under
-        coverage_source: Source directories from --coverage-source
-
-    Returns:
-        The settings that apply to this package
+    Everything here is what the user asked for; each package's own
+    configuration is merged in later, by ``RunPlan.from_options``.
     """
-    return CoverageSettings(
-        enabled=coverage or config.coverage,
-        report_formats=coverage_report if coverage_report else config.coverage_report,
-        fail_under=(
-            coverage_fail_under if coverage_fail_under is not None else config.coverage_fail_under
+    return WorkspaceRequest(
+        paths=paths,
+        options=RunOptions(
+            parallel=parallel,
+            max_jobs=jobs,
+            max_concurrency=max_concurrency,
+            fail_fast=fail_fast,
+            verbose=verbose,
+            dry_run=dry_run,
+            timeout=timeout,
+            no_timeout=no_timeout,
+            coverage=coverage,
+            coverage_source=coverage_source,
+            test_dependencies=test_dependencies,
+            default_index=default_index,
+            index=index,
+            find_links=find_links,
+            no_index=no_index,
+            index_strategy=index_strategy,
         ),
-        combine=config.coverage_combine,
-        source=coverage_source if coverage_source else (config.coverage_source or None),
-    )
-
-
-async def _handle_coverage_reporting_async(
-    working_dir: Path,
-    versions: list[str],
-    report_formats: list[str],
-    fail_under: float | None,
-    combine: bool,
-) -> bool:
-    """Handle coverage combining and reporting after tests complete.
-
-    Reports on whatever data exists. A version that failed its tests still
-    measured them, and a version fail-fast never reached measured nothing;
-    either way the report says which versions it covers rather than
-    presenting partial data as the whole picture.
-
-    Args:
-        working_dir: Project working directory
-        versions: Python versions that were tested
-        report_formats: Report formats to generate
-        fail_under: Minimum coverage percentage
-        combine: Whether to combine coverage data
-
-    Returns:
-        True if coverage check passed, False if failed
-    """
-    from testudos.coverage import get_coverage_data_path
-
-    # Get coverage data files
-    covered = [v for v in versions if get_coverage_data_path(working_dir, v).exists()]
-    existing_files = [get_coverage_data_path(working_dir, v) for v in covered]
-
-    if not existing_files:
-        print_error("No coverage data files found")
-        return False
-
-    if len(covered) < len(versions):
-        missing = [v for v in versions if v not in covered]
-        print_warning(
-            f"No coverage data for {', '.join(missing)}; "
-            f"the report covers {', '.join(covered)} only"
-        )
-
-    # Combine coverage if multiple versions or if explicitly requested
-    if combine and len(existing_files) > 1:
-        print_info("[bold]Combining coverage data...[/bold]")
-        combine_result = await run_coverage_combine(working_dir, existing_files)
-        if not combine_result.success:
-            print_error(f"Failed to combine coverage: {combine_result.error}")
-            return False
-        data_file = combine_result.data_file
-    else:
-        # Use the first (or only) coverage file
-        data_file = existing_files[0]
-
-    if data_file is None:
-        print_error("No coverage data file available")
-        return False
-
-    # Generate reports
-    print_info("[bold]Generating coverage report...[/bold]")
-    report_result = await generate_coverage_report(
-        working_dir, data_file, report_formats, fail_under
-    )
-
-    if report_result.summary:
-        print_info("")
-        display_coverage_summary(report_result.summary)
-
-    if report_result.report_paths:
-        display_coverage_reports(report_result.report_paths)
-
-    if not report_result.success:
-        print_error(report_result.error or "Coverage check failed")
-        return False
-
-    return True
-
-
-def _handle_coverage_reporting(
-    working_dir: Path,
-    versions: list[str],
-    report_formats: list[str],
-    fail_under: float | None,
-    combine: bool,
-) -> bool:
-    """Synchronous wrapper for coverage reporting.
-
-    Args:
-        working_dir: Project working directory
-        versions: Python versions that were tested
-        report_formats: Report formats to generate
-        fail_under: Minimum coverage percentage
-        combine: Whether to combine coverage data
-
-    Returns:
-        True if coverage check passed, False if failed
-    """
-    return asyncio.run(
-        _handle_coverage_reporting_async(working_dir, versions, report_formats, fail_under, combine)
+        explicit_versions=python,
+        include_prerelease=include_prerelease,
+        offline=offline,
+        parallel_packages=parallel_packages,
+        package_jobs=package_jobs,
+        coverage_report=coverage_report,
+        coverage_fail_under=coverage_fail_under,
+        verbose=verbose,
+        quiet=quiet,
     )
 
 
@@ -751,33 +567,34 @@ def run(
             raise typer.Exit(1) from None
 
         discovered_paths = [pkg.path for pkg in discovered_config.packages]
-        # Determine effective timeout for multi-package
-        mp_timeout = None if no_timeout else timeout
-        _run_multi_package(
-            paths=discovered_paths,
-            python_versions=python,
-            include_prerelease=include_prerelease,
-            offline=effective_offline,
-            parallel=parallel,
-            jobs=jobs,
-            parallel_packages=parallel_packages,
-            package_jobs=package_jobs,
-            max_concurrency=max_concurrency,
-            fail_fast=fail_fast,
-            verbose=verbose,
-            quiet=quiet,
-            dry_run=dry_run,
-            timeout=mp_timeout,
-            coverage=coverage,
-            coverage_report=coverage_report,
-            coverage_fail_under=coverage_fail_under,
-            coverage_source=coverage_source,
-            test_dependencies=test_dependency,
-            default_index=default_index,
-            index=index,
-            find_links=find_links,
-            no_index=no_index,
-            index_strategy=index_strategy,
+        run_workspace(
+            _workspace_request(
+                discovered_paths,
+                python=python,
+                include_prerelease=include_prerelease,
+                offline=effective_offline,
+                parallel=parallel,
+                jobs=jobs,
+                parallel_packages=parallel_packages,
+                package_jobs=package_jobs,
+                max_concurrency=max_concurrency,
+                fail_fast=fail_fast,
+                verbose=verbose,
+                quiet=quiet,
+                dry_run=dry_run,
+                timeout=timeout,
+                no_timeout=no_timeout,
+                coverage=coverage,
+                coverage_report=coverage_report,
+                coverage_fail_under=coverage_fail_under,
+                coverage_source=coverage_source,
+                test_dependencies=test_dependency,
+                default_index=default_index,
+                index=index,
+                find_links=find_links,
+                no_index=no_index,
+                index_strategy=index_strategy,
+            )
         )
         return
 
@@ -793,33 +610,34 @@ def run(
 
     # Route to multi-package or single-package mode
     if len(all_paths) > 1:
-        # Determine effective timeout for multi-package
-        mp_timeout = None if no_timeout else timeout
-        _run_multi_package(
-            paths=all_paths,
-            python_versions=python,
-            include_prerelease=include_prerelease,
-            offline=effective_offline,
-            parallel=parallel,
-            jobs=jobs,
-            parallel_packages=parallel_packages,
-            package_jobs=package_jobs,
-            max_concurrency=max_concurrency,
-            fail_fast=fail_fast,
-            verbose=verbose,
-            quiet=quiet,
-            dry_run=dry_run,
-            timeout=mp_timeout,
-            coverage=coverage,
-            coverage_report=coverage_report,
-            coverage_fail_under=coverage_fail_under,
-            coverage_source=coverage_source,
-            test_dependencies=test_dependency,
-            default_index=default_index,
-            index=index,
-            find_links=find_links,
-            no_index=no_index,
-            index_strategy=index_strategy,
+        run_workspace(
+            _workspace_request(
+                all_paths,
+                python=python,
+                include_prerelease=include_prerelease,
+                offline=effective_offline,
+                parallel=parallel,
+                jobs=jobs,
+                parallel_packages=parallel_packages,
+                package_jobs=package_jobs,
+                max_concurrency=max_concurrency,
+                fail_fast=fail_fast,
+                verbose=verbose,
+                quiet=quiet,
+                dry_run=dry_run,
+                timeout=timeout,
+                no_timeout=no_timeout,
+                coverage=coverage,
+                coverage_report=coverage_report,
+                coverage_fail_under=coverage_fail_under,
+                coverage_source=coverage_source,
+                test_dependencies=test_dependency,
+                default_index=default_index,
+                index=index,
+                find_links=find_links,
+                no_index=no_index,
+                index_strategy=index_strategy,
+            )
         )
         return
 
@@ -848,7 +666,7 @@ def run(
         raise typer.Exit(1) from None
 
     # Determine coverage settings
-    coverage_settings = _resolve_coverage_settings(
+    coverage_settings = resolve_coverage_settings(
         config=runner.config,
         coverage=coverage,
         coverage_report=coverage_report,
@@ -867,16 +685,6 @@ def run(
             if not (path / source_dir).exists():
                 print_warning(f"Coverage source directory not found: {source_dir}")
 
-    # Determine timeout setting
-    # --no-timeout explicitly disables, --timeout sets value, otherwise use config
-    effective_timeout: float | None = None
-    if no_timeout:
-        effective_timeout = None
-    elif timeout is not None:
-        effective_timeout = timeout
-    else:
-        effective_timeout = runner.config.timeout
-
     # Check coverage is available if enabled
     if enable_coverage and not dry_run and not check_coverage_available():
         print_error(
@@ -886,14 +694,17 @@ def run(
         raise typer.Exit(1) from None
 
     # Create run options
+    # Options carry what the user asked for; RunPlan.from_options is the one
+    # place that merges them with the project's configuration.
     options = RunOptions(
-        parallel=parallel or runner.config.parallel,
-        max_jobs=jobs if jobs is not None else runner.config.max_jobs,
+        parallel=parallel,
+        max_jobs=jobs,
         max_concurrency=max_concurrency,
         fail_fast=fail_fast,
         verbose=verbose,
         dry_run=dry_run,
-        timeout=effective_timeout,
+        timeout=timeout,
+        no_timeout=no_timeout,
         coverage=enable_coverage,
         coverage_source=effective_coverage_source,
         test_dependencies=test_dependency,
@@ -922,19 +733,19 @@ def run(
 
     if not json_mode:
         # Display versions being tested
-        mode = "parallel" if options.parallel else "sequential"
+        mode = "parallel" if plan.parallel else "sequential"
         print_info(f"[bold]Testing Python versions:[/bold] {', '.join(test_versions)} ({mode})")
         if enable_coverage:
             print_info("[bold]Coverage:[/bold] enabled")
-        if effective_timeout:
-            print_info(f"[bold]Timeout:[/bold] {effective_timeout}s per version")
+        if plan.timeout:
+            print_info(f"[bold]Timeout:[/bold] {plan.timeout}s per version")
         if verbose:
             test_args = " ".join(runner.config.test_args)
             print_info(f"[dim]Test command:[/dim] {runner.config.test_command} {test_args}")
             print_info(f"[dim]Working directory:[/dim] {path}")
-            if options.parallel and options.max_jobs:
-                print_info(f"[dim]Max parallel jobs:[/dim] {options.max_jobs}")
-            if options.parallel:
+            if plan.parallel and plan.max_jobs:
+                print_info(f"[dim]Max parallel jobs:[/dim] {plan.max_jobs}")
+            if plan.parallel:
                 print_info(f"[dim]Max concurrent uv processes:[/dim] {plan.max_concurrency}")
         print_info("")
 
@@ -943,7 +754,7 @@ def run(
     if json_mode:
         # Skip Rich progress displays entirely so stdout stays clean JSON
         results = runner.run(options)
-    elif options.parallel:
+    elif plan.parallel:
         results = _run_parallel_with_display(runner, options)
     else:
         results = _run_sequential_with_display(runner, options, test_versions, quiet)
@@ -956,8 +767,11 @@ def run(
         print_info("")
         display_results(results, wall_clock_time=wall_clock_time)
 
-    # Show captured output for failed tests in parallel mode (unless --quiet)
-    if options.parallel and not quiet and not json_mode:
+    # Show captured output for failed tests in parallel mode (unless --quiet).
+    # Read the plan, not the flag: parallelism can come from [tool.testudos]
+    # alone, and the parallel executor always captures, so gating this on the
+    # raw flag would swallow the output of a failing run entirely.
+    if plan.parallel and not quiet and not json_mode:
         failed_results = [r for r in results.values() if not r.success and not r.skipped]
         if failed_results:
             ui.console.print("\n[bold red]Failed test output:[/bold red]")
@@ -976,7 +790,7 @@ def run(
     coverage_failed = False
     if enable_coverage:
         print_info("")
-        coverage_success = _handle_coverage_reporting(
+        coverage_success = handle_coverage_reporting(
             path,
             test_versions,
             coverage_settings.report_formats,
@@ -989,257 +803,6 @@ def run(
     # Exit with error if any tests failed or coverage check failed
     if not all(r.success for r in results.values()) or coverage_failed:
         raise typer.Exit(1) from None
-
-
-def _run_multi_package(
-    paths: list[Path],
-    python_versions: list[str] | None,
-    include_prerelease: bool,
-    offline: bool,
-    parallel: bool,
-    jobs: int | None,
-    parallel_packages: bool,
-    package_jobs: int | None,
-    max_concurrency: int | None,
-    fail_fast: bool,
-    verbose: bool,
-    quiet: bool,
-    dry_run: bool,
-    timeout: float | None,
-    coverage: bool,
-    coverage_report: list[str] | None,
-    coverage_fail_under: float | None,
-    coverage_source: list[str] | None = None,
-    test_dependencies: list[str] | None = None,
-    default_index: str | None = None,
-    index: list[str] | None = None,
-    find_links: list[str] | None = None,
-    no_index: bool = False,
-    index_strategy: str | None = None,
-) -> None:
-    """Run tests for multiple packages.
-
-    Args:
-        paths: List of package paths to test
-        python_versions: Explicit Python versions to test
-        include_prerelease: Whether to include pre-release versions during auto-detection
-        offline: Whether to skip the endoflife.date API call and use cached/bundled versions only
-        parallel: Whether to run versions in parallel within each package
-        jobs: Max parallel version jobs per package
-        parallel_packages: Whether to run packages in parallel
-        package_jobs: Max parallel package jobs
-        max_concurrency: Ceiling on uv processes in flight at once across the
-            whole workspace (None = one per CPU)
-        fail_fast: Stop on first failure (sequential mode only)
-        verbose: Show verbose output
-        quiet: Suppress detailed output for failed tests
-        dry_run: Only show what would be executed
-        timeout: Timeout in seconds per version (None = no timeout)
-        coverage: Enable coverage collection
-        coverage_report: Coverage report formats
-        coverage_fail_under: Minimum coverage threshold
-        coverage_source: Source directories for coverage measurement
-        test_dependencies: Extra packages to install in each isolated environment
-        default_index: URL of the default package index (replaces PyPI)
-        index: List of additional package index URLs
-        find_links: List of local/remote directories for packages
-        no_index: Whether to disable registry indexes
-        index_strategy: Strategy for resolving across multiple indexes
-    """
-    # Create workspace config
-    try:
-        workspace_config = WorkspaceConfig.from_paths(
-            paths=paths,
-            parallel=parallel_packages,
-            max_workers=package_jobs,
-        )
-    except ValueError as e:
-        print_error(str(e))
-        raise typer.Exit(1) from None
-
-    # Validate workspace
-    errors = workspace_config.validate()
-    if errors:
-        for error in errors:
-            print_error(error)
-        raise typer.Exit(1) from None
-
-    # Create multi-package runner
-    try:
-        multi_runner = MultiPackageRunner(
-            config=workspace_config,
-            explicit_versions=python_versions,
-            include_prerelease=include_prerelease,
-            offline=offline,
-        )
-    except Exception as e:
-        print_error(f"Initializing multi-package runner: {e}")
-        raise typer.Exit(1) from None
-
-    # Resolve coverage settings per package: CLI options win, and each
-    # package's own [tool.testudos] supplies the rest, exactly as the
-    # single-package path does.
-    package_coverage = {
-        pkg.display_name: _resolve_coverage_settings(
-            config=multi_runner.get_package_config(pkg.display_name),
-            coverage=coverage,
-            coverage_report=coverage_report,
-            coverage_fail_under=coverage_fail_under,
-        )
-        for pkg in workspace_config.packages
-    }
-
-    # Check coverage availability if any package will collect it
-    any_coverage = any(s.enabled for s in package_coverage.values())
-    if any_coverage and not dry_run and not check_coverage_available():
-        print_error(
-            "coverage not found. Install with: pip install coverage\n"
-            "Or add coverage to your project dependencies."
-        )
-        raise typer.Exit(1) from None
-
-    # Create run options
-    options = RunOptions(
-        parallel=parallel,
-        max_jobs=jobs,
-        max_concurrency=max_concurrency,
-        fail_fast=fail_fast,
-        verbose=verbose,
-        dry_run=dry_run,
-        timeout=timeout,
-        coverage=coverage,
-        coverage_source=coverage_source,
-        test_dependencies=test_dependencies,
-        default_index=default_index,
-        index=index,
-        find_links=find_links,
-        no_index=no_index,
-        index_strategy=index_strategy,
-    )
-
-    # Handle dry-run mode
-    if dry_run:
-        _display_multi_package_dry_run(multi_runner, options, timeout=timeout)
-        return
-
-    # Display packages being tested
-    pkg_names = [pkg.display_name for pkg in workspace_config.packages]
-    pkg_mode = "parallel" if parallel_packages else "sequential"
-    version_mode = "parallel" if parallel else "sequential"
-
-    print_info(f"[bold]Testing {len(pkg_names)} packages:[/bold] {', '.join(pkg_names)}")
-    print_info(f"[bold]Mode:[/bold] packages={pkg_mode}, versions={version_mode}")
-    if any_coverage:
-        print_info("[bold]Coverage:[/bold] enabled")
-    if timeout:
-        print_info(f"[bold]Timeout:[/bold] {timeout}s per version")
-    print_info(f"[bold]Max concurrent uv processes:[/bold] {multi_runner.max_concurrency(options)}")
-    if verbose:
-        if parallel_packages and package_jobs:
-            print_info(f"[dim]Max parallel packages:[/dim] {package_jobs}")
-        if parallel and jobs:
-            print_info(f"[dim]Max parallel versions per package:[/dim] {jobs}")
-    print_info("")
-
-    # Run tests with live display
-    try:
-        workspace_result = _run_multi_package_with_display(
-            multi_runner, options, show_versions=verbose
-        )
-    except Exception as e:
-        print_error(f"Test execution failed: {e}")
-        raise typer.Exit(1) from None
-
-    # Display results
-    print_info("")
-    display_multi_package_results(workspace_result)
-
-    # Show captured output for failed tests (unless --quiet)
-    if not quiet:
-        for pkg_name, pkg_result in workspace_result.package_results.items():
-            if not pkg_result.success:
-                failed_output = pkg_result.get_failed_output()
-                if failed_output:
-                    ui.console.print(f"\n[bold red]Failed output for {pkg_name}:[/bold red]")
-                    ui.console.print(failed_output)
-
-    # Handle per-package coverage reporting. Reported whether or not every
-    # package passed, so --coverage-fail-under is not silently skipped by an
-    # unrelated test failure elsewhere in the workspace.
-    coverage_failed = False
-    if any_coverage:
-        print_info("\n[bold]Coverage Reports:[/bold]")
-        for pkg_name, pkg_result in workspace_result.package_results.items():
-            settings = package_coverage[pkg_name]
-            if not settings.enabled:
-                continue
-            pkg_path = pkg_result.package.path
-            versions = list(pkg_result.results.keys())
-
-            print_info(f"\n[cyan]{pkg_name}:[/cyan]")
-            success = _handle_coverage_reporting(
-                pkg_path,
-                versions,
-                settings.report_formats,
-                settings.fail_under,
-                settings.combine,
-            )
-            if not success:
-                coverage_failed = True
-
-    # Exit with error if any tests failed or coverage check failed
-    if not workspace_result.all_passed or coverage_failed:
-        raise typer.Exit(1) from None
-
-
-def _display_multi_package_dry_run(
-    multi_runner: MultiPackageRunner,
-    options: RunOptions,
-    timeout: float | None = None,
-) -> None:
-    """Display what would be executed in multi-package dry-run mode.
-
-    Args:
-        multi_runner: The multi-package runner
-        options: Run options
-        timeout: Timeout in seconds per version
-    """
-    ui.console.print("[bold]Dry run mode - no tests will be executed[/bold]\n")
-
-    # Summary
-    packages = multi_runner.packages
-    ui.console.print(f"[bold]Packages to test:[/bold] {len(packages)}")
-    ui.console.print(
-        f"[bold]Package parallelism:[/bold] "
-        f"{'parallel' if multi_runner.config.parallel_packages else 'sequential'}"
-    )
-    if multi_runner.config.max_package_workers:
-        ui.console.print(
-            f"[bold]Max parallel packages:[/bold] {multi_runner.config.max_package_workers}"
-        )
-    ui.console.print(
-        f"[bold]Version parallelism:[/bold] {'parallel' if options.parallel else 'sequential'}"
-    )
-    if options.max_jobs:
-        ui.console.print(f"[bold]Max parallel versions:[/bold] {options.max_jobs}")
-    ui.console.print(
-        f"[bold]Max concurrent uv processes:[/bold] {multi_runner.max_concurrency(options)}"
-    )
-    ui.console.print(
-        f"[bold]Timeout:[/bold] {f'{timeout}s per version' if timeout else 'disabled'}"
-    )
-    ui.console.print("")
-
-    # Per-package details
-    for pkg in packages:
-        ui.console.print(f"[bold cyan]{pkg.display_name}[/bold cyan]")
-        ui.console.print(f"  Path: {pkg.path}")
-        try:
-            versions = multi_runner.get_package_versions(pkg.display_name)
-            ui.console.print(f"  Versions: {', '.join(versions)}")
-        except Exception as e:
-            ui.console.print(f"  [red]Error resolving versions: {e}[/red]")
-        ui.console.print("")
 
 
 @app.command()
@@ -1309,166 +872,6 @@ def versions(
 
 
 # Coverage subcommand group
-coverage_app = typer.Typer(
-    name="coverage",
-    help="Coverage data management commands",
-)
-app.add_typer(coverage_app, name="coverage")
-
-
-@coverage_app.command("combine")
-def coverage_combine(
-    path: Annotated[
-        Path,
-        typer.Argument(
-            help="Path to the Python package",
-            exists=True,
-            file_okay=False,
-            dir_okay=True,
-            resolve_path=True,
-        ),
-    ] = Path("."),
-) -> None:
-    """Combine coverage data from multiple Python versions.
-
-    This command combines coverage data files generated by running
-    tests with --coverage across multiple Python versions.
-
-    Example:
-        testudos coverage combine
-        testudos coverage combine ./my-package
-    """
-    if not check_coverage_available():
-        print_error("coverage not found. Install with: pip install coverage")
-        raise typer.Exit(1) from None
-
-    data_files = list_coverage_data_files(path)
-    if not data_files:
-        print_error("No coverage data files found. Run tests with --coverage first.")
-        raise typer.Exit(1) from None
-
-    print_info(f"[bold]Found {len(data_files)} coverage data file(s)[/bold]")
-    for f in data_files:
-        print_info(f"  {f.name}")
-
-    async def do_combine() -> CoverageResult:
-        return await run_coverage_combine(path, data_files)
-
-    result = asyncio.run(do_combine())
-
-    if result.success:
-        print_info(f"\n[green]Combined coverage data:[/green] {result.data_file}")
-    else:
-        print_error(result.error or "Failed to combine coverage data")
-        raise typer.Exit(1) from None
-
-
-@coverage_app.command("report")
-def coverage_report_cmd(
-    path: Annotated[
-        Path,
-        typer.Argument(
-            help="Path to the Python package",
-            exists=True,
-            file_okay=False,
-            dir_okay=True,
-            resolve_path=True,
-        ),
-    ] = Path("."),
-    format: Annotated[
-        list[str],
-        typer.Option(
-            "--format",
-            "-f",
-            help="Report format(s): term, term-missing, html, xml, json, lcov",
-        ),
-    ] = ["term"],
-    fail_under: Annotated[
-        float | None,
-        typer.Option(
-            "--fail-under",
-            help="Fail if coverage percentage is below this threshold",
-            min=0,
-            max=100,
-        ),
-    ] = None,
-) -> None:
-    """Generate coverage report from collected data.
-
-    Generates a coverage report from the combined coverage data.
-    If no combined data exists, uses the most recent version-specific data.
-
-    Example:
-        testudos coverage report
-        testudos coverage report --format html --format xml
-        testudos coverage report --fail-under 80
-    """
-    if not check_coverage_available():
-        print_error("coverage not found. Install with: pip install coverage")
-        raise typer.Exit(1) from None
-
-    # Try to find coverage data
-    combined_path = get_combined_coverage_path(path)
-    if combined_path.exists():
-        data_file = combined_path
-        print_info(f"[bold]Using combined coverage data:[/bold] {data_file}")
-    else:
-        data_files = list_coverage_data_files(path)
-        if not data_files:
-            print_error("No coverage data found. Run tests with --coverage first.")
-            raise typer.Exit(1) from None
-        data_file = data_files[-1]  # Use most recent
-        print_info(f"[bold]Using coverage data:[/bold] {data_file}")
-
-    async def do_report() -> CoverageResult:
-        return await generate_coverage_report(path, data_file, format, fail_under)
-
-    result = asyncio.run(do_report())
-
-    if result.summary:
-        print_info("")
-        display_coverage_summary(result.summary)
-
-    if result.report_paths:
-        display_coverage_reports(result.report_paths)
-
-    if not result.success:
-        print_error(result.error or "Coverage check failed")
-        raise typer.Exit(1) from None
-
-
-@coverage_app.command("clean")
-def coverage_clean(
-    path: Annotated[
-        Path,
-        typer.Argument(
-            help="Path to the Python package",
-            exists=True,
-            file_okay=False,
-            dir_okay=True,
-            resolve_path=True,
-        ),
-    ] = Path("."),
-) -> None:
-    """Remove all coverage data files.
-
-    Removes the .testudos/coverage directory and all coverage data.
-
-    Example:
-        testudos coverage clean
-        testudos coverage clean ./my-package
-    """
-    from testudos.coverage import COVERAGE_DIR
-
-    coverage_dir = path / COVERAGE_DIR
-    if not coverage_dir.exists():
-        print_info("No coverage data to clean")
-        return
-
-    clean_coverage_data(path)
-    print_info(f"[green]Cleaned coverage data from:[/green] {coverage_dir}")
-
-
 @app.callback()
 def main(
     color: Annotated[

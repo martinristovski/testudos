@@ -5,6 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.25.0] - 2026-08-22
+
+### Fixed
+- `--no-timeout` no longer does nothing when a timeout is configured. The
+  CLI/config merge ran twice: `cli.py` resolved the flag to "no timeout"
+  correctly, and `RunPlan.from_options` then read that absence as "the user
+  said nothing" and put `timeout = 300` back. `RunOptions` now carries
+  `no_timeout` alongside `timeout`, and `from_options` is the only place the
+  two are merged, so a refusal and an omission stay distinguishable. This
+  affected single-package and workspace runs alike.
+  ([#57](https://github.com/martinristovski/testudos/issues/57))
+- A project that enables parallelism through `[tool.testudos] parallel = true`
+  alone gets the parallel display again. Moving the CLI/config merge into
+  `RunPlan.from_options` left the single-package display branches reading the
+  un-merged `--parallel` flag, so the run went parallel while the CLI printed
+  the sequential header and took the sequential display. Worst of all it
+  skipped the failed-output block, and since the parallel executor always
+  captures, a failing run printed no test output whatsoever. Those branches
+  now read the plan, as the dry-run table already did.
+
+### Changed
+- The CLI is three modules instead of one. `cli.py` keeps the typer command
+  signatures — those cannot be collapsed, since typer derives the entire CLI
+  from them — while `multi_cli.py` holds the workspace path and
+  `coverage_cli.py` holds coverage settings, report rendering and the
+  `testudos coverage` subcommands. `cli.py` went from 1,493 lines to 893.
+- The workspace path takes one `WorkspaceRequest` rather than twenty-four
+  hand-forwarded parameters. Forwarding by hand is how `--no-timeout` came to
+  be collapsed en route in the first place.
+- Coverage rose from 83% to 90%, with the `coverage` subcommands, the
+  workspace routing, the dry-run rendering and the live display now covered.
+  CI enforces a floor of 80%.
+
 ## [0.24.0] - 2026-08-22
 
 ### Changed

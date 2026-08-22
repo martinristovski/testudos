@@ -1,6 +1,6 @@
 [project]
 name = "testudos"
-version = "0.24.0"
+version = "0.25.0"
 description = "A testing harness for Python packages using uv's isolated environments"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -76,6 +76,8 @@ ignore = []
 # typer expresses CLI defaults as call expressions in the signature, and a
 # list default is the documented way to give a repeatable option a default.
 "src/testudos/cli.py" = ["B008", "B006"]
+"src/testudos/coverage_cli.py" = ["B008", "B006"]
+"src/testudos/multi_cli.py" = ["B008", "B006"]
 # Test doubles routinely accept arguments they do not use.
 "tests/*" = ["ARG001", "ARG002", "ARG005"]
 

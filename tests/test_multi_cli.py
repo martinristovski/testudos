@@ -1,0 +1,343 @@
+"""Tests for the multi-package half of the CLI.
+
+Routing into this path, its dry-run rendering and its failure branches were
+untested — the region the coverage gap in #57 named first, and where the
+per-package coverage bug (#51) lived.
+"""
+
+import asyncio
+import re
+from io import StringIO
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+import typer
+from rich.console import Console
+from typer.testing import CliRunner
+
+from testudos import ui
+from testudos.cli import app
+from testudos.executor import TestResult, TestStatus
+from testudos.multi_cli import (
+    WorkspaceRequest,
+    _run_multi_package_with_display_async,
+    run_workspace,
+)
+from testudos.multi_runner import MultiPackageRunner
+from testudos.runner import RunOptions
+from testudos.workspace import PackageResult, PackageSpec, WorkspaceConfig, WorkspaceResult
+
+runner = CliRunner()
+
+
+def strip_ansi(text: str) -> str:
+    """Remove ANSI escape codes from text."""
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+
+@pytest.fixture
+def packages(tmp_path):
+    """Two importable packages pinned to one version, so no API is needed."""
+    made = []
+    for name in ("pkg-a", "pkg-b"):
+        pkg = tmp_path / name
+        pkg.mkdir()
+        (pkg / "pyproject.toml").write_text(
+            f"""[project]
+name = "{name}"
+requires-python = ">=3.11"
+version = "0.1.0"
+
+[tool.testudos]
+python-versions = ["3.11"]
+"""
+        )
+        made.append(pkg)
+    return made
+
+
+def passing_result(packages, version="3.11"):
+    """A WorkspaceResult in which every package passed."""
+    return WorkspaceResult(
+        package_results={
+            pkg.name: PackageResult(
+                package=PackageSpec(path=pkg),
+                results={version: TestResult(version=version, success=True, return_code=0)},
+            )
+            for pkg in packages
+        }
+    )
+
+
+def failing_result(packages, version="3.11"):
+    """A WorkspaceResult in which every package failed, with output."""
+    return WorkspaceResult(
+        package_results={
+            pkg.name: PackageResult(
+                package=PackageSpec(path=pkg),
+                results={
+                    version: TestResult(
+                        version=version,
+                        success=False,
+                        return_code=1,
+                        output="assert 1 == 2",
+                    )
+                },
+            )
+            for pkg in packages
+        }
+    )
+
+
+class TestMultiPackageRouting:
+    """More than one package, or --discover, routes into the workspace path."""
+
+    def test_two_explicit_packages_route_to_the_workspace(self, packages):
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.run_workspace") as mock_run,
+        ):
+            result = runner.invoke(app, ["run", str(packages[0]), "--package", str(packages[1])])
+
+        assert result.exit_code == 0
+        request = mock_run.call_args.args[0]
+        assert [p.name for p in request.paths] == ["pkg-a", "pkg-b"]
+
+    def test_discover_routes_to_the_workspace(self, packages, tmp_path):
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.run_workspace") as mock_run,
+        ):
+            result = runner.invoke(app, ["run", str(tmp_path), "--discover"])
+
+        assert result.exit_code == 0
+        request = mock_run.call_args.args[0]
+        assert sorted(p.name for p in request.paths) == ["pkg-a", "pkg-b"]
+
+    def test_discover_with_no_packages_is_an_error(self, tmp_path):
+        result = runner.invoke(app, ["run", str(tmp_path), "--discover"])
+
+        assert result.exit_code == 1
+        assert "No packages found" in strip_ansi(result.stdout)
+
+    def test_cli_options_reach_the_request(self, packages):
+        """The request carries user intent, unmerged with any config."""
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.run_workspace") as mock_run,
+        ):
+            runner.invoke(
+                app,
+                [
+                    "run",
+                    str(packages[0]),
+                    "--package",
+                    str(packages[1]),
+                    "--parallel",
+                    "--jobs",
+                    "2",
+                    "--package-jobs",
+                    "3",
+                    "--max-concurrency",
+                    "4",
+                    "--no-timeout",
+                    "--quiet",
+                ],
+            )
+
+        request = mock_run.call_args.args[0]
+        assert request.options.parallel is True
+        assert request.options.max_jobs == 2
+        assert request.package_jobs == 3
+        assert request.options.max_concurrency == 4
+        assert request.options.no_timeout is True
+        assert request.quiet is True
+
+    def test_no_timeout_survives_the_trip_to_the_workspace(self, packages):
+        """Regression: --no-timeout was collapsed to timeout=None en route.
+
+        A package configuring its own timeout then had that timeout applied,
+        because nothing downstream could tell "disabled" from "unset".
+        """
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.run_workspace") as mock_run,
+        ):
+            runner.invoke(
+                app, ["run", str(packages[0]), "--package", str(packages[1]), "--no-timeout"]
+            )
+
+        assert mock_run.call_args.args[0].options.no_timeout is True
+
+
+class TestWorkspaceDryRun:
+    """A workspace dry-run describes the run without executing anything."""
+
+    def test_lists_packages_and_settings(self, packages):
+        request = WorkspaceRequest(
+            paths=packages,
+            options=RunOptions(parallel=True, max_jobs=2, max_concurrency=3, dry_run=True),
+        )
+
+        run_workspace(request)  # does not raise
+
+    def test_reports_the_timeout_the_cli_asked_for(self, packages, capsys):
+        request = WorkspaceRequest(
+            paths=packages, options=RunOptions(dry_run=True, no_timeout=True)
+        )
+
+        run_workspace(request)
+
+        assert "disabled" in strip_ansi(capsys.readouterr().out)
+
+    def test_defers_to_package_config_when_no_timeout_flag_is_given(self, packages, capsys):
+        """Each package may configure its own, so no single number is shown."""
+        request = WorkspaceRequest(paths=packages, options=RunOptions(dry_run=True))
+
+        run_workspace(request)
+
+        assert "per-package configuration" in strip_ansi(capsys.readouterr().out)
+
+
+class TestWorkspaceFailures:
+    """The failure branches that decide the exit code."""
+
+    def test_an_unreadable_workspace_exits_one(self, tmp_path):
+        request = WorkspaceRequest(paths=[], options=RunOptions())
+
+        with pytest.raises(typer.Exit) as exc:
+            run_workspace(request)
+
+        assert exc.value.exit_code == 1
+
+    def test_a_failing_package_exits_one(self, packages):
+        request = WorkspaceRequest(paths=packages, options=RunOptions())
+
+        with patch(
+            "testudos.multi_cli._run_multi_package_with_display",
+            return_value=failing_result(packages),
+        ):
+            with pytest.raises(typer.Exit) as exc:
+                run_workspace(request)
+
+        assert exc.value.exit_code == 1
+
+    def test_failed_output_is_shown_unless_quiet(self, packages, capsys):
+        request = WorkspaceRequest(paths=packages, options=RunOptions())
+
+        with patch(
+            "testudos.multi_cli._run_multi_package_with_display",
+            return_value=failing_result(packages),
+        ):
+            with pytest.raises(typer.Exit):
+                run_workspace(request)
+
+        assert "assert 1 == 2" in strip_ansi(capsys.readouterr().out)
+
+    def test_quiet_suppresses_failed_output(self, packages, capsys):
+        request = WorkspaceRequest(paths=packages, options=RunOptions(), quiet=True)
+
+        with patch(
+            "testudos.multi_cli._run_multi_package_with_display",
+            return_value=failing_result(packages),
+        ):
+            with pytest.raises(typer.Exit):
+                run_workspace(request)
+
+        assert "assert 1 == 2" not in strip_ansi(capsys.readouterr().out)
+
+    def test_an_execution_error_is_reported_not_raised(self, packages, capsys):
+        request = WorkspaceRequest(paths=packages, options=RunOptions())
+
+        with patch(
+            "testudos.multi_cli._run_multi_package_with_display",
+            side_effect=RuntimeError("uv exploded"),
+        ):
+            with pytest.raises(typer.Exit) as exc:
+                run_workspace(request)
+
+        assert exc.value.exit_code == 1
+        assert "uv exploded" in strip_ansi(capsys.readouterr().out)
+
+    def test_a_passing_workspace_exits_zero(self, packages):
+        request = WorkspaceRequest(paths=packages, options=RunOptions())
+
+        with patch(
+            "testudos.multi_cli._run_multi_package_with_display",
+            return_value=passing_result(packages),
+        ):
+            run_workspace(request)  # does not raise
+
+    def test_missing_coverage_tool_is_caught_before_running(self, packages):
+        request = WorkspaceRequest(paths=packages, options=RunOptions(coverage=True))
+
+        with patch("testudos.multi_cli.check_coverage_available", return_value=False):
+            with pytest.raises(typer.Exit) as exc:
+                run_workspace(request)
+
+        assert exc.value.exit_code == 1
+
+
+class TestWorkspaceLiveDisplay:
+    """The live display runs the workspace and renders what it reports."""
+
+    @staticmethod
+    def _capture_console():
+        """A console writing to a buffer, so the Live display is inspectable."""
+        buffer = StringIO()
+        return buffer, Console(file=buffer, width=200)
+
+    async def test_reports_status_for_every_package(self, packages, monkeypatch):
+        """Each package's status callback reaches the rendered table."""
+        buffer, console = self._capture_console()
+        monkeypatch.setattr(ui, "console", console)
+
+        async def fake_run_all(options, on_status_change=None):
+            for pkg in packages:
+                result = TestResult(version="3.11", success=True, return_code=0, duration=1.0)
+                on_status_change(pkg.name, "3.11", TestStatus.RUNNING, None)
+                on_status_change(pkg.name, "3.11", TestStatus.PASSED, result)
+            return passing_result(packages)
+
+        multi_runner = MultiPackageRunner(config=WorkspaceConfig.from_paths(packages))
+        monkeypatch.setattr(multi_runner, "run_all_async", fake_run_all)
+
+        results = await _run_multi_package_with_display_async(
+            multi_runner, RunOptions(), show_versions=True
+        )
+
+        output = strip_ansi(buffer.getvalue())
+        assert sorted(results.package_results) == ["pkg-a", "pkg-b"]
+        assert "pkg-a" in output
+        assert "pkg-b" in output
+
+    async def test_the_display_task_is_stopped_when_the_run_fails(self, packages, monkeypatch):
+        """A failing run must not leave the refresh task running."""
+        _, console = self._capture_console()
+        monkeypatch.setattr(ui, "console", console)
+
+        async def boom(options, on_status_change=None):
+            raise RuntimeError("uv exploded")
+
+        multi_runner = MultiPackageRunner(config=WorkspaceConfig.from_paths(packages))
+        monkeypatch.setattr(multi_runner, "run_all_async", boom)
+
+        with pytest.raises(RuntimeError, match="uv exploded"):
+            await _run_multi_package_with_display_async(multi_runner, RunOptions())
+
+        assert not [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+
+
+class TestWorkspaceRequestDefaults:
+    """The request is the single place a workspace option is declared."""
+
+    def test_defaults_are_the_cli_defaults(self):
+        request = WorkspaceRequest(paths=[Path(".")], options=RunOptions())
+
+        assert request.parallel_packages is True
+        assert request.package_jobs is None
+        assert request.coverage_report is None
+        assert request.coverage_fail_under is None
+        assert request.verbose is False
+        assert request.quiet is False

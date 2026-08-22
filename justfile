@@ -12,7 +12,7 @@ type-check:
 
 # Run tests with coverage
 test:
-    uv run pytest --cov=src/testudos --cov-report=xml --cov-report=term-missing
+    uv run pytest --cov=src/testudos --cov-report=xml --cov-report=term-missing --cov-fail-under=80
 
 # Run testudos on itself (dogfooding)
 dogfood:
