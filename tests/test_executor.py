@@ -7,15 +7,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from testudos.executor import (
+    FALLBACK_MAX_CONCURRENCY,
     CommandValidationError,
     TestResult,
     TestStatus,
     build_test_command,
     check_uv_available,
+    default_max_concurrency,
+    make_limiter,
+    resolve_max_concurrency,
     run_single_test,
     run_single_test_async,
     run_tests_parallel_async,
     run_tests_sequential,
+    run_tests_sequential_async,
     validate_test_dependency,
 )
 from testudos.runner import RunPlan
@@ -601,6 +606,151 @@ class TestRunTestsParallelAsync:
 
             assert results["3.11"].output == "captured stdout"
             assert results["3.11"].error == "captured stderr"
+
+
+class TestConcurrencyCeiling:
+    """A run has a ceiling on uv processes, not just a per-level cap.
+
+    ``max_jobs`` bounds versions within one package and the package-level
+    semaphore bounds packages, but nothing bounded their product: twenty
+    packages across four versions asked for eighty simultaneous environment
+    builds. Both async paths take one limiter so the guarantee is a count of
+    processes, whatever the shape of the run.
+    """
+
+    @staticmethod
+    async def _peak_for(plan, limiter=None, sequential=False):
+        """Run a plan against fake subprocesses, returning peak concurrency."""
+        in_flight = 0
+        peak = 0
+
+        async def fake_run(_plan, version):
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            await asyncio.sleep(0.02)
+            in_flight -= 1
+            return TestResult(version=version, success=True, return_code=0)
+
+        runner = run_tests_sequential_async if sequential else run_tests_parallel_async
+        with patch("testudos.executor.run_single_test_async", fake_run):
+            await runner(plan, None, limiter)
+        return peak
+
+    def test_default_is_one_process_per_cpu(self):
+        """Nothing configured means one uv process per CPU."""
+        with patch("testudos.executor.os.cpu_count", return_value=6):
+            assert default_max_concurrency() == 6
+
+    def test_falls_back_when_cpu_count_is_unknown(self):
+        """os.cpu_count() returns None on some platforms."""
+        with patch("testudos.executor.os.cpu_count", return_value=None):
+            assert default_max_concurrency() == FALLBACK_MAX_CONCURRENCY
+
+    def test_resolve_prefers_the_first_value_given(self):
+        """CLI beats config beats the default."""
+        assert resolve_max_concurrency(2, 8) == 2
+        assert resolve_max_concurrency(None, 8) == 8
+        with patch("testudos.executor.os.cpu_count", return_value=6):
+            assert resolve_max_concurrency(None, None) == 6
+
+    async def test_ceiling_bounds_versions_below_max_jobs(self):
+        """The limiter bites even when max_jobs would allow more."""
+        plan = RunPlan(
+            versions=["3.11", "3.12", "3.13", "3.14"],
+            test_command="pytest",
+            test_args=[],
+            max_jobs=4,
+            max_concurrency=2,
+        )
+
+        assert await self._peak_for(plan) == 2
+
+    async def test_plan_ceiling_applies_without_an_injected_limiter(self):
+        """A runner on its own still honours the plan's ceiling."""
+        plan = RunPlan(
+            versions=["3.11", "3.12", "3.13"],
+            test_command="pytest",
+            test_args=[],
+            max_concurrency=1,
+        )
+
+        assert await self._peak_for(plan) == 1
+
+    async def test_one_limiter_bounds_several_plans_together(self):
+        """Two plans sharing a limiter never exceed it between them.
+
+        This is the workspace case in miniature: each package runs its own
+        plan, and only the shared limiter sees both.
+        """
+        limiter = make_limiter(2)
+        plans = [
+            RunPlan(
+                versions=["3.11", "3.12", "3.13"],
+                test_command="pytest",
+                test_args=[],
+                max_jobs=3,
+                max_concurrency=99,
+            )
+            for _ in range(3)
+        ]
+
+        in_flight = 0
+        peak = 0
+
+        async def fake_run(_plan, version):
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            await asyncio.sleep(0.02)
+            in_flight -= 1
+            return TestResult(version=version, success=True, return_code=0)
+
+        with patch("testudos.executor.run_single_test_async", fake_run):
+            await asyncio.gather(*(run_tests_parallel_async(plan, None, limiter) for plan in plans))
+
+        assert peak == 2
+
+    async def test_sequential_async_takes_the_limiter_too(self):
+        """One version at a time is still one process per package."""
+        limiter = make_limiter(1)
+        plans = [RunPlan(versions=["3.11"], test_command="pytest", test_args=[]) for _ in range(3)]
+
+        in_flight = 0
+        peak = 0
+
+        async def fake_run(_plan, version):
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            await asyncio.sleep(0.02)
+            in_flight -= 1
+            return TestResult(version=version, success=True, return_code=0)
+
+        with patch("testudos.executor.run_single_test_async", fake_run):
+            await asyncio.gather(
+                *(run_tests_sequential_async(plan, None, limiter) for plan in plans)
+            )
+
+        assert peak == 1
+
+    async def test_every_version_still_runs_under_a_tight_ceiling(self):
+        """Bounding concurrency must not drop work."""
+        plan = RunPlan(
+            versions=["3.11", "3.12", "3.13", "3.14"],
+            test_command="pytest",
+            test_args=[],
+            max_concurrency=1,
+        )
+
+        async def fake_run(_plan, version):
+            return TestResult(version=version, success=True, return_code=0)
+
+        with patch("testudos.executor.run_single_test_async", fake_run):
+            results = await run_tests_parallel_async(plan)
+
+        assert sorted(results) == ["3.11", "3.12", "3.13", "3.14"]
+        assert all(r.success for r in results.values())
 
 
 class TestSingleCommandBuilder:

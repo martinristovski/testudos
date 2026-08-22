@@ -187,12 +187,30 @@ independent:
        ┌───┼───┐       ┌───┼───┐       ┌───┼───┐
        ▼   ▼   ▼       ▼   ▼   ▼       ▼   ▼   ▼
      3.11 3.12 3.13  3.11 3.12 3.13  3.11 3.12 3.13
+       └───┴───┴───────┴───┴───┴───────┴───┴───┘
+                  one limiter          --max-concurrency
 ```
 
 | Flag | Scope |
 |---|---|
 | `--parallel` (`-P`), `--jobs` (`-j`) | Python versions within a package |
 | `--parallel-packages`, `--package-jobs` (`-J`) | packages |
+| `--max-concurrency` (`-C`) | `uv` processes anywhere in the run |
+
+The first two levels multiply, and until a shared limiter existed nothing
+bounded their product: each semaphore defaulted to "all of them", so twenty
+packages across four versions asked for eighty simultaneous environment
+builds. `MultiPackageRunner.run_all_async()` creates one
+`asyncio.Semaphore` and hands it to every package's `TestRunner`, which
+passes it to whichever executor path it uses; both async paths take it,
+since sequential-within-a-package is still one process per package. The
+per-level semaphores stay, nested inside it, so `--jobs` and
+`--package-jobs` can lower a level's share but never raise the total.
+
+A ceiling protects one machine, so it belongs to the run: a package's own
+`max-concurrency` applies when that package is tested on its own, and in a
+workspace only `--max-concurrency` moves the limit
+(`MultiPackageRunner.max_concurrency()`).
 
 Each package keeps its own configuration, its own results and its own
 `.testudos/coverage/`. That includes the coverage settings: report formats,
@@ -259,6 +277,7 @@ worse than no exception type.
 | 2026-08 | Test runners are not runtime dependencies | They belong in the isolated environments testudos creates. `test-dependencies` is how a suite names what it needs. |
 | 2026-08 | Skipped versions are reported | "0/1 passed" after a fail-fast on three versions is a lie. |
 | 2026-08 | Coverage totals come from the JSON report | The terminal report rounds, which made `--coverage-fail-under` depend on which formats were requested. |
+| 2026-08 | One shared limiter, defaulting to one process per CPU | Two independent semaphores each defaulting to "all of them" have an unbounded product. "At most N uv processes" is the guarantee a user can actually reason about; derived per-level defaults would still multiply. |
 | 2026-08 | One console binding, read through the module | `ui.console` is rebound by `--color` / `--no-color`. Importing it by name captures whichever console existed at import time, which is how the flag came to reach only half the output. |
 | 2026-08 | Coverage is reported even when a version fails | Gating on a clean run meant `--coverage-fail-under` never fired on a build that had any other failure, so a coverage regression could hide behind one. The report names the versions it covers instead. |
 

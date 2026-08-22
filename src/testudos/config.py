@@ -46,6 +46,11 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
     ),
     "parallel": (bool, False, "whether to run tests in parallel"),
     "max-jobs": ((int, type(None)), False, "maximum number of parallel jobs"),
+    "max-concurrency": (
+        (int, type(None)),
+        False,
+        "ceiling on uv processes in flight at once across the whole run",
+    ),
     # Coverage options
     "coverage": (bool, False, "whether to collect coverage data"),
     "coverage-combine": (bool, False, "whether to combine coverage from all versions"),
@@ -153,6 +158,12 @@ def validate_config(config: dict[str, Any]) -> list[str]:
             if value < 1:
                 raise ConfigValidationError(
                     f"Configuration 'max-jobs' must be at least 1, got {value}"
+                )
+
+        if key == "max-concurrency" and value is not None:
+            if value < 1:
+                raise ConfigValidationError(
+                    f"Configuration 'max-concurrency' must be at least 1, got {value}"
                 )
 
         if key == "coverage-report" and value is not None:
@@ -264,6 +275,7 @@ class TestudosConfig:
     test-dependencies = ["pytest-asyncio"]      # Extra packages for the isolated environments
     parallel = false                             # Run tests in parallel (default: false)
     max-jobs = 4                                 # Max parallel jobs (default: number of versions)
+    max-concurrency = 8                          # Ceiling on uv processes at once (default: CPUs)
     timeout = 300                                # Timeout per version in seconds (default: none)
     coverage = false                             # Enable coverage collection (default: false)
     coverage-combine = true                      # Combine coverage from all versions
@@ -287,6 +299,7 @@ class TestudosConfig:
     test_dependencies: list[str] = field(default_factory=list)
     parallel: bool = False
     max_jobs: int | None = None
+    max_concurrency: int | None = None
     timeout: float | None = None
     # Coverage options
     coverage: bool = False
@@ -353,6 +366,7 @@ class TestudosConfig:
             test_dependencies=tool_config.get("test-dependencies", []),
             parallel=tool_config.get("parallel", False),
             max_jobs=tool_config.get("max-jobs"),
+            max_concurrency=tool_config.get("max-concurrency"),
             timeout=tool_config.get("timeout"),
             # Coverage options
             coverage=tool_config.get("coverage", False),

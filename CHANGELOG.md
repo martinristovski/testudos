@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.23.0] - 2026-08-22
+
+### Added
+- `--max-concurrency` (`-C`), a ceiling on how many `uv` processes a run has in
+  flight at once — packages and versions together — defaulting to one per CPU.
+  Package-level and version-level concurrency were bounded by two independent
+  semaphores, each defaulting to "all of them", with nothing bounding their
+  product: `testudos run --discover --parallel` on a twenty-package monorepo
+  across four Python versions asked for eighty simultaneous environment builds,
+  which on a laptop or a 2-core runner causes timeouts and OOM kills that look
+  like flaky tests. One limiter is now shared by every package and every
+  version of a run, so the guarantee is a count of processes whatever the
+  workspace looks like. `--jobs` and `--package-jobs` stay as per-level caps
+  within it, and `max-concurrency` can be set in `[tool.testudos]` for a
+  package tested on its own. The dry-run plan and `--format json` report the
+  ceiling that will be enforced.
+  ([#54](https://github.com/martinristovski/testudos/issues/54))
+
 ## [0.22.0] - 2026-08-22
 
 The four open bug reports against the coverage path and the colour flag.

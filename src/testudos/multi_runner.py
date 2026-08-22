@@ -12,7 +12,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from testudos.config import TestudosConfig
-from testudos.executor import TestResult, TestStatus
+from testudos.executor import (
+    TestResult,
+    TestStatus,
+    make_limiter,
+    resolve_max_concurrency,
+)
 from testudos.runner import RunOptions, TestRunner
 from testudos.workspace import (
     PackageResult,
@@ -153,6 +158,23 @@ class MultiPackageRunner:
         self._ensure_initialized()
         return {name: ctx.versions for name, ctx in self._contexts.items()}
 
+    def max_concurrency(self, options: RunOptions) -> int:
+        """The ceiling on uv processes in flight at once for this workspace.
+
+        A ceiling exists to protect one machine, so it is a property of the
+        run and not of any package: a package's own ``max-concurrency`` says
+        what that package should get when tested on its own, and cannot raise
+        or lower a limit that its neighbours are sharing. Only the CLI option
+        moves it, and the default is one process per CPU.
+
+        Args:
+            options: The run options the workspace will be run with
+
+        Returns:
+            The number of uv processes that may run at once
+        """
+        return resolve_max_concurrency(options.max_concurrency)
+
     async def run_all_async(
         self,
         options: RunOptions,
@@ -170,19 +192,28 @@ class MultiPackageRunner:
         """
         self._ensure_initialized()
 
+        # One limiter for the whole workspace. The package-level and
+        # version-level semaphores each default to "all of them" and never
+        # saw each other, so twenty packages of four versions asked for
+        # eighty simultaneous environment builds. Every package runs under
+        # this one, so the ceiling holds whatever the workspace looks like.
+        limiter = make_limiter(self.max_concurrency(options))
+
         if self.config.parallel_packages:
-            return await self._run_packages_parallel(options, on_status_change)
+            return await self._run_packages_parallel(options, on_status_change, limiter)
         else:
-            return await self._run_packages_sequential(options, on_status_change)
+            return await self._run_packages_sequential(options, on_status_change, limiter)
 
     async def _run_packages_parallel(
         self,
         options: RunOptions,
         on_status_change: PackageStatusCallback | None,
+        limiter: asyncio.Semaphore,
     ) -> WorkspaceResult:
         """Run packages in parallel.
 
-        Uses an asyncio semaphore to limit concurrent packages.
+        Uses an asyncio semaphore to limit concurrent packages, within the
+        run-wide ``limiter`` that bounds uv processes.
         """
         max_workers = self.config.max_package_workers or len(self._contexts)
         semaphore = asyncio.Semaphore(max_workers)
@@ -192,7 +223,7 @@ class MultiPackageRunner:
             ctx: PackageRunContext,
         ) -> tuple[str, PackageResult]:
             async with semaphore:
-                return await self._run_package(name, ctx, options, on_status_change)
+                return await self._run_package(name, ctx, options, on_status_change, limiter)
 
         # Create tasks for all packages
         tasks = [run_single_package(name, ctx) for name, ctx in self._contexts.items()]
@@ -207,12 +238,13 @@ class MultiPackageRunner:
         self,
         options: RunOptions,
         on_status_change: PackageStatusCallback | None,
+        limiter: asyncio.Semaphore,
     ) -> WorkspaceResult:
         """Run packages sequentially."""
         package_results: dict[str, PackageResult] = {}
 
         for name, ctx in self._contexts.items():
-            _, result = await self._run_package(name, ctx, options, on_status_change)
+            _, result = await self._run_package(name, ctx, options, on_status_change, limiter)
             package_results[name] = result
 
         return WorkspaceResult(package_results=package_results)
@@ -223,6 +255,7 @@ class MultiPackageRunner:
         ctx: PackageRunContext,
         options: RunOptions,
         on_status_change: PackageStatusCallback | None,
+        limiter: asyncio.Semaphore,
     ) -> tuple[str, PackageResult]:
         """Run tests for a single package.
 
@@ -231,6 +264,7 @@ class MultiPackageRunner:
             ctx: Package run context with runner and versions
             options: Run options
             on_status_change: Optional callback
+            limiter: The workspace-wide ceiling on uv processes
 
         Returns:
             Tuple of (package_name, PackageResult)
@@ -249,6 +283,7 @@ class MultiPackageRunner:
         results = await ctx.runner.run_async(
             options=options,
             on_status_change=package_callback,
+            limiter=limiter,
         )
 
         return name, PackageResult(package=ctx.package, results=results)

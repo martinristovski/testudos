@@ -146,7 +146,7 @@ class TestMultiPackageRunner:
             mock_resolve.return_value = ["3.11"]
 
             # Mock run_async to actually call the callback
-            async def mock_run_async(options, on_status_change):
+            async def mock_run_async(options, on_status_change, limiter=None):
                 if on_status_change:
                     on_status_change("3.11", TestStatus.RUNNING, None)
                     on_status_change(
@@ -174,7 +174,7 @@ class TestMultiPackageRunner:
         running_count = 0
         max_concurrent = 0
 
-        async def mock_run_package(name, ctx, opts, cb):
+        async def mock_run_package(name, ctx, opts, cb, limiter):
             nonlocal running_count, max_concurrent
             running_count += 1
             max_concurrent = max(max_concurrent, running_count)
@@ -223,6 +223,115 @@ class TestMultiPackageRunner:
         # Verify runners were created with explicit versions
         for ctx in runner._contexts.values():
             assert ctx.runner._explicit_versions == explicit
+
+
+class TestWorkspaceConcurrencyCeiling:
+    """A workspace bounds uv processes, not packages times versions.
+
+    Regression: the package-level and version-level semaphores each defaulted
+    to "all of them" and nothing bounded their product, so `--discover
+    --parallel` on a twenty-package monorepo across four Python versions
+    asked for eighty simultaneous environment builds — enough to cause
+    timeouts and OOM kills that look like flaky tests.
+    """
+
+    @staticmethod
+    async def _peak_for(config: WorkspaceConfig, options: RunOptions, versions: list[str]) -> int:
+        """Run a workspace against fake subprocesses, returning peak concurrency."""
+        in_flight = 0
+        peak = 0
+
+        async def fake_run(_plan: object, version: str) -> TestResult:
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            await asyncio.sleep(0.02)
+            in_flight -= 1
+            return TestResult(version=version, success=True, return_code=0)
+
+        runner = MultiPackageRunner(config=config, explicit_versions=versions)
+        with patch("testudos.executor.run_single_test_async", fake_run):
+            await runner.run_all_async(options)
+        return peak
+
+    async def test_ceiling_holds_across_both_levels(self, sample_packages: list[Path]) -> None:
+        """Three packages of three versions, ceiling two: never more than two."""
+        config = WorkspaceConfig.from_paths(sample_packages, parallel=True)
+        options = RunOptions(parallel=True, max_concurrency=2)
+
+        peak = await self._peak_for(config, options, ["3.11", "3.12", "3.13"])
+
+        assert peak == 2
+
+    async def test_ceiling_holds_with_sequential_versions(
+        self, sample_packages: list[Path]
+    ) -> None:
+        """Parallel packages with sequential versions is still one per package."""
+        config = WorkspaceConfig.from_paths(sample_packages, parallel=True)
+        options = RunOptions(parallel=False, max_concurrency=2)
+
+        peak = await self._peak_for(config, options, ["3.11", "3.12"])
+
+        assert peak == 2
+
+    async def test_without_a_ceiling_the_product_is_unbounded(
+        self, sample_packages: list[Path]
+    ) -> None:
+        """The default is a real number, not "everything".
+
+        Nine version-jobs are available across three packages; with the
+        default pinned to two, at most two ever run.
+        """
+        config = WorkspaceConfig.from_paths(sample_packages, parallel=True)
+        options = RunOptions(parallel=True)
+
+        with patch("testudos.executor.os.cpu_count", return_value=2):
+            peak = await self._peak_for(config, options, ["3.11", "3.12", "3.13"])
+
+        assert peak == 2
+
+    async def test_every_version_of_every_package_still_runs(
+        self, sample_packages: list[Path]
+    ) -> None:
+        """Bounding concurrency must not drop work."""
+        config = WorkspaceConfig.from_paths(sample_packages, parallel=True)
+        options = RunOptions(parallel=True, max_concurrency=1)
+
+        async def fake_run(_plan: object, version: str) -> TestResult:
+            return TestResult(version=version, success=True, return_code=0)
+
+        runner = MultiPackageRunner(config=config, explicit_versions=["3.11", "3.12"])
+        with patch("testudos.executor.run_single_test_async", fake_run):
+            result = await runner.run_all_async(options)
+
+        assert len(result.package_results) == 3
+        for pkg_result in result.package_results.values():
+            assert sorted(pkg_result.results) == ["3.11", "3.12"]
+
+    def test_package_config_cannot_move_the_workspace_ceiling(
+        self, sample_packages: list[Path]
+    ) -> None:
+        """A ceiling protects one machine, so no single package sets it.
+
+        `max-concurrency` in a package's own pyproject.toml says what that
+        package gets when tested on its own; in a workspace the packages are
+        sharing the machine, so only the CLI option moves the limit.
+        """
+        (sample_packages[0] / "pyproject.toml").write_text("""
+[project]
+name = "pkg1"
+version = "1.0.0"
+requires-python = ">=3.11"
+
+[tool.testudos]
+max-concurrency = 64
+""")
+        config = WorkspaceConfig.from_paths(sample_packages)
+        runner = MultiPackageRunner(config=config)
+
+        with patch("testudos.executor.os.cpu_count", return_value=3):
+            assert runner.max_concurrency(RunOptions()) == 3
+        assert runner.max_concurrency(RunOptions(max_concurrency=5)) == 5
 
 
 class TestPackageLevelConcurrency:

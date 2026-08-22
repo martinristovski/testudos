@@ -95,7 +95,13 @@ docs/ARCHITECTURE.md  # Single design reference, with a decision log
    `run_tests_sequential_async()` when a caller runs several `TestRunner`s at
    once (a blocking `subprocess.run()` in a coroutine serialises them)
 
-7. **One plan, one builder:** `RunOptions` (user intent) is merged with config
+7. **One concurrency ceiling:** package-level and version-level semaphores
+   multiply, so both async paths also take a shared `limiter`
+   (`--max-concurrency`, default one per CPU) created once per run by
+   `MultiPackageRunner.run_all_async()`. At most that many `uv` processes run
+   at any moment, whatever the workspace looks like.
+
+8. **One plan, one builder:** `RunOptions` (user intent) is merged with config
    into a `RunPlan` (what will happen) by `RunPlan.from_options()`. The
    executor takes only a plan. Every `uv run` command comes from
    `executor.build_test_command()` — never construct one anywhere else, or
@@ -122,9 +128,9 @@ testudos coverage report      # Generate coverage reports
 testudos coverage clean       # Clean coverage files
 ```
 
-Common flags: `--parallel`, `--jobs`, `--timeout`, `--coverage`, `--dry-run`,
-`--verbose`, `--offline`, `--include-prerelease`, `--with`, `--format json`,
-`--package`, `--discover`.
+Common flags: `--parallel`, `--jobs`, `--max-concurrency`, `--timeout`,
+`--coverage`, `--dry-run`, `--verbose`, `--offline`, `--include-prerelease`,
+`--with`, `--format json`, `--package`, `--discover`.
 
 `--color` / `--no-color` are options on `testudos` itself and go **before** the
 subcommand.
