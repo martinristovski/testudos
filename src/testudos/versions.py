@@ -296,6 +296,7 @@ def parse_requires_python(pyproject_path: Path | str) -> SpecifierSet:
 def resolve_test_versions(
     pyproject_path: Path | str = "pyproject.toml",
     explicit_versions: list[str] | None = None,
+    include_prerelease: bool = False,
 ) -> list[str]:
     """Determine which Python versions to test against.
 
@@ -305,7 +306,11 @@ def resolve_test_versions(
 
     Args:
         pyproject_path: Path to pyproject.toml file (default: "pyproject.toml")
-        explicit_versions: If provided, use these versions instead of auto-detection
+        explicit_versions: If provided, use these versions instead of auto-detection.
+            Pre-release versions (e.g. "3.14rc1") are always allowed when specified
+            explicitly, regardless of `include_prerelease`.
+        include_prerelease: Whether to include pre-release versions (alpha/beta/rc)
+            when auto-detecting compatible versions (default: False)
 
     Returns:
         List of Python version strings to test (e.g., ["3.11", "3.12", "3.13"])
@@ -329,11 +334,18 @@ def resolve_test_versions(
 
     # Filter supported versions by requires-python compatibility
     # We need to convert version strings like "3.11" to "3.11.0" for specifier matching
+    # (and "3.14rc1" to "3.14.0rc1", preserving the pre-release marker)
     compatible = []
     for version in supported:
-        # Try matching with .0 appended (e.g., "3.11.0")
-        version_with_patch = f"{version}.0"
-        if version_with_patch in specifier:
+        try:
+            version_with_patch = PythonVersion.parse(version).with_patch()
+        except InvalidPythonVersionError:
+            continue
+        if include_prerelease:
+            matches = specifier.contains(version_with_patch, prereleases=True)
+        else:
+            matches = version_with_patch in specifier
+        if matches:
             compatible.append(version)
 
     if not compatible:

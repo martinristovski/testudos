@@ -236,6 +236,38 @@ class TestResolveTestVersions:
             with pytest.raises(VersionResolutionError, match="No Python versions found"):
                 resolve_test_versions(pyproject)
 
+    def test_explicit_prerelease_version(self, temp_pyproject):
+        """Test that an explicit pre-release version is accepted."""
+        pyproject = temp_pyproject(">=3.11")
+
+        versions = resolve_test_versions(pyproject, explicit_versions=["3.13", "3.14.0rc1"])
+
+        assert versions == ["3.13", "3.14rc1"]
+
+    def test_include_prerelease_false_excludes_prerelease(self, temp_pyproject):
+        """Test that pre-release versions are excluded by default during auto-detection."""
+        pyproject = temp_pyproject(">=3.11")
+
+        with patch(
+            "testudos.versions.get_supported_python_versions",
+            return_value=["3.11", "3.12", "3.14.0rc1"],
+        ):
+            versions = resolve_test_versions(pyproject)
+
+            assert "3.14.0rc1" not in versions
+
+    def test_include_prerelease_true_includes_prerelease(self, temp_pyproject):
+        """Test that pre-release versions are included when include_prerelease=True."""
+        pyproject = temp_pyproject(">=3.11")
+
+        with patch(
+            "testudos.versions.get_supported_python_versions",
+            return_value=["3.11", "3.12", "3.14.0rc1"],
+        ):
+            versions = resolve_test_versions(pyproject, include_prerelease=True)
+
+            assert "3.14.0rc1" in versions
+
     def test_narrow_range(self, temp_pyproject):
         """Test resolution with narrow version range."""
         pyproject = temp_pyproject(">=3.11,<3.13")

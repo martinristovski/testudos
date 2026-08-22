@@ -55,6 +55,26 @@ class TestTestudosConfig:
 
         assert config.python_versions == ["3.11", "3.12"]
 
+    def test_default_include_prerelease(self):
+        """Test that include_prerelease defaults to False."""
+        config = TestudosConfig()
+
+        assert config.include_prerelease is False
+
+    def test_load_include_prerelease(self, temp_pyproject):
+        """Test loading include-prerelease from config."""
+        pyproject = temp_pyproject("include-prerelease = true")
+        config = TestudosConfig.from_pyproject(pyproject)
+
+        assert config.include_prerelease is True
+
+    def test_load_python_versions_with_prerelease(self, temp_pyproject):
+        """Test loading python-versions containing a pre-release version."""
+        pyproject = temp_pyproject('python-versions = ["3.13", "3.14rc1"]')
+        config = TestudosConfig.from_pyproject(pyproject)
+
+        assert config.python_versions == ["3.13", "3.14rc1"]
+
     def test_load_test_command(self, temp_pyproject):
         """Test loading test-command from config."""
         pyproject = temp_pyproject('test-command = "python -m unittest"')

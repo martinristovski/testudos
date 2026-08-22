@@ -417,6 +417,13 @@ def run(
             help="Python version(s) to test (can be repeated)",
         ),
     ] = None,
+    include_prerelease: Annotated[
+        bool,
+        typer.Option(
+            "--include-prerelease",
+            help="Include pre-release Python versions (alpha/beta/rc) during auto-detection",
+        ),
+    ] = False,
     fail_fast: Annotated[
         bool,
         typer.Option(
@@ -574,6 +581,7 @@ def run(
         testudos run
         testudos run ./my-package
         testudos run --python 3.11 --python 3.12
+        testudos run --python 3.14.0rc1
         testudos run --parallel --jobs 4
 
     Multi-package examples:
@@ -609,6 +617,7 @@ def run(
         _run_multi_package(
             paths=discovered_paths,
             python_versions=python,
+            include_prerelease=include_prerelease,
             parallel=parallel,
             jobs=jobs,
             parallel_packages=parallel_packages,
@@ -647,6 +656,7 @@ def run(
         _run_multi_package(
             paths=all_paths,
             python_versions=python,
+            include_prerelease=include_prerelease,
             parallel=parallel,
             jobs=jobs,
             parallel_packages=parallel_packages,
@@ -674,6 +684,7 @@ def run(
         runner = TestRunner(
             project_path=path,
             explicit_versions=python,
+            include_prerelease=include_prerelease,
         )
     except Exception as e:
         print_error(f"Loading config: {e}")
@@ -812,6 +823,7 @@ def run(
 def _run_multi_package(
     paths: list[Path],
     python_versions: list[str] | None,
+    include_prerelease: bool,
     parallel: bool,
     jobs: int | None,
     parallel_packages: bool,
@@ -836,6 +848,7 @@ def _run_multi_package(
     Args:
         paths: List of package paths to test
         python_versions: Explicit Python versions to test
+        include_prerelease: Whether to include pre-release versions during auto-detection
         parallel: Whether to run versions in parallel within each package
         jobs: Max parallel version jobs per package
         parallel_packages: Whether to run packages in parallel
@@ -878,6 +891,7 @@ def _run_multi_package(
         multi_runner = MultiPackageRunner(
             config=workspace_config,
             explicit_versions=python_versions,
+            include_prerelease=include_prerelease,
         )
     except Exception as e:
         print_error(f"Initializing multi-package runner: {e}")
@@ -1034,6 +1048,13 @@ def versions(
             resolve_path=True,
         ),
     ] = Path("."),
+    include_prerelease: Annotated[
+        bool,
+        typer.Option(
+            "--include-prerelease",
+            help="Include pre-release Python versions (alpha/beta/rc) during auto-detection",
+        ),
+    ] = False,
 ) -> None:
     """Show Python versions that would be tested.
 
@@ -1043,6 +1064,7 @@ def versions(
     Example:
         testudos versions
         testudos versions ./my-package
+        testudos versions --include-prerelease
     """
     pyproject_path = path / "pyproject.toml"
 
@@ -1055,7 +1077,7 @@ def versions(
 
     # Get versions that would be tested
     try:
-        test_versions = resolve_test_versions(pyproject_path)
+        test_versions = resolve_test_versions(pyproject_path, include_prerelease=include_prerelease)
     except VersionResolutionError as e:
         print_error(str(e))
         raise typer.Exit(1)

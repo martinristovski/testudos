@@ -173,6 +173,7 @@ class TestRunner:
         project_path: Path,
         config: TestudosConfig | None = None,
         explicit_versions: list[str] | None = None,
+        include_prerelease: bool = False,
     ) -> None:
         """Initialize the test runner.
 
@@ -180,10 +181,14 @@ class TestRunner:
             project_path: Path to the project directory
             config: Optional pre-loaded configuration (loads from pyproject.toml if None)
             explicit_versions: Optional list of specific versions to test
+            include_prerelease: Whether to include pre-release versions during
+                auto-detection (combined with the config value; either being
+                True enables it)
         """
         self.project_path = project_path
         self.pyproject_path = project_path / "pyproject.toml"
         self._explicit_versions = explicit_versions
+        self._include_prerelease = include_prerelease
 
         # Load configuration if not provided
         if config is None:
@@ -207,9 +212,11 @@ class TestRunner:
         """
         if self._resolved_versions is None:
             explicit = self._explicit_versions or self._config.python_versions
+            include_prerelease = self._include_prerelease or self._config.include_prerelease
             self._resolved_versions = resolve_test_versions(
                 pyproject_path=self.pyproject_path,
                 explicit_versions=explicit,
+                include_prerelease=include_prerelease,
             )
         return self._resolved_versions
 
