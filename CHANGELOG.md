@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     against `uv.lock` weekly, on `pyproject.toml`/`uv.lock` changes, and via manual dispatch
   - Fails the workflow when known vulnerabilities are detected
 
+### Security
+- Bumped `click` (8.3.1 → 8.4.2), `idna` (3.11 → 3.19), `pygments` (2.19.2 → 2.21.0),
+  and `pytest` (9.0.2 → 9.1.1) to patch vulnerabilities the new OSV Scanner workflow
+  flagged in `uv.lock`
+
 ## [0.19.0] - 2026-08-22
 
 ### Added
