@@ -143,6 +143,44 @@ class TestGetSupportedPythonVersions:
             assert "3.12" in versions
             mock_get.assert_called_once()
 
+    def test_offline_skips_api_call(self, temp_cache_config):
+        """Test that offline mode never hits the API, even with a valid cache."""
+        cached_versions = ["3.11", "3.12", "3.13"]
+        cache_data = {
+            "timestamp": datetime.now().isoformat(),
+            "versions": cached_versions,
+        }
+        temp_cache_config.cache_file.write_text(json.dumps(cache_data))
+
+        with patch("httpx.get") as mock_get:
+            versions = get_supported_python_versions(offline=True)
+            assert versions == cached_versions
+            mock_get.assert_not_called()
+
+    def test_offline_uses_expired_cache(self, temp_cache_config):
+        """Test that offline mode uses stale cache instead of the bundled fallback."""
+        old_timestamp = (datetime.now() - timedelta(hours=25)).isoformat()
+        cached_versions = ["3.10", "3.11"]
+        cache_data = {
+            "timestamp": old_timestamp,
+            "versions": cached_versions,
+        }
+        temp_cache_config.cache_file.write_text(json.dumps(cache_data))
+
+        with patch("httpx.get") as mock_get:
+            versions = get_supported_python_versions(offline=True)
+            assert versions == cached_versions
+            mock_get.assert_not_called()
+
+    def test_offline_falls_back_without_cache(self, temp_cache_config):
+        """Test that offline mode falls back to bundled versions with no cache."""
+        with patch("httpx.get") as mock_get:
+            with pytest.warns(UserWarning, match="Offline mode"):
+                versions = get_supported_python_versions(offline=True)
+                assert isinstance(versions, list)
+                assert len(versions) > 0
+            mock_get.assert_not_called()
+
 
 class TestParseRequiresPython:
     """Tests for parse_requires_python."""
@@ -267,6 +305,18 @@ class TestResolveTestVersions:
             versions = resolve_test_versions(pyproject, include_prerelease=True)
 
             assert "3.14.0rc1" in versions
+
+    def test_offline_passed_to_get_supported_versions(self, temp_pyproject):
+        """Test that offline=True is forwarded to get_supported_python_versions."""
+        pyproject = temp_pyproject(">=3.11")
+
+        with patch(
+            "testudos.versions.get_supported_python_versions",
+            return_value=["3.11", "3.12"],
+        ) as mock_get_supported:
+            resolve_test_versions(pyproject, offline=True)
+
+            mock_get_supported.assert_called_once_with(offline=True)
 
     def test_narrow_range(self, temp_pyproject):
         """Test resolution with narrow version range."""

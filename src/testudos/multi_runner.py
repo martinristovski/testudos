@@ -60,6 +60,7 @@ class MultiPackageRunner:
         config: WorkspaceConfig,
         explicit_versions: list[str] | None = None,
         include_prerelease: bool = False,
+        offline: bool = False,
     ) -> None:
         """Initialize the multi-package runner.
 
@@ -68,10 +69,13 @@ class MultiPackageRunner:
             explicit_versions: Optional list of Python versions to test for all packages
             include_prerelease: Whether to include pre-release versions during
                 auto-detection for all packages
+            offline: Whether to skip the endoflife.date API call and use cached/bundled
+                versions only for all packages
         """
         self.config = config
         self._explicit_versions = explicit_versions
         self._include_prerelease = include_prerelease
+        self._offline = offline
         self._contexts: dict[str, PackageRunContext] = {}
         self._initialized = False
 
@@ -85,6 +89,7 @@ class MultiPackageRunner:
                 project_path=pkg.path,
                 explicit_versions=self._explicit_versions,
                 include_prerelease=self._include_prerelease,
+                offline=self._offline,
             )
             self._contexts[pkg.display_name] = PackageRunContext(
                 package=pkg,

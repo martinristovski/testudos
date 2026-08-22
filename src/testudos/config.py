@@ -32,6 +32,11 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
         False,
         "whether to include pre-release Python versions (alpha/beta/rc) during auto-detection",
     ),
+    "offline": (
+        bool,
+        False,
+        "whether to skip the endoflife.date API call and use cached/bundled versions only",
+    ),
     "test-command": (str, False, "test command to run (e.g., 'pytest')"),
     "test-args": (list, False, "list of test arguments"),
     "parallel": (bool, False, "whether to run tests in parallel"),
@@ -242,6 +247,7 @@ class TestudosConfig:
     [tool.testudos]
     python-versions = ["3.11", "3.12", "3.13"]  # Optional: override auto-detection
     include-prerelease = false                   # Include alpha/beta/rc versions (default: false)
+    offline = false                               # Skip API call, use cached/bundled versions only
     test-command = "pytest"                      # Test command to run (default: pytest)
     test-args = ["-v", "--tb=short"]            # Additional arguments for test command
     parallel = false                             # Run tests in parallel (default: false)
@@ -263,6 +269,7 @@ class TestudosConfig:
 
     python_versions: list[str] | None = None
     include_prerelease: bool = False
+    offline: bool = False
     test_command: str = "pytest"
     test_args: list[str] = field(default_factory=list)
     parallel: bool = False
@@ -327,6 +334,7 @@ class TestudosConfig:
         return cls(
             python_versions=tool_config.get("python-versions"),
             include_prerelease=tool_config.get("include-prerelease", False),
+            offline=tool_config.get("offline", False),
             test_command=tool_config.get("test-command", "pytest"),
             test_args=tool_config.get("test-args", []),
             parallel=tool_config.get("parallel", False),
