@@ -38,6 +38,8 @@ class RunOptions:
         find_links: List of local/remote directories for packages
         no_index: Whether to disable registry indexes
         index_strategy: Strategy for resolving across multiple indexes
+        capture_output: Capture stdout/stderr instead of streaming to the
+            terminal (sequential mode only; parallel mode always captures)
     """
 
     parallel: bool = False
@@ -53,6 +55,7 @@ class RunOptions:
     find_links: list[str] | None = None
     no_index: bool = False
     index_strategy: str | None = None
+    capture_output: bool = False
 
 
 @dataclass
@@ -317,7 +320,7 @@ class TestRunner:
                 test_args=plan.test_args,
                 working_dir=plan.working_dir,
                 fail_fast=options.fail_fast,
-                capture_output=False,
+                capture_output=options.capture_output,
                 timeout=plan.timeout,
                 coverage=plan.coverage,
                 coverage_source=plan.coverage_source,
@@ -378,7 +381,7 @@ class TestRunner:
                 test_args=plan.test_args,
                 working_dir=plan.working_dir,
                 fail_fast=options.fail_fast,
-                capture_output=False,
+                capture_output=options.capture_output,
                 timeout=plan.timeout,
                 coverage=plan.coverage,
                 coverage_source=plan.coverage_source,
