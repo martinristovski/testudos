@@ -118,13 +118,13 @@ class TestBuildTestCommand:
 class TestRunPlanWithCoverageSource:
     """Tests for RunPlan with coverage_source."""
 
-    def test_run_plan_includes_coverage_source_in_commands(self):
+    def test_run_plan_includes_coverage_source_in_commands(self, tmp_path):
         """Test that RunPlan._build_command includes custom coverage source."""
         plan = RunPlan(
             versions=["3.11"],
             test_command="pytest",
             test_args=[],
-            working_dir=Path("/test"),
+            working_dir=tmp_path,
             parallel=False,
             max_jobs=None,
             coverage=True,
@@ -133,13 +133,13 @@ class TestRunPlanWithCoverageSource:
         cmd_str = plan.commands[0]
         assert "--source=mypackage,src/other" in cmd_str
 
-    def test_run_plan_default_coverage_source(self):
+    def test_run_plan_default_coverage_source(self, tmp_path):
         """Test that RunPlan falls back to 'src' when coverage_source is unset."""
         plan = RunPlan(
             versions=["3.11"],
             test_command="pytest",
             test_args=[],
-            working_dir=Path("/test"),
+            working_dir=tmp_path,
             parallel=False,
             max_jobs=None,
             coverage=True,
