@@ -2,7 +2,7 @@
 
 import re
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
@@ -10,6 +10,7 @@ from typer.testing import CliRunner
 
 from testudos.cli import app
 from testudos.config import TestudosConfig
+from testudos.coverage import CoverageResult
 from testudos.executor import TestResult
 from testudos.runner import RunPlan, TestRunner
 from testudos.versions import SupportedVersion, VersionResolutionError
@@ -594,6 +595,72 @@ class TestRunCommand:
             assert "Dry run mode" in result.stdout
             assert "Test Plan" in result.stdout
             assert "Commands that would be executed" in result.stdout
+
+
+class TestCoverageReportedAfterFailures:
+    """Coverage is reported whatever the test verdict was.
+
+    Regression: reporting was gated on every version passing, so
+    ``--coverage-fail-under`` never ran on a build that had any other
+    failure — a coverage regression could hide behind an unrelated test
+    failure — and nothing in the output said coverage had been skipped.
+    """
+
+    def test_coverage_reported_when_a_version_fails(self, temp_project, mock_runner):
+        """A failing version does not suppress the report or the gate."""
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.12": TestResult(version="3.12", success=False, return_code=1, duration=1.0),
+        }
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.check_coverage_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+            patch("testudos.cli._handle_coverage_reporting", return_value=True) as mock_report,
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--coverage"])
+
+        assert result.exit_code == 1  # the test failure still fails the build
+        mock_report.assert_called_once()
+
+    def test_failed_coverage_gate_fails_an_otherwise_failing_build(self, temp_project, mock_runner):
+        """The coverage verdict is reached even when tests already failed."""
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=False, return_code=1, duration=1.0),
+        }
+        mock_runner.versions = ["3.11"]
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.check_coverage_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+            patch("testudos.cli._handle_coverage_reporting", return_value=False) as mock_report,
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--coverage"])
+
+        assert result.exit_code == 1
+        mock_report.assert_called_once()
+
+    async def test_report_names_the_versions_it_covers(self, tmp_path):
+        """Versions that produced no data are named rather than glossed over."""
+        from testudos.cli import _handle_coverage_reporting_async
+        from testudos.coverage import ensure_coverage_dir, get_coverage_data_path
+
+        ensure_coverage_dir(tmp_path)
+        get_coverage_data_path(tmp_path, "3.11").touch()
+
+        with patch("testudos.cli.generate_coverage_report", new_callable=AsyncMock) as mock_gen:
+            mock_gen.return_value = CoverageResult(success=True)
+            with patch("testudos.cli.print_warning") as mock_warning:
+                ok = await _handle_coverage_reporting_async(
+                    tmp_path, ["3.11", "3.12"], ["term"], None, combine=True
+                )
+
+        assert ok
+        message = mock_warning.call_args.args[0]
+        assert "No coverage data for 3.12" in message
+        assert "covers 3.11 only" in message
 
 
 class TestMultiPackageCoverageSettings:

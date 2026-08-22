@@ -361,6 +361,11 @@ async def _handle_coverage_reporting_async(
 ) -> bool:
     """Handle coverage combining and reporting after tests complete.
 
+    Reports on whatever data exists. A version that failed its tests still
+    measured them, and a version fail-fast never reached measured nothing;
+    either way the report says which versions it covers rather than
+    presenting partial data as the whole picture.
+
     Args:
         working_dir: Project working directory
         versions: Python versions that were tested
@@ -374,12 +379,19 @@ async def _handle_coverage_reporting_async(
     from testudos.coverage import get_coverage_data_path
 
     # Get coverage data files
-    data_files = [get_coverage_data_path(working_dir, v) for v in versions]
-    existing_files = [f for f in data_files if f.exists()]
+    covered = [v for v in versions if get_coverage_data_path(working_dir, v).exists()]
+    existing_files = [get_coverage_data_path(working_dir, v) for v in covered]
 
     if not existing_files:
         print_error("No coverage data files found")
         return False
+
+    if len(covered) < len(versions):
+        missing = [v for v in versions if v not in covered]
+        print_warning(
+            f"No coverage data for {', '.join(missing)}; "
+            f"the report covers {', '.join(covered)} only"
+        )
 
     # Combine coverage if multiple versions or if explicitly requested
     if combine and len(existing_files) > 1:
@@ -939,9 +951,13 @@ def run(
                 if result.error:
                     console.print(f"[red]{result.error}[/red]")
 
-    # Handle coverage reporting
+    # Handle coverage reporting. This used to be gated on every version
+    # passing, which meant --coverage-fail-under never ran on a build that
+    # had any other failure: a coverage regression could hide behind an
+    # unrelated test failure, and nothing said coverage had been skipped.
+    # The two verdicts are independent, and both feed the exit code.
     coverage_failed = False
-    if enable_coverage and all(r.success for r in results.values()):
+    if enable_coverage:
         print_info("")
         coverage_success = _handle_coverage_reporting(
             path,
@@ -1125,9 +1141,11 @@ def _run_multi_package(
                     console.print(f"\n[bold red]Failed output for {pkg_name}:[/bold red]")
                     console.print(failed_output)
 
-    # Handle per-package coverage reporting
+    # Handle per-package coverage reporting. Reported whether or not every
+    # package passed, so --coverage-fail-under is not silently skipped by an
+    # unrelated test failure elsewhere in the workspace.
     coverage_failed = False
-    if any_coverage and workspace_result.all_passed:
+    if any_coverage:
         print_info("\n[bold]Coverage Reports:[/bold]")
         for pkg_name, pkg_result in workspace_result.package_results.items():
             settings = package_coverage[pkg_name]

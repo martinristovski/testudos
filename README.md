@@ -159,6 +159,13 @@ Formats: `term`, `term-missing`, `html`, `xml`, `json`, `lcov`. Data lands in
 against exact totals, so it gives the same verdict whichever report formats
 you asked for.
 
+Coverage is reported whenever data was collected, including when a version
+failed its tests. The two verdicts are independent and both feed the exit
+code, so a coverage regression cannot hide behind an unrelated test failure.
+A failing version still measured the code it ran; one that fail-fast never
+reached measured nothing, and the report names the versions it actually
+covers.
+
 Coverage data can also be managed directly:
 
 ```bash

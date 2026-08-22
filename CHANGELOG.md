@@ -28,6 +28,16 @@ The four open bug reports against the coverage path and the colour flag.
   coverage clean` is now the only thing that removes coverage data.
   ([#52](https://github.com/martinristovski/testudos/issues/52))
 
+### Changed
+- Coverage is reported whenever data was collected, not only when every
+  version passed. Gating it on a clean run meant the data was collected and
+  then thrown away, no report was generated in any requested format, and
+  **`--coverage-fail-under` did not run at all** — a coverage regression could
+  hide behind an unrelated test failure. The test verdict and the coverage
+  gate are now independent and both feed the exit code, and a report that
+  covers only some of the versions tested says which ones.
+  ([#53](https://github.com/martinristovski/testudos/issues/53))
+
 ## [0.21.0] - 2026-08-22
 
 Follow-up to an architecture review. Two advertised features were broken, the
