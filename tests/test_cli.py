@@ -641,6 +641,60 @@ class TestColorFlagReachesAllOutput:
         assert "\x1b[" not in plain.stdout
 
 
+class TestTimeoutResolution:
+    """The CLI and the config are merged in exactly one place.
+
+    Regression: the merge ran twice — once in ``cli.py``, which resolved
+    ``--no-timeout`` to None correctly, and again in
+    ``RunPlan.from_options``, which read that None as "unset" and put
+    ``config.timeout`` back. A project with a configured timeout therefore
+    ignored ``--no-timeout`` entirely.
+    """
+
+    @staticmethod
+    def _project(tmp_path, timeout_line):
+        (tmp_path / "pyproject.toml").write_text(
+            f"""[project]
+name = "timed"
+requires-python = ">=3.11"
+version = "0.1.0"
+
+[tool.testudos]
+python-versions = ["3.11"]
+{timeout_line}
+"""
+        )
+        return tmp_path
+
+    def _timeout_row(self, tmp_path, *args):
+        project = self._project(tmp_path, "timeout = 300")
+        result = runner.invoke(app, ["run", str(project), "--offline", "--dry-run", *args])
+        assert result.exit_code == 0, result.stdout
+        line = next(line for line in strip_ansi(result.stdout).splitlines() if "Timeout" in line)
+        return line
+
+    def test_no_timeout_beats_a_configured_timeout(self, tmp_path):
+        assert "disabled" in self._timeout_row(tmp_path, "--no-timeout")
+
+    def test_config_applies_when_nothing_is_asked_for(self, tmp_path):
+        assert "300" in self._timeout_row(tmp_path)
+
+    def test_an_explicit_timeout_beats_the_config(self, tmp_path):
+        assert "5" in self._timeout_row(tmp_path, "--timeout", "5")
+
+    def test_options_carry_intent_rather_than_a_merged_value(self, temp_project, mock_runner):
+        """cli.py must not pre-merge; the plan builder is the one merge point."""
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            runner.invoke(app, ["run", str(temp_project), "--no-timeout", "--dry-run"])
+
+        options = mock_runner.plan.call_args.args[0]
+        assert options.no_timeout is True
+        assert options.timeout is None
+
+
 class TestCoverageReportedAfterFailures:
     """Coverage is reported whatever the test verdict was.
 
@@ -661,7 +715,7 @@ class TestCoverageReportedAfterFailures:
             patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.cli.check_coverage_available", return_value=True),
             patch("testudos.cli.TestRunner", return_value=mock_runner),
-            patch("testudos.cli._handle_coverage_reporting", return_value=True) as mock_report,
+            patch("testudos.cli.handle_coverage_reporting", return_value=True) as mock_report,
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--coverage"])
 
@@ -679,7 +733,7 @@ class TestCoverageReportedAfterFailures:
             patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.cli.check_coverage_available", return_value=True),
             patch("testudos.cli.TestRunner", return_value=mock_runner),
-            patch("testudos.cli._handle_coverage_reporting", return_value=False) as mock_report,
+            patch("testudos.cli.handle_coverage_reporting", return_value=False) as mock_report,
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--coverage"])
 
@@ -688,16 +742,18 @@ class TestCoverageReportedAfterFailures:
 
     async def test_report_names_the_versions_it_covers(self, tmp_path):
         """Versions that produced no data are named rather than glossed over."""
-        from testudos.cli import _handle_coverage_reporting_async
         from testudos.coverage import ensure_coverage_dir, get_coverage_data_path
+        from testudos.coverage_cli import handle_coverage_reporting_async
 
         ensure_coverage_dir(tmp_path)
         get_coverage_data_path(tmp_path, "3.11").touch()
 
-        with patch("testudos.cli.generate_coverage_report", new_callable=AsyncMock) as mock_gen:
+        with patch(
+            "testudos.coverage_cli.generate_coverage_report", new_callable=AsyncMock
+        ) as mock_gen:
             mock_gen.return_value = CoverageResult(success=True)
-            with patch("testudos.cli.print_warning") as mock_warning:
-                ok = await _handle_coverage_reporting_async(
+            with patch("testudos.coverage_cli.print_warning") as mock_warning:
+                ok = await handle_coverage_reporting_async(
                     tmp_path, ["3.11", "3.12"], ["term"], None, combine=True
                 )
 
@@ -757,12 +813,12 @@ python-versions = ["3.11"]
 
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.cli.check_coverage_available", return_value=True),
+            patch("testudos.multi_cli.check_coverage_available", return_value=True),
             patch(
-                "testudos.cli._run_multi_package_with_display",
+                "testudos.multi_cli._run_multi_package_with_display",
                 return_value=self._workspace_result([pkg_a, pkg_b]),
             ),
-            patch("testudos.cli._handle_coverage_reporting", return_value=True) as mock_report,
+            patch("testudos.multi_cli.handle_coverage_reporting", return_value=True) as mock_report,
         ):
             result = runner.invoke(
                 app,
@@ -787,12 +843,12 @@ python-versions = ["3.11"]
 
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.cli.check_coverage_available", return_value=True),
+            patch("testudos.multi_cli.check_coverage_available", return_value=True),
             patch(
-                "testudos.cli._run_multi_package_with_display",
+                "testudos.multi_cli._run_multi_package_with_display",
                 return_value=self._workspace_result([pkg_a, pkg_b]),
             ),
-            patch("testudos.cli._handle_coverage_reporting", return_value=True) as mock_report,
+            patch("testudos.multi_cli.handle_coverage_reporting", return_value=True) as mock_report,
         ):
             result = runner.invoke(
                 app,
@@ -821,12 +877,12 @@ python-versions = ["3.11"]
 
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.cli.check_coverage_available", return_value=True),
+            patch("testudos.multi_cli.check_coverage_available", return_value=True),
             patch(
-                "testudos.cli._run_multi_package_with_display",
+                "testudos.multi_cli._run_multi_package_with_display",
                 return_value=self._workspace_result([pkg_a, pkg_b]),
             ),
-            patch("testudos.cli._handle_coverage_reporting", return_value=True) as mock_report,
+            patch("testudos.multi_cli.handle_coverage_reporting", return_value=True) as mock_report,
         ):
             result = runner.invoke(app, ["run", str(pkg_a), "--package", str(pkg_b)])
 

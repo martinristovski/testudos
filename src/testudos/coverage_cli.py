@@ -1,0 +1,348 @@
+"""Coverage reporting for the CLI.
+
+Everything the command line does *with* coverage lives here: resolving what
+a package's coverage settings are, rendering a report after a run, and the
+``testudos coverage`` subcommands. ``coverage.py`` stays the layer that
+shells out to coverage.py itself and knows nothing about typer or Rich.
+
+Both run paths report through :func:`handle_coverage_reporting`, so a package
+is treated the same whether it was tested on its own or as one of a
+workspace.
+"""
+
+import asyncio
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Annotated
+
+import typer
+
+from testudos.config import TestudosConfig
+from testudos.coverage import (
+    CoverageResult,
+    check_coverage_available,
+    clean_coverage_data,
+    generate_coverage_report,
+    get_combined_coverage_path,
+    get_coverage_data_path,
+    list_coverage_data_files,
+    run_coverage_combine,
+)
+from testudos.ui import (
+    display_coverage_reports,
+    display_coverage_summary,
+    print_error,
+    print_info,
+    print_warning,
+)
+
+coverage_app = typer.Typer(
+    name="coverage",
+    help="Coverage data management commands",
+)
+
+
+@dataclass
+class CoverageSettings:
+    """The coverage settings in force for one package.
+
+    CLI options merged over that package's ``[tool.testudos]`` section. Both
+    the single-package and the multi-package paths resolve their settings
+    here so a package is treated the same way whether it is tested on its
+    own or as part of a workspace.
+
+    Attributes:
+        enabled: Whether coverage is collected
+        report_formats: Report formats to generate
+        fail_under: Minimum coverage percentage (None = no threshold)
+        combine: Whether per-version data is combined before reporting
+        source: Source directories for coverage measurement
+    """
+
+    enabled: bool
+    report_formats: list[str]
+    fail_under: float | None
+    combine: bool
+    source: list[str] | None
+
+
+def resolve_coverage_settings(
+    config: TestudosConfig,
+    coverage: bool,
+    coverage_report: list[str] | None,
+    coverage_fail_under: float | None,
+    coverage_source: list[str] | None = None,
+) -> CoverageSettings:
+    """Merge coverage CLI options over a package's configuration.
+
+    Args:
+        config: The package's loaded configuration
+        coverage: Whether --coverage was passed
+        coverage_report: Report formats from --coverage-report
+        coverage_fail_under: Threshold from --coverage-fail-under
+        coverage_source: Source directories from --coverage-source
+
+    Returns:
+        The settings that apply to this package
+    """
+    return CoverageSettings(
+        enabled=coverage or config.coverage,
+        report_formats=coverage_report if coverage_report else config.coverage_report,
+        fail_under=(
+            coverage_fail_under if coverage_fail_under is not None else config.coverage_fail_under
+        ),
+        combine=config.coverage_combine,
+        source=coverage_source if coverage_source else (config.coverage_source or None),
+    )
+
+
+async def handle_coverage_reporting_async(
+    working_dir: Path,
+    versions: list[str],
+    report_formats: list[str],
+    fail_under: float | None,
+    combine: bool,
+) -> bool:
+    """Handle coverage combining and reporting after tests complete.
+
+    Reports on whatever data exists. A version that failed its tests still
+    measured them, and a version fail-fast never reached measured nothing;
+    either way the report says which versions it covers rather than
+    presenting partial data as the whole picture.
+
+    Args:
+        working_dir: Project working directory
+        versions: Python versions that were tested
+        report_formats: Report formats to generate
+        fail_under: Minimum coverage percentage
+        combine: Whether to combine coverage data
+
+    Returns:
+        True if coverage check passed, False if failed
+    """
+    # Get coverage data files
+    covered = [v for v in versions if get_coverage_data_path(working_dir, v).exists()]
+    existing_files = [get_coverage_data_path(working_dir, v) for v in covered]
+
+    if not existing_files:
+        print_error("No coverage data files found")
+        return False
+
+    if len(covered) < len(versions):
+        missing = [v for v in versions if v not in covered]
+        print_warning(
+            f"No coverage data for {', '.join(missing)}; "
+            f"the report covers {', '.join(covered)} only"
+        )
+
+    # Combine coverage if multiple versions or if explicitly requested
+    if combine and len(existing_files) > 1:
+        print_info("[bold]Combining coverage data...[/bold]")
+        combine_result = await run_coverage_combine(working_dir, existing_files)
+        if not combine_result.success:
+            print_error(f"Failed to combine coverage: {combine_result.error}")
+            return False
+        data_file = combine_result.data_file
+    else:
+        # Use the first (or only) coverage file
+        data_file = existing_files[0]
+
+    if data_file is None:
+        print_error("No coverage data file available")
+        return False
+
+    # Generate reports
+    print_info("[bold]Generating coverage report...[/bold]")
+    report_result = await generate_coverage_report(
+        working_dir, data_file, report_formats, fail_under
+    )
+
+    if report_result.summary:
+        print_info("")
+        display_coverage_summary(report_result.summary)
+
+    if report_result.report_paths:
+        display_coverage_reports(report_result.report_paths)
+
+    if not report_result.success:
+        print_error(report_result.error or "Coverage check failed")
+        return False
+
+    return True
+
+
+def handle_coverage_reporting(
+    working_dir: Path,
+    versions: list[str],
+    report_formats: list[str],
+    fail_under: float | None,
+    combine: bool,
+) -> bool:
+    """Synchronous wrapper for coverage reporting.
+
+    Args:
+        working_dir: Project working directory
+        versions: Python versions that were tested
+        report_formats: Report formats to generate
+        fail_under: Minimum coverage percentage
+        combine: Whether to combine coverage data
+
+    Returns:
+        True if coverage check passed, False if failed
+    """
+    return asyncio.run(
+        handle_coverage_reporting_async(working_dir, versions, report_formats, fail_under, combine)
+    )
+
+
+@coverage_app.command("combine")
+def coverage_combine(
+    path: Annotated[
+        Path,
+        typer.Argument(
+            help="Path to the Python package",
+            exists=True,
+            file_okay=False,
+            dir_okay=True,
+            resolve_path=True,
+        ),
+    ] = Path("."),
+) -> None:
+    """Combine coverage data from multiple Python versions.
+
+    This command combines coverage data files generated by running
+    tests with --coverage across multiple Python versions.
+
+    Example:
+        testudos coverage combine
+        testudos coverage combine ./my-package
+    """
+    if not check_coverage_available():
+        print_error("coverage not found. Install with: pip install coverage")
+        raise typer.Exit(1) from None
+
+    data_files = list_coverage_data_files(path)
+    if not data_files:
+        print_error("No coverage data files found. Run tests with --coverage first.")
+        raise typer.Exit(1) from None
+
+    print_info(f"[bold]Found {len(data_files)} coverage data file(s)[/bold]")
+    for f in data_files:
+        print_info(f"  {f.name}")
+
+    async def do_combine() -> CoverageResult:
+        return await run_coverage_combine(path, data_files)
+
+    result = asyncio.run(do_combine())
+
+    if result.success:
+        print_info(f"\n[green]Combined coverage data:[/green] {result.data_file}")
+    else:
+        print_error(result.error or "Failed to combine coverage data")
+        raise typer.Exit(1) from None
+
+
+@coverage_app.command("report")
+def coverage_report_cmd(
+    path: Annotated[
+        Path,
+        typer.Argument(
+            help="Path to the Python package",
+            exists=True,
+            file_okay=False,
+            dir_okay=True,
+            resolve_path=True,
+        ),
+    ] = Path("."),
+    format: Annotated[
+        list[str],
+        typer.Option(
+            "--format",
+            "-f",
+            help="Report format(s): term, term-missing, html, xml, json, lcov",
+        ),
+    ] = ["term"],
+    fail_under: Annotated[
+        float | None,
+        typer.Option(
+            "--fail-under",
+            help="Fail if coverage percentage is below this threshold",
+            min=0,
+            max=100,
+        ),
+    ] = None,
+) -> None:
+    """Generate coverage report from collected data.
+
+    Generates a coverage report from the combined coverage data.
+    If no combined data exists, uses the most recent version-specific data.
+
+    Example:
+        testudos coverage report
+        testudos coverage report --format html --format xml
+        testudos coverage report --fail-under 80
+    """
+    if not check_coverage_available():
+        print_error("coverage not found. Install with: pip install coverage")
+        raise typer.Exit(1) from None
+
+    # Try to find coverage data
+    combined_path = get_combined_coverage_path(path)
+    if combined_path.exists():
+        data_file = combined_path
+        print_info(f"[bold]Using combined coverage data:[/bold] {data_file}")
+    else:
+        data_files = list_coverage_data_files(path)
+        if not data_files:
+            print_error("No coverage data found. Run tests with --coverage first.")
+            raise typer.Exit(1) from None
+        data_file = data_files[-1]  # Use most recent
+        print_info(f"[bold]Using coverage data:[/bold] {data_file}")
+
+    async def do_report() -> CoverageResult:
+        return await generate_coverage_report(path, data_file, format, fail_under)
+
+    result = asyncio.run(do_report())
+
+    if result.summary:
+        print_info("")
+        display_coverage_summary(result.summary)
+
+    if result.report_paths:
+        display_coverage_reports(result.report_paths)
+
+    if not result.success:
+        print_error(result.error or "Coverage check failed")
+        raise typer.Exit(1) from None
+
+
+@coverage_app.command("clean")
+def coverage_clean(
+    path: Annotated[
+        Path,
+        typer.Argument(
+            help="Path to the Python package",
+            exists=True,
+            file_okay=False,
+            dir_okay=True,
+            resolve_path=True,
+        ),
+    ] = Path("."),
+) -> None:
+    """Remove all coverage data files.
+
+    Removes the .testudos/coverage directory and all coverage data.
+
+    Example:
+        testudos coverage clean
+        testudos coverage clean ./my-package
+    """
+    from testudos.coverage import COVERAGE_DIR
+
+    coverage_dir = path / COVERAGE_DIR
+    if not coverage_dir.exists():
+        print_info("No coverage data to clean")
+        return
+
+    clean_coverage_data(path)
+    print_info(f"[green]Cleaned coverage data from:[/green] {coverage_dir}")

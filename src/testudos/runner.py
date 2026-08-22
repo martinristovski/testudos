@@ -38,7 +38,12 @@ class RunOptions:
         fail_fast: Stop on first failure (sequential mode only)
         verbose: Show verbose output
         dry_run: Only show what would be executed, don't run tests
-        timeout: Timeout in seconds per Python version (None = no timeout)
+        timeout: Timeout in seconds per Python version, or None to take
+            whatever the configuration says
+        no_timeout: Run without any timeout, overriding a configured one.
+            This is why ``timeout=None`` cannot mean "disabled": the merge
+            has to tell "the user asked for no timeout" apart from "the user
+            said nothing", and only the second may fall back to config.
         coverage: Whether to collect coverage data
         coverage_source: Source directories for coverage measurement
         test_dependencies: Extra packages to install in each isolated
@@ -59,6 +64,7 @@ class RunOptions:
     verbose: bool = False
     dry_run: bool = False
     timeout: float | None = None
+    no_timeout: bool = False
     coverage: bool = False
     coverage_source: list[str] | None = None
     test_dependencies: list[str] | None = None
@@ -68,6 +74,26 @@ class RunOptions:
     no_index: bool = False
     index_strategy: str | None = None
     capture_output: bool = False
+
+
+def _resolve_timeout(options: RunOptions, config: TestudosConfig) -> float | None:
+    """Decide the per-version timeout from the options and the config.
+
+    ``--no-timeout`` has to win over a configured timeout, and it arrives as
+    the absence of a value, so it needs its own flag to be distinguishable
+    from a user who simply did not ask for one.
+
+    Regression: this merge used to run twice — once in ``cli.py``, which
+    resolved ``--no-timeout`` to None correctly, and again here, which read
+    that None as "unset" and substituted ``config.timeout``. A project with
+    ``timeout = 300`` configured therefore ignored ``--no-timeout``
+    completely.
+    """
+    if options.no_timeout:
+        return None
+    if options.timeout is not None:
+        return options.timeout
+    return config.timeout
 
 
 @dataclass
@@ -182,7 +208,7 @@ class RunPlan:
             max_concurrency=resolve_max_concurrency(
                 options.max_concurrency, config.max_concurrency
             ),
-            timeout=options.timeout if options.timeout is not None else config.timeout,
+            timeout=_resolve_timeout(options, config),
             fail_fast=options.fail_fast,
             capture_output=options.capture_output,
             coverage=options.coverage or config.coverage,
