@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.18.0] - 2026-08-22
+
+### Added
+- Machine-readable JSON output format (closes #26)
+  - `testudos run --format json` outputs a JSON payload (`success`, `versions_tested`,
+    per-version `results` with `success`/`return_code`/`duration`/`output`/`error`,
+    and a `summary`) instead of Rich tables, and is emitted even when tests fail
+    so CI/CD can parse it
+  - `--output PATH` writes the JSON to a file instead of stdout (only valid with
+    `--format json`)
+  - `--dry-run --format json` prints the test plan as JSON instead of a Rich table
+  - `--format json` is not currently supported together with `--coverage` or
+    multi-package runs (`--package`/`--discover`)
+
 ## [0.17.0] - 2026-08-22
 
 ### Added

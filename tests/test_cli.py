@@ -363,6 +363,184 @@ class TestRunCommand:
 
             assert result.exit_code == 0
 
+    def test_run_json_format_success(self, temp_project, mock_runner):
+        """Test --format json outputs valid JSON with results on success."""
+        import json
+
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.5),
+            "3.12": TestResult(version="3.12", success=True, return_code=0, duration=2.0),
+        }
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--format", "json"])
+
+        assert result.exit_code == 0
+        payload = json.loads(result.stdout)
+        assert payload["success"] is True
+        assert payload["versions_tested"] == ["3.11", "3.12"]
+        assert payload["results"]["3.11"]["success"] is True
+        assert payload["results"]["3.11"]["duration"] == 1.5
+        assert payload["summary"]["passed"] == 2
+        assert payload["summary"]["failed"] == 0
+        assert payload["summary"]["total"] == 2
+        assert isinstance(payload["summary"]["duration"], float)
+
+    def test_run_json_format_failure_includes_output(self, temp_project, mock_runner):
+        """Test --format json includes captured output/error and exits non-zero on failure."""
+        import json
+
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.13": TestResult(
+                version="3.13",
+                success=False,
+                return_code=1,
+                duration=1.8,
+                output="some output",
+                error="some error",
+            ),
+        }
+        mock_runner.versions = ["3.11", "3.13"]
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--format", "json"])
+
+        assert result.exit_code == 1
+        payload = json.loads(result.stdout)
+        assert payload["success"] is False
+        assert payload["results"]["3.13"]["output"] == "some output"
+        assert payload["results"]["3.13"]["error"] == "some error"
+        assert payload["summary"]["failed"] == 1
+
+    def test_run_json_format_no_rich_output(self, temp_project, mock_runner):
+        """Test --format json suppresses Rich text so stdout is pure JSON."""
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+        }
+        mock_runner.versions = ["3.11"]
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--format", "json"])
+
+        assert "Testing Python versions" not in result.stdout
+        assert "Summary:" not in result.stdout
+
+    def test_run_json_format_writes_to_output_file(self, temp_project, mock_runner, tmp_path):
+        """Test --format json --output writes JSON to a file instead of stdout."""
+        import json
+
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+        }
+        mock_runner.versions = ["3.11"]
+        output_file = tmp_path / "results.json"
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(
+                app,
+                ["run", str(temp_project), "--format", "json", "--output", str(output_file)],
+            )
+
+        assert result.exit_code == 0
+        assert output_file.exists()
+        payload = json.loads(output_file.read_text())
+        assert payload["success"] is True
+        assert "3.11" in result.stdout or result.stdout == ""
+
+    def test_run_invalid_format(self, temp_project, mock_runner):
+        """Test an invalid --format value is rejected."""
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--format", "yaml"])
+
+        assert result.exit_code == 1
+        assert "Invalid --format" in result.stdout
+
+    def test_run_output_without_json_format_rejected(self, temp_project, mock_runner):
+        """Test --output without --format json is rejected."""
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--output", "results.json"])
+
+        assert result.exit_code == 1
+        assert "--output is only supported with --format json" in result.stdout
+
+    def test_run_json_format_rejects_multi_package(self, temp_project, mock_runner, tmp_path):
+        """Test --format json is rejected when combined with --package."""
+        other_pkg = tmp_path / "other"
+        other_pkg.mkdir()
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(
+                app,
+                [
+                    "run",
+                    str(temp_project),
+                    "--package",
+                    str(other_pkg),
+                    "--format",
+                    "json",
+                ],
+            )
+
+        assert result.exit_code == 1
+        assert "single-package runs" in result.stdout
+
+    def test_run_json_format_rejects_coverage(self, temp_project, mock_runner):
+        """Test --format json is rejected when combined with --coverage."""
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(
+                app, ["run", str(temp_project), "--format", "json", "--coverage"]
+            )
+
+        assert result.exit_code == 1
+        assert "cannot be combined with --coverage" in result.stdout
+
+    def test_run_json_format_dry_run(self, temp_project, mock_runner):
+        """Test --format json --dry-run outputs a JSON plan instead of a Rich table."""
+        import json
+
+        mock_runner.plan.return_value = RunPlan(
+            versions=["3.11", "3.12"],
+            test_command="pytest",
+            test_args=[],
+            working_dir=temp_project,
+            parallel=False,
+            max_jobs=None,
+        )
+
+        with patch("testudos.cli.TestRunner", return_value=mock_runner):
+            result = runner.invoke(app, ["run", str(temp_project), "--dry-run", "--format", "json"])
+
+        assert result.exit_code == 0
+        payload = json.loads(result.stdout)
+        assert payload["dry_run"] is True
+        assert payload["versions"] == ["3.11", "3.12"]
+        assert "Dry run mode" not in result.stdout
+
     def test_run_dry_run(self, temp_project, mock_runner):
         """Test dry-run mode."""
         mock_runner.plan.return_value = RunPlan(

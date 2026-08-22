@@ -29,6 +29,7 @@ from testudos.executor import (
     check_uv_available,
 )
 from testudos.multi_runner import MultiPackageRunner
+from testudos.output import build_dry_run_json, build_run_result_json, write_json_output
 from testudos.runner import RunOptions, RunPlan, TestRunner
 from testudos.ui import (
     MultiPackageProgressDisplay,
@@ -571,6 +572,21 @@ def run(
             help="Index resolution strategy (first-index/unsafe-first-match/unsafe-best-match)",
         ),
     ] = None,
+    format: Annotated[
+        str,
+        typer.Option(
+            "--format",
+            help="Output format: 'text' (Rich tables) or 'json' (machine-readable)",
+        ),
+    ] = "text",
+    output: Annotated[
+        Path | None,
+        typer.Option(
+            "--output",
+            "-o",
+            help="Write --format json output to this file instead of stdout",
+        ),
+    ] = None,
 ) -> None:
     """Run tests across multiple Python versions.
 
@@ -598,7 +614,22 @@ def run(
         testudos run --dry-run
         testudos run --coverage --coverage-report html
         testudos run --coverage --coverage-source mypackage --coverage-source src/other
+        testudos run --format json
+        testudos run --format json --output results.json
     """
+    if format not in ("text", "json"):
+        print_error(f"Invalid --format '{format}'. Must be 'text' or 'json'.")
+        raise typer.Exit(1)
+    json_mode = format == "json"
+
+    if output is not None and not json_mode:
+        print_error("--output is only supported with --format json")
+        raise typer.Exit(1)
+
+    if json_mode and (discover or package):
+        print_error("--format json is only supported for single-package runs")
+        raise typer.Exit(1)
+
     # Handle auto-discovery mode
     if discover:
         discovered_config = WorkspaceConfig.auto_discover(path)
@@ -703,6 +734,9 @@ def run(
 
     # Determine coverage settings
     enable_coverage = coverage or runner.config.coverage
+    if json_mode and enable_coverage:
+        print_error("--format json cannot be combined with --coverage")
+        raise typer.Exit(1)
     report_formats = coverage_report if coverage_report else runner.config.coverage_report
     fail_under = (
         coverage_fail_under
@@ -752,6 +786,7 @@ def run(
         find_links=find_links,
         no_index=no_index,
         index_strategy=index_strategy,
+        capture_output=json_mode,
     )
 
     # Get the execution plan
@@ -759,28 +794,35 @@ def run(
 
     # Handle dry-run mode
     if dry_run:
-        _display_dry_run(plan)
+        if json_mode:
+            write_json_output(build_dry_run_json(plan), output)
+        else:
+            _display_dry_run(plan)
         return
 
-    # Display versions being tested
-    mode = "parallel" if options.parallel else "sequential"
-    print_info(f"[bold]Testing Python versions:[/bold] {', '.join(test_versions)} ({mode})")
-    if enable_coverage:
-        print_info("[bold]Coverage:[/bold] enabled")
-    if effective_timeout:
-        print_info(f"[bold]Timeout:[/bold] {effective_timeout}s per version")
-    if verbose:
-        test_args = " ".join(runner.config.test_args)
-        print_info(f"[dim]Test command:[/dim] {runner.config.test_command} {test_args}")
-        print_info(f"[dim]Working directory:[/dim] {path}")
-        if options.parallel and options.max_jobs:
-            print_info(f"[dim]Max parallel jobs:[/dim] {options.max_jobs}")
-    print_info("")
+    if not json_mode:
+        # Display versions being tested
+        mode = "parallel" if options.parallel else "sequential"
+        print_info(f"[bold]Testing Python versions:[/bold] {', '.join(test_versions)} ({mode})")
+        if enable_coverage:
+            print_info("[bold]Coverage:[/bold] enabled")
+        if effective_timeout:
+            print_info(f"[bold]Timeout:[/bold] {effective_timeout}s per version")
+        if verbose:
+            test_args = " ".join(runner.config.test_args)
+            print_info(f"[dim]Test command:[/dim] {runner.config.test_command} {test_args}")
+            print_info(f"[dim]Working directory:[/dim] {path}")
+            if options.parallel and options.max_jobs:
+                print_info(f"[dim]Max parallel jobs:[/dim] {options.max_jobs}")
+        print_info("")
 
     # Run tests
     try:
         start_time = time.monotonic()
-        if options.parallel:
+        if json_mode:
+            # Skip Rich progress displays entirely so stdout stays clean JSON
+            results = runner.run(options)
+        elif options.parallel:
             results = _run_parallel_with_display(runner, options)
         else:
             results = _run_sequential_with_display(runner, options, test_versions, quiet)
@@ -789,12 +831,15 @@ def run(
         print_error(str(e))
         raise typer.Exit(1)
 
-    # Display results
-    print_info("")
-    display_results(results, wall_clock_time=wall_clock_time)
+    if json_mode:
+        write_json_output(build_run_result_json(results, wall_clock_time=wall_clock_time), output)
+    else:
+        # Display results
+        print_info("")
+        display_results(results, wall_clock_time=wall_clock_time)
 
     # Show captured output for failed tests in parallel mode (unless --quiet)
-    if options.parallel and not quiet:
+    if options.parallel and not quiet and not json_mode:
         failed_results = [r for r in results.values() if not r.success]
         if failed_results:
             console.print("\n[bold red]Failed test output:[/bold red]")
