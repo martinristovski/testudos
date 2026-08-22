@@ -177,6 +177,7 @@ class TestRunner:
         config: TestudosConfig | None = None,
         explicit_versions: list[str] | None = None,
         include_prerelease: bool = False,
+        offline: bool = False,
     ) -> None:
         """Initialize the test runner.
 
@@ -187,11 +188,14 @@ class TestRunner:
             include_prerelease: Whether to include pre-release versions during
                 auto-detection (combined with the config value; either being
                 True enables it)
+            offline: Whether to skip the endoflife.date API call and use cached/bundled
+                versions only (combined with the config value; either being True enables it)
         """
         self.project_path = project_path
         self.pyproject_path = project_path / "pyproject.toml"
         self._explicit_versions = explicit_versions
         self._include_prerelease = include_prerelease
+        self._offline = offline
 
         # Load configuration if not provided
         if config is None:
@@ -216,10 +220,12 @@ class TestRunner:
         if self._resolved_versions is None:
             explicit = self._explicit_versions or self._config.python_versions
             include_prerelease = self._include_prerelease or self._config.include_prerelease
+            offline = self._offline or self._config.offline
             self._resolved_versions = resolve_test_versions(
                 pyproject_path=self.pyproject_path,
                 explicit_versions=explicit,
                 include_prerelease=include_prerelease,
+                offline=offline,
             )
         return self._resolved_versions
 

@@ -126,8 +126,14 @@ def _ensure_cache_dir() -> None:
     _cache_config.cache_dir.mkdir(parents=True, exist_ok=True)
 
 
-def _load_cache() -> dict[str, Any] | None:
-    """Load cached version data if it exists and hasn't expired."""
+def _load_cache(ignore_ttl: bool = False) -> dict[str, Any] | None:
+    """Load cached version data if it exists and hasn't expired.
+
+    Args:
+        ignore_ttl: If True, return cached data even if it has expired
+            (used by offline mode, where a stale cache is still better
+            than no data at all)
+    """
     if not _cache_config.cache_file.exists():
         return None
 
@@ -136,9 +142,10 @@ def _load_cache() -> dict[str, Any] | None:
             data = json.load(f)
 
         # Check if cache has expired
-        cached_time = datetime.fromisoformat(data["timestamp"])
-        if datetime.now() - cached_time > _cache_config.ttl:
-            return None
+        if not ignore_ttl:
+            cached_time = datetime.fromisoformat(data["timestamp"])
+            if datetime.now() - cached_time > _cache_config.ttl:
+                return None
 
         return dict(data)
     except (KeyError, ValueError, json.JSONDecodeError):
@@ -219,7 +226,7 @@ def _fetch_from_api() -> list[str]:
     raise last_exception  # type: ignore[misc]
 
 
-def get_supported_python_versions(use_cache: bool = True) -> list[str]:
+def get_supported_python_versions(use_cache: bool = True, offline: bool = False) -> list[str]:
     """Get currently supported Python versions.
 
     This function tries to fetch versions from the endoflife.date API.
@@ -227,10 +234,23 @@ def get_supported_python_versions(use_cache: bool = True) -> list[str]:
 
     Args:
         use_cache: Whether to use cached data (default: True)
+        offline: If True, skip the API call entirely and use cached data
+            (even if expired) or bundled fallback versions (default: False)
 
     Returns:
         List of Python version strings (e.g., ["3.11", "3.12", "3.13"])
     """
+    if offline:
+        cached = _load_cache(ignore_ttl=True)
+        if cached:
+            return list(cached["versions"])
+        warnings.warn(
+            "Offline mode: no cached version data available, using bundled fallback versions",
+            UserWarning,
+            stacklevel=2,
+        )
+        return FALLBACK_VERSIONS
+
     # Try cache first if enabled
     if use_cache:
         cached = _load_cache()
@@ -297,6 +317,7 @@ def resolve_test_versions(
     pyproject_path: Path | str = "pyproject.toml",
     explicit_versions: list[str] | None = None,
     include_prerelease: bool = False,
+    offline: bool = False,
 ) -> list[str]:
     """Determine which Python versions to test against.
 
@@ -311,6 +332,8 @@ def resolve_test_versions(
             explicitly, regardless of `include_prerelease`.
         include_prerelease: Whether to include pre-release versions (alpha/beta/rc)
             when auto-detecting compatible versions (default: False)
+        offline: Whether to skip the endoflife.date API call and use cached/bundled
+            versions only (default: False)
 
     Returns:
         List of Python version strings to test (e.g., ["3.11", "3.12", "3.13"])
@@ -327,7 +350,7 @@ def resolve_test_versions(
             raise VersionResolutionError(f"Invalid Python version: {e}") from e
 
     # Get supported versions
-    supported = get_supported_python_versions()
+    supported = get_supported_python_versions(offline=offline)
 
     # Parse requires-python specifier
     specifier = parse_requires_python(pyproject_path)

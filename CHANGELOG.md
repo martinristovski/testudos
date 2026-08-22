@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.19.0] - 2026-08-22
+
+### Added
+- Explicit `--offline` mode flag (closes #29)
+  - `testudos run --offline` and `testudos versions --offline` skip the
+    endoflife.date API call entirely and use cached version data (even if
+    expired) or the bundled `FALLBACK_VERSIONS` if no cache exists
+  - Also enabled by setting the `TESTUDOS_OFFLINE` environment variable, or
+    `offline = true` in `[tool.testudos]`
+  - Prints an "Offline mode" info message when active
+
 ## [0.18.0] - 2026-08-22
 
 ### Added

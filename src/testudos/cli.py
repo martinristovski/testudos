@@ -5,6 +5,7 @@ built using typer with rich output formatting.
 """
 
 import asyncio
+import os
 import time
 from pathlib import Path
 from typing import Annotated
@@ -58,6 +59,12 @@ app = typer.Typer(
     help="Testudos - Multi-Python version test harness",
     add_completion=True,
 )
+
+
+def _offline_from_env() -> bool:
+    """Check whether offline mode is requested via the TESTUDOS_OFFLINE env var."""
+    value = os.environ.get("TESTUDOS_OFFLINE", "")
+    return value.lower() not in ("", "0", "false")
 
 
 def _display_dry_run(plan: RunPlan) -> None:
@@ -425,6 +432,14 @@ def run(
             help="Include pre-release Python versions (alpha/beta/rc) during auto-detection",
         ),
     ] = False,
+    offline: Annotated[
+        bool,
+        typer.Option(
+            "--offline",
+            help="Skip the endoflife.date API call; use cached/bundled Python versions only "
+            "(also enabled by setting TESTUDOS_OFFLINE)",
+        ),
+    ] = False,
     fail_fast: Annotated[
         bool,
         typer.Option(
@@ -616,6 +631,7 @@ def run(
         testudos run --coverage --coverage-source mypackage --coverage-source src/other
         testudos run --format json
         testudos run --format json --output results.json
+        testudos run --offline
     """
     if format not in ("text", "json"):
         print_error(f"Invalid --format '{format}'. Must be 'text' or 'json'.")
@@ -629,6 +645,10 @@ def run(
     if json_mode and (discover or package):
         print_error("--format json is only supported for single-package runs")
         raise typer.Exit(1)
+
+    effective_offline = offline or _offline_from_env()
+    if effective_offline and not json_mode:
+        print_info("[bold]Offline mode:[/bold] using cached/bundled Python versions")
 
     # Handle auto-discovery mode
     if discover:
@@ -649,6 +669,7 @@ def run(
             paths=discovered_paths,
             python_versions=python,
             include_prerelease=include_prerelease,
+            offline=effective_offline,
             parallel=parallel,
             jobs=jobs,
             parallel_packages=parallel_packages,
@@ -688,6 +709,7 @@ def run(
             paths=all_paths,
             python_versions=python,
             include_prerelease=include_prerelease,
+            offline=effective_offline,
             parallel=parallel,
             jobs=jobs,
             parallel_packages=parallel_packages,
@@ -716,6 +738,7 @@ def run(
             project_path=path,
             explicit_versions=python,
             include_prerelease=include_prerelease,
+            offline=effective_offline,
         )
     except Exception as e:
         print_error(f"Loading config: {e}")
@@ -869,6 +892,7 @@ def _run_multi_package(
     paths: list[Path],
     python_versions: list[str] | None,
     include_prerelease: bool,
+    offline: bool,
     parallel: bool,
     jobs: int | None,
     parallel_packages: bool,
@@ -894,6 +918,7 @@ def _run_multi_package(
         paths: List of package paths to test
         python_versions: Explicit Python versions to test
         include_prerelease: Whether to include pre-release versions during auto-detection
+        offline: Whether to skip the endoflife.date API call and use cached/bundled versions only
         parallel: Whether to run versions in parallel within each package
         jobs: Max parallel version jobs per package
         parallel_packages: Whether to run packages in parallel
@@ -937,6 +962,7 @@ def _run_multi_package(
             config=workspace_config,
             explicit_versions=python_versions,
             include_prerelease=include_prerelease,
+            offline=offline,
         )
     except Exception as e:
         print_error(f"Initializing multi-package runner: {e}")
@@ -1100,6 +1126,14 @@ def versions(
             help="Include pre-release Python versions (alpha/beta/rc) during auto-detection",
         ),
     ] = False,
+    offline: Annotated[
+        bool,
+        typer.Option(
+            "--offline",
+            help="Skip the endoflife.date API call; use cached/bundled Python versions only "
+            "(also enabled by setting TESTUDOS_OFFLINE)",
+        ),
+    ] = False,
 ) -> None:
     """Show Python versions that would be tested.
 
@@ -1110,19 +1144,25 @@ def versions(
         testudos versions
         testudos versions ./my-package
         testudos versions --include-prerelease
+        testudos versions --offline
     """
     pyproject_path = path / "pyproject.toml"
+    effective_offline = offline or _offline_from_env()
+    if effective_offline:
+        print_info("[bold]Offline mode:[/bold] using cached/bundled Python versions")
 
     # Get supported versions
     try:
-        supported = get_supported_python_versions()
+        supported = get_supported_python_versions(offline=effective_offline)
     except Exception as e:
         print_error(f"Fetching supported versions: {e}")
         raise typer.Exit(1)
 
     # Get versions that would be tested
     try:
-        test_versions = resolve_test_versions(pyproject_path, include_prerelease=include_prerelease)
+        test_versions = resolve_test_versions(
+            pyproject_path, include_prerelease=include_prerelease, offline=effective_offline
+        )
     except VersionResolutionError as e:
         print_error(str(e))
         raise typer.Exit(1)

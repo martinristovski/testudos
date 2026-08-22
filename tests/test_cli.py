@@ -270,6 +270,40 @@ class TestRunCommand:
             call_kwargs = mock_class.call_args.kwargs
             assert call_kwargs.get("explicit_versions") == ["3.12"]
 
+    def test_run_offline_flag(self, temp_project, mock_runner):
+        """Test that --offline is passed through to TestRunner."""
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+        }
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner) as mock_class,
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--offline"])
+
+            assert result.exit_code == 0
+            assert "Offline mode" in strip_ansi(result.stdout)
+            call_kwargs = mock_class.call_args.kwargs
+            assert call_kwargs.get("offline") is True
+
+    def test_run_offline_env_var(self, temp_project, mock_runner):
+        """Test that TESTUDOS_OFFLINE env var enables offline mode."""
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+        }
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner) as mock_class,
+            patch.dict("os.environ", {"TESTUDOS_OFFLINE": "1"}),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project)])
+
+            assert result.exit_code == 0
+            call_kwargs = mock_class.call_args.kwargs
+            assert call_kwargs.get("offline") is True
+
     def test_run_multiple_python_versions(self, temp_project):
         """Test running with multiple specific Python versions."""
         mock_runner = MagicMock(spec=TestRunner)
@@ -580,6 +614,24 @@ class TestVersionsCommand:
             assert "3.12" in result.stdout
             assert "3.13" in result.stdout
             assert "Will test:" in result.stdout
+
+    def test_versions_offline_flag(self, temp_project):
+        """Test that --offline is forwarded to version resolution functions."""
+        with (
+            patch(
+                "testudos.cli.get_supported_python_versions",
+                return_value=["3.11", "3.12"],
+            ) as mock_get_supported,
+            patch(
+                "testudos.cli.resolve_test_versions", return_value=["3.11", "3.12"]
+            ) as mock_resolve,
+        ):
+            result = runner.invoke(app, ["versions", str(temp_project), "--offline"])
+
+            assert result.exit_code == 0
+            assert "Offline mode" in strip_ansi(result.stdout)
+            assert mock_get_supported.call_args.kwargs.get("offline") is True
+            assert mock_resolve.call_args.kwargs.get("offline") is True
 
     def test_versions_error(self, temp_project):
         """Test versions command with resolution error."""

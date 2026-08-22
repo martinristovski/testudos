@@ -75,6 +75,19 @@ class TestTestudosConfig:
 
         assert config.python_versions == ["3.13", "3.14rc1"]
 
+    def test_default_offline(self):
+        """Test that offline defaults to False."""
+        config = TestudosConfig()
+
+        assert config.offline is False
+
+    def test_load_offline(self, temp_pyproject):
+        """Test loading offline from config."""
+        pyproject = temp_pyproject("offline = true")
+        config = TestudosConfig.from_pyproject(pyproject)
+
+        assert config.offline is True
+
     def test_load_test_command(self, temp_pyproject):
         """Test loading test-command from config."""
         pyproject = temp_pyproject('test-command = "python -m unittest"')
