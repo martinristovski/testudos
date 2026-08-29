@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.25.2] - 2026-08-29
+
+### Added
+- `--format json` now covers multi-package (`--package`/`--discover`) runs
+  and `--coverage`, instead of being rejected for either. A workspace run
+  produces a `packages` object keyed by package name, each shaped like the
+  single-package payload; coverage (single- or multi-package) adds a
+  `coverage` block with `percent_covered`, `covered_lines`/`total_lines`,
+  `fail_under` and `passed`, and generated report paths. The `coverage` key
+  is always present when coverage was enabled, even when reporting failed
+  outright (no data, a combine error) with no summary to show, so a
+  consumer can tell "coverage passed" from "coverage was never attempted"
+  rather than the key being silently absent. Both payloads now carry a
+  `schema` version key. `--dry-run --format json` also now works for a
+  workspace, listing each package's plan.
+  ([#58](https://github.com/martinristovski/testudos/issues/58))
+
 ## [0.25.1] - 2026-08-29
 
 ### Fixed

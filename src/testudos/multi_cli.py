@@ -8,6 +8,7 @@ runs and knows nothing about how they are displayed.
 """
 
 import asyncio
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,11 +16,12 @@ import typer
 from rich.live import Live
 
 from testudos import ui
-from testudos.coverage import check_coverage_available
+from testudos.coverage import CoverageResult, check_coverage_available
 from testudos.coverage_cli import handle_coverage_reporting, resolve_coverage_settings
 from testudos.executor import TestResult, TestStatus
 from testudos.multi_runner import MultiPackageRunner
-from testudos.runner import RunOptions
+from testudos.output import build_dry_run_json, build_workspace_result_json, write_json_output
+from testudos.runner import RunOptions, RunPlan
 from testudos.ui import (
     MultiPackageProgressDisplay,
     display_multi_package_results,
@@ -51,6 +53,8 @@ class WorkspaceRequest:
         coverage_fail_under: Threshold from --coverage-fail-under
         verbose: Show per-version status and extra detail
         quiet: Suppress captured output from failed packages
+        format: 'text' (Rich tables) or 'json' (machine-readable)
+        output: Write --format json output to this file instead of stdout
     """
 
     paths: list[Path]
@@ -64,6 +68,8 @@ class WorkspaceRequest:
     coverage_fail_under: float | None = None
     verbose: bool = False
     quiet: bool = False
+    format: str = "text"
+    output: Path | None = None
 
 
 def run_workspace(request: WorkspaceRequest) -> None:
@@ -77,6 +83,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
             coverage gate fails
     """
     options = request.options
+    json_mode = request.format == "json"
 
     # Create workspace config
     try:
@@ -132,56 +139,72 @@ def run_workspace(request: WorkspaceRequest) -> None:
 
     # Handle dry-run mode
     if options.dry_run:
-        _display_multi_package_dry_run(multi_runner, options)
+        if json_mode:
+            dry_run_json = _build_multi_package_dry_run_json(multi_runner, options)
+            write_json_output(dry_run_json, request.output)
+        else:
+            _display_multi_package_dry_run(multi_runner, options)
         return
 
-    # Display packages being tested
-    pkg_names = [pkg.display_name for pkg in workspace_config.packages]
-    pkg_mode = "parallel" if request.parallel_packages else "sequential"
-    version_mode = "parallel" if options.parallel else "sequential"
+    if not json_mode:
+        # Display packages being tested
+        pkg_names = [pkg.display_name for pkg in workspace_config.packages]
+        pkg_mode = "parallel" if request.parallel_packages else "sequential"
+        version_mode = "parallel" if options.parallel else "sequential"
 
-    print_info(f"[bold]Testing {len(pkg_names)} packages:[/bold] {', '.join(pkg_names)}")
-    print_info(f"[bold]Mode:[/bold] packages={pkg_mode}, versions={version_mode}")
-    if any_coverage:
-        print_info("[bold]Coverage:[/bold] enabled")
-    if options.timeout and not options.no_timeout:
-        print_info(f"[bold]Timeout:[/bold] {options.timeout}s per version")
-    print_info(f"[bold]Max concurrent uv processes:[/bold] {multi_runner.max_concurrency(options)}")
-    if request.verbose:
-        if request.parallel_packages and request.package_jobs:
-            print_info(f"[dim]Max parallel packages:[/dim] {request.package_jobs}")
-        if options.parallel and options.max_jobs:
-            print_info(f"[dim]Max parallel versions per package:[/dim] {options.max_jobs}")
-    print_info("")
-
-    # Run tests with live display
-    try:
-        workspace_result = _run_multi_package_with_display(
-            multi_runner, options, show_versions=request.verbose
+        print_info(f"[bold]Testing {len(pkg_names)} packages:[/bold] {', '.join(pkg_names)}")
+        print_info(f"[bold]Mode:[/bold] packages={pkg_mode}, versions={version_mode}")
+        if any_coverage:
+            print_info("[bold]Coverage:[/bold] enabled")
+        if options.timeout and not options.no_timeout:
+            print_info(f"[bold]Timeout:[/bold] {options.timeout}s per version")
+        print_info(
+            f"[bold]Max concurrent uv processes:[/bold] {multi_runner.max_concurrency(options)}"
         )
+        if request.verbose:
+            if request.parallel_packages and request.package_jobs:
+                print_info(f"[dim]Max parallel packages:[/dim] {request.package_jobs}")
+            if options.parallel and options.max_jobs:
+                print_info(f"[dim]Max parallel versions per package:[/dim] {options.max_jobs}")
+        print_info("")
+
+    # Run tests. JSON mode skips the Rich Live display entirely, the same
+    # way the single-package path does, so stdout stays clean JSON.
+    start_time = time.monotonic()
+    try:
+        if json_mode:
+            workspace_result = multi_runner.run_all(options)
+        else:
+            workspace_result = _run_multi_package_with_display(
+                multi_runner, options, show_versions=request.verbose
+            )
     except Exception as e:
         print_error(f"Test execution failed: {e}")
         raise typer.Exit(1) from None
+    wall_clock_time = time.monotonic() - start_time
 
-    # Display results
-    print_info("")
-    display_multi_package_results(workspace_result)
+    if not json_mode:
+        # Display results
+        print_info("")
+        display_multi_package_results(workspace_result)
 
-    # Show captured output for failed tests (unless --quiet)
-    if not request.quiet:
-        for pkg_name, pkg_result in workspace_result.package_results.items():
-            if not pkg_result.success:
-                failed_output = pkg_result.get_failed_output()
-                if failed_output:
-                    ui.console.print(f"\n[bold red]Failed output for {pkg_name}:[/bold red]")
-                    ui.console.print(failed_output)
+        # Show captured output for failed tests (unless --quiet)
+        if not request.quiet:
+            for pkg_name, pkg_result in workspace_result.package_results.items():
+                if not pkg_result.success:
+                    failed_output = pkg_result.get_failed_output()
+                    if failed_output:
+                        ui.console.print(f"\n[bold red]Failed output for {pkg_name}:[/bold red]")
+                        ui.console.print(failed_output)
 
     # Handle per-package coverage reporting. Reported whether or not every
     # package passed, so --coverage-fail-under is not silently skipped by an
     # unrelated test failure elsewhere in the workspace.
     coverage_failed = False
+    package_coverage_results: dict[str, CoverageResult] = {}
     if any_coverage:
-        print_info("\n[bold]Coverage Reports:[/bold]")
+        if not json_mode:
+            print_info("\n[bold]Coverage Reports:[/bold]")
         for pkg_name, pkg_result in workspace_result.package_results.items():
             settings = package_coverage[pkg_name]
             if not settings.enabled:
@@ -189,20 +212,62 @@ def run_workspace(request: WorkspaceRequest) -> None:
             pkg_path = pkg_result.package.path
             versions = list(pkg_result.results.keys())
 
-            print_info(f"\n[cyan]{pkg_name}:[/cyan]")
-            success = handle_coverage_reporting(
+            if not json_mode:
+                print_info(f"\n[cyan]{pkg_name}:[/cyan]")
+            coverage_result = handle_coverage_reporting(
                 pkg_path,
                 versions,
                 settings.report_formats,
                 settings.fail_under,
                 settings.combine,
+                quiet=json_mode,
             )
-            if not success:
+            package_coverage_results[pkg_name] = coverage_result
+            if not coverage_result.success:
                 coverage_failed = True
+
+    if json_mode:
+        write_json_output(
+            build_workspace_result_json(
+                workspace_result,
+                wall_clock_time=wall_clock_time,
+                package_coverage=package_coverage_results,
+                package_fail_under={
+                    name: settings.fail_under for name, settings in package_coverage.items()
+                },
+            ),
+            request.output,
+        )
 
     # Exit with error if any tests failed or coverage check failed
     if not workspace_result.all_passed or coverage_failed:
         raise typer.Exit(1) from None
+
+
+def _build_multi_package_dry_run_json(
+    multi_runner: MultiPackageRunner,
+    options: RunOptions,
+) -> dict[str, object]:
+    """Build the JSON-serializable payload for a multi-package dry run.
+
+    Args:
+        multi_runner: The multi-package runner
+        options: Run options
+
+    Returns:
+        A dict with each package's plan, shaped like the single-package
+        ``--dry-run --format json`` payload.
+    """
+    packages: dict[str, object] = {}
+    for pkg in multi_runner.packages:
+        versions = multi_runner.get_package_versions(pkg.display_name)
+        config = multi_runner.get_package_config(pkg.display_name)
+        plan = RunPlan.from_options(
+            versions=versions, working_dir=pkg.path, config=config, options=options
+        )
+        packages[pkg.display_name] = build_dry_run_json(plan)
+
+    return {"dry_run": True, "packages": packages}
 
 
 def _display_multi_package_dry_run(

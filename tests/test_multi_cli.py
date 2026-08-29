@@ -200,6 +200,62 @@ class TestWorkspaceDryRun:
         assert "per-package configuration" in strip_ansi(capsys.readouterr().out)
 
 
+class TestWorkspaceJsonFormat:
+    """--format json for a workspace (#58): previously rejected outright."""
+
+    def test_dry_run_json_lists_every_package(self, packages, capsys):
+        request = WorkspaceRequest(paths=packages, options=RunOptions(dry_run=True), format="json")
+
+        run_workspace(request)
+
+        import json
+
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["dry_run"] is True
+        assert set(payload["packages"]) == {"pkg-a", "pkg-b"}
+        assert payload["packages"]["pkg-a"]["versions"] == ["3.11"]
+
+    def test_dry_run_json_prints_no_rich_text(self, packages, capsys):
+        request = WorkspaceRequest(paths=packages, options=RunOptions(dry_run=True), format="json")
+
+        run_workspace(request)
+
+        assert "Dry run mode" not in capsys.readouterr().out
+
+    def test_run_json_reports_every_package_with_no_rich_text(self, packages, capsys):
+        request = WorkspaceRequest(paths=packages, options=RunOptions(), format="json")
+
+        with patch(
+            "testudos.multi_cli.MultiPackageRunner.run_all",
+            return_value=passing_result(packages),
+        ):
+            run_workspace(request)
+
+        import json
+
+        out = capsys.readouterr().out
+        assert "Testing" not in out
+        payload = json.loads(out)
+        assert payload["success"] is True
+        assert set(payload["packages"]) == {pkg.name for pkg in packages}
+
+    def test_run_json_exits_one_on_a_failing_package(self, packages, capsys):
+        request = WorkspaceRequest(paths=packages, options=RunOptions(), format="json")
+
+        with patch(
+            "testudos.multi_cli.MultiPackageRunner.run_all",
+            return_value=failing_result(packages),
+        ):
+            with pytest.raises(typer.Exit) as exc:
+                run_workspace(request)
+
+        assert exc.value.exit_code == 1
+        import json
+
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["success"] is False
+
+
 class TestWorkspaceFailures:
     """The failure branches that decide the exit code."""
 

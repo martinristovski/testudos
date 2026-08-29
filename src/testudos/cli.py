@@ -15,7 +15,7 @@ from rich.live import Live
 from rich.table import Table
 
 from testudos import ui
-from testudos.coverage import check_coverage_available
+from testudos.coverage import CoverageResult, check_coverage_available
 from testudos.coverage_cli import (
     coverage_app,
     handle_coverage_reporting,
@@ -233,6 +233,8 @@ def _workspace_request(
     find_links: list[str] | None,
     no_index: bool,
     index_strategy: str | None,
+    format: str,
+    output: Path | None,
 ) -> WorkspaceRequest:
     """Pack the run command's options into one workspace request.
 
@@ -268,6 +270,8 @@ def _workspace_request(
         coverage_fail_under=coverage_fail_under,
         verbose=verbose,
         quiet=quiet,
+        format=format,
+        output=output,
     )
 
 
@@ -546,10 +550,6 @@ def run(
         print_error("--output is only supported with --format json")
         raise typer.Exit(1) from None
 
-    if json_mode and (discover or package):
-        print_error("--format json is only supported for single-package runs")
-        raise typer.Exit(1) from None
-
     effective_offline = offline or _offline_from_env()
     if effective_offline and not json_mode:
         print_info("[bold]Offline mode:[/bold] using cached/bundled Python versions")
@@ -594,6 +594,8 @@ def run(
                 find_links=find_links,
                 no_index=no_index,
                 index_strategy=index_strategy,
+                format=format,
+                output=output,
             )
         )
         return
@@ -637,6 +639,8 @@ def run(
                 find_links=find_links,
                 no_index=no_index,
                 index_strategy=index_strategy,
+                format=format,
+                output=output,
             )
         )
         return
@@ -674,9 +678,6 @@ def run(
         coverage_source=coverage_source,
     )
     enable_coverage = coverage_settings.enabled
-    if json_mode and enable_coverage:
-        print_error("--format json cannot be combined with --coverage")
-        raise typer.Exit(1) from None
     effective_coverage_source = coverage_settings.source
 
     # Warn about coverage source directories that don't exist
@@ -760,9 +761,7 @@ def run(
         results = _run_sequential_with_display(runner, options, test_versions, quiet)
     wall_clock_time = time.monotonic() - start_time
 
-    if json_mode:
-        write_json_output(build_run_result_json(results, wall_clock_time=wall_clock_time), output)
-    else:
+    if not json_mode:
         # Display results
         print_info("")
         display_results(results, wall_clock_time=wall_clock_time)
@@ -787,20 +786,32 @@ def run(
     # had any other failure: a coverage regression could hide behind an
     # unrelated test failure, and nothing said coverage had been skipped.
     # The two verdicts are independent, and both feed the exit code.
-    coverage_failed = False
+    coverage_result: CoverageResult | None = None
     if enable_coverage:
-        print_info("")
-        coverage_success = handle_coverage_reporting(
+        if not json_mode:
+            print_info("")
+        coverage_result = handle_coverage_reporting(
             path,
             test_versions,
             coverage_settings.report_formats,
             coverage_settings.fail_under,
             coverage_settings.combine,
+            quiet=json_mode,
         )
-        if not coverage_success:
-            coverage_failed = True
+
+    if json_mode:
+        write_json_output(
+            build_run_result_json(
+                results,
+                wall_clock_time=wall_clock_time,
+                coverage=coverage_result,
+                coverage_fail_under=coverage_settings.fail_under,
+            ),
+            output,
+        )
 
     # Exit with error if any tests failed or coverage check failed
+    coverage_failed = coverage_result is not None and not coverage_result.success
     if not all(r.success for r in results.values()) or coverage_failed:
         raise typer.Exit(1) from None
 
