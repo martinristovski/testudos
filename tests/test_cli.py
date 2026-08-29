@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 from testudos import ui
 from testudos.cli import app
 from testudos.config import TestudosConfig
-from testudos.coverage import CoverageResult
+from testudos.coverage import CoverageResult, CoverageSummary
 from testudos.executor import TestResult
 from testudos.runner import RunPlan, TestRunner
 from testudos.versions import SupportedVersion, VersionResolutionError
@@ -517,42 +517,96 @@ class TestRunCommand:
         assert result.exit_code == 1
         assert "--output is only supported with --format json" in result.stdout
 
-    def test_run_json_format_rejects_multi_package(self, temp_project, mock_runner, tmp_path):
-        """Test --format json is rejected when combined with --package."""
-        other_pkg = tmp_path / "other"
-        other_pkg.mkdir()
+    def test_run_json_format_supports_multi_package(self, tmp_path):
+        """--format json covers multi-package runs (#58): one entry per package."""
+        import json
+
+        from testudos.workspace import PackageResult, PackageSpec, WorkspaceResult
+
+        packages = []
+        for name in ("pkg-a", "pkg-b"):
+            pkg = tmp_path / name
+            pkg.mkdir()
+            (pkg / "pyproject.toml").write_text(
+                f"""[project]
+name = "{name}"
+requires-python = ">=3.11"
+version = "0.1.0"
+
+[tool.testudos]
+python-versions = ["3.11"]
+"""
+            )
+            packages.append(pkg)
+
+        workspace_result = WorkspaceResult(
+            package_results={
+                pkg.name: PackageResult(
+                    package=PackageSpec(path=pkg),
+                    results={
+                        "3.11": TestResult(
+                            version="3.11", success=True, return_code=0, duration=1.0
+                        )
+                    },
+                )
+                for pkg in packages
+            }
+        )
 
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.cli.TestRunner", return_value=mock_runner),
+            patch(
+                "testudos.multi_runner.MultiPackageRunner.run_all",
+                return_value=workspace_result,
+            ),
         ):
             result = runner.invoke(
                 app,
-                [
-                    "run",
-                    str(temp_project),
-                    "--package",
-                    str(other_pkg),
-                    "--format",
-                    "json",
-                ],
+                ["run", str(packages[0]), "--package", str(packages[1]), "--format", "json"],
             )
 
-        assert result.exit_code == 1
-        assert "single-package runs" in result.stdout
+        assert result.exit_code == 0
+        payload = json.loads(result.stdout)
+        assert payload["success"] is True
+        assert set(payload["packages"]) == {"pkg-a", "pkg-b"}
+        assert payload["packages"]["pkg-a"]["versions_tested"] == ["3.11"]
+        assert payload["packages"]["pkg-a"]["results"]["3.11"]["success"] is True
+        assert payload["summary"]["total_packages"] == 2
+        assert payload["summary"]["passed_packages"] == 2
 
-    def test_run_json_format_rejects_coverage(self, temp_project, mock_runner):
-        """Test --format json is rejected when combined with --coverage."""
+    def test_run_json_format_supports_coverage(self, temp_project, mock_runner):
+        """--format json covers coverage data too (#58): a coverage block, no rejection."""
+        import json
+
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+        }
+        mock_runner.versions = ["3.11"]
+
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.check_coverage_available", return_value=True),
             patch("testudos.cli.TestRunner", return_value=mock_runner),
+            patch(
+                "testudos.cli.handle_coverage_reporting",
+                return_value=CoverageResult(
+                    success=True,
+                    summary=CoverageSummary(
+                        covered_lines=80, total_lines=100, percent_covered=80.0
+                    ),
+                ),
+            ) as mock_report,
         ):
             result = runner.invoke(
                 app, ["run", str(temp_project), "--format", "json", "--coverage"]
             )
 
-        assert result.exit_code == 1
-        assert "cannot be combined with --coverage" in result.stdout
+        assert result.exit_code == 0
+        payload = json.loads(result.stdout)
+        assert payload["coverage"]["passed"] is True
+        assert payload["coverage"]["percent_covered"] == 80.0
+        mock_report.assert_called_once()
+        assert mock_report.call_args.kwargs["quiet"] is True
 
     def test_run_json_format_dry_run(self, temp_project, mock_runner):
         """Test --format json --dry-run outputs a JSON plan instead of a Rich table."""
@@ -777,7 +831,10 @@ class TestCoverageReportedAfterFailures:
             patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.cli.check_coverage_available", return_value=True),
             patch("testudos.cli.TestRunner", return_value=mock_runner),
-            patch("testudos.cli.handle_coverage_reporting", return_value=True) as mock_report,
+            patch(
+                "testudos.cli.handle_coverage_reporting",
+                return_value=CoverageResult(success=True),
+            ) as mock_report,
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--coverage"])
 
@@ -795,7 +852,10 @@ class TestCoverageReportedAfterFailures:
             patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.cli.check_coverage_available", return_value=True),
             patch("testudos.cli.TestRunner", return_value=mock_runner),
-            patch("testudos.cli.handle_coverage_reporting", return_value=False) as mock_report,
+            patch(
+                "testudos.cli.handle_coverage_reporting",
+                return_value=CoverageResult(success=False, error="coverage below threshold"),
+            ) as mock_report,
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--coverage"])
 
@@ -815,11 +875,11 @@ class TestCoverageReportedAfterFailures:
         ) as mock_gen:
             mock_gen.return_value = CoverageResult(success=True)
             with patch("testudos.coverage_cli.print_warning") as mock_warning:
-                ok = await handle_coverage_reporting_async(
+                result = await handle_coverage_reporting_async(
                     tmp_path, ["3.11", "3.12"], ["term"], None, combine=True
                 )
 
-        assert ok
+        assert result.success
         message = mock_warning.call_args.args[0]
         assert "No coverage data for 3.12" in message
         assert "covers 3.11 only" in message
@@ -880,7 +940,10 @@ python-versions = ["3.11"]
                 "testudos.multi_cli._run_multi_package_with_display",
                 return_value=self._workspace_result([pkg_a, pkg_b]),
             ),
-            patch("testudos.multi_cli.handle_coverage_reporting", return_value=True) as mock_report,
+            patch(
+                "testudos.multi_cli.handle_coverage_reporting",
+                return_value=CoverageResult(success=True),
+            ) as mock_report,
         ):
             result = runner.invoke(
                 app,
@@ -910,7 +973,10 @@ python-versions = ["3.11"]
                 "testudos.multi_cli._run_multi_package_with_display",
                 return_value=self._workspace_result([pkg_a, pkg_b]),
             ),
-            patch("testudos.multi_cli.handle_coverage_reporting", return_value=True) as mock_report,
+            patch(
+                "testudos.multi_cli.handle_coverage_reporting",
+                return_value=CoverageResult(success=True),
+            ) as mock_report,
         ):
             result = runner.invoke(
                 app,
@@ -944,7 +1010,10 @@ python-versions = ["3.11"]
                 "testudos.multi_cli._run_multi_package_with_display",
                 return_value=self._workspace_result([pkg_a, pkg_b]),
             ),
-            patch("testudos.multi_cli.handle_coverage_reporting", return_value=True) as mock_report,
+            patch(
+                "testudos.multi_cli.handle_coverage_reporting",
+                return_value=CoverageResult(success=True),
+            ) as mock_report,
         ):
             result = runner.invoke(app, ["run", str(pkg_a), "--package", str(pkg_b)])
 

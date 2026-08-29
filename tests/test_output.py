@@ -1,0 +1,147 @@
+"""Tests for the --format json payload builders.
+
+#58: --format json used to be rejected outright for multi-package runs and
+for --coverage. These tests cover the payload shapes those combinations now
+produce, in addition to the CLI-level tests in test_cli.py.
+"""
+
+from pathlib import Path
+
+from testudos.coverage import CoverageResult, CoverageSummary
+from testudos.executor import TestResult
+from testudos.output import (
+    build_run_result_json,
+    build_workspace_result_json,
+)
+from testudos.workspace import PackageResult, PackageSpec, WorkspaceResult
+
+
+class TestBuildRunResultJsonCoverage:
+    """Coverage folded into the single-package payload."""
+
+    def test_no_coverage_omits_the_key(self):
+        results = {"3.11": TestResult(version="3.11", success=True, return_code=0)}
+        payload = build_run_result_json(results)
+        assert "coverage" not in payload
+
+    def test_passing_coverage_is_included(self):
+        results = {"3.11": TestResult(version="3.11", success=True, return_code=0)}
+        coverage = CoverageResult(
+            success=True,
+            summary=CoverageSummary(covered_lines=80, total_lines=100, percent_covered=80.0),
+        )
+        payload = build_run_result_json(results, coverage=coverage, coverage_fail_under=70)
+
+        assert payload["coverage"] == {
+            "passed": True,
+            "percent_covered": 80.0,
+            "covered_lines": 80,
+            "total_lines": 100,
+            "fail_under": 70,
+        }
+
+    def test_failed_coverage_with_no_summary_still_reports_why(self):
+        """A coverage failure with no summary (no data, a combine error) must
+        still surface in the payload -- the whole point of #58's coverage
+        support is that a consumer can tell "coverage passed" from
+        "coverage was never attempted" instead of the key just being absent.
+        """
+        results = {"3.11": TestResult(version="3.11", success=True, return_code=0)}
+        coverage = CoverageResult(success=False, error="No coverage data files found")
+        payload = build_run_result_json(results, coverage=coverage)
+
+        assert payload["coverage"] == {
+            "passed": False,
+            "error": "No coverage data files found",
+        }
+
+    def test_failed_coverage_fails_overall_success_even_if_tests_passed(self):
+        results = {"3.11": TestResult(version="3.11", success=True, return_code=0)}
+        coverage = CoverageResult(success=False, error="Coverage 60.0% is below threshold 80%")
+        payload = build_run_result_json(results, coverage=coverage)
+
+        assert payload["success"] is False
+
+    def test_reports_paths_are_stringified(self):
+        results = {"3.11": TestResult(version="3.11", success=True, return_code=0)}
+        coverage = CoverageResult(
+            success=True, report_paths={"html": Path("/tmp/htmlcov/index.html")}
+        )
+        payload = build_run_result_json(results, coverage=coverage)
+
+        assert payload["coverage"]["reports"] == {"html": "/tmp/htmlcov/index.html"}
+
+
+class TestBuildWorkspaceResultJson:
+    """The multi-package payload (#58): unavailable before this issue."""
+
+    def _workspace(self, *, pkg_a_success=True, pkg_b_success=True):
+        return WorkspaceResult(
+            package_results={
+                "pkg-a": PackageResult(
+                    package=PackageSpec(path=Path(__file__)),
+                    results={
+                        "3.11": TestResult(
+                            version="3.11", success=pkg_a_success, return_code=0, duration=1.0
+                        )
+                    },
+                ),
+                "pkg-b": PackageResult(
+                    package=PackageSpec(path=Path(__file__)),
+                    results={
+                        "3.11": TestResult(
+                            version="3.11", success=pkg_b_success, return_code=1, duration=2.0
+                        )
+                    },
+                ),
+            }
+        )
+
+    def test_shape_matches_the_issue_schema(self):
+        workspace_result = self._workspace(pkg_b_success=False)
+        payload = build_workspace_result_json(workspace_result, wall_clock_time=3.5)
+
+        assert payload["success"] is False
+        assert set(payload["packages"]) == {"pkg-a", "pkg-b"}
+        assert payload["packages"]["pkg-a"] == {
+            "success": True,
+            "versions_tested": ["3.11"],
+            "results": {"3.11": {"success": True, "return_code": 0, "duration": 1.0}},
+        }
+        assert payload["summary"] == {
+            "total_packages": 2,
+            "passed_packages": 1,
+            "failed_packages": 1,
+            "total_versions": 2,
+            "passed_versions": 1,
+            "failed_versions": 1,
+            "skipped_versions": 0,
+            "duration": 3.5,
+        }
+
+    def test_all_passing_is_overall_success(self):
+        payload = build_workspace_result_json(self._workspace())
+        assert payload["success"] is True
+
+    def test_per_package_coverage_is_attached_to_its_package_only(self):
+        workspace_result = self._workspace()
+        coverage = {
+            "pkg-a": CoverageResult(
+                success=True,
+                summary=CoverageSummary(covered_lines=9, total_lines=10, percent_covered=90.0),
+            )
+        }
+        payload = build_workspace_result_json(
+            workspace_result, package_coverage=coverage, package_fail_under={"pkg-a": 80}
+        )
+
+        assert payload["packages"]["pkg-a"]["coverage"]["percent_covered"] == 90.0
+        assert payload["packages"]["pkg-a"]["coverage"]["fail_under"] == 80
+        assert "coverage" not in payload["packages"]["pkg-b"]
+
+    def test_a_failed_package_coverage_fails_overall_success(self):
+        workspace_result = self._workspace()  # both packages pass their tests
+        coverage = {"pkg-a": CoverageResult(success=False, error="below threshold")}
+        payload = build_workspace_result_json(workspace_result, package_coverage=coverage)
+
+        assert payload["success"] is False

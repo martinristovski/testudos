@@ -102,7 +102,8 @@ async def handle_coverage_reporting_async(
     report_formats: list[str],
     fail_under: float | None,
     combine: bool,
-) -> bool:
+    quiet: bool = False,
+) -> CoverageResult:
     """Handle coverage combining and reporting after tests complete.
 
     Reports on whatever data exists. A version that failed its tests still
@@ -116,59 +117,71 @@ async def handle_coverage_reporting_async(
         report_formats: Report formats to generate
         fail_under: Minimum coverage percentage
         combine: Whether to combine coverage data
+        quiet: Suppress Rich console output (``--format json``, where stdout
+            must stay pure JSON; the caller still gets the full result)
 
     Returns:
-        True if coverage check passed, False if failed
+        The CoverageResult of the final reporting step, ``success`` set to
+        whether the coverage check passed
     """
     # Get coverage data files
     covered = [v for v in versions if get_coverage_data_path(working_dir, v).exists()]
     existing_files = [get_coverage_data_path(working_dir, v) for v in covered]
 
     if not existing_files:
-        print_error("No coverage data files found")
-        return False
+        if not quiet:
+            print_error("No coverage data files found")
+        return CoverageResult(success=False, error="No coverage data files found")
 
     if len(covered) < len(versions):
         missing = [v for v in versions if v not in covered]
-        print_warning(
-            f"No coverage data for {', '.join(missing)}; "
-            f"the report covers {', '.join(covered)} only"
-        )
+        if not quiet:
+            print_warning(
+                f"No coverage data for {', '.join(missing)}; "
+                f"the report covers {', '.join(covered)} only"
+            )
 
     # Combine coverage if multiple versions or if explicitly requested
     if combine and len(existing_files) > 1:
-        print_info("[bold]Combining coverage data...[/bold]")
+        if not quiet:
+            print_info("[bold]Combining coverage data...[/bold]")
         combine_result = await run_coverage_combine(working_dir, existing_files)
         if not combine_result.success:
-            print_error(f"Failed to combine coverage: {combine_result.error}")
-            return False
+            if not quiet:
+                print_error(f"Failed to combine coverage: {combine_result.error}")
+            return CoverageResult(
+                success=False,
+                error=f"Failed to combine coverage: {combine_result.error}",
+            )
         data_file = combine_result.data_file
     else:
         # Use the first (or only) coverage file
         data_file = existing_files[0]
 
     if data_file is None:
-        print_error("No coverage data file available")
-        return False
+        if not quiet:
+            print_error("No coverage data file available")
+        return CoverageResult(success=False, error="No coverage data file available")
 
     # Generate reports
-    print_info("[bold]Generating coverage report...[/bold]")
+    if not quiet:
+        print_info("[bold]Generating coverage report...[/bold]")
     report_result = await generate_coverage_report(
         working_dir, data_file, report_formats, fail_under
     )
 
-    if report_result.summary:
-        print_info("")
-        display_coverage_summary(report_result.summary)
+    if not quiet:
+        if report_result.summary:
+            print_info("")
+            display_coverage_summary(report_result.summary)
 
-    if report_result.report_paths:
-        display_coverage_reports(report_result.report_paths)
+        if report_result.report_paths:
+            display_coverage_reports(report_result.report_paths)
 
-    if not report_result.success:
-        print_error(report_result.error or "Coverage check failed")
-        return False
+        if not report_result.success:
+            print_error(report_result.error or "Coverage check failed")
 
-    return True
+    return report_result
 
 
 def handle_coverage_reporting(
@@ -177,7 +190,8 @@ def handle_coverage_reporting(
     report_formats: list[str],
     fail_under: float | None,
     combine: bool,
-) -> bool:
+    quiet: bool = False,
+) -> CoverageResult:
     """Synchronous wrapper for coverage reporting.
 
     Args:
@@ -186,12 +200,16 @@ def handle_coverage_reporting(
         report_formats: Report formats to generate
         fail_under: Minimum coverage percentage
         combine: Whether to combine coverage data
+        quiet: Suppress Rich console output
 
     Returns:
-        True if coverage check passed, False if failed
+        The CoverageResult of the final reporting step, ``success`` set to
+        whether the coverage check passed
     """
     return asyncio.run(
-        handle_coverage_reporting_async(working_dir, versions, report_formats, fail_under, combine)
+        handle_coverage_reporting_async(
+            working_dir, versions, report_formats, fail_under, combine, quiet
+        )
     )
 
 

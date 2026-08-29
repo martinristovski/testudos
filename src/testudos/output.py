@@ -1,37 +1,34 @@
 """Machine-readable JSON output for testudos.
 
 This module builds and writes the JSON payload produced by
-``testudos run --format json``, for CI/CD and tooling integration.
+``testudos run --format json``, for CI/CD and tooling integration. It covers
+single-package and multi-package (workspace) runs, and coverage data, so a
+CI pipeline gets one machine-readable shape whichever mode produced it.
 """
 
 import json
 from pathlib import Path
 
+from testudos.coverage import CoverageResult
 from testudos.executor import TestResult
 from testudos.python_version import version_sort_key
 from testudos.runner import RunPlan
+from testudos.workspace import WorkspaceResult
+
+# Bumped whenever a key is removed or an existing key's meaning changes.
+# Additive fields (a new key) do not require a bump.
+SCHEMA_VERSION = 1
 
 
-def build_run_result_json(
-    results: dict[str, TestResult],
-    *,
-    wall_clock_time: float | None = None,
-) -> dict[str, object]:
-    """Build the JSON-serializable payload for a completed test run.
+def _versions_tested(results: dict[str, TestResult]) -> list[str]:
+    """Version keys, sorted so "3.9" never sorts after "3.10"."""
+    return sorted(results.keys(), key=version_sort_key)
 
-    Args:
-        results: Dictionary mapping version to TestResult
-        wall_clock_time: Actual elapsed wall-clock time (used instead of the
-            sum of individual durations when available, e.g. for parallel runs)
 
-    Returns:
-        A dict matching the ``--format json`` schema: success, versions_tested,
-        per-version results, and a summary.
-    """
-    versions_tested = sorted(results.keys(), key=version_sort_key)
-
+def _version_results_json(results: dict[str, TestResult]) -> dict[str, object]:
+    """Build the per-version ``results`` mapping shared by both payload shapes."""
     version_results: dict[str, object] = {}
-    for version in versions_tested:
+    for version in _versions_tested(results):
         result = results[version]
         entry: dict[str, object] = {
             "success": result.success,
@@ -46,7 +43,13 @@ def build_run_result_json(
         if result.error:
             entry["error"] = result.error
         version_results[version] = entry
+    return version_results
 
+
+def _summary_json(
+    results: dict[str, TestResult], *, wall_clock_time: float | None = None
+) -> dict[str, object]:
+    """Build the ``summary`` block shared by both payload shapes."""
     passed = sum(1 for r in results.values() if r.success)
     skipped = sum(1 for r in results.values() if r.skipped)
     total = len(results)
@@ -56,16 +59,144 @@ def build_run_result_json(
         total_duration = sum(r.duration or 0 for r in results.values())
 
     return {
-        "success": all(r.success for r in results.values()) if results else False,
-        "versions_tested": versions_tested,
-        "results": version_results,
-        "summary": {
-            "passed": passed,
-            "failed": total - passed - skipped,
-            "skipped": skipped,
-            "total": total,
-            "duration": total_duration,
-        },
+        "passed": passed,
+        "failed": total - passed - skipped,
+        "skipped": skipped,
+        "total": total,
+        "duration": total_duration,
+    }
+
+
+def _coverage_json(coverage: CoverageResult, fail_under: float | None) -> dict[str, object]:
+    """Build the ``coverage`` block for one package's CoverageResult.
+
+    Always returns a populated dict rather than omitting the key on failure:
+    coverage can fail for reasons other than a threshold miss (no data,
+    a combine error), and a consumer that only sees the key when reporting
+    succeeded can't tell "coverage passed" from "coverage was never
+    attempted" -- exactly the ambiguity #53 fixed for the text output.
+
+    Args:
+        coverage: The result of the coverage reporting step
+        fail_under: The threshold that was checked, if any
+
+    Returns:
+        A dict with ``passed`` always present, plus whichever of the
+        summary/threshold/reports/error fields apply
+    """
+    entry: dict[str, object] = {"passed": coverage.success}
+
+    if coverage.summary is not None:
+        summary = coverage.summary
+        entry["percent_covered"] = summary.percent_covered
+        entry["covered_lines"] = summary.covered_lines
+        entry["total_lines"] = summary.total_lines
+        if summary.covered_branches is not None:
+            entry["covered_branches"] = summary.covered_branches
+        if summary.total_branches is not None:
+            entry["total_branches"] = summary.total_branches
+
+    if fail_under is not None:
+        entry["fail_under"] = fail_under
+
+    if coverage.report_paths:
+        entry["reports"] = {fmt: str(path) for fmt, path in coverage.report_paths.items()}
+
+    if coverage.error:
+        entry["error"] = coverage.error
+
+    return entry
+
+
+def build_run_result_json(
+    results: dict[str, TestResult],
+    *,
+    wall_clock_time: float | None = None,
+    coverage: CoverageResult | None = None,
+    coverage_fail_under: float | None = None,
+) -> dict[str, object]:
+    """Build the JSON-serializable payload for a completed single-package run.
+
+    Args:
+        results: Dictionary mapping version to TestResult
+        wall_clock_time: Actual elapsed wall-clock time (used instead of the
+            sum of individual durations when available, e.g. for parallel runs)
+        coverage: The coverage reporting result, if coverage was enabled
+        coverage_fail_under: The threshold coverage was checked against, if any
+
+    Returns:
+        A dict matching the ``--format json`` schema: success, versions_tested,
+        per-version results, a summary, and (when coverage was enabled) a
+        coverage block.
+    """
+    success = all(r.success for r in results.values()) if results else False
+    if coverage is not None and not coverage.success:
+        success = False
+
+    payload: dict[str, object] = {
+        "schema": SCHEMA_VERSION,
+        "success": success,
+        "versions_tested": _versions_tested(results),
+        "results": _version_results_json(results),
+        "summary": _summary_json(results, wall_clock_time=wall_clock_time),
+    }
+    if coverage is not None:
+        payload["coverage"] = _coverage_json(coverage, coverage_fail_under)
+    return payload
+
+
+def build_workspace_result_json(
+    workspace_result: WorkspaceResult,
+    *,
+    wall_clock_time: float | None = None,
+    package_coverage: dict[str, CoverageResult] | None = None,
+    package_fail_under: dict[str, float | None] | None = None,
+) -> dict[str, object]:
+    """Build the JSON-serializable payload for a completed multi-package run.
+
+    Args:
+        workspace_result: Results for every package in the workspace
+        wall_clock_time: Actual elapsed wall-clock time for the whole
+            workspace run, used for the top-level summary duration only --
+            each package's own summary keeps its own duration, since
+            packages may have run concurrently
+        package_coverage: Coverage reporting result per package display
+            name, for packages that had coverage enabled
+        package_fail_under: The threshold each package's coverage was
+            checked against, if any, keyed the same way
+
+    Returns:
+        A dict with success, a per-package breakdown (each shaped like the
+        single-package payload, coverage included), and a workspace summary.
+    """
+    package_coverage = package_coverage or {}
+    package_fail_under = package_fail_under or {}
+
+    packages: dict[str, object] = {}
+    for name, pkg_result in workspace_result.package_results.items():
+        entry: dict[str, object] = {
+            "success": pkg_result.success,
+            "versions_tested": _versions_tested(pkg_result.results),
+            "results": _version_results_json(pkg_result.results),
+        }
+        if name in package_coverage:
+            entry["coverage"] = _coverage_json(package_coverage[name], package_fail_under.get(name))
+        packages[name] = entry
+
+    success = workspace_result.all_passed
+    if any(not c.success for c in package_coverage.values()):
+        success = False
+
+    workspace_summary: dict[str, object] = dict(workspace_result.get_summary())
+    workspace_summary["duration"] = (
+        wall_clock_time if wall_clock_time is not None else workspace_result.total_duration
+    )
+
+    return {
+        "schema": SCHEMA_VERSION,
+        "success": success,
+        "packages": packages,
+        "summary": workspace_summary,
     }
 
 
