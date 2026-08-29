@@ -422,6 +422,7 @@ def resolve_test_versions(
     explicit_versions: list[str] | None = None,
     include_prerelease: bool = False,
     offline: bool = False,
+    supported: list[SupportedVersion] | None = None,
 ) -> list[str]:
     """Determine which Python versions to test against.
 
@@ -439,6 +440,13 @@ def resolve_test_versions(
             (default: False)
         offline: Whether to skip the endoflife.date API call and use cached/bundled
             versions only (default: False)
+        supported: Pre-fetched supported versions to use instead of calling
+            ``get_supported_versions()``. ``get_supported_versions()`` is the
+            same for every package in a workspace (it depends only on
+            ``offline``, not on any package's ``requires-python``), so a
+            caller resolving several packages can fetch it once and pass it
+            to each call, turning the rest of this function into a pure,
+            in-memory specifier match.
 
     Returns:
         List of Python version strings to test (e.g., ["3.11", "3.12", "3.13"])
@@ -454,8 +462,9 @@ def resolve_test_versions(
         except InvalidPythonVersionError as e:
             raise VersionResolutionError(f"Invalid Python version: {e}") from e
 
-    # Get supported versions
-    supported = get_supported_versions(offline=offline)
+    # Get supported versions, unless the caller already fetched them
+    if supported is None:
+        supported = get_supported_versions(offline=offline)
 
     # Parse requires-python specifier
     specifier = parse_requires_python(pyproject_path)

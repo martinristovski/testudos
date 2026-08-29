@@ -248,6 +248,28 @@ class TestResolveTestVersions:
             assert "3.13" in versions
             assert "3.10" not in versions
 
+    def test_supported_param_skips_get_supported_versions(self, temp_pyproject):
+        """A caller that already fetched supported versions gets a pure match.
+
+        The multi-package runner prefetches ``get_supported_versions()``
+        once for the whole workspace; each package's ``resolve_test_versions``
+        call must not call it again.
+        """
+        pyproject = temp_pyproject(">=3.11")
+
+        with patch("testudos.versions.get_supported_versions") as mock_get_supported:
+            versions = resolve_test_versions(
+                pyproject,
+                supported=[
+                    SupportedVersion("3.10"),
+                    SupportedVersion("3.11"),
+                    SupportedVersion("3.12"),
+                ],
+            )
+
+        mock_get_supported.assert_not_called()
+        assert versions == ["3.11", "3.12"]
+
     def test_explicit_versions_override(self, temp_pyproject):
         """Test that explicit versions override auto-detection."""
         pyproject = temp_pyproject(">=3.11")

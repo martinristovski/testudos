@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.25.1] - 2026-08-29
+
+### Fixed
+- Multi-package startup no longer resolves each package's supported Python
+  versions one at a time. `get_supported_versions()` depends only on the
+  offline flag, not on any package's `requires-python`, so it is now fetched
+  once per distinct effective offline setting (usually once for the whole
+  workspace) and shared with every `TestRunner`, instead of being called
+  serially inside `MultiPackageRunner._ensure_initialized()`. With a cold
+  cache and an unreachable API, this used to make every package pay the full
+  retry budget before the first test could start; now only one package does.
+  ([#59](https://github.com/martinristovski/testudos/issues/59))
+
 ## [0.25.0] - 2026-08-22
 
 ### Fixed

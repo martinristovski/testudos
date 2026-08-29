@@ -10,6 +10,7 @@ import pytest
 from testudos.executor import TestResult, TestStatus
 from testudos.multi_runner import MultiPackageRunner
 from testudos.runner import RunOptions
+from testudos.versions import SupportedVersion
 from testudos.workspace import WorkspaceConfig
 
 
@@ -85,6 +86,31 @@ class TestMultiPackageRunner:
 
         with pytest.raises(KeyError):
             runner.get_package_versions("nonexistent-package")
+
+    def test_ensure_initialized_fetches_supported_versions_once(
+        self, sample_packages: list[Path]
+    ) -> None:
+        """get_supported_versions() must be fetched once for the workspace.
+
+        It depends only on the offline flag, not on any package's
+        requires-python, so a workspace of several packages should fetch it
+        once and share the result with every runner instead of resolving it
+        once per package (blocking I/O repeated serially before any test
+        can start).
+        """
+        config = WorkspaceConfig.from_paths(sample_packages)  # 3 packages
+        runner = MultiPackageRunner(config=config)
+
+        supported = [SupportedVersion(cycle="3.11"), SupportedVersion(cycle="3.12")]
+        with patch(
+            "testudos.multi_runner.get_supported_versions", return_value=supported
+        ) as mock_get_supported:
+            runner._ensure_initialized()
+
+        mock_get_supported.assert_called_once_with(offline=False)
+        assert len(runner._contexts) == 3
+        for ctx in runner._contexts.values():
+            assert ctx.runner._supported_versions == supported
 
     @pytest.mark.asyncio
     async def test_run_all_async_parallel(self, workspace_config: WorkspaceConfig) -> None:
