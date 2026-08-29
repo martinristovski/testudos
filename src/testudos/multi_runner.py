@@ -19,6 +19,7 @@ from testudos.executor import (
     resolve_max_concurrency,
 )
 from testudos.runner import RunOptions, TestRunner
+from testudos.versions import SupportedVersion, get_supported_versions
 from testudos.workspace import (
     PackageResult,
     PackageSpec,
@@ -95,12 +96,39 @@ class MultiPackageRunner:
         if self._initialized:
             return
 
+        configs = {
+            pkg.display_name: TestudosConfig.from_pyproject(pkg.pyproject_path)
+            for pkg in self.config.packages
+        }
+
+        # get_supported_versions() is workspace-independent: it depends only
+        # on the offline flag, not on any package's requires-python. Left to
+        # each TestRunner it would still be called once per package, and
+        # with a cold cache and an unreachable API every one of those calls
+        # pays the full retry budget serially before the first test starts.
+        # Resolve it once per distinct effective offline setting (there are
+        # rarely more than one) and hand the result to every runner that
+        # shares it, so per-package resolution becomes a pure, fast
+        # specifier match instead of blocking I/O.
+        supported_by_offline: dict[bool, list[SupportedVersion]] = {}
+        if self._explicit_versions is None:
+            for pkg in self.config.packages:
+                effective_offline = self._offline or configs[pkg.display_name].offline
+                if effective_offline not in supported_by_offline:
+                    supported_by_offline[effective_offline] = get_supported_versions(
+                        offline=effective_offline
+                    )
+
         for pkg in self.config.packages:
+            config = configs[pkg.display_name]
+            effective_offline = self._offline or config.offline
             runner = TestRunner(
                 project_path=pkg.path,
+                config=config,
                 explicit_versions=self._explicit_versions,
                 include_prerelease=self._include_prerelease,
                 offline=self._offline,
+                supported_versions=supported_by_offline.get(effective_offline),
             )
             self._contexts[pkg.display_name] = PackageRunContext(
                 package=pkg,

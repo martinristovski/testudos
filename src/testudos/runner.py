@@ -23,7 +23,7 @@ from testudos.executor import (
     run_tests_sequential,
     run_tests_sequential_async,
 )
-from testudos.versions import resolve_test_versions
+from testudos.versions import SupportedVersion, resolve_test_versions
 
 
 @dataclass
@@ -240,6 +240,7 @@ class TestRunner:
         explicit_versions: list[str] | None = None,
         include_prerelease: bool = False,
         offline: bool = False,
+        supported_versions: list[SupportedVersion] | None = None,
     ) -> None:
         """Initialize the test runner.
 
@@ -252,12 +253,18 @@ class TestRunner:
                 True enables it)
             offline: Whether to skip the endoflife.date API call and use cached/bundled
                 versions only (combined with the config value; either being True enables it)
+            supported_versions: Pre-fetched supported versions to resolve
+                against instead of calling the endoflife.date API/cache. A
+                caller resolving several packages (the multi-package runner)
+                fetches this once and passes it to every ``TestRunner`` that
+                shares the same effective ``offline`` setting.
         """
         self.project_path = project_path
         self.pyproject_path = project_path / "pyproject.toml"
         self._explicit_versions = explicit_versions
         self._include_prerelease = include_prerelease
         self._offline = offline
+        self._supported_versions = supported_versions
 
         # Load configuration if not provided
         if config is None:
@@ -288,6 +295,7 @@ class TestRunner:
                 explicit_versions=explicit,
                 include_prerelease=include_prerelease,
                 offline=offline,
+                supported=self._supported_versions,
             )
         return self._resolved_versions
 
