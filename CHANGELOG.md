@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.25.3] - 2026-08-29
+
+### Fixed
+- Merging to main now actually publishes to PyPI. `release.yml` creates the
+  GitHub release with the default `GITHUB_TOKEN`, and GitHub does not start a
+  workflow run from an event created with that token, so
+  `python-publish.yml`'s `on: release` trigger never fired for an automated
+  release. Nine releases (0.15.0-0.19.0, 0.22.0-0.24.0, 0.25.1) were tagged on
+  GitHub and never uploaded to PyPI; every version that did land had been
+  published by a manual `workflow_dispatch`. `release.yml` now calls
+  `python-publish.yml` directly as a reusable workflow, which runs under its
+  own `push` event rather than depending on one that will never be delivered.
+  `workflow_dispatch` is kept for manual publishes and backfills.
+  ([#91](https://github.com/martinristovski/testudos/issues/91))
+
 ## [0.25.2] - 2026-08-29
 
 ### Added
