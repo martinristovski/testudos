@@ -277,15 +277,16 @@ def _workspace_request(
 @app.command()
 def run(
     path: Annotated[
-        Path,
+        Path | None,
         typer.Argument(
             help="Path to the Python package to test",
             exists=True,
             file_okay=False,
             dir_okay=True,
             resolve_path=True,
+            show_default=".",
         ),
-    ] = Path("."),
+    ] = None,
     package: Annotated[
         list[Path] | None,
         typer.Option(
@@ -522,7 +523,7 @@ def run(
         testudos run --python 3.14.0rc1
         testudos run --parallel --jobs 4
 
-    Multi-package examples:
+    Multi-package examples (the current directory is tested only when named):
         testudos run --package ./pkg1 --package ./pkg2
         testudos run . --package ./other-pkg
         testudos run --package ./pkg1 --package ./pkg2 --parallel-packages
@@ -540,6 +541,14 @@ def run(
         testudos run --format json --output results.json
         testudos run --offline
     """
+    # The positional path is optional so that "was it given?" can be
+    # distinguished from "it defaulted to the current directory". With a
+    # Path(".") default, `--package a --package b` seeded the package list
+    # with the cwd and tested three packages -- or failed on a directory the
+    # user never named, if the cwd was not a package at all.
+    path_given = path is not None
+    path = path if path is not None else Path.cwd()
+
     if format not in ("text", "json"):
         print_error(f"Invalid --format '{format}'. Must be 'text' or 'json'.")
         raise typer.Exit(1) from None
@@ -599,10 +608,19 @@ def run(
         )
         return
 
-    # Collect all package paths
-    all_paths = [path]
+    # Collect all package paths. --package names the packages to test; the
+    # positional path joins them only when it was actually given, which is
+    # what `testudos run . --package ./other` means and `--discover`
+    # already does.
     if package:
-        all_paths.extend(package)
+        all_paths = [path, *package] if path_given else list(package)
+    else:
+        all_paths = [path]
+
+    # Below this point single-package mode reads `path`, so it has to be the
+    # package that was actually collected: `testudos run --package ./other`
+    # names one package, and it is not the current directory.
+    path = all_paths[0]
 
     # Check uv is available (skip for dry-run)
     if not dry_run and not check_uv_available():

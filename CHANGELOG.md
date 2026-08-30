@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.26.4] - 2026-08-30
+
+### Fixed
+- `--package` no longer silently adds the current directory. The positional
+  path defaulted to `.` and was always seeded into the package list, so
+  `testudos run --package ./pkg1 --package ./pkg2` -- the form printed in the
+  README and in the command's own help -- tested three packages, or failed
+  outright on a directory the user never named when the current one was not
+  a package. The positional path now joins the list only when it is actually
+  given, which is what `testudos run . --package ./other` means and what
+  `--discover` already did. ([#72](https://github.com/martinristovski/testudos/issues/72))
+- `testudos run --package ./other` tests `./other`, not the current
+  directory. With one `--package` and no positional path the run took the
+  single-package route, which read the positional path and so tested the
+  wrong package entirely.
+
 ## [0.26.3] - 2026-08-30
 
 ### Fixed
