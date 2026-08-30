@@ -727,6 +727,106 @@ python-versions = ["3.11"]
         assert options.timeout is None
 
 
+class TestConfigEnabledFlagsCanBeTurnedOff:
+    """A configured true has to be refusable from the CLI.
+
+    These three merged with ``or``, so once ``[tool.testudos]`` said true no
+    invocation could say false — the decision log's own rule (an absence and
+    a refusal are different pieces of intent) applied to ``--timeout`` but
+    not to these.
+    """
+
+    @staticmethod
+    def _project(tmp_path):
+        (tmp_path / "pyproject.toml").write_text(
+            """[project]
+name = "probe"
+requires-python = ">=3.11"
+version = "0.1.0"
+
+[tool.testudos]
+python-versions = ["3.11"]
+parallel = true
+coverage = true
+no-index = true
+"""
+        )
+        return tmp_path
+
+    def _dry_run(self, tmp_path, *args):
+        result = runner.invoke(
+            app, ["run", str(self._project(tmp_path)), "--offline", "--dry-run", *args]
+        )
+        assert result.exit_code == 0, result.stdout
+        return strip_ansi(result.stdout).replace("\n", " ")
+
+    def test_config_still_applies_when_nothing_is_asked_for(self, tmp_path):
+        out = self._dry_run(tmp_path)
+        assert "parallel" in out
+        assert "enabled" in out
+        assert "--no-index" in out
+
+    def test_no_parallel_turns_off_a_configured_parallel(self, tmp_path):
+        assert "sequential" in self._dry_run(tmp_path, "--no-parallel")
+
+    def test_no_coverage_turns_off_a_configured_coverage(self, tmp_path):
+        assert "disabled" in self._dry_run(tmp_path, "--no-coverage")
+
+    def test_use_index_turns_off_a_configured_no_index(self, tmp_path):
+        assert "--no-index" not in self._dry_run(tmp_path, "--use-index")
+
+    def test_options_carry_intent_rather_than_a_merged_value(self, temp_project, mock_runner):
+        """cli.py must not pre-merge; the plan builder is the one merge point."""
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            runner.invoke(app, ["run", str(temp_project), "--dry-run"])
+
+        options = mock_runner.plan.call_args.args[0]
+        assert options.parallel is None
+        assert options.no_index is None
+        # Coverage is the exception: the CLI has to know whether coverage is
+        # on before the plan exists (to check the tool is installed and to
+        # resolve the source dirs), so resolve_coverage_settings() is its
+        # merge point and RunOptions carries the answer it produced.
+        assert options.coverage is False
+
+    def test_refusal_reaches_the_options_as_false(self, temp_project, mock_runner):
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            runner.invoke(
+                app,
+                [
+                    "run",
+                    str(temp_project),
+                    "--no-parallel",
+                    "--no-coverage",
+                    "--use-index",
+                    "--dry-run",
+                ],
+            )
+
+        options = mock_runner.plan.call_args.args[0]
+        assert options.parallel is False
+        assert options.coverage is False
+        assert options.no_index is False
+
+    def test_a_configured_coverage_reaches_the_options_when_not_refused(
+        self, temp_project, mock_runner
+    ):
+        mock_runner.config.coverage = True
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            runner.invoke(app, ["run", str(temp_project), "--dry-run"])
+
+        assert mock_runner.plan.call_args.args[0].coverage is True
+
+
 class TestParallelismFromConfigReachesTheDisplay:
     """The display follows the plan, not the raw ``--parallel`` flag.
 

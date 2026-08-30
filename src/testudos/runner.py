@@ -31,7 +31,11 @@ class RunOptions:
     """Options for a test run.
 
     Attributes:
-        parallel: Whether to run tests in parallel
+        parallel: Whether to run tests in parallel, or None to take whatever
+            the configuration says. As with ``timeout``, an absence and a
+            refusal are different pieces of intent: None means "the user said
+            nothing" and defers to config, False means "--no-parallel" and
+            overrides it.
         max_jobs: Maximum number of parallel jobs (None = number of versions)
         max_concurrency: Ceiling on uv processes in flight at once across the
             whole run, packages included (None = one per CPU)
@@ -44,20 +48,22 @@ class RunOptions:
             This is why ``timeout=None`` cannot mean "disabled": the merge
             has to tell "the user asked for no timeout" apart from "the user
             said nothing", and only the second may fall back to config.
-        coverage: Whether to collect coverage data
+        coverage: Whether to collect coverage data, or None to take whatever
+            the configuration says
         coverage_source: Source directories for coverage measurement
         test_dependencies: Extra packages to install in each isolated
             environment, added to any configured in pyproject.toml
         default_index: URL of the default package index (replaces PyPI)
         index: List of additional package index URLs
         find_links: List of local/remote directories for packages
-        no_index: Whether to disable registry indexes
+        no_index: Whether to disable registry indexes, or None to take
+            whatever the configuration says
         index_strategy: Strategy for resolving across multiple indexes
         capture_output: Capture stdout/stderr instead of streaming to the
             terminal (sequential mode only; parallel mode always captures)
     """
 
-    parallel: bool = False
+    parallel: bool | None = None
     max_jobs: int | None = None
     max_concurrency: int | None = None
     fail_fast: bool = True
@@ -65,15 +71,26 @@ class RunOptions:
     dry_run: bool = False
     timeout: float | None = None
     no_timeout: bool = False
-    coverage: bool = False
+    coverage: bool | None = None
     coverage_source: list[str] | None = None
     test_dependencies: list[str] | None = None
     default_index: str | None = None
     index: list[str] | None = None
     find_links: list[str] | None = None
-    no_index: bool = False
+    no_index: bool | None = None
     index_strategy: str | None = None
     capture_output: bool = False
+
+
+def _resolve_flag(requested: bool | None, configured: bool) -> bool:
+    """Decide a boolean setting from the request and the configuration.
+
+    ``None`` means the user said nothing, so the configuration decides;
+    ``True`` and ``False`` are both explicit and both win. Merging with
+    ``or`` instead made a configured ``true`` unturnoffable: there was no
+    value the CLI could pass that meant "no".
+    """
+    return configured if requested is None else requested
 
 
 def _resolve_timeout(options: RunOptions, config: TestudosConfig) -> float | None:
@@ -203,7 +220,7 @@ class RunPlan:
                 list(config.test_dependencies) + list(options.test_dependencies or [])
             ),
             working_dir=working_dir,
-            parallel=options.parallel or config.parallel,
+            parallel=_resolve_flag(options.parallel, config.parallel),
             max_jobs=options.max_jobs if options.max_jobs is not None else config.max_jobs,
             max_concurrency=resolve_max_concurrency(
                 options.max_concurrency, config.max_concurrency
@@ -211,12 +228,12 @@ class RunPlan:
             timeout=_resolve_timeout(options, config),
             fail_fast=options.fail_fast,
             capture_output=options.capture_output,
-            coverage=options.coverage or config.coverage,
+            coverage=_resolve_flag(options.coverage, config.coverage),
             coverage_source=options.coverage_source or (config.coverage_source or None),
             default_index=options.default_index or config.default_index,
             index=options.index or (config.index or None),
             find_links=options.find_links or (config.find_links or None),
-            no_index=options.no_index or config.no_index,
+            no_index=_resolve_flag(options.no_index, config.no_index),
             index_strategy=options.index_strategy or config.index_strategy,
         )
 

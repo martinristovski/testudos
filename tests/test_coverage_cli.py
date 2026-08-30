@@ -214,13 +214,27 @@ class TestResolveCoverageSettings:
             coverage_source=["mypkg"],
         )
 
-        settings = resolve_coverage_settings(config, False, None, None, None)
+        settings = resolve_coverage_settings(config, None, None, None, None)
 
         assert settings.enabled is True
         assert settings.report_formats == ["html"]
         assert settings.fail_under == 90
         assert settings.combine is False
         assert settings.source == ["mypkg"]
+
+    def test_no_coverage_turns_off_a_configured_true(self):
+        """--coverage and --no-coverage are both explicit; only None defers."""
+        config = TestudosConfig(coverage=True)
+
+        assert resolve_coverage_settings(config, False, None, None, None).enabled is False
+        assert resolve_coverage_settings(config, True, None, None, None).enabled is True
+        assert resolve_coverage_settings(config, None, None, None, None).enabled is True
+
+    def test_coverage_turns_on_what_config_leaves_off(self):
+        config = TestudosConfig(coverage=False)
+
+        assert resolve_coverage_settings(config, True, None, None, None).enabled is True
+        assert resolve_coverage_settings(config, None, None, None, None).enabled is False
 
     def test_cli_wins_where_it_was_given(self):
         config = TestudosConfig(coverage_report=["html"], coverage_fail_under=90)

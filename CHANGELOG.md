@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.26.5] - 2026-08-30
+
+### Fixed
+- `parallel`, `coverage` and `no-index` set to true in `[tool.testudos]` can
+  now be turned off from the CLI. All three merged with `or`, so once the
+  config said true no invocation could say false: a project with
+  `parallel = true` could not be run one version at a time to read streamed
+  output while debugging -- the one situation where sequential mode matters
+  most -- without editing pyproject.toml. Each is now a tri-state option
+  (`--parallel/--no-parallel`, `--coverage/--no-coverage`, and
+  `--no-index/--use-index`, the last spelled that way because `--index`
+  already names an extra index URL), defaulting to "unset" and resolved at
+  the single merge point, which generalises the `--no-timeout` fix rather
+  than adding a flag per setting.
+  ([#73](https://github.com/martinristovski/testudos/issues/73))
+
 ## [0.26.4] - 2026-08-30
 
 ### Fixed

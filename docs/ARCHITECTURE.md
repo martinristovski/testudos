@@ -146,6 +146,14 @@ That is why `RunOptions` carries `no_timeout` alongside `timeout` — an
 absence and a refusal are different pieces of intent, and only the merge point
 may collapse them.
 
+The boolean settings say the same thing with a tri-state instead of a second
+field: `parallel`, `coverage` and `no_index` are `bool | None`, `None`
+meaning "the user said nothing". They merged with `or` once, which made a
+configured `true` unturnoffable — there was no value the CLI could pass that
+meant no. `_resolve_flag()` collapses them at the merge point, and the CLI
+spells the refusal `--no-parallel`, `--no-coverage` and `--use-index` (the
+last because `--index` already names an extra index URL).
+
 `RunPlan.__post_init__` builds the argv for every version through
 `executor.build_test_command()` and stores it, alongside a `shlex`-quoted
 rendering for display. Three consequences follow:

@@ -369,7 +369,7 @@ class TestRunOptionsWithIndexOptions:
         assert options.default_index is None
         assert options.index is None
         assert options.find_links is None
-        assert options.no_index is False
+        assert options.no_index is None
         assert options.index_strategy is None
 
     def test_run_options_with_index(self):
