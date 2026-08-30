@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   once and handed to that resolution, so the API is consulted a single time
   and a fallback warning is printed once rather than twice.
   ([#69](https://github.com/martinristovski/testudos/issues/69))
+- The `versions` table now lists a version that will be tested even when
+  endoflife.date does not list it as supported (a pinned `python-versions`
+  entry for an EOL cycle), rather than printing a `Will test:` line naming a
+  version with no row above it. Rows are version-sorted.
 
 ## [0.26.0] - 2026-08-30
 

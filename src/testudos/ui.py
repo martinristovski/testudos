@@ -357,11 +357,20 @@ def display_versions_table(
     table.add_column("Compatible", justify="center")
     table.add_column("Will Test", justify="center", style="bold")
 
-    for version in supported:
+    # A pinned ``python-versions`` matrix may name a cycle endoflife.date no
+    # longer supports, and those versions are tested all the same. Listing
+    # only the supported ones would print a "Will test" line naming a version
+    # with no row in the table above it.
+    rows = sorted(set(supported) | set(test_versions), key=version_sort_key)
+
+    for version in rows:
         is_compatible = version in test_versions
-        release = (
-            "[yellow]pre-release[/yellow]" if version in prereleases else "[green]stable[/green]"
-        )
+        if version not in supported:
+            release = "[dim]unsupported[/dim]"
+        elif version in prereleases:
+            release = "[yellow]pre-release[/yellow]"
+        else:
+            release = "[green]stable[/green]"
         table.add_row(
             version,
             release,
