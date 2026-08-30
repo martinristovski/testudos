@@ -1,15 +1,23 @@
 # Automatically creates a git tag and GitHub release when changes are merged to
 # main, then publishes the package to PyPI.
 #
-# The publish step is invoked as a reusable workflow rather than left to
-# python-publish.yml's `on: release` trigger. GitHub does not start a workflow
-# run from an event created with the default GITHUB_TOKEN, so the release
-# created below never triggered anything: 9 releases were tagged on GitHub and
-# never uploaded to PyPI before this was noticed. See issue #91.
+# Publishing is triggered by dispatching python-publish.yml, for two reasons:
 #
-# Note that switching python-publish.yml to `on: push: tags:` would not have
-# worked either -- actions/checkout persists GITHUB_TOKEN credentials, so the
-# tag push below is suppressed for the same reason.
+#  1. GitHub does not start a workflow run from an event created with the
+#     default GITHUB_TOKEN, so python-publish.yml's `on: release` trigger never
+#     fired for a release created below -- 9 releases were tagged and never
+#     uploaded before this was noticed (issue #91). `workflow_dispatch` is one
+#     of the two events GITHUB_TOKEN may still trigger, which is why it works.
+#  2. Calling python-publish.yml as a reusable workflow (`uses:`) fixes (1) but
+#     breaks PyPI Trusted Publishing, which does not support reusable workflows:
+#     the attestation's Build Config URI names this file rather than
+#     python-publish.yml, and PyPI rejects the upload. That is what happened to
+#     v0.25.3. See issue #93 and
+#     https://docs.pypi.org/trusted-publishers/troubleshooting/#reusable-workflows-on-github
+#
+# Switching python-publish.yml to `on: push: tags:` would not work either --
+# actions/checkout persists GITHUB_TOKEN credentials, so the tag push below is
+# suppressed for the same reason as (1).
 
 name: Release
 
@@ -23,11 +31,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    outputs:
-      # Set by the create step, which only runs when the tag did not already
-      # exist -- so a push that released nothing cannot reach the publish job.
-      created: ${{ steps.create.outputs.created }}
-      version: ${{ steps.version.outputs.version }}
+      # Needed to dispatch python-publish.yml.
+      actions: write
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -51,7 +56,6 @@ jobs:
           fi
 
       - name: Create tag and release
-        id: create
         if: steps.check_tag.outputs.exists == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -67,18 +71,38 @@ jobs:
             --title "$VERSION" \
             --generate-notes
 
-          # Set last, so the publish job runs only once the release exists.
-          echo "created=true" >> "$GITHUB_OUTPUT"
+      - name: Publish to PyPI
+        if: steps.check_tag.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="v${{ steps.version.outputs.version }}"
 
-  publish:
-    name: Publish to PyPI
-    needs: release
-    if: needs.release.outputs.created == 'true'
-    # The called workflow builds and publishes at github.sha -- the same commit
-    # the tag above points at, so what ships is the code that was released.
-    uses: ./.github/workflows/python-publish.yml
-    permissions:
-      contents: read
-      # Mandatory for PyPI trusted publishing; the called workflow cannot hold
-      # a permission the calling job does not grant it.
-      id-token: write
+          # Dispatch against the tag, never against main: main can move on
+          # between the release and the build, and the dispatched run would
+          # then package a different version than the one just released.
+          gh workflow run python-publish.yml --ref "$VERSION"
+
+          # Report the upload's outcome here instead of leaving a failed
+          # publish to be spotted in the Actions tab -- silently unpublished
+          # releases are the whole reason this workflow was rewritten.
+          #
+          # Fail-safe by design: only an explicit non-success fails this job.
+          # If the run cannot be identified, warn rather than break a release
+          # that has already been tagged.
+          for _ in $(seq 1 60); do
+            sleep 10
+            run=$(gh run list --workflow=python-publish.yml --event=workflow_dispatch \
+                    --branch "$VERSION" --limit 1 \
+                    --json status,conclusion,url --jq '.[0] // empty') || continue
+            [ -n "$run" ] || continue
+            [ "$(jq -r .status <<<"$run")" = "completed" ] || continue
+
+            conclusion=$(jq -r .conclusion <<<"$run")
+            echo "Publish run finished: $conclusion -- $(jq -r .url <<<"$run")"
+            [ "$conclusion" = "success" ] || exit 1
+            exit 0
+          done
+
+          echo "::warning::Timed out waiting for the publish run for $VERSION. \
+          Check the Upload Python Package workflow before assuming it shipped."

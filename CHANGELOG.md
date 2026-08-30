@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.25.4] - 2026-08-30
+
+### Fixed
+- Releases reach PyPI again. 0.25.3 calls `python-publish.yml` as a reusable
+  workflow, which fixed the trigger but broke the upload: PyPI Trusted
+  Publishing does not support reusable workflows, and rejected the artifact
+  because the attestation's Build Config URI named `release.yml` (the caller)
+  rather than the configured `python-publish.yml`. Authentication matched --
+  the OIDC exchange uses `job_workflow_ref` -- so the failure surfaced only at
+  the attestation check, and v0.25.3 was tagged but never published.
+  `release.yml` now dispatches `python-publish.yml` with `gh workflow run`
+  instead. `workflow_dispatch` is one of the two events the default
+  `GITHUB_TOKEN` may still trigger, so this keeps the fix for the original bug
+  while leaving the publishing job a top-level workflow, which is the
+  configuration PyPI supports. The dispatch is asynchronous, so the release job
+  polls for the resulting run and fails if the upload failed rather than going
+  green over it.
+  ([#93](https://github.com/martinristovski/testudos/issues/93))
+
 ## [0.25.3] - 2026-08-29
 
 ### Fixed
