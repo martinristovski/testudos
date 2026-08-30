@@ -62,7 +62,7 @@ src/testudos/
 ├── output.py         # --format json payload
 └── tools.py          # Pre-flight checks for uv and coverage
 
-tests/                # 14 files incl. conftest.py; 347 tests
+tests/                # mirrors src/, plus conftest.py and test_timeout.py
 docs/ARCHITECTURE.md  # Single design reference, with a decision log
 ```
 

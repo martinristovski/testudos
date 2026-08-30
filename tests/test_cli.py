@@ -1,5 +1,6 @@
 """Tests for CLI interface."""
 
+import json
 import re
 from io import StringIO
 from pathlib import Path
@@ -685,6 +686,79 @@ python-versions = ["3.11"]
             assert "Dry run mode" in result.stdout
             assert "Test Plan" in result.stdout
             assert "Commands that would be executed" in result.stdout
+
+
+class TestJobsWithoutParallel:
+    """--jobs is read only on the parallel path, so alone it does nothing.
+
+    Its help text promised "maximum number of parallel jobs" without saying
+    it needs parallel mode, and a sequential run accepted it in silence.
+    """
+
+    def _dry_run(self, project, *args):
+        result = runner.invoke(app, ["run", str(project), "--offline", "--dry-run", *args])
+        assert result.exit_code == 0, result.stdout
+        return strip_ansi(result.stdout).replace("\n", " ")
+
+    def test_jobs_alone_warns(self, temp_project):
+        assert "--jobs has no effect" in self._dry_run(temp_project, "--jobs", "4")
+
+    def test_jobs_with_parallel_does_not_warn(self, temp_project):
+        assert "--jobs has no effect" not in self._dry_run(
+            temp_project, "--jobs", "4", "--parallel"
+        )
+
+    def test_no_jobs_does_not_warn(self, temp_project):
+        assert "--jobs has no effect" not in self._dry_run(temp_project)
+
+    def test_configured_parallelism_counts(self, tmp_path):
+        """The plan decides, not the flag: config can turn parallelism on."""
+        (tmp_path / "pyproject.toml").write_text(
+            """[project]
+name = "probe"
+requires-python = ">=3.11"
+version = "0.1.0"
+
+[tool.testudos]
+python-versions = ["3.11"]
+parallel = true
+"""
+        )
+
+        assert "--jobs has no effect" not in self._dry_run(tmp_path, "--jobs", "4")
+
+    def test_no_parallel_over_configured_parallelism_warns(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text(
+            """[project]
+name = "probe"
+requires-python = ">=3.11"
+version = "0.1.0"
+
+[tool.testudos]
+python-versions = ["3.11"]
+parallel = true
+"""
+        )
+
+        assert "--jobs has no effect" in self._dry_run(tmp_path, "--jobs", "4", "--no-parallel")
+
+    def test_json_mode_stays_pure_json(self, temp_project):
+        result = runner.invoke(
+            app,
+            [
+                "run",
+                str(temp_project),
+                "--offline",
+                "--dry-run",
+                "--jobs",
+                "4",
+                "--format",
+                "json",
+            ],
+        )
+
+        assert result.exit_code == 0
+        assert json.loads(result.stdout)["dry_run"] is True
 
 
 class TestOutputPathFailures:

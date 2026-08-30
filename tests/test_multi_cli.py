@@ -524,6 +524,33 @@ class TestUnplannablePackage:
         assert payload["summary"]["errored_packages"] == 1
 
 
+class TestWorkspaceJobsWithoutParallel:
+    """The same warning, on the workspace path."""
+
+    def _dry_run(self, paths, capsys, **options):
+        request = WorkspaceRequest(paths=paths, options=RunOptions(dry_run=True, **options))
+        run_workspace(request)
+        return strip_ansi(capsys.readouterr().out).replace("\n", " ")
+
+    def test_jobs_alone_warns(self, packages, capsys):
+        assert "--jobs has no effect" in self._dry_run(packages, capsys, max_jobs=4)
+
+    def test_jobs_with_parallel_does_not_warn(self, packages, capsys):
+        output = self._dry_run(packages, capsys, max_jobs=4, parallel=True)
+
+        assert "--jobs has no effect" not in output
+
+    def test_one_package_configuring_parallelism_is_enough(self, packages, capsys):
+        """It is meaningful for that package, so the flag is not useless."""
+        pyproject = packages[0] / "pyproject.toml"
+        pyproject.write_text(pyproject.read_text() + "parallel = true\n")
+
+        assert "--jobs has no effect" not in self._dry_run(packages, capsys, max_jobs=4)
+
+    def test_no_jobs_does_not_warn(self, packages, capsys):
+        assert "--jobs has no effect" not in self._dry_run(packages, capsys)
+
+
 class TestWorkspaceCoverageSourceWarning:
     """The check the single-package path runs, which the workspace lacked.
 

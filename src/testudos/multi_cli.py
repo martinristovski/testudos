@@ -37,6 +37,7 @@ from testudos.ui import (
     display_multi_package_results,
     print_error,
     print_info,
+    print_warning,
 )
 from testudos.workspace import WorkspaceConfig, WorkspaceResult
 
@@ -165,6 +166,21 @@ def run_workspace(request: WorkspaceRequest) -> None:
             "Or add coverage to your project dependencies."
         )
         raise typer.Exit(1) from None
+
+    # Same check the single-package path makes: --jobs caps concurrency
+    # within the parallel executor and does nothing on a sequential run. Any
+    # package whose own [tool.testudos] turns parallelism on makes it
+    # meaningful, so the warning asks every package rather than the flag.
+    if options.max_jobs is not None and not json_mode:
+        any_parallel = options.parallel or any(
+            multi_runner.get_package_config(pkg.display_name).parallel
+            for pkg in workspace_config.packages
+        )
+        if not any_parallel:
+            print_warning(
+                "--jobs has no effect without --parallel; every package runs its "
+                "versions sequentially"
+            )
 
     # Handle dry-run mode
     if options.dry_run:
