@@ -21,6 +21,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from testudos.python_version import version_sort_key
+from testudos.tools import TOOL_CHECK_TIMEOUT, tool_available
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -212,8 +213,9 @@ def _run_coverage_version() -> str | None:
             ["coverage", "--version"],
             capture_output=True,
             text=True,
+            timeout=TOOL_CHECK_TIMEOUT,
         )
-    except (OSError, ValueError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
     if result.returncode != 0:
         return None
@@ -271,7 +273,7 @@ def check_coverage_available() -> bool:
     Returns:
         True if coverage is available, False otherwise
     """
-    return _run_coverage_version() is not None
+    return tool_available("coverage")
 
 
 def ensure_coverage_dir(working_dir: Path) -> Path:
