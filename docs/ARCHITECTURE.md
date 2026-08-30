@@ -33,6 +33,7 @@ The approach is drawn from:
 | `python_version.py` | The validated `PythonVersion` type and sorting |
 | `config.py` | `[tool.testudos]` loading and schema validation |
 | `coverage.py` | Coverage collection, combining, reporting |
+| `tools.py` | Pre-flight checks for the external tools we shell out to |
 | `workspace.py` | Package discovery and multi-package result types |
 | `multi_runner.py` | Concurrent orchestration across packages |
 | `ui.py` | Rich tables and live progress displays |

@@ -38,6 +38,7 @@ from testudos.coverage import (
     host_coverage_pin,
 )
 from testudos.python_version import InvalidPythonVersionError, PythonVersion
+from testudos.tools import tool_available
 
 if TYPE_CHECKING:
     from testudos.runner import RunPlan
@@ -489,15 +490,7 @@ def check_uv_available() -> bool:
     Returns:
         True if uv is available, False otherwise
     """
-    try:
-        result = subprocess.run(
-            ["uv", "--version"],
-            capture_output=True,
-            text=True,
-        )
-        return result.returncode == 0
-    except FileNotFoundError:
-        return False
+    return tool_available("uv")
 
 
 def build_test_command(plan: RunPlan, version: str) -> list[str]:
