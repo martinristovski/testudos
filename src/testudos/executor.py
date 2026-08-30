@@ -704,6 +704,46 @@ def run_single_test(plan: RunPlan, version: str) -> TestResult:
     )
 
 
+# How much of a pipe to take per read. Large enough that a chatty suite does
+# not turn into thousands of wakeups, small enough that a partial read still
+# lands promptly in the buffer a timeout will report from.
+_READ_CHUNK = 65536
+
+
+async def _drain(stream: asyncio.StreamReader | None, buf: bytearray) -> None:
+    """Read one pipe to EOF, accumulating into a buffer the caller owns."""
+    if stream is None:
+        return
+    while chunk := await stream.read(_READ_CHUNK):
+        buf.extend(chunk)
+
+
+async def _communicate_into(
+    proc: asyncio.subprocess.Process, out: bytearray, err: bytearray
+) -> None:
+    """``proc.communicate()``, but the bytes survive cancellation.
+
+    ``communicate()`` accumulates each pipe into a list local to the call, so
+    cancelling it -- which is exactly what a timeout does -- throws away
+    everything read so far, and the bytes are gone from the StreamReader too:
+    a second ``communicate()`` on the killed process returns nothing. Reading
+    into buffers owned by the caller is what makes the output printed before a
+    timeout still reportable, matching the sequential path.
+    """
+    await asyncio.gather(_drain(proc.stdout, out), _drain(proc.stderr, err))
+    await proc.wait()
+
+
+def _decoded(buf: bytearray) -> str | None:
+    """Text for a captured pipe, or None if nothing was written to it.
+
+    ``errors="replace"`` because a timeout can cut the stream mid-character,
+    and a diagnostic that raises UnicodeDecodeError is worse than one with a
+    replacement character at the end.
+    """
+    return buf.decode(errors="replace") if buf else None
+
+
 async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
     """Run tests for a single Python version asynchronously.
 
@@ -722,6 +762,7 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
         ensure_coverage_dir(plan.working_dir or Path("."))
 
     start_time = time.time()
+    stdout_buf, stderr_buf = bytearray(), bytearray()
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
@@ -731,27 +772,42 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
             start_new_session=START_NEW_SESSION,
         )
         try:
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(),
+            await asyncio.wait_for(
+                _communicate_into(proc, stdout_buf, stderr_buf),
                 timeout=plan.timeout,
             )
         except asyncio.TimeoutError:
             # Take down the whole tree, not just `uv`: a surviving grandchild
             # holds the pipes open, and waiting on the transport then never
             # returns -- which is how a timeout used to hang the run.
-            #
-            # Output printed before the kill is lost here, unlike the
-            # sequential path: cancelling communicate() discards what it had
-            # already read, and recovering it means owning the read buffers.
-            # That is a change to the busiest path in the executor, so it is
-            # left to its own PR.
             duration = time.time() - start_time
             await _terminate_process_group_async(proc)
+            # The buffers are ours, so cancelling the read above did not take
+            # what the suite had already printed with it: a cancelled
+            # ``read(n)`` leaves the reader's buffer intact. Now that the tree
+            # is gone the pipes are at EOF, so this picks up the last chunk it
+            # managed to write, and returns at once rather than blocking.
+            # Bounded anyway: an unbounded wait here is the bug this path
+            # exists to avoid. It is usually the only clue to where the suite
+            # hung.
+            # CancelledError is not suppressed: the tree is already dead, so a
+            # Ctrl-C landing here should end the run rather than be swallowed
+            # into a timeout result.
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(
+                    asyncio.gather(
+                        _drain(proc.stdout, stdout_buf), _drain(proc.stderr, stderr_buf)
+                    ),
+                    timeout=TERMINATE_GRACE_PERIOD,
+                )
+            timed_out = f"Test timed out after {plan.timeout} seconds"
+            printed = _decoded(stderr_buf)
             return TestResult(
                 version=version,
                 success=False,
                 return_code=-1,
-                error=f"Test timed out after {plan.timeout} seconds",
+                output=_decoded(stdout_buf),
+                error=f"{timed_out}\n{printed}" if printed else timed_out,
                 duration=duration,
             )
         except asyncio.CancelledError:
@@ -766,8 +822,8 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
             version=version,
             success=proc.returncode == 0,
             return_code=proc.returncode or 0,
-            output=stdout.decode() if stdout else None,
-            error=stderr.decode() if stderr else None,
+            output=_decoded(stdout_buf),
+            error=_decoded(stderr_buf),
             duration=duration,
         )
     except FileNotFoundError:
