@@ -115,6 +115,16 @@ perfectly good answer.
 `--offline` (or `TESTUDOS_OFFLINE`) skips the API entirely and accepts an
 expired cache.
 
+Nothing about the cache can fail a run. A cache that cannot be read — no
+permission, a directory sitting at the path, invalid JSON, or valid JSON of
+the wrong shape — is simply a miss, and the chain continues. A cache that
+cannot be written is ignored outright: the write is an optimisation for the
+next run, so a read-only `$HOME`, a full disk or a hardened sandbox must not
+discard an answer already in hand. Writes go through a temporary file and
+`os.replace()`, because the file is shared by every testudos process on the
+machine and taken under no lock; a concurrent reader sees the old file or the
+new one, never a partial write.
+
 `CacheConfig` is injectable, and `cache_config_context()` restores the
 previous configuration on exit.
 

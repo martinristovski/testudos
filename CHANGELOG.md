@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.26.2] - 2026-08-30
+
+### Fixed
+- A version cache that cannot be written or read no longer aborts the run.
+  Three paths broke out of the documented fallback chain (fresh cache -> API
+  -> stale cache -> bundled list) with an unhandled exception, which reached
+  the CLI as a raw traceback: a successful API fetch was discarded when the
+  cache write failed (read-only `$HOME`, unwritable `XDG_CACHE_HOME`, a full
+  disk, a hardened sandbox); an unreadable cache file raised `OSError`; and
+  valid JSON of the wrong shape raised `KeyError` or `TypeError`. Cache
+  writes are now best-effort, and anything unusable on read is treated as a
+  miss. ([#70](https://github.com/martinristovski/testudos/issues/70))
+- The cache is written through a temporary file and `os.replace()` rather
+  than in place. The file is shared by every testudos process on the machine
+  and written under no lock, so interleaved writes -- the normal state of
+  affairs in a monorepo or a CI matrix with a shared cache mount -- could
+  leave a partially written file for a concurrent reader to trip over.
+
 ## [0.26.1] - 2026-08-30
 
 ### Fixed
