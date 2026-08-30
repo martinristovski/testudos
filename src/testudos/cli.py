@@ -54,10 +54,21 @@ app = typer.Typer(
 app.add_typer(coverage_app, name="coverage")
 
 
+# Values of TESTUDOS_OFFLINE that mean "no". Treating everything outside a
+# short deny-list as "yes" meant TESTUDOS_OFFLINE=no turned offline mode ON --
+# silently, and in the direction opposite to what the user asked for.
+_FALSEY_ENV_VALUES = frozenset({"", "0", "false", "no", "off", "n", "f"})
+
+
 def _offline_from_env() -> bool:
-    """Check whether offline mode is requested via the TESTUDOS_OFFLINE env var."""
+    """Check whether offline mode is requested via the TESTUDOS_OFFLINE env var.
+
+    Anything that plainly means "no" means no, whitespace and case aside;
+    anything else -- ``1``, ``true``, ``yes``, or the bare ``TESTUDOS_OFFLINE=``
+    that CI systems produce for a set-but-empty variable -- means yes.
+    """
     value = os.environ.get("TESTUDOS_OFFLINE", "")
-    return value.lower() not in ("", "0", "false")
+    return value.strip().lower() not in _FALSEY_ENV_VALUES
 
 
 def _display_dry_run(plan: RunPlan) -> None:
@@ -327,7 +338,7 @@ def run(
         typer.Option(
             "--offline",
             help="Skip the endoflife.date API call; use cached/bundled Python versions only "
-            "(also enabled by setting TESTUDOS_OFFLINE)",
+            "(also enabled by TESTUDOS_OFFLINE, unless it is set to 0/false/no/off)",
         ),
     ] = False,
     fail_fast: Annotated[
@@ -875,7 +886,7 @@ def versions(
         typer.Option(
             "--offline",
             help="Skip the endoflife.date API call; use cached/bundled Python versions only "
-            "(also enabled by setting TESTUDOS_OFFLINE)",
+            "(also enabled by TESTUDOS_OFFLINE, unless it is set to 0/false/no/off)",
         ),
     ] = False,
 ) -> None:

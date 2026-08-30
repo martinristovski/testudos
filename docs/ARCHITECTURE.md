@@ -113,7 +113,10 @@ small because this runs before any test starts and a stale cache is a
 perfectly good answer.
 
 `--offline` (or `TESTUDOS_OFFLINE`) skips the API entirely and accepts an
-expired cache.
+expired cache. The environment variable reads the usual falsey set — `0`,
+`false`, `no`, `off`, empty — as off, and anything else as on. A deny-list of
+only `{"", "0", "false"}` meant `TESTUDOS_OFFLINE=no` turned offline mode on,
+silently and in the direction opposite to the one asked for.
 
 Nothing about the cache can fail a run. A cache that cannot be read — no
 permission, a directory sitting at the path, invalid JSON, or valid JSON of

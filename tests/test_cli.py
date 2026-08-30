@@ -305,6 +305,61 @@ class TestRunCommand:
             call_kwargs = mock_class.call_args.kwargs
             assert call_kwargs.get("offline") is True
 
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            # Enabling
+            ("1", True),
+            ("true", True),
+            ("TRUE", True),
+            ("yes", True),
+            ("on", True),
+            # Disabling. "no" and "off" used to ENABLE offline mode: anything
+            # outside a three-item deny-list counted as yes, so a user
+            # overriding an inherited TESTUDOS_OFFLINE got the opposite of
+            # what they asked for, silently.
+            ("no", False),
+            ("NO", False),
+            ("off", False),
+            ("false", False),
+            ("False", False),
+            ("0", False),
+            ("", False),
+            ("  no  ", False),
+        ],
+    )
+    def test_offline_env_var_values(self, temp_project, mock_runner, value, expected):
+        """TESTUDOS_OFFLINE means what it says, in either direction."""
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+        }
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner) as mock_class,
+            patch.dict("os.environ", {"TESTUDOS_OFFLINE": value}),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project)])
+
+        assert result.exit_code == 0
+        assert mock_class.call_args.kwargs.get("offline") is expected
+
+    def test_offline_flag_wins_over_a_disabling_env_var(self, temp_project, mock_runner):
+        """--offline is an explicit request; the environment cannot veto it."""
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+        }
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner) as mock_class,
+            patch.dict("os.environ", {"TESTUDOS_OFFLINE": "no"}),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--offline"])
+
+        assert result.exit_code == 0
+        assert mock_class.call_args.kwargs.get("offline") is True
+
     def test_run_multiple_python_versions(self, temp_project):
         """Test running with multiple specific Python versions."""
         mock_runner = MagicMock(spec=TestRunner)

@@ -110,7 +110,8 @@ testudos run ./path/to/project              # a project other than the cwd
 `testudos versions` shows the same resolution as a table, marking each cycle
 stable or pre-release and naming any pre-release it left out.
 
-Offline mode is also enabled by setting `TESTUDOS_OFFLINE`.
+Offline mode is also enabled by setting `TESTUDOS_OFFLINE` to anything except
+`0`, `false`, `no` or `off` (case-insensitive).
 
 ### Execution
 
