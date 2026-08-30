@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.26.9] - 2026-08-30
+
+### Added
+- Timeout tests for the two executor entry points that still had none:
+  `run_tests_sequential()` and `run_tests_sequential_async()`. The
+  single-version calls and the parallel orchestrator were already covered;
+  these close the matrix, and one of them asserts the property that path is
+  async for -- that a timing-out run does not block a concurrent one.
+  Fail-fast after a timeout is covered too: the remaining versions are
+  recorded as skipped rather than dropped.
+  ([#77](https://github.com/martinristovski/testudos/issues/77))
+
+### Changed
+- `docs/ARCHITECTURE.md` records why the timeout tests own a real process tree
+  instead of mocking the subprocess, and drops a test count that goes stale
+  with every change.
+
 ## [0.26.8] - 2026-08-30
 
 ### Fixed

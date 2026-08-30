@@ -34,6 +34,8 @@ from testudos.executor import (
     run_single_test,
     run_single_test_async,
     run_tests_parallel_async,
+    run_tests_sequential,
+    run_tests_sequential_async,
 )
 from testudos.runner import RunPlan
 
@@ -182,6 +184,84 @@ class TestTimeoutEndsTheRun:
         assert set(results) == {"3.11", "3.12"}
         for result in results.values():
             assert_timed_out(result)
+        assert_tree_is_dead(marker)
+
+
+class TestMultiVersionOrchestratorsTimeOut:
+    """The orchestrators, not just the single-version calls beneath them.
+
+    ``run_tests_sequential_async()`` is the path a workspace takes when
+    several ``TestRunner``s run at once, and it is the one where a blocking
+    wait would serialise them; ``run_tests_sequential()`` is the plain
+    multi-version path. Both were the last executor entry points with no
+    timeout test of their own.
+    """
+
+    def test_sequential_records_a_timeout_per_version(self, tmp_path: Path, stub_uv: StubFactory):
+        marker = stub_uv(UV_WAITS)
+        plan = plan_for(tmp_path, versions=["3.11", "3.12"])
+        plan.fail_fast = False
+
+        started = time.monotonic()
+        results = run_tests_sequential(plan)
+        elapsed = time.monotonic() - started
+
+        assert set(results) == {"3.11", "3.12"}
+        for result in results.values():
+            assert_timed_out(result)
+        assert elapsed < STUB_LIFETIME / 10, f"took {elapsed:.1f}s; the timeout did not end it"
+        assert_tree_is_dead(marker)
+
+    def test_fail_fast_skips_the_rest_after_a_timeout(self, tmp_path: Path, stub_uv: StubFactory):
+        """A timeout is a failure, so fail-fast stops -- and says it skipped."""
+        marker = stub_uv(UV_WAITS)
+        plan = plan_for(tmp_path, versions=["3.11", "3.12"])
+        plan.fail_fast = True
+
+        results = run_tests_sequential(plan)
+
+        assert_timed_out(results["3.11"])
+        assert results["3.12"].skipped is True
+        assert_tree_is_dead(marker)
+
+    async def test_sequential_async_records_a_timeout_per_version(
+        self, tmp_path: Path, stub_uv: StubFactory
+    ):
+        marker = stub_uv(UV_WAITS)
+        plan = plan_for(tmp_path, versions=["3.11", "3.12"])
+        plan.fail_fast = False
+
+        results = await asyncio.wait_for(run_tests_sequential_async(plan), timeout=60)
+
+        assert set(results) == {"3.11", "3.12"}
+        for result in results.values():
+            assert_timed_out(result)
+        assert_tree_is_dead(marker)
+
+    async def test_a_timeout_does_not_block_a_concurrent_runner(
+        self, tmp_path: Path, stub_uv: StubFactory
+    ):
+        """The reason this path is async: a blocking wait would serialise it.
+
+        Two sequential runs are started together; if the timing-out one held
+        the event loop, the quick one could not finish first.
+        """
+        marker = stub_uv(UV_WAITS)
+        slow = plan_for(tmp_path, versions=["3.12"])
+
+        finished: list[str] = []
+
+        async def quick() -> None:
+            await asyncio.sleep(0)
+            finished.append("quick")
+
+        async def timing_out() -> None:
+            await run_tests_sequential_async(slow)
+            finished.append("slow")
+
+        await asyncio.wait_for(asyncio.gather(timing_out(), quick()), timeout=60)
+
+        assert finished == ["quick", "slow"]
         assert_tree_is_dead(marker)
 
 

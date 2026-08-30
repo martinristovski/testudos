@@ -1,6 +1,6 @@
 [project]
 name = "testudos"
-version = "0.26.8"
+version = "0.26.9"
 description = "A testing harness for Python packages using uv's isolated environments"
 readme = "README.md"
 requires-python = ">=3.10"
