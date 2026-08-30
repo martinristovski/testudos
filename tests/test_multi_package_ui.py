@@ -146,6 +146,100 @@ class TestMultiPackageProgressDisplay:
         output = console.file.getvalue()
         assert "1 failed" in output
 
+    def _rendered(self, display: MultiPackageProgressDisplay) -> str:
+        console = Console(file=StringIO(), force_terminal=True, width=120)
+        console.print(display.render())
+        return strip_ansi(console.file.getvalue())
+
+    def test_a_fail_fasted_package_reads_as_finished(
+        self, sample_packages: list[PackageSpec]
+    ) -> None:
+        """SKIPPED is terminal: 1/3 for a package that has stopped is a lie."""
+        display = MultiPackageProgressDisplay(sample_packages[:1])
+        display.register_versions("pkg1", ["3.11", "3.12", "3.13"])
+
+        display.update(
+            "pkg1",
+            "3.11",
+            TestStatus.FAILED,
+            TestResult(version="3.11", success=False, return_code=1),
+        )
+        for version in ("3.12", "3.13"):
+            display.update(
+                "pkg1",
+                version,
+                TestStatus.SKIPPED,
+                TestResult(version=version, success=False, return_code=-2, skipped=True),
+            )
+
+        output = self._rendered(display)
+        assert "3/3" in output
+        assert "1 failed" in output
+        assert "2 skipped" in output
+
+    def test_skips_are_counted_while_others_still_run(
+        self, sample_packages: list[PackageSpec]
+    ) -> None:
+        display = MultiPackageProgressDisplay(sample_packages[:1])
+        display.register_versions("pkg1", ["3.11", "3.12", "3.13"])
+
+        display.update(
+            "pkg1",
+            "3.11",
+            TestStatus.PASSED,
+            TestResult(version="3.11", success=True, return_code=0),
+        )
+        display.update(
+            "pkg1",
+            "3.12",
+            TestStatus.SKIPPED,
+            TestResult(version="3.12", success=False, return_code=-2, skipped=True),
+        )
+        display.update("pkg1", "3.13", TestStatus.RUNNING, None)
+
+        assert "2/3" in self._rendered(display)
+
+    def test_a_wholly_skipped_package_says_so(self, sample_packages: list[PackageSpec]) -> None:
+        """ "All 0 passed" would be a strange way to report it."""
+        display = MultiPackageProgressDisplay(sample_packages[:1])
+        display.register_versions("pkg1", ["3.11", "3.12"])
+
+        for version in ("3.11", "3.12"):
+            display.update(
+                "pkg1",
+                version,
+                TestStatus.SKIPPED,
+                TestResult(version=version, success=False, return_code=-2, skipped=True),
+            )
+
+        output = self._rendered(display)
+        assert "2/2" in output
+        assert "2 skipped" in output
+        assert "All 0 passed" not in output
+
+    def test_passing_with_a_skip_still_reads_as_passing(
+        self, sample_packages: list[PackageSpec]
+    ) -> None:
+        display = MultiPackageProgressDisplay(sample_packages[:1])
+        display.register_versions("pkg1", ["3.11", "3.12"])
+
+        display.update(
+            "pkg1",
+            "3.11",
+            TestStatus.PASSED,
+            TestResult(version="3.11", success=True, return_code=0),
+        )
+        display.update(
+            "pkg1",
+            "3.12",
+            TestStatus.SKIPPED,
+            TestResult(version="3.12", success=False, return_code=-2, skipped=True),
+        )
+
+        output = self._rendered(display)
+        assert "2/2" in output
+        assert "1 skipped" in output
+
     def test_render_running_shows_count(self, sample_packages: list[PackageSpec]) -> None:
         """Test rendering shows running count."""
         display = MultiPackageProgressDisplay(sample_packages[:1])

@@ -212,23 +212,30 @@ class MultiPackageProgressDisplay:
                 pkg_name = pkg.display_name
                 pkg_statuses = self.statuses.get(pkg_name, {})
 
-                # Calculate aggregate status
+                # Calculate aggregate status. SKIPPED is a terminal state
+                # like the other two: a package that fail-fasted on its first
+                # version has finished, and leaving its skips out of `done`
+                # pinned it at "1/3" for the rest of the run. The single-
+                # package table already accounts for them; this did not.
                 total = len(pkg_statuses)
                 running = sum(1 for s in pkg_statuses.values() if s == TestStatus.RUNNING)
                 passed = sum(1 for s in pkg_statuses.values() if s == TestStatus.PASSED)
                 failed = sum(1 for s in pkg_statuses.values() if s == TestStatus.FAILED)
+                skipped = sum(1 for s in pkg_statuses.values() if s == TestStatus.SKIPPED)
                 pending = sum(1 for s in pkg_statuses.values() if s == TestStatus.PENDING)
 
                 # Progress text
                 if total == 0:
                     progress = Text("...", style="dim")
                 else:
-                    done = passed + failed
+                    done = passed + failed + skipped
                     progress = Text(f"{done}/{total}")
+
+                skipped_note = f", {skipped} skipped" if skipped else ""
 
                 # Status text with appropriate styling
                 if failed > 0:
-                    status_text = Text(f"✗ {failed} failed", style="red")
+                    status_text = Text(f"✗ {failed} failed{skipped_note}", style="red")
                 elif running > 0:
                     status_text = Text(f"⠋ Running ({running})...", style="yellow")
                 elif pending > 0 and passed > 0:
@@ -237,8 +244,12 @@ class MultiPackageProgressDisplay:
                     status_text = Text("○ Pending", style="dim")
                 elif total == 0:
                     status_text = Text("○ Initializing...", style="dim")
+                elif skipped and not passed:
+                    # Every version skipped: nothing passed, so "All 0 passed"
+                    # would be a strange way to say it.
+                    status_text = Text(f"○ {skipped} skipped", style="dim")
                 else:
-                    status_text = Text(f"✓ All {passed} passed", style="green")
+                    status_text = Text(f"✓ All {passed} passed{skipped_note}", style="green")
 
                 table.add_row(pkg_name, progress, status_text)
 
