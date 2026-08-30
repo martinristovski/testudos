@@ -5,15 +5,21 @@ for --coverage. These tests cover the payload shapes those combinations now
 produce, in addition to the CLI-level tests in test_cli.py.
 """
 
+import json
 from pathlib import Path
+from unittest.mock import patch
+
+import pytest
 
 from testudos.coverage import CoverageResult, CoverageSummary
 from testudos.executor import TestResult
 from testudos.output import (
     SCHEMA_VERSION,
+    OutputWriteError,
     build_dry_run_json,
     build_run_result_json,
     build_workspace_result_json,
+    write_json_output,
 )
 from testudos.runner import RunPlan
 from testudos.workspace import PackageResult, PackageSpec, WorkspaceResult
@@ -206,3 +212,44 @@ class TestBuildWorkspaceResultJson:
         payload = build_workspace_result_json(workspace_result, package_coverage=coverage)
 
         assert payload["success"] is False
+
+
+class TestWriteJsonOutput:
+    """--output is CI-facing, and lands after the run has already finished.
+
+    A traceback about the output path therefore loses a completed run's
+    results, and naming a directory that does not exist yet is the ordinary
+    first use of the flag.
+    """
+
+    def test_a_missing_parent_directory_is_created(self, tmp_path):
+        output = tmp_path / "reports" / "nested" / "results.json"
+
+        write_json_output({"ok": True}, output)
+
+        assert json.loads(output.read_text()) == {"ok": True}
+
+    def test_an_existing_file_is_overwritten(self, tmp_path):
+        output = tmp_path / "results.json"
+        output.write_text("stale")
+
+        write_json_output({"ok": True}, output)
+
+        assert json.loads(output.read_text()) == {"ok": True}
+
+    def test_a_directory_at_the_output_path_is_reported(self, tmp_path):
+        output = tmp_path / "results.json"
+        output.mkdir()
+
+        with pytest.raises(OutputWriteError, match="Cannot write --output"):
+            write_json_output({"ok": True}, output)
+
+    def test_an_unwritable_directory_is_reported(self, tmp_path):
+        with patch.object(Path, "write_text", side_effect=PermissionError("denied")):
+            with pytest.raises(OutputWriteError, match="denied"):
+                write_json_output({"ok": True}, tmp_path / "results.json")
+
+    def test_no_output_path_prints_to_stdout(self, capsys):
+        write_json_output({"ok": True}, None)
+
+        assert json.loads(capsys.readouterr().out) == {"ok": True}

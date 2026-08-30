@@ -687,6 +687,70 @@ python-versions = ["3.11"]
             assert "Commands that would be executed" in result.stdout
 
 
+class TestOutputPathFailures:
+    """The run has already finished; a traceback here loses its results."""
+
+    def test_a_missing_directory_is_created(self, temp_project, mock_runner, tmp_path):
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+        }
+        output = tmp_path / "reports" / "results.json"
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(
+                app, ["run", str(temp_project), "--format", "json", "--output", str(output)]
+            )
+
+        assert result.exit_code == 0
+        assert output.exists()
+
+    def test_an_unwritable_output_is_reported_not_raised(self, temp_project, mock_runner, tmp_path):
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+        }
+        output = tmp_path / "results.json"
+        output.mkdir()
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(
+                app, ["run", str(temp_project), "--format", "json", "--output", str(output)]
+            )
+
+        assert result.exit_code == 1
+        assert result.exception is None or isinstance(result.exception, SystemExit)
+        assert "Cannot write --output" in strip_ansi(result.stdout)
+
+    def test_a_dry_run_output_failure_is_reported_too(self, temp_project, mock_runner, tmp_path):
+        output = tmp_path / "plan.json"
+        output.mkdir()
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(
+                app,
+                [
+                    "run",
+                    str(temp_project),
+                    "--dry-run",
+                    "--format",
+                    "json",
+                    "--output",
+                    str(output),
+                ],
+            )
+
+        assert result.exit_code == 1
+        assert "Cannot write --output" in strip_ansi(result.stdout)
+
+
 class TestColorFlagReachesAllOutput:
     """--color / --no-color must reach everything the CLI prints.
 

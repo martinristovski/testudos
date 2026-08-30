@@ -616,6 +616,33 @@ coverage-source = ["missing"]
         assert "not found" not in self._dry_run([pkg, other], capsys)
 
 
+class TestWorkspaceOutputPathFailures:
+    """The same failure, on the path a workspace run writes through."""
+
+    def test_a_missing_directory_is_created(self, packages, tmp_path, capsys):
+        output = tmp_path / "reports" / "plan.json"
+        request = WorkspaceRequest(
+            paths=packages, options=RunOptions(dry_run=True), format="json", output=output
+        )
+
+        run_workspace(request)
+
+        assert json.loads(output.read_text())["dry_run"] is True
+
+    def test_an_unwritable_output_is_reported_not_raised(self, packages, tmp_path, capsys):
+        output = tmp_path / "plan.json"
+        output.mkdir()
+        request = WorkspaceRequest(
+            paths=packages, options=RunOptions(dry_run=True), format="json", output=output
+        )
+
+        with pytest.raises(typer.Exit) as exc:
+            run_workspace(request)
+
+        assert exc.value.exit_code == 1
+        assert "Cannot write --output" in strip_ansi(capsys.readouterr().out)
+
+
 class TestWorkspaceFailures:
     """The failure branches that decide the exit code."""
 
