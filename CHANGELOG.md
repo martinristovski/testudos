@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.27.0] - 2026-08-30
+
+### Changed
+- The five tests that really run `uv` -- and so really resolve packages from
+  PyPI, in a subprocess the in-process stub cannot see -- are marked `network`
+  and deselected by default (`addopts = -m 'not network'`). They are worth
+  keeping, being the only tests that exercise the real `uv` boundary, but the
+  suite was documented as hermetic in three places while they quietly were
+  not, and on a warm cache they are fast enough to look like the rest. Run
+  them with `pytest -m network`; CI runs them as their own step, so an index
+  outage fails a step that names the cause.
+  ([#78](https://github.com/martinristovski/testudos/issues/78))
+- Those tests are skipped for the right reason. The guard was "is `uv`
+  installed", never "is there an index", so in an offline or index-restricted
+  environment they failed rather than skipped.
+- `CLAUDE.md`, `README.md` and `docs/ARCHITECTURE.md` now say the *default*
+  suite is hermetic, and that an opt-in network suite is not.
+
+### Fixed
+- Every run in the network suite has an explicit timeout. Without one, a slow
+  or unreachable index hung the tests until CI's own limit killed the job,
+  with nothing said about why.
+
 ## [0.26.9] - 2026-08-30
 
 ### Added
