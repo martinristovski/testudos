@@ -1,6 +1,7 @@
 """Tests for coverage collection and aggregation."""
 
 import json
+import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -279,6 +280,98 @@ class TestCombineNamesVersionSkew:
         assert result.success is False
         assert "Permission denied" in result.error
         assert "different version" not in result.error
+
+
+class TestTerminalReportsProduceOutput:
+    """term and term-missing write to stdout, so the capture is the report.
+
+    Their stdout was read only on the failure path and dropped on success,
+    and neither format produces a file, so both were no-ops -- and
+    indistinguishable from each other, which is the whole difference
+    term-missing exists for.
+    """
+
+    @staticmethod
+    def _measured_project(tmp_path: Path) -> Path:
+        """A real coverage data file with a genuinely uncovered line."""
+        (tmp_path / "m.py").write_text("def f(x):\n    if x:\n        return 1\n    return 2\n")
+        (tmp_path / "t.py").write_text("from m import f\n\n\ndef test_f():\n    assert f(1) == 1\n")
+        data_file = ensure_coverage_dir(tmp_path) / ".coverage.3.11"
+        subprocess.run(
+            [
+                "coverage",
+                "run",
+                f"--data-file={data_file}",
+                "--source=.",
+                "--branch",
+                "-m",
+                "pytest",
+                "-q",
+                "t.py",
+            ],
+            cwd=tmp_path,
+            capture_output=True,
+        )
+        return data_file
+
+    async def test_term_returns_its_table(self, tmp_path):
+        data_file = self._measured_project(tmp_path)
+
+        result = await generate_coverage_report(tmp_path, data_file, ["term"], None)
+
+        assert result.success is True
+        assert result.terminal_report is not None
+        assert "TOTAL" in result.terminal_report
+        assert "m.py" in result.terminal_report
+
+    async def test_term_missing_names_the_missing_lines(self, tmp_path):
+        data_file = self._measured_project(tmp_path)
+
+        result = await generate_coverage_report(tmp_path, data_file, ["term-missing"], None)
+
+        assert result.terminal_report is not None
+        assert "Missing" in result.terminal_report
+
+    async def test_the_two_terminal_formats_differ(self, tmp_path):
+        """They were the same output before; that is the bug in one line."""
+        data_file = self._measured_project(tmp_path)
+
+        term = await generate_coverage_report(tmp_path, data_file, ["term"], None)
+        term_missing = await generate_coverage_report(tmp_path, data_file, ["term-missing"], None)
+
+        assert term.terminal_report != term_missing.terminal_report
+
+    async def test_a_file_format_has_no_terminal_report(self, tmp_path):
+        data_file = self._measured_project(tmp_path)
+
+        result = await generate_coverage_report(tmp_path, data_file, ["json"], None)
+
+        assert result.success is True
+        assert result.terminal_report is None
+        assert "json" in result.report_paths
+
+    async def test_missing_lines_are_populated(self, tmp_path):
+        """The field was declared and never assigned anywhere."""
+        data_file = self._measured_project(tmp_path)
+
+        result = await generate_coverage_report(tmp_path, data_file, ["term"], None)
+
+        assert result.summary is not None
+        assert result.summary.missing_lines
+        assert all(
+            isinstance(lines, list) and all(isinstance(n, int) for n in lines)
+            for lines in result.summary.missing_lines.values()
+        )
+
+    async def test_the_terminal_report_survives_a_failed_threshold(self, tmp_path):
+        """Seeing what is uncovered matters most when the gate just failed."""
+        data_file = self._measured_project(tmp_path)
+
+        result = await generate_coverage_report(tmp_path, data_file, ["term-missing"], 100.0)
+
+        assert result.success is False
+        assert result.terminal_report is not None
+        assert "Missing" in result.terminal_report
 
 
 class TestCoverageThresholdPrecision:

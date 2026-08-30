@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.27.1] - 2026-08-30
+
+### Fixed
+- `--coverage-report term` and `term-missing` produce output again. Both
+  formats write to stdout rather than to a file, so they have no
+  `report_paths` entry, and their captured stdout was read only on the
+  failure path and dropped on success -- leaving both as no-ops, and
+  indistinguishable from each other, which is the entire difference
+  `term-missing` exists for. The captured table is now returned and printed
+  by both `testudos run --coverage` and `testudos coverage report`, including
+  when a `--coverage-fail-under` gate has just failed, which is when seeing
+  what is uncovered matters most.
+  ([#79](https://github.com/martinristovski/testudos/issues/79))
+- `CoverageSummary.missing_lines` is populated. It was declared, documented
+  and never assigned anywhere; the per-file arrays are already in the JSON
+  payload the summary is read from.
+
+### Added
+- `--format json` coverage blocks carry `missing_lines` (file -> line
+  numbers) when anything is uncovered. Additive, so the schema version is
+  unchanged.
+
 ## [0.27.0] - 2026-08-30
 
 ### Changed

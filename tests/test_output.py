@@ -72,6 +72,37 @@ class TestBuildRunResultJsonCoverage:
         assert payload["coverage"]["reports"] == {"html": "/tmp/htmlcov/index.html"}
 
 
+class TestCoverageMissingLinesInJson:
+    """Per-file missing lines are in the payload the summary already reads."""
+
+    def test_missing_lines_are_included(self):
+        payload = build_run_result_json(
+            {"3.11": TestResult(version="3.11", success=True, return_code=0)},
+            coverage=CoverageResult(
+                success=True,
+                summary=CoverageSummary(
+                    covered_lines=3,
+                    total_lines=4,
+                    percent_covered=75.0,
+                    missing_lines={"m.py": [3]},
+                ),
+            ),
+        )
+
+        assert payload["coverage"]["missing_lines"] == {"m.py": [3]}
+
+    def test_the_key_is_absent_when_everything_is_covered(self):
+        payload = build_run_result_json(
+            {"3.11": TestResult(version="3.11", success=True, return_code=0)},
+            coverage=CoverageResult(
+                success=True,
+                summary=CoverageSummary(covered_lines=4, total_lines=4, percent_covered=100.0),
+            ),
+        )
+
+        assert "missing_lines" not in payload["coverage"]
+
+
 class TestBuildWorkspaceResultJson:
     """The multi-package payload (#58): unavailable before this issue."""
 
