@@ -1,5 +1,15 @@
-# Automatically creates a git tag and GitHub release when changes are merged to main.
-# The release triggers python-publish.yml to upload the package to PyPI.
+# Automatically creates a git tag and GitHub release when changes are merged to
+# main, then publishes the package to PyPI.
+#
+# The publish step is invoked as a reusable workflow rather than left to
+# python-publish.yml's `on: release` trigger. GitHub does not start a workflow
+# run from an event created with the default GITHUB_TOKEN, so the release
+# created below never triggered anything: 9 releases were tagged on GitHub and
+# never uploaded to PyPI before this was noticed. See issue #91.
+#
+# Note that switching python-publish.yml to `on: push: tags:` would not have
+# worked either -- actions/checkout persists GITHUB_TOKEN credentials, so the
+# tag push below is suppressed for the same reason.
 
 name: Release
 
@@ -13,6 +23,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      # Set by the create step, which only runs when the tag did not already
+      # exist -- so a push that released nothing cannot reach the publish job.
+      created: ${{ steps.create.outputs.created }}
+      version: ${{ steps.version.outputs.version }}
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -36,6 +51,7 @@ jobs:
           fi
 
       - name: Create tag and release
+        id: create
         if: steps.check_tag.outputs.exists == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -50,3 +66,19 @@ jobs:
           gh release create "$VERSION" \
             --title "$VERSION" \
             --generate-notes
+
+          # Set last, so the publish job runs only once the release exists.
+          echo "created=true" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Publish to PyPI
+    needs: release
+    if: needs.release.outputs.created == 'true'
+    # The called workflow builds and publishes at github.sha -- the same commit
+    # the tag above points at, so what ships is the code that was released.
+    uses: ./.github/workflows/python-publish.yml
+    permissions:
+      contents: read
+      # Mandatory for PyPI trusted publishing; the called workflow cannot hold
+      # a permission the calling job does not grant it.
+      id-token: write
