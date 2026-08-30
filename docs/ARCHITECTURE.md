@@ -185,6 +185,17 @@ With `--coverage`, the command becomes
 `coverage run --data-file=… --source=… --branch -m pytest`, and `coverage` is
 added to the environment too.
 
+`--source` matters more than it looks: coverage collects nothing at all from a
+source that does not exist, the test run still exits 0, and every report format
+then fails with "No data to report" — naming nothing that would point at the
+source. So an unconfigured source is detected rather than assumed
+(`detect_coverage_source()`): the packages a build backend has been told
+about, else `src/`, else the importable packages and modules at the project
+root. The resolution happens in `resolve_coverage_settings()`, the same place
+the value is checked against the filesystem, so what gets warned about is what
+gets measured. `["src"]` remains only as the last resort, and it is warned
+about when it does not exist.
+
 ### Execution modes
 
 | Entry point | Concurrency | Output |

@@ -15,11 +15,36 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib  # type: ignore[import-not-found]
+
 # Default directory for coverage data storage
 COVERAGE_DIR = ".testudos/coverage"
+
+# Directories that are never the code under measurement, so a layout scan
+# must not offer them as a coverage source.
+_NON_SOURCE_DIRS = frozenset(
+    {
+        "build",
+        "dist",
+        "docs",
+        "examples",
+        "scripts",
+        "site",
+        "test",
+        "tests",
+        "venv",
+    }
+)
+
+# Top-level modules that are project plumbing rather than the code under test.
+_NON_SOURCE_MODULES = frozenset({"conftest", "noxfile", "setup", "tasks"})
 
 
 @dataclass
@@ -65,6 +90,111 @@ class CoverageResult:
     report_paths: dict[str, Path] = field(default_factory=dict)
     error: str | None = None
     data_file: Path | None = None
+
+
+def _declared_packages(pyproject: dict[str, object]) -> list[str]:
+    """Package paths a build backend has already been told about.
+
+    A project that spells out where its code lives is the most reliable
+    signal there is, so it is consulted before guessing from the layout.
+    """
+    tool = pyproject.get("tool")
+    if not isinstance(tool, dict):
+        return []
+
+    found: list[str] = []
+
+    hatch = tool.get("hatch")
+    if isinstance(hatch, dict):
+        wheel = hatch.get("build", {})
+        if isinstance(wheel, dict):
+            targets = wheel.get("targets", {})
+            if isinstance(targets, dict):
+                packages = targets.get("wheel", {})
+                if isinstance(packages, dict):
+                    declared = packages.get("packages")
+                    if isinstance(declared, list):
+                        found += [p for p in declared if isinstance(p, str)]
+
+    setuptools = tool.get("setuptools")
+    if isinstance(setuptools, dict):
+        packages = setuptools.get("packages")
+        if isinstance(packages, list):
+            found += [p for p in packages if isinstance(p, str)]
+        elif isinstance(packages, dict):
+            find = packages.get("find", {})
+            if isinstance(find, dict):
+                where = find.get("where")
+                if isinstance(where, list):
+                    found += [w for w in where if isinstance(w, str)]
+        py_modules = setuptools.get("py-modules")
+        if isinstance(py_modules, list):
+            found += [m for m in py_modules if isinstance(m, str)]
+
+    return found
+
+
+def _top_level_modules(project_path: Path) -> list[str]:
+    """Importable packages and modules sitting at the project root."""
+    found: list[str] = []
+    for entry in sorted(project_path.iterdir()):
+        if entry.name.startswith(".") or entry.name.startswith("_"):
+            continue
+        if entry.is_dir():
+            if entry.name in _NON_SOURCE_DIRS or entry.name.endswith(".egg-info"):
+                continue
+            if (entry / "__init__.py").exists():
+                found.append(entry.name)
+        elif entry.suffix == ".py" and entry.stem not in _NON_SOURCE_MODULES:
+            # coverage --source takes directories or importable names, so a
+            # single-module project contributes "mymod", not "mymod.py".
+            found.append(entry.stem)
+    return found
+
+
+def detect_coverage_source(project_path: Path) -> list[str]:
+    """Work out what to measure when no coverage source is configured.
+
+    ``["src"]`` used to be assumed unconditionally, which measured nothing at
+    all on a flat-layout project: coverage collected no data, every report
+    format then failed, and nothing in the output mentioned ``src``. The
+    layout is knowable, so it is read rather than assumed:
+
+    1. what the build backend has been told the packages are
+    2. ``src/``, if it exists
+    3. the importable packages and modules at the project root
+
+    Only if none of those turn anything up does it fall back to ``["src"]``,
+    which the caller then warns about because it does not exist.
+
+    Args:
+        project_path: The package directory being tested
+
+    Returns:
+        Source arguments for ``coverage run --source``, never empty
+    """
+    pyproject_path = project_path / "pyproject.toml"
+    if pyproject_path.exists():
+        try:
+            with open(pyproject_path, "rb") as f:
+                pyproject = tomllib.load(f)
+        except (OSError, ValueError):
+            pyproject = {}
+        declared = [p for p in _declared_packages(pyproject) if (project_path / p).exists()]
+        if declared:
+            return declared
+
+    if (project_path / "src").is_dir():
+        return ["src"]
+
+    try:
+        top_level = _top_level_modules(project_path)
+    except OSError:
+        top_level = []
+    if top_level:
+        return top_level
+
+    return ["src"]
 
 
 def check_coverage_available() -> bool:
