@@ -102,6 +102,11 @@ def _coverage_json(coverage: CoverageResult, fail_under: float | None) -> dict[s
     if coverage.report_paths:
         entry["reports"] = {fmt: str(path) for fmt, path in coverage.report_paths.items()}
 
+    if coverage.summary is not None and coverage.summary.missing_lines:
+        entry["missing_lines"] = {
+            name: list(lines) for name, lines in coverage.summary.missing_lines.items()
+        }
+
     if coverage.error:
         entry["error"] = coverage.error
 

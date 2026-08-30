@@ -17,6 +17,7 @@ from typing import Annotated
 
 import typer
 
+from testudos import ui
 from testudos.config import TestudosConfig
 from testudos.coverage import (
     CoverageResult,
@@ -187,6 +188,14 @@ async def handle_coverage_reporting_async(
     )
 
     if not quiet:
+        # coverage's own table, for the formats that write to stdout. This is
+        # the per-file breakdown (and, for term-missing, the line numbers)
+        # that the format exists to produce; testudos' summary panel below
+        # carries the totals it checks --coverage-fail-under against.
+        if report_result.terminal_report:
+            print_info("")
+            ui.console.print(report_result.terminal_report.rstrip())
+
         if report_result.summary:
             print_info("")
             display_coverage_summary(report_result.summary)
@@ -337,6 +346,12 @@ def coverage_report_cmd(
         return await generate_coverage_report(path, data_file, format, fail_under)
 
     result = asyncio.run(do_report())
+
+    # coverage's own table, for term/term-missing -- the formats that write
+    # to stdout rather than to a file, and so have nothing in report_paths.
+    if result.terminal_report:
+        print_info("")
+        ui.console.print(result.terminal_report.rstrip())
 
     if result.summary:
         print_info("")

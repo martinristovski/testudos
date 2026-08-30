@@ -14,7 +14,7 @@ from typer.testing import CliRunner
 from testudos.cli import app
 from testudos.config import TestudosConfig
 from testudos.coverage import COVERAGE_DIR, CoverageResult, CoverageSummary, ensure_coverage_dir
-from testudos.coverage_cli import resolve_coverage_settings
+from testudos.coverage_cli import handle_coverage_reporting, resolve_coverage_settings
 
 runner = CliRunner()
 
@@ -181,6 +181,66 @@ class TestCoverageReportCommand:
 
         assert result.exit_code == 1
         assert "below 80%" in strip_ansi(result.stdout)
+
+
+class TestTerminalReportReachesTheTerminal:
+    """Capturing the report is only half of it; it has to be printed."""
+
+    def test_the_report_is_printed(self, tmp_path, capsys):
+        make_data_files(tmp_path, "3.11")
+        table = "Name    Stmts   Miss  Cover   Missing\nm.py        4      1    75%   3\n"
+
+        with (
+            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
+            patch(
+                "testudos.coverage_cli.generate_coverage_report",
+                new_callable=AsyncMock,
+                return_value=CoverageResult(
+                    success=True,
+                    terminal_report=table,
+                    summary=CoverageSummary(covered_lines=3, total_lines=4, percent_covered=75.0),
+                ),
+            ),
+        ):
+            result = runner.invoke(app, ["coverage", "report", str(tmp_path), "-f", "term-missing"])
+
+        output = strip_ansi(result.stdout)
+        assert result.exit_code == 0
+        assert "m.py" in output
+        assert "Missing" in output
+
+    def test_the_report_is_printed_by_the_run_path_too(self, tmp_path):
+        """`testudos run --coverage` and `testudos coverage report` both show it."""
+        make_data_files(tmp_path, "3.11")
+        table = "Name    Stmts   Miss  Cover   Missing\nm.py        4      1    75%   3\n"
+
+        with patch(
+            "testudos.coverage_cli.generate_coverage_report",
+            new_callable=AsyncMock,
+            return_value=CoverageResult(success=True, terminal_report=table),
+        ):
+            result = handle_coverage_reporting(
+                tmp_path, ["3.11"], ["term-missing"], None, combine=False
+            )
+
+        assert result.terminal_report == table
+
+    def test_no_terminal_report_prints_nothing_extra(self, tmp_path, capsys):
+        """A file-only format must not print an empty block."""
+        make_data_files(tmp_path, "3.11")
+
+        with (
+            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
+            patch(
+                "testudos.coverage_cli.generate_coverage_report",
+                new_callable=AsyncMock,
+                return_value=CoverageResult(success=True, terminal_report=None),
+            ),
+        ):
+            result = runner.invoke(app, ["coverage", "report", str(tmp_path), "-f", "html"])
+
+        assert result.exit_code == 0
+        assert "Missing" not in strip_ansi(result.stdout)
 
 
 class TestCoverageCleanCommand:

@@ -82,6 +82,10 @@ class CoverageResult:
         success: Whether the operation succeeded
         summary: Coverage summary data (if available)
         report_paths: Paths to generated reports (format -> path)
+        terminal_report: What ``term``/``term-missing`` printed. Those formats
+            write to stdout rather than to a file, so they have no
+            ``report_paths`` entry; captured and dropped, they made both
+            formats no-ops.
         error: Error message (if operation failed)
         data_file: Path to the coverage data file
     """
@@ -89,6 +93,7 @@ class CoverageResult:
     success: bool
     summary: CoverageSummary | None = None
     report_paths: dict[str, Path] = field(default_factory=dict)
+    terminal_report: str | None = None
     error: str | None = None
     data_file: Path | None = None
 
@@ -433,12 +438,17 @@ async def generate_coverage_report(
 
     report_paths: dict[str, Path] = {}
 
+    terminal_reports: list[str] = []
     for fmt in formats:
         result = await _generate_single_report(working_dir, data_file, fmt)
         if not result.success:
             return result
         if result.report_paths:
             report_paths.update(result.report_paths)
+        if result.terminal_report:
+            terminal_reports.append(result.terminal_report)
+
+    terminal_report = "\n".join(terminal_reports) if terminal_reports else None
 
     # Always read the summary from the JSON report. The terminal report rounds
     # its percentage to a whole number, so scraping it made the fail-under
@@ -452,6 +462,7 @@ async def generate_coverage_report(
             return CoverageResult(
                 success=False,
                 report_paths=report_paths,
+                terminal_report=terminal_report,
                 error=(
                     "Could not read coverage totals, so the "
                     f"--coverage-fail-under {fail_under} threshold cannot be checked"
@@ -463,6 +474,7 @@ async def generate_coverage_report(
                 success=False,
                 summary=summary,
                 report_paths=report_paths,
+                terminal_report=terminal_report,
                 error=f"Coverage {summary.percent_covered:.1f}% is below threshold {fail_under}%",
                 data_file=data_file,
             )
@@ -471,6 +483,7 @@ async def generate_coverage_report(
         success=True,
         summary=summary,
         report_paths=report_paths,
+        terminal_report=terminal_report,
         data_file=data_file,
     )
 
@@ -546,9 +559,14 @@ async def _generate_single_report(
                 error=f"Failed to generate {fmt} report: {error_msg}",
             )
 
+        # term/term-missing print to stdout and produce no file, so the
+        # captured output is the whole report. Dropping it made both formats
+        # no-ops -- and made them indistinguishable from each other, which
+        # is the entire difference term-missing exists for.
         return CoverageResult(
             success=True,
             report_paths=report_paths,
+            terminal_report=stdout.decode() if fmt in ("term", "term-missing") else None,
         )
 
     except FileNotFoundError:
@@ -587,12 +605,25 @@ async def _get_coverage_summary(working_dir: Path, data_file: Path) -> CoverageS
         data = json.loads(stdout.decode())
         totals = data.get("totals", {})
 
+        # The per-file missing lines are already in this payload, so the
+        # field that documented them stops being one nothing ever assigned.
+        missing_lines: dict[str, list[int]] = {}
+        files = data.get("files")
+        if isinstance(files, dict):
+            for name, entry in files.items():
+                if not isinstance(entry, dict):
+                    continue
+                missing = entry.get("missing_lines")
+                if isinstance(missing, list) and missing:
+                    missing_lines[name] = [line for line in missing if isinstance(line, int)]
+
         return CoverageSummary(
             covered_lines=totals.get("covered_lines", 0),
             total_lines=totals.get("num_statements", 0),
             percent_covered=totals.get("percent_covered", 0.0),
             covered_branches=totals.get("covered_branches"),
             total_branches=totals.get("num_branches"),
+            missing_lines=missing_lines,
         )
 
     except (FileNotFoundError, json.JSONDecodeError):
