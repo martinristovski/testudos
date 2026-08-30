@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 if sys.version_info >= (3, 11):
@@ -197,21 +198,73 @@ def detect_coverage_source(project_path: Path) -> list[str]:
     return ["src"]
 
 
-def check_coverage_available() -> bool:
-    """Check if coverage.py is available.
-
-    Returns:
-        True if coverage is available, False otherwise
-    """
+def _run_coverage_version() -> str | None:
+    """Ask the host's ``coverage`` for its version string."""
     try:
         result = subprocess.run(
             ["coverage", "--version"],
             capture_output=True,
             text=True,
         )
-        return result.returncode == 0
-    except FileNotFoundError:
-        return False
+    except (OSError, ValueError):
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout
+
+
+@lru_cache(maxsize=1)
+def host_coverage_version() -> str | None:
+    """The version of the ``coverage`` on the host's PATH, if it can be read.
+
+    Coverage data files carry a schema version, and a newer writer and an
+    older reader do not interoperate. The isolated environment used to get
+    ``coverage`` unpinned, so it resolved to whatever was newest on PyPI at
+    run time, while ``combine`` and ``report`` shell out to the host's copy.
+    The first time a machine's pinned coverage fell behind, every project on
+    it started failing to combine -- with coverage's own message, which names
+    the data file and not the skew.
+
+    Cached: this is asked once per version in a run, and the answer cannot
+    change while the process lives. Tests reset it with ``cache_clear()``.
+
+    Returns:
+        A version like "7.13.0", or None if coverage is missing or its output
+        cannot be parsed.
+    """
+    output = _run_coverage_version()
+    if output is None:
+        return None
+    # "Coverage.py, version 7.13.0 with C extension"
+    match = re.search(r"version\s+(\S+)", output)
+    return match.group(1) if match else None
+
+
+def host_coverage_pin() -> str | None:
+    """The host's coverage version, when it is safe to pin the env to it.
+
+    Only a plain release is pinnable. A host running a pre-release, a dev
+    build or a locally patched coverage would otherwise have the isolated
+    environment ask PyPI for a version that is not there, turning a run that
+    used to work into a resolution failure -- a worse outcome than the skew
+    this pin exists to prevent, which at least only affects combining.
+
+    Returns:
+        A version like "7.13.0", or None to leave coverage unpinned.
+    """
+    version = host_coverage_version()
+    if version is None or not re.fullmatch(r"\d+(?:\.\d+){0,2}", version):
+        return None
+    return version
+
+
+def check_coverage_available() -> bool:
+    """Check if coverage.py is available.
+
+    Returns:
+        True if coverage is available, False otherwise
+    """
+    return _run_coverage_version() is not None
 
 
 def ensure_coverage_dir(working_dir: Path) -> Path:
@@ -261,6 +314,25 @@ def get_combined_coverage_path(working_dir: Path) -> Path:
         Path to the combined coverage data file
     """
     return working_dir / COVERAGE_DIR / ".coverage.combined"
+
+
+def _with_skew_hint(error: str) -> str:
+    """Name the version skew when coverage rejects a data file for it.
+
+    coverage's own message names the data file and the two schema numbers,
+    which is not the piece of information needed to fix it: that two
+    different coverage versions wrote and read the file.
+    """
+    if "schema" not in error and "Couldn't use data file" not in error:
+        return error
+    version = host_coverage_version()
+    named = f"coverage {version}" if version else "the coverage on PATH"
+    return (
+        f"{error.rstrip()}\n"
+        f"This usually means the coverage that wrote the data is a different "
+        f"version from the one reading it ({named}). Upgrade the host's "
+        f"coverage, or pin one both sides share."
+    )
 
 
 async def run_coverage_combine(
@@ -321,7 +393,7 @@ async def run_coverage_combine(
             error_msg = stderr.decode() if stderr else "Unknown error"
             return CoverageResult(
                 success=False,
-                error=f"Failed to combine coverage: {error_msg}",
+                error=f"Failed to combine coverage: {_with_skew_hint(error_msg)}",
             )
 
         return CoverageResult(

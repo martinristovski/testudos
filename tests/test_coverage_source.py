@@ -17,7 +17,7 @@ from typer.testing import CliRunner
 
 from testudos.cli import app
 from testudos.config import ConfigValidationError, TestudosConfig, validate_config
-from testudos.coverage import detect_coverage_source
+from testudos.coverage import detect_coverage_source, host_coverage_version
 from testudos.coverage_cli import resolve_coverage_settings
 from testudos.executor import TestResult, build_test_command
 from testudos.runner import RunOptions, RunPlan, TestRunner
@@ -213,6 +213,54 @@ coverage = true
 
 class TestBuildTestCommand:
     """Tests for command building with custom coverage source directories."""
+
+    def test_coverage_is_pinned_to_the_host_version(self, tmp_path):
+        """The env that writes the data gets the version that will read it."""
+        host_coverage_version.cache_clear()
+        try:
+            with patch("testudos.coverage.subprocess.run") as mock_run:
+                mock_run.return_value = MagicMock(
+                    returncode=0, stdout="Coverage.py, version 7.6.0\n"
+                )
+                cmd = build_test_command(
+                    RunPlan(test_command="pytest", coverage=True, working_dir=tmp_path), "3.11"
+                )
+        finally:
+            host_coverage_version.cache_clear()
+
+        assert "coverage==7.6.0" in cmd
+        assert "--with" in cmd
+
+    def test_coverage_is_unpinned_for_a_non_release_host_version(self, tmp_path):
+        """Pinning to a version PyPI does not have would fail the whole run."""
+        host_coverage_version.cache_clear()
+        try:
+            with patch("testudos.coverage.subprocess.run") as mock_run:
+                mock_run.return_value = MagicMock(
+                    returncode=0, stdout="Coverage.py, version 7.14.0a0.dev1\n"
+                )
+                cmd = build_test_command(
+                    RunPlan(test_command="pytest", coverage=True, working_dir=tmp_path), "3.11"
+                )
+        finally:
+            host_coverage_version.cache_clear()
+
+        assert "coverage" in cmd
+        assert not any(a.startswith("coverage==") for a in cmd)
+
+    def test_coverage_is_unpinned_when_the_host_cannot_be_read(self, tmp_path):
+        """The old behaviour; the combine step names the skew if it bites."""
+        host_coverage_version.cache_clear()
+        try:
+            with patch("testudos.coverage.subprocess.run", side_effect=FileNotFoundError()):
+                cmd = build_test_command(
+                    RunPlan(test_command="pytest", coverage=True, working_dir=tmp_path), "3.11"
+                )
+        finally:
+            host_coverage_version.cache_clear()
+
+        assert "coverage" in cmd
+        assert not any(a.startswith("coverage==") for a in cmd)
 
     def test_build_command_default_source(self, tmp_path):
         """With no source configured, the project's layout decides."""

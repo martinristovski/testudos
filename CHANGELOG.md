@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.26.8] - 2026-08-30
+
+### Fixed
+- The isolated environment's `coverage` is pinned to the version on the host's
+  PATH. It was installed unpinned, so it resolved to whatever was newest on
+  PyPI at run time, while `combine` and `report` shell out to the host's copy.
+  Coverage data files carry a schema version and a newer writer cannot be read
+  by an older reader, so the first time a machine's pinned coverage fell behind
+  -- a long-lived CI image, a lockfile-pinned dev environment -- every project
+  on it started failing to combine.
+  ([#76](https://github.com/martinristovski/testudos/issues/76))
+  The pin applies only to a plain release version: a host running a
+  pre-release, a dev build or a locally patched coverage is left unpinned,
+  since asking PyPI for a version that is not there would turn a working run
+  into a resolution failure.
+- A combine failure caused by that skew now says so. coverage's own message
+  names the data file and the two schema numbers, but not the fact that two
+  different coverage versions were involved, which is the piece of information
+  needed to fix it.
+
 ## [0.26.7] - 2026-08-30
 
 ### Fixed
