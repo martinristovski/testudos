@@ -488,7 +488,11 @@ def display_multi_package_results(workspace_result: WorkspaceResult) -> None:
         failed = pkg_result.failed_count
         duration = f"{pkg_result.total_duration:.1f}s"
 
-        if pkg_result.success:
+        if pkg_result.errored:
+            # This package never ran; "0 failed of 0 versions" would read as
+            # if there had been nothing to do.
+            status = "[red]NOT PLANNED[/red]"
+        elif pkg_result.success:
             status = "[green]PASSED[/green]"
         else:
             status = "[red]FAILED[/red]"
@@ -506,9 +510,17 @@ def display_multi_package_results(workspace_result: WorkspaceResult) -> None:
 
     # Summary
     summary = workspace_result.get_summary()
+    errored = summary["errored_packages"]
+    errored_note = f", {errored} could not be planned" if errored else ""
     console.print(
         f"\n[bold]Summary:[/bold] "
-        f"{summary['passed_packages']}/{summary['total_packages']} packages passed, "
+        f"{summary['passed_packages']}/{summary['total_packages']} packages passed"
+        f"{errored_note}, "
         f"{summary['passed_versions']}/{summary['total_versions']} version tests passed "
         f"in {workspace_result.total_duration:.1f}s"
     )
+
+    for pkg_name in sorted(workspace_result.package_results):
+        pkg_result = workspace_result.package_results[pkg_name]
+        if pkg_result.error:
+            console.print(f"[red]{pkg_name}:[/red] {pkg_result.error}")

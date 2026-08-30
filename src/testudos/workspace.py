@@ -80,15 +80,27 @@ class PackageResult:
     Attributes:
         package: The package specification
         results: Dictionary mapping version string to TestResult
+        error: Why this package never ran, if it never ran. A package whose
+            configuration cannot be loaded, or whose ``requires-python``
+            leaves no testable version, is a failure of that package and
+            nothing more -- it is recorded here so the rest of the workspace
+            still runs and still reports, the same way a skipped version is
+            recorded rather than dropped.
     """
 
     package: PackageSpec
     results: dict[str, TestResult] = field(default_factory=dict)
+    error: str | None = None
+
+    @property
+    def errored(self) -> bool:
+        """Whether this package could not be planned at all."""
+        return self.error is not None
 
     @property
     def success(self) -> bool:
         """Whether all tests passed for this package."""
-        if not self.results:
+        if self.errored or not self.results:
             return False
         return all(r.success for r in self.results.values())
 
@@ -119,6 +131,11 @@ class PackageResult:
             Formatted string with failure details for each failed version
         """
         lines: list[str] = []
+        if self.error:
+            lines.append(f"\n{'=' * 60}")
+            lines.append(f"Package: {self.package.display_name}")
+            lines.append("=" * 60)
+            lines.append(self.error)
         for version, result in sorted(self.results.items()):
             if not result.success and not result.skipped:
                 lines.append(f"\n{'=' * 60}")
@@ -161,8 +178,17 @@ class WorkspaceResult:
 
     @property
     def failed_packages(self) -> int:
-        """Number of packages with at least one failure."""
+        """Number of packages with at least one failure.
+
+        A package that could not be planned counts here too: it did not
+        pass, and the run must not exit zero because of it.
+        """
         return sum(1 for pr in self.package_results.values() if not pr.success)
+
+    @property
+    def errored_packages(self) -> int:
+        """Number of packages that could not be planned at all."""
+        return sum(1 for pr in self.package_results.values() if pr.errored)
 
     @property
     def total_duration(self) -> float:
@@ -190,6 +216,7 @@ class WorkspaceResult:
             "total_packages": self.total_packages,
             "passed_packages": self.passed_packages,
             "failed_packages": self.failed_packages,
+            "errored_packages": self.errored_packages,
             "total_versions": total_versions,
             "passed_versions": passed_versions,
             "failed_versions": failed_versions,

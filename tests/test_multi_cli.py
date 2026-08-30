@@ -6,10 +6,11 @@ per-package coverage bug (#51) lived.
 """
 
 import asyncio
+import json
 import re
 from io import StringIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import typer
@@ -254,6 +255,81 @@ class TestWorkspaceJsonFormat:
 
         payload = json.loads(capsys.readouterr().out)
         assert payload["success"] is False
+
+
+def _passing_run_async(version="3.11"):
+    """A TestRunner.run_async stand-in whose single version passes."""
+    return AsyncMock(
+        return_value={version: TestResult(version=version, success=True, return_code=0)}
+    )
+
+
+class TestUnplannablePackage:
+    """One package that cannot be planned must not take the workspace down."""
+
+    @pytest.fixture
+    def mixed(self, tmp_path):
+        """One runnable package and one whose requires-python matches nothing."""
+        good = tmp_path / "goodpkg"
+        good.mkdir()
+        (good / "pyproject.toml").write_text(
+            '[project]\nname = "goodpkg"\nrequires-python = ">=3.11"\nversion = "0.1.0"\n'
+            '\n[tool.testudos]\npython-versions = ["3.11"]\n'
+        )
+        bad = tmp_path / "badpkg"
+        bad.mkdir()
+        (bad / "pyproject.toml").write_text(
+            '[project]\nname = "badpkg"\nrequires-python = ">=99.0"\nversion = "0.1.0"\n'
+        )
+        return [good, bad]
+
+    def _run(self, mixed, **kwargs):
+        request = WorkspaceRequest(paths=mixed, options=RunOptions(), **kwargs)
+        with patch("testudos.runner.TestRunner.run_async", _passing_run_async()):
+            with pytest.raises(typer.Exit) as exc:
+                run_workspace(request)
+        return exc.value.exit_code
+
+    def test_the_other_package_still_runs_and_the_run_exits_one(self, mixed, capsys):
+        exit_code = self._run(mixed)
+
+        out = strip_ansi(capsys.readouterr().out)
+        assert exit_code == 1
+        assert "1/2 packages passed" in out
+        assert "1 could not be planned" in out
+
+    def test_the_unplannable_package_is_named_with_its_reason(self, mixed, capsys):
+        self._run(mixed)
+
+        out = strip_ansi(capsys.readouterr().out)
+        assert "badpkg" in out
+        assert "requires-python" in out
+
+    def test_dry_run_names_the_package_and_exits_one(self, mixed, capsys):
+        request = WorkspaceRequest(paths=mixed, options=RunOptions(dry_run=True))
+
+        with pytest.raises(typer.Exit) as exc:
+            run_workspace(request)
+
+        out = strip_ansi(capsys.readouterr().out)
+        assert exc.value.exit_code == 1
+        assert "Cannot be planned" in out
+        assert "3.11" in out  # the good package's plan is still shown
+
+    def test_json_run_carries_the_error_per_package(self, mixed, capsys):
+        request = WorkspaceRequest(paths=mixed, options=RunOptions(), format="json")
+
+        with patch("testudos.runner.TestRunner.run_async", _passing_run_async()):
+            with pytest.raises(typer.Exit):
+                run_workspace(request)
+
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["success"] is False
+        assert payload["packages"]["goodpkg"]["success"] is True
+        assert "error" not in payload["packages"]["goodpkg"]
+        assert payload["packages"]["badpkg"]["success"] is False
+        assert "requires-python" in payload["packages"]["badpkg"]["error"]
+        assert payload["summary"]["errored_packages"] == 1
 
 
 class TestWorkspaceFailures:

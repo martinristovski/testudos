@@ -144,6 +144,15 @@ def run_workspace(request: WorkspaceRequest) -> None:
             write_json_output(dry_run_json, request.output)
         else:
             _display_multi_package_dry_run(multi_runner, options)
+        # A plan that could not be built for every package is not a plan.
+        # This used to leave the command through an unhandled exception,
+        # which also exited non-zero; now the whole workspace is shown
+        # first and every unplannable package is named.
+        if any(
+            multi_runner.get_package_error(pkg.display_name) is not None
+            for pkg in workspace_config.packages
+        ):
+            raise typer.Exit(1) from None
         return
 
     if not json_mode:
@@ -260,6 +269,12 @@ def _build_multi_package_dry_run_json(
     """
     packages: dict[str, object] = {}
     for pkg in multi_runner.packages:
+        error = multi_runner.get_package_error(pkg.display_name)
+        if error is not None:
+            # An empty version list would read as "nothing to do" rather
+            # than "this package could not be planned".
+            packages[pkg.display_name] = {"dry_run": True, "error": error}
+            continue
         versions = multi_runner.get_package_versions(pkg.display_name)
         config = multi_runner.get_package_config(pkg.display_name)
         plan = RunPlan.from_options(
@@ -318,11 +333,12 @@ def _display_multi_package_dry_run(
     for pkg in packages:
         ui.console.print(f"[bold cyan]{pkg.display_name}[/bold cyan]")
         ui.console.print(f"  Path: {pkg.path}")
-        try:
+        error = multi_runner.get_package_error(pkg.display_name)
+        if error is not None:
+            ui.console.print(f"  [red]Cannot be planned: {error}[/red]")
+        else:
             versions = multi_runner.get_package_versions(pkg.display_name)
             ui.console.print(f"  Versions: {', '.join(versions)}")
-        except Exception as e:
-            ui.console.print(f"  [red]Error resolving versions: {e}[/red]")
         ui.console.print("")
 
 

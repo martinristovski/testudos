@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.26.3] - 2026-08-30
+
+### Fixed
+- One unresolvable package no longer aborts the entire workspace run. The
+  parallel gather ran without `return_exceptions`, so the first package that
+  failed to resolve cancelled its siblings and discarded every result already
+  collected -- in a monorepo, one package's configuration mistake became a
+  total CI outage with no signal about the rest of the workspace. A package
+  that cannot be planned (its config will not load, or its `requires-python`
+  leaves no testable version) is now recorded as that package's own failure,
+  the run continues, and the summary reports `N could not be planned` and
+  names each one with its reason. The run still exits non-zero.
+  ([#71](https://github.com/martinristovski/testudos/issues/71))
+- A workspace dry-run reports a package it cannot plan instead of showing it
+  with an empty version list, and exits non-zero.
+
+### Added
+- The workspace summary gains an `errored_packages` count, and a package that
+  could not be planned carries an `error` field in `--format json` output --
+  additive, so the schema version is unchanged.
+
 ## [0.26.2] - 2026-08-30
 
 ### Fixed

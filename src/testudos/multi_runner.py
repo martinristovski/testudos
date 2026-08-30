@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from testudos.config import TestudosConfig
 from testudos.executor import (
@@ -39,15 +39,41 @@ class PackageRunContext:
     Holds the package specification and its TestRunner. Versions are read
     from the runner on demand — asking a package for its configuration must
     not force a version resolution (and the network call behind it).
+
+    A package that cannot be planned — its configuration will not load, or
+    its ``requires-python`` leaves no testable version — carries ``error``
+    and no runner. That is one package's failure, so it is recorded rather
+    than raised: raising would take the whole workspace down with it.
     """
 
     package: PackageSpec
-    runner: TestRunner
+    runner: TestRunner | None = None
+    error: str | None = None
+    _versions: list[str] | None = field(default=None, init=False, repr=False)
 
     @property
     def versions(self) -> list[str]:
-        """The Python versions this package will be tested against."""
-        return self.runner.versions
+        """The Python versions this package will be tested against.
+
+        Resolution failures are recorded in ``error`` and reported as an
+        empty list, so a display or a dry-run can render the rest of the
+        workspace instead of aborting on the first bad package.
+        """
+        if self._versions is None:
+            if self.runner is None:
+                self._versions = []
+            else:
+                try:
+                    self._versions = self.runner.versions
+                except Exception as e:  # noqa: BLE001 - recorded, not swallowed
+                    self.error = str(e)
+                    self._versions = []
+        return self._versions
+
+    @property
+    def config(self) -> TestudosConfig:
+        """This package's configuration, or defaults if it would not load."""
+        return self.runner.config if self.runner is not None else TestudosConfig()
 
 
 class MultiPackageRunner:
@@ -96,10 +122,16 @@ class MultiPackageRunner:
         if self._initialized:
             return
 
-        configs = {
-            pkg.display_name: TestudosConfig.from_pyproject(pkg.pyproject_path)
-            for pkg in self.config.packages
-        }
+        # A package whose configuration will not load is that package's
+        # failure. Recording it here keeps the rest of the workspace
+        # runnable; the error surfaces as that package's result.
+        configs: dict[str, TestudosConfig] = {}
+        config_errors: dict[str, str] = {}
+        for pkg in self.config.packages:
+            try:
+                configs[pkg.display_name] = TestudosConfig.from_pyproject(pkg.pyproject_path)
+            except Exception as e:  # noqa: BLE001 - recorded, not swallowed
+                config_errors[pkg.display_name] = str(e)
 
         # get_supported_versions() is workspace-independent: it depends only
         # on the offline flag, not on any package's requires-python. Left to
@@ -113,6 +145,8 @@ class MultiPackageRunner:
         supported_by_offline: dict[bool, list[SupportedVersion]] = {}
         if self._explicit_versions is None:
             for pkg in self.config.packages:
+                if pkg.display_name in config_errors:
+                    continue
                 effective_offline = self._offline or configs[pkg.display_name].offline
                 if effective_offline not in supported_by_offline:
                     supported_by_offline[effective_offline] = get_supported_versions(
@@ -120,6 +154,12 @@ class MultiPackageRunner:
                     )
 
         for pkg in self.config.packages:
+            if pkg.display_name in config_errors:
+                self._contexts[pkg.display_name] = PackageRunContext(
+                    package=pkg,
+                    error=config_errors[pkg.display_name],
+                )
+                continue
             config = configs[pkg.display_name]
             effective_offline = self._offline or config.offline
             runner = TestRunner(
@@ -175,7 +215,27 @@ class MultiPackageRunner:
             KeyError: If package is not found
         """
         self._ensure_initialized()
-        return self._contexts[package_name].runner.config
+        return self._contexts[package_name].config
+
+    def get_package_error(self, package_name: str) -> str | None:
+        """Why a package cannot be planned, or None if it can.
+
+        Resolving versions is what discovers most planning failures, so this
+        reads them first; the answer is memoised on the context.
+
+        Args:
+            package_name: Name of the package
+
+        Returns:
+            The error message, or None
+
+        Raises:
+            KeyError: If package is not found
+        """
+        self._ensure_initialized()
+        ctx = self._contexts[package_name]
+        _ = ctx.versions
+        return ctx.error
 
     def get_all_versions(self) -> dict[str, list[str]]:
         """Get all Python versions for all packages.
@@ -254,13 +314,26 @@ class MultiPackageRunner:
                 return await self._run_package(name, ctx, options, on_status_change, limiter)
 
         # Create tasks for all packages
-        tasks = [run_single_package(name, ctx) for name, ctx in self._contexts.items()]
+        names = list(self._contexts)
+        tasks = [run_single_package(name, self._contexts[name]) for name in names]
 
-        # Run all packages concurrently
-        results = await asyncio.gather(*tasks)
+        # return_exceptions keeps one package's failure from cancelling its
+        # siblings and discarding every result already collected.
+        # _run_package() already records its own failures, so this is a
+        # backstop: anything that still escapes becomes that package's error
+        # rather than the whole workspace's.
+        gathered = await asyncio.gather(*tasks, return_exceptions=True)
 
-        # Build workspace result
-        return WorkspaceResult(package_results={name: result for name, result in results})
+        package_results: dict[str, PackageResult] = {}
+        for name, outcome in zip(names, gathered, strict=True):
+            if isinstance(outcome, BaseException):
+                package_results[name] = PackageResult(
+                    package=self._contexts[name].package, error=str(outcome)
+                )
+            else:
+                package_results[name] = outcome[1]
+
+        return WorkspaceResult(package_results=package_results)
 
     async def _run_packages_sequential(
         self,
@@ -307,12 +380,24 @@ class MultiPackageRunner:
             if on_status_change:
                 on_status_change(name, version, status, result)
 
-        # Run tests using the package's TestRunner
-        results = await ctx.runner.run_async(
-            options=options,
-            on_status_change=package_callback,
-            limiter=limiter,
-        )
+        # A package that cannot run is one package's failure. Recording it
+        # here, rather than letting it propagate out of the gather, is what
+        # keeps its siblings running and their results reported.
+        if ctx.error is None:
+            # Reading this resolves the package's versions, recording rather
+            # than raising a resolution failure.
+            _ = ctx.versions
+        if ctx.error is not None or ctx.runner is None:
+            return name, PackageResult(package=ctx.package, error=ctx.error)
+
+        try:
+            results = await ctx.runner.run_async(
+                options=options,
+                on_status_change=package_callback,
+                limiter=limiter,
+            )
+        except Exception as e:  # noqa: BLE001 - recorded as this package's failure
+            return name, PackageResult(package=ctx.package, error=str(e))
 
         return name, PackageResult(package=ctx.package, results=results)
 
