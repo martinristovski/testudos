@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.28.0] - 2026-08-30
+
+### Fixed
+- A timeout in the async executor now reports what the suite printed before it
+  was killed, as the sequential path already did. That is the path `--parallel`
+  and every multi-package run take, so the common case was the one with no
+  diagnostic at all: the version failed with nothing but "Test timed out after
+  N seconds", and `--format json` emitted `null` for its output. The fix is to
+  read the two pipes into buffers the executor owns instead of calling
+  `proc.communicate()`, whose accumulated chunks are discarded when a timeout
+  cancels it -- and are gone from the stream reader too, so no second call can
+  recover them. ([#96](https://github.com/martinristovski/testudos/issues/96))
+
 ## [0.27.12] - 2026-08-30
 
 ### Fixed

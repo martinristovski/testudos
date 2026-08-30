@@ -29,6 +29,29 @@ from testudos.executor import (
 from testudos.runner import RunPlan
 
 
+def fake_stream(data: bytes) -> asyncio.StreamReader:
+    """A StreamReader already holding `data`, at EOF."""
+    reader = asyncio.StreamReader()
+    reader.feed_data(data)
+    reader.feed_eof()
+    return reader
+
+
+def fake_proc(stdout: bytes = b"", stderr: bytes = b"", returncode: int = 0) -> MagicMock:
+    """Stand in for an asyncio subprocess the executor reads itself.
+
+    The executor drains `proc.stdout` / `proc.stderr` and then awaits
+    `proc.wait()`, rather than calling `communicate()`, so that a timeout can
+    still report what the suite printed. These mocks expose that shape.
+    """
+    proc = MagicMock()
+    proc.returncode = returncode
+    proc.stdout = fake_stream(stdout)
+    proc.stderr = fake_stream(stderr)
+    proc.wait = AsyncMock(return_value=returncode)
+    return proc
+
+
 class TestTestResult:
     """Tests for TestResult dataclass."""
 
@@ -405,9 +428,7 @@ class TestRunSingleTestAsync:
     async def test_successful_run(self):
         """Test successful async test run."""
         # Create mock process
-        mock_proc = MagicMock()
-        mock_proc.returncode = 0
-        mock_proc.communicate = AsyncMock(return_value=(b"test output", b""))
+        mock_proc = fake_proc(stdout=b"test output")
 
         with patch("asyncio.create_subprocess_exec", return_value=mock_proc):
             result = await run_single_test_async(
@@ -421,9 +442,7 @@ class TestRunSingleTestAsync:
 
     async def test_failed_run(self):
         """Test failed async test run."""
-        mock_proc = MagicMock()
-        mock_proc.returncode = 1
-        mock_proc.communicate = AsyncMock(return_value=(b"", b"test failed"))
+        mock_proc = fake_proc(stderr=b"test failed", returncode=1)
 
         with patch("asyncio.create_subprocess_exec", return_value=mock_proc):
             result = await run_single_test_async(
@@ -447,9 +466,7 @@ class TestRunSingleTestAsync:
 
     async def test_captures_duration(self):
         """Test that duration is captured correctly."""
-        mock_proc = MagicMock()
-        mock_proc.returncode = 0
-        mock_proc.communicate = AsyncMock(return_value=(b"", b""))
+        mock_proc = fake_proc()
 
         with patch("asyncio.create_subprocess_exec", return_value=mock_proc):
             result = await run_single_test_async(
@@ -465,9 +482,7 @@ class TestRunTestsParallelAsync:
 
     async def test_all_pass(self):
         """Test when all versions pass."""
-        mock_proc = MagicMock()
-        mock_proc.returncode = 0
-        mock_proc.communicate = AsyncMock(return_value=(b"passed", b""))
+        mock_proc = fake_proc(stdout=b"passed")
 
         with patch("asyncio.create_subprocess_exec", return_value=mock_proc):
             results = await run_tests_parallel_async(
@@ -482,26 +497,12 @@ class TestRunTestsParallelAsync:
 
     async def test_one_fails(self):
         """Test when one version fails."""
-        call_count = 0
-
-        async def mock_communicate():
-            nonlocal call_count
-            call_count += 1
-            if call_count == 2:
-                return (b"", b"failed")
-            return (b"passed", b"")
 
         def create_mock_proc(*args, **kwargs):
-            mock_proc = MagicMock()
-            # Use a unique call_count per invocation
             version = args[3] if len(args) > 3 else ""
             if "3.12" in version:
-                mock_proc.returncode = 1
-                mock_proc.communicate = AsyncMock(return_value=(b"", b"failed"))
-            else:
-                mock_proc.returncode = 0
-                mock_proc.communicate = AsyncMock(return_value=(b"passed", b""))
-            return mock_proc
+                return fake_proc(stderr=b"failed", returncode=1)
+            return fake_proc(stdout=b"passed")
 
         with patch("asyncio.create_subprocess_exec", side_effect=create_mock_proc):
             results = await run_tests_parallel_async(
@@ -528,18 +529,17 @@ class TestRunTestsParallelAsync:
         concurrent_count = 0
         max_concurrent_seen = 0
 
-        async def controlled_communicate():
+        async def controlled_wait():
             nonlocal concurrent_count, max_concurrent_seen
             concurrent_count += 1
             max_concurrent_seen = max(max_concurrent_seen, concurrent_count)
             await asyncio.sleep(0.05)  # Small delay to test concurrency
             concurrent_count -= 1
-            return (b"passed", b"")
+            return 0
 
         def create_mock_proc(*args, **kwargs):
-            mock_proc = MagicMock()
-            mock_proc.returncode = 0
-            mock_proc.communicate = controlled_communicate
+            mock_proc = fake_proc(stdout=b"passed")
+            mock_proc.wait = controlled_wait
             return mock_proc
 
         with patch("asyncio.create_subprocess_exec", side_effect=create_mock_proc):
@@ -563,9 +563,7 @@ class TestRunTestsParallelAsync:
         def track_status(version, status, result):
             status_updates.append((version, status, result))
 
-        mock_proc = MagicMock()
-        mock_proc.returncode = 0
-        mock_proc.communicate = AsyncMock(return_value=(b"passed", b""))
+        mock_proc = fake_proc(stdout=b"passed")
 
         with patch("asyncio.create_subprocess_exec", return_value=mock_proc):
             await run_tests_parallel_async(
@@ -587,10 +585,7 @@ class TestRunTestsParallelAsync:
             call_count += 1
             if call_count == 2:
                 raise RuntimeError("Unexpected error")
-            mock_proc = MagicMock()
-            mock_proc.returncode = 0
-            mock_proc.communicate = AsyncMock(return_value=(b"passed", b""))
-            return mock_proc
+            return fake_proc(stdout=b"passed")
 
         with patch("asyncio.create_subprocess_exec", side_effect=create_mock_proc):
             results = await run_tests_parallel_async(
@@ -611,10 +606,7 @@ class TestRunTestsParallelAsync:
         def create_mock_proc(*args, **kwargs):
             nonlocal captured_cwd
             captured_cwd = kwargs.get("cwd")
-            mock_proc = MagicMock()
-            mock_proc.returncode = 0
-            mock_proc.communicate = AsyncMock(return_value=(b"passed", b""))
-            return mock_proc
+            return fake_proc(stdout=b"passed")
 
         with patch("asyncio.create_subprocess_exec", side_effect=create_mock_proc):
             await run_tests_parallel_async(
@@ -630,9 +622,7 @@ class TestRunTestsParallelAsync:
 
     async def test_captures_output(self):
         """Test that output is captured in parallel mode."""
-        mock_proc = MagicMock()
-        mock_proc.returncode = 0
-        mock_proc.communicate = AsyncMock(return_value=(b"captured stdout", b"captured stderr"))
+        mock_proc = fake_proc(stdout=b"captured stdout", stderr=b"captured stderr")
 
         with patch("asyncio.create_subprocess_exec", return_value=mock_proc):
             results = await run_tests_parallel_async(

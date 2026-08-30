@@ -222,6 +222,12 @@ inherited pipes — which made `await proc.wait()` block forever and turned the
 timeout into the hang it was meant to prevent. Every wait on that path is
 bounded for the same reason.
 
+A timed-out version still reports what the suite printed before it was
+stopped, on both paths — usually the only clue to where it hung. The async
+executor reads the two pipes into buffers it owns rather than calling
+`proc.communicate()`, because cancelling `communicate()` discards everything
+it had accumulated and leaves nothing in the reader to recover afterwards.
+
 The async sequential variant exists so several `TestRunner`s can make
 progress at once. A blocking `subprocess.run()` inside a coroutine would stall
 the event loop, serialising the packages the multi-package runner is trying to
@@ -391,6 +397,7 @@ worse than no exception type.
 | 2026-08 | One shared limiter, defaulting to one process per CPU | Two independent semaphores each defaulting to "all of them" have an unbounded product. "At most N uv processes" is the guarantee a user can actually reason about; derived per-level defaults would still multiply. |
 | 2026-08 | One console binding, read through the module | `ui.console` is rebound by `--color` / `--no-color`. Importing it by name captures whichever console existed at import time, which is how the flag came to reach only half the output. |
 | 2026-08 | Test processes get their own process group | `uv run` forks the interpreter, so killing the direct child orphaned the suite and left it holding the pipes. Signalling the group is what makes a timeout able to stop a run at all. |
+| 2026-08 | The async executor owns its read buffers | `communicate()` accumulates into a list local to the call, so the cancellation a timeout performs threw away everything the suite had printed — on the path `--parallel` and every workspace run take. |
 | 2026-08 | Coverage is reported even when a version fails | Gating on a clean run meant `--coverage-fail-under` never fired on a build that had any other failure, so a coverage regression could hide behind one. The report names the versions it covers instead. |
 
 ---

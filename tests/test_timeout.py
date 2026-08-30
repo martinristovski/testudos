@@ -315,6 +315,37 @@ class TestTimeoutKeepsWhatWasPrinted:
         assert "collected 3 items" in (result.output or "")
         assert "a warning" in (result.error or "")
 
+    async def test_async_reports_output_produced_before_the_kill(
+        self, tmp_path: Path, stub_uv: StubFactory
+    ):
+        """The path most runs take: --parallel and every workspace run.
+
+        Cancelling ``communicate()`` used to discard what it had already read,
+        so this -- the common case -- was the one with no diagnostic at all.
+        """
+        stub_uv(self.PRINTS_THEN_HANGS)
+
+        result = await asyncio.wait_for(
+            run_single_test_async(plan_for(tmp_path), "3.12"), timeout=30
+        )
+
+        assert_timed_out(result)
+        assert "collected 3 items" in (result.output or "")
+        assert "a warning" in (result.error or "")
+
+    async def test_parallel_reports_output_produced_before_the_kill(
+        self, tmp_path: Path, stub_uv: StubFactory
+    ):
+        stub_uv(self.PRINTS_THEN_HANGS)
+
+        plan = plan_for(tmp_path, versions=["3.11", "3.12"], parallel=True)
+        results = await asyncio.wait_for(run_tests_parallel_async(plan), timeout=30)
+
+        assert set(results) == {"3.11", "3.12"}
+        for result in results.values():
+            assert_timed_out(result)
+            assert "collected 3 items" in (result.output or "")
+
 
 class TestTimeoutDuration:
     """A timed-out result must not claim it ran longer than its own timeout."""
