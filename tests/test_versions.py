@@ -541,6 +541,13 @@ class TestUnusableCacheFallsThrough:
 
         assert versions
 
+    def test_cache_file_stays_readable(self, temp_cache_config):
+        """A shared cache directory must not end up with a 0600 cache file."""
+        with patch("testudos.versions._fetch_from_api", return_value=[SupportedVersion("3.12")]):
+            get_supported_versions(use_cache=False)
+
+        assert temp_cache_config.cache_file.stat().st_mode & 0o777 == 0o644
+
     def test_cache_write_is_atomic(self, temp_cache_config):
         """A reader never sees a half-written file, and no temp file is left."""
         fetched = [SupportedVersion("3.13"), SupportedVersion("3.15", prerelease=True)]

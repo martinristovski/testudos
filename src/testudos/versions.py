@@ -253,6 +253,12 @@ def _save_cache(versions: list[SupportedVersion]) -> None:
         )
         with os.fdopen(fd, "w") as f:
             json.dump(data, f)
+        # mkstemp() creates the file 0600, which is narrower than the 0644 an
+        # ordinary open() produced under a default umask. The payload is a
+        # list of Python versions -- nothing private -- and a cache directory
+        # shared between users (a CI cache mount) has to stay readable, so
+        # widen it back before the file goes into place.
+        os.chmod(tmp_path, 0o644)
         os.replace(tmp_path, cache_file)
         tmp_path = None
     except OSError:
