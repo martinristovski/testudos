@@ -280,6 +280,30 @@ class TestRunner:
         return self._config
 
     @property
+    def offline(self) -> bool:
+        """Whether this run avoids the endoflife.date API.
+
+        The caller's request and the project's ``offline`` setting are
+        combined: either one being true is enough. Callers that need to
+        report or reuse the effective setting (``testudos versions`` fetches
+        supported versions itself) read it here rather than recomputing it.
+        """
+        return self._offline or self._config.offline
+
+    @property
+    def include_prerelease(self) -> bool:
+        """Whether pre-release cycles are included during auto-detection."""
+        return self._include_prerelease or self._config.include_prerelease
+
+    def use_supported_versions(self, supported: list[SupportedVersion]) -> None:
+        """Resolve against an already-fetched supported-version list.
+
+        Only useful before ``versions`` is first read; afterwards the
+        resolution is already cached and this has no effect.
+        """
+        self._supported_versions = supported
+
+    @property
     def versions(self) -> list[str]:
         """Get the resolved Python versions to test.
 
@@ -288,13 +312,11 @@ class TestRunner:
         """
         if self._resolved_versions is None:
             explicit = self._explicit_versions or self._config.python_versions
-            include_prerelease = self._include_prerelease or self._config.include_prerelease
-            offline = self._offline or self._config.offline
             self._resolved_versions = resolve_test_versions(
                 pyproject_path=self.pyproject_path,
                 explicit_versions=explicit,
-                include_prerelease=include_prerelease,
-                offline=offline,
+                include_prerelease=self.include_prerelease,
+                offline=self.offline,
                 supported=self._supported_versions,
             )
         return self._resolved_versions

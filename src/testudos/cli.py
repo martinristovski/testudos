@@ -42,7 +42,6 @@ from testudos.ui import (
 from testudos.versions import (
     VersionResolutionError,
     get_supported_versions,
-    resolve_test_versions,
 )
 from testudos.workspace import WorkspaceConfig
 
@@ -855,26 +854,43 @@ def versions(
         testudos versions --include-prerelease
         testudos versions --offline
     """
-    pyproject_path = path / "pyproject.toml"
-    effective_offline = offline or _offline_from_env()
+    # This command answers "what would `run` test?", so it has to resolve
+    # versions the way `run` does: through a TestRunner, which folds in
+    # [tool.testudos] (python-versions, offline, include-prerelease). Asking
+    # resolve_test_versions() directly used to ignore all three, so a pinned
+    # matrix was reported wrong and a project configured offline still hit
+    # the network.
+    try:
+        runner = TestRunner(
+            project_path=path,
+            include_prerelease=include_prerelease,
+            offline=offline or _offline_from_env(),
+        )
+    except Exception as e:
+        print_error(f"Loading config: {e}")
+        raise typer.Exit(1) from None
+
+    effective_offline = runner.offline
     if effective_offline:
         print_info("[bold]Offline mode:[/bold] using cached/bundled Python versions")
 
-    # Get supported versions
+    # Get supported versions. Fetching them here and handing them to the
+    # runner keeps this to a single resolution, so the API is consulted once
+    # and any fallback warning is emitted once.
     try:
         supported_versions = get_supported_versions(offline=effective_offline)
     except Exception as e:
         print_error(f"Fetching supported versions: {e}")
         raise typer.Exit(1) from None
 
+    runner.use_supported_versions(supported_versions)
+
     supported = [v.cycle for v in supported_versions]
     prereleases = {v.cycle for v in supported_versions if v.prerelease}
 
     # Get versions that would be tested
     try:
-        test_versions = resolve_test_versions(
-            pyproject_path, include_prerelease=include_prerelease, offline=effective_offline
-        )
+        test_versions = runner.versions
     except VersionResolutionError as e:
         print_error(str(e))
         raise typer.Exit(1) from None

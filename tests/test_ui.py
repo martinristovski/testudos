@@ -139,3 +139,14 @@ class TestDisplayVersionsTable:
         )
         assert "3.10" in text
         assert "Will test: 3.11, 3.12" in text
+
+    def test_lists_tested_versions_the_api_does_not_support(self) -> None:
+        """A pinned version outside the supported set still gets a row."""
+        text = capture_console_output(display_versions_table, ["3.12", "3.13"], ["3.9"])
+        assert "3.9" in text
+        assert "unsupported" in text
+        assert "Will test: 3.9" in text
+
+    def test_rows_are_version_sorted(self) -> None:
+        text = capture_console_output(display_versions_table, ["3.9", "3.10"], ["3.10"])
+        assert text.index("3.9") < text.index("3.10")
