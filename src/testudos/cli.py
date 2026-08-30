@@ -29,7 +29,12 @@ from testudos.executor import (
     check_uv_available,
 )
 from testudos.multi_cli import WorkspaceRequest, run_workspace
-from testudos.output import build_dry_run_json, build_run_result_json, write_json_output
+from testudos.output import (
+    OutputWriteError,
+    build_dry_run_json,
+    build_run_result_json,
+    write_json_output,
+)
 from testudos.runner import RunOptions, RunPlan, TestRunner
 from testudos.ui import (
     ParallelProgressDisplay,
@@ -58,6 +63,19 @@ app.add_typer(coverage_app, name="coverage")
 # short deny-list as "yes" meant TESTUDOS_OFFLINE=no turned offline mode ON --
 # silently, and in the direction opposite to what the user asked for.
 _FALSEY_ENV_VALUES = frozenset({"", "0", "false", "no", "off", "n", "f"})
+
+
+def _write_json_or_exit(payload: dict[str, object], output: Path | None) -> None:
+    """Write the payload, reporting a bad --output path rather than raising.
+
+    The run has already finished by the time this is reached, so a traceback
+    here loses its results to a message about a directory.
+    """
+    try:
+        write_json_output(payload, output)
+    except OutputWriteError as e:
+        print_error(str(e))
+        raise typer.Exit(1) from None
 
 
 def _offline_from_env() -> bool:
@@ -764,7 +782,7 @@ def run(
     # Handle dry-run mode
     if dry_run:
         if json_mode:
-            write_json_output(build_dry_run_json(plan), output)
+            _write_json_or_exit(build_dry_run_json(plan), output)
         else:
             _display_dry_run(plan)
         return
@@ -837,7 +855,7 @@ def run(
         )
 
     if json_mode:
-        write_json_output(
+        _write_json_or_exit(
             build_run_result_json(
                 results,
                 wall_clock_time=wall_clock_time,

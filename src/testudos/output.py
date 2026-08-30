@@ -238,15 +238,34 @@ def build_dry_run_json(plan: RunPlan) -> dict[str, object]:
     }
 
 
+class OutputWriteError(Exception):
+    """Raised when a ``--output`` path cannot be written."""
+
+
 def write_json_output(data: dict[str, object], output: Path | None) -> None:
     """Write a JSON payload to a file or stdout.
+
+    A missing parent directory is created: ``--output`` is a CI-facing flag,
+    and naming a directory that does not exist yet is the ordinary first use.
+    Anything else that stops the write is raised as an OutputWriteError for
+    the CLI to report, because the alternative -- a traceback about the
+    output path -- arrives at the worst possible moment, with a completed
+    test run's results behind it.
 
     Args:
         data: JSON-serializable payload
         output: File path to write to, or None to print to stdout
+
+    Raises:
+        OutputWriteError: If the file cannot be written
     """
     text = json.dumps(data, indent=2)
-    if output is not None:
-        output.write_text(text + "\n")
-    else:
+    if output is None:
         print(text)
+        return
+
+    try:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(text + "\n")
+    except OSError as e:
+        raise OutputWriteError(f"Cannot write --output {output}: {e}") from e

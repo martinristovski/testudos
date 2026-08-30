@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.27.9] - 2026-08-30
+
+### Fixed
+- `--output` into a directory that does not exist creates it, rather than
+  ending the command in an unhandled `FileNotFoundError`. `--output` is
+  CI-facing, so naming a not-yet-existing reports directory is the ordinary
+  first use. ([#87](https://github.com/martinristovski/testudos/issues/87))
+- An `--output` path that genuinely cannot be written -- a directory in the
+  way, no permission, a full disk -- is reported as an error and exits 1
+  instead of raising a traceback. It lands at the worst moment: the whole test
+  run has finished, and its results were being lost to a message about the
+  output path.
+
 ## [0.27.8] - 2026-08-30
 
 ### Fixed
