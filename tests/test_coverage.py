@@ -16,6 +16,7 @@ from testudos.coverage import (
     generate_coverage_report,
     get_combined_coverage_path,
     get_coverage_data_path,
+    host_coverage_pin,
     host_coverage_version,
     list_coverage_data_files,
     run_coverage_combine,
@@ -203,6 +204,24 @@ class TestHostCoverageVersion:
     def test_version_is_parsed(self, mock_run, stdout, expected):
         mock_run.return_value = MagicMock(returncode=0, stdout=stdout)
         assert host_coverage_version() == expected
+
+    @pytest.mark.parametrize(
+        ("version_line", "expected"),
+        [
+            ("Coverage.py, version 7.13.0 with C extension\n", "7.13.0"),
+            ("Coverage.py, version 7.6 with C extension\n", "7.6"),
+            # Not on PyPI under this name: pinning to it would turn a working
+            # run into a resolution failure, which is worse than the skew.
+            ("Coverage.py, version 8.0.0b1 without C extension\n", None),
+            ("Coverage.py, version 7.14.0a0.dev1\n", None),
+            ("Coverage.py, version 7.6.0+ubuntu1\n", None),
+            ("something unexpected\n", None),
+        ],
+    )
+    @patch("testudos.coverage.subprocess.run")
+    def test_only_a_plain_release_is_pinnable(self, mock_run, version_line, expected):
+        mock_run.return_value = MagicMock(returncode=0, stdout=version_line)
+        assert host_coverage_pin() == expected
 
     @patch("testudos.coverage.subprocess.run")
     def test_a_missing_coverage_has_no_version(self, mock_run):

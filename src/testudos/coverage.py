@@ -236,8 +236,26 @@ def host_coverage_version() -> str | None:
     if output is None:
         return None
     # "Coverage.py, version 7.13.0 with C extension"
-    match = re.search(r"version\s+(\d+(?:\.\d+)*(?:[a-z]+\d*)?)", output)
+    match = re.search(r"version\s+(\S+)", output)
     return match.group(1) if match else None
+
+
+def host_coverage_pin() -> str | None:
+    """The host's coverage version, when it is safe to pin the env to it.
+
+    Only a plain release is pinnable. A host running a pre-release, a dev
+    build or a locally patched coverage would otherwise have the isolated
+    environment ask PyPI for a version that is not there, turning a run that
+    used to work into a resolution failure -- a worse outcome than the skew
+    this pin exists to prevent, which at least only affects combining.
+
+    Returns:
+        A version like "7.13.0", or None to leave coverage unpinned.
+    """
+    version = host_coverage_version()
+    if version is None or not re.fullmatch(r"\d+(?:\.\d+){0,2}", version):
+        return None
+    return version
 
 
 def check_coverage_available() -> bool:

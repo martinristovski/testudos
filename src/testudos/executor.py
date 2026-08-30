@@ -35,7 +35,7 @@ from testudos.coverage import (
     detect_coverage_source,
     ensure_coverage_dir,
     get_coverage_data_path,
-    host_coverage_version,
+    host_coverage_pin,
 )
 from testudos.python_version import InvalidPythonVersionError, PythonVersion
 
@@ -561,9 +561,10 @@ def build_test_command(plan: RunPlan, version: str) -> list[str]:
         # version, and a newer writer and an older reader do not
         # interoperate, so the environment gets the host's version rather
         # than whatever is newest on PyPI today. Unpinned when the host copy
-        # cannot be interrogated -- that is the old behaviour, and the
-        # combine step names the skew if it bites.
-        coverage_version = host_coverage_version()
+        # cannot be interrogated, or is not a plain release PyPI would have
+        # -- that is the old behaviour, and the combine step names the skew
+        # if it bites.
+        coverage_version = host_coverage_pin()
         cmd.extend(["--with", f"coverage=={coverage_version}" if coverage_version else "coverage"])
 
     # `uv run --isolated` installs the project and its *runtime* dependencies.

@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   -- a long-lived CI image, a lockfile-pinned dev environment -- every project
   on it started failing to combine.
   ([#76](https://github.com/martinristovski/testudos/issues/76))
+  The pin applies only to a plain release version: a host running a
+  pre-release, a dev build or a locally patched coverage is left unpinned,
+  since asking PyPI for a version that is not there would turn a working run
+  into a resolution failure.
 - A combine failure caused by that skew now says so. coverage's own message
   names the data file and the two schema numbers, but not the fact that two
   different coverage versions were involved, which is the piece of information
