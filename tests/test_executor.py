@@ -155,60 +155,92 @@ class TestBuildTestCommand:
 class TestRunSingleTest:
     """Tests for run_single_test."""
 
-    def test_successful_run(self):
+    # These patch subprocess.Popen, which is what run_single_test uses: run()
+    # kills only the direct child on timeout, leaving the real test process
+    # orphaned. Every plan here is pinned to tmp_path rather than the default
+    # working directory -- with the repo root, a patch that stops matching the
+    # implementation makes these tests really invoke `uv run ... pytest` on
+    # testudos itself, and each level spawns another.
+
+    @staticmethod
+    def _popen(mock_popen, *, returncode=0, stdout="", stderr=""):
+        """Point a patched Popen at one finished process."""
+        proc = MagicMock()
+        proc.communicate.return_value = (stdout, stderr)
+        proc.returncode = returncode
+        mock_popen.return_value = proc
+        return proc
+
+    def test_successful_run(self, tmp_path):
         """Test successful test run."""
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(
-                returncode=0,
-                stdout="test output",
-                stderr="",
-            )
+        with patch("subprocess.Popen") as mock_popen:
+            self._popen(mock_popen, returncode=0, stdout="test output", stderr="")
 
             result = run_single_test(
-                RunPlan(test_command="pytest", test_args=[], capture_output=True), "3.11"
+                RunPlan(
+                    test_command="pytest",
+                    test_args=[],
+                    working_dir=tmp_path,
+                    capture_output=True,
+                ),
+                "3.11",
             )
 
             assert result.success is True
             assert result.return_code == 0
             assert result.version == "3.11"
-            mock_run.assert_called_once()
+            assert result.output == "test output"
+            mock_popen.assert_called_once()
 
-    def test_failed_run(self):
+    def test_failed_run(self, tmp_path):
         """Test failed test run."""
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(
-                returncode=1,
-                stdout="",
-                stderr="test failed",
-            )
+        with patch("subprocess.Popen") as mock_popen:
+            self._popen(mock_popen, returncode=1, stdout="", stderr="test failed")
 
             result = run_single_test(
-                RunPlan(test_command="pytest", test_args=[], capture_output=True), "3.11"
+                RunPlan(
+                    test_command="pytest",
+                    test_args=[],
+                    working_dir=tmp_path,
+                    capture_output=True,
+                ),
+                "3.11",
             )
 
             assert result.success is False
             assert result.return_code == 1
+            assert result.error == "test failed"
 
-    def test_uv_not_found(self):
+    def test_uv_not_found(self, tmp_path):
         """Test when uv is not found."""
-        with patch("subprocess.run", side_effect=FileNotFoundError):
-            result = run_single_test(RunPlan(test_command="pytest", test_args=[]), "3.11")
+        with patch("subprocess.Popen", side_effect=FileNotFoundError):
+            result = run_single_test(
+                RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path), "3.11"
+            )
 
             assert result.success is False
             assert result.return_code == -1
             assert "uv not found" in result.error
 
-    def test_capture_output_disabled(self):
+    def test_capture_output_disabled(self, tmp_path):
         """Test with output capture disabled."""
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0)
+        with patch("subprocess.Popen") as mock_popen:
+            self._popen(mock_popen, returncode=0, stdout=None, stderr=None)
 
             result = run_single_test(
-                RunPlan(test_command="pytest", test_args=[], capture_output=False), "3.11"
+                RunPlan(
+                    test_command="pytest",
+                    test_args=[],
+                    working_dir=tmp_path,
+                    capture_output=False,
+                ),
+                "3.11",
             )
 
             assert result.output is None
             assert result.error is None
+            # Nothing is piped when output streams to the terminal.
+            assert mock_popen.call_args.kwargs["stdout"] is None
 
 
 class TestRunTestsSequential:

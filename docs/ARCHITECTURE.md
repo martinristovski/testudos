@@ -175,6 +175,14 @@ added to the environment too.
 | `run_tests_sequential_async` | one at a time, awaited | captured |
 | `run_tests_parallel_async` | semaphore-bounded | captured |
 
+Every test process is spawned as its own process-group leader
+(`start_new_session=True`), and a timeout signals the whole group rather than
+the process testudos started. `uv run` forks the interpreter that runs the
+tests, so killing only the direct child left the suite alive holding the
+inherited pipes — which made `await proc.wait()` block forever and turned the
+timeout into the hang it was meant to prevent. Every wait on that path is
+bounded for the same reason.
+
 The async sequential variant exists so several `TestRunner`s can make
 progress at once. A blocking `subprocess.run()` inside a coroutine would stall
 the event loop, serialising the packages the multi-package runner is trying to
@@ -324,13 +332,14 @@ worse than no exception type.
 | 2026-08 | Test arguments are not validated | `shell=False` is the whole control; a metacharacter filter on top stopped nothing and rejected every argument containing a `$`. Validation that cannot fail usefully still reads as protection. |
 | 2026-08 | One shared limiter, defaulting to one process per CPU | Two independent semaphores each defaulting to "all of them" have an unbounded product. "At most N uv processes" is the guarantee a user can actually reason about; derived per-level defaults would still multiply. |
 | 2026-08 | One console binding, read through the module | `ui.console` is rebound by `--color` / `--no-color`. Importing it by name captures whichever console existed at import time, which is how the flag came to reach only half the output. |
+| 2026-08 | Test processes get their own process group | `uv run` forks the interpreter, so killing the direct child orphaned the suite and left it holding the pipes. Signalling the group is what makes a timeout able to stop a run at all. |
 | 2026-08 | Coverage is reported even when a version fails | Gating on a clean run meant `--coverage-fail-under` never fired on a build that had any other failure, so a coverage regression could hide behind one. The report names the versions it covers instead. |
 
 ---
 
 ## Testing
 
-347 tests. The suite is hermetic: `tests/conftest.py` stubs the endoflife.date
+455 tests. The suite is hermetic: `tests/conftest.py` stubs the endoflife.date
 API with a canned response and redirects the version cache per test, and the
 stub raises on any other host so a new network call cannot slip in. Contract
 tests exercise the real parsing path against that response.

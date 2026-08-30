@@ -1,0 +1,291 @@
+"""Timeouts must end a run, and take the whole process tree with them.
+
+`uv run` forks the interpreter that actually runs the tests, so a real run is
+`testudos -> uv -> python`. Killing only the direct child left the test process
+alive and holding the inherited pipes, which made the async executor's wait
+never return: the timeout hung the run instead of ending it (#67), and every
+path orphaned the runaway suite (#68).
+
+Nothing here needs `uv` or the network. A stub `uv` on PATH forks a grandchild
+that outlives it, which is the shape that matters -- the grandchild keeps
+appending to a marker file, so "did the tree actually die?" is answered by
+whether that file stops growing rather than by inspecting process state, which
+varies with how the sandbox reaps orphans.
+
+Two stub shapes matter, and only the second catches a group id derived with
+os.getpgid(): one where `uv` waits on the interpreter, and one where it exits
+straight after forking, which is what the real `uv run` does. Once the leader
+is reaped its pid no longer resolves to a group, so the surviving tree would
+never be signalled.
+"""
+
+import asyncio
+import contextlib
+import os
+import signal
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+
+from testudos.executor import (
+    TestResult,
+    run_single_test,
+    run_single_test_async,
+    run_tests_parallel_async,
+)
+from testudos.runner import RunPlan
+
+pytestmark = pytest.mark.skipif(
+    os.name != "posix", reason="process-group termination is POSIX-only"
+)
+
+# Long enough that the grandchild is unambiguously still running when the
+# timeout fires, short enough that the suite stays quick.
+TIMEOUT = 1.0
+STUB_LIFETIME = 600
+
+StubFactory = Callable[[str], Path]
+
+
+@pytest.fixture
+def stub_uv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[StubFactory]:
+    """Put a stub `uv` on PATH, and make sure nothing it forked outlives the test.
+
+    The teardown matters as much as the fixture: these stubs deliberately fork
+    processes built to survive their parent, so a failing assertion -- exactly
+    what a regression here produces -- would otherwise leak a spinning process
+    into the developer's machine or the CI runner.
+    """
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+
+    def make(body: str) -> Path:
+        """Write the stub and return the marker its grandchild appends to."""
+        marker = tmp_path / "grandchild.log"
+        stub = bindir / "uv"
+        stub.write_text(body.format(marker=marker, lifetime=STUB_LIFETIME))
+        stub.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+        return marker
+
+    yield make
+
+    _kill_survivors(tmp_path)
+
+
+def _kill_survivors(tmp_path: Path) -> None:
+    """Kill anything still referencing this test's tmp_path.
+
+    The stubs fork processes designed to outlive their parent, so a failed
+    assertion would otherwise leak one that spins forever.
+    """
+    proc_fs = Path("/proc")
+    if not proc_fs.is_dir():  # pragma: no cover - Linux-only best effort
+        return
+    for entry in proc_fs.iterdir():
+        if not entry.name.isdigit():
+            continue
+        with contextlib.suppress(OSError):
+            if str(tmp_path) in (entry / "cmdline").read_bytes().decode(errors="replace"):
+                os.kill(int(entry.name), signal.SIGKILL)
+
+
+# `uv` waits on the interpreter it forked: the leader is still alive when the
+# timeout fires.
+UV_WAITS = (
+    "#!/bin/sh\n"
+    "# Stand in for `uv run`: the work happens in a forked grandchild that\n"
+    "# inherits our stdout/stderr, exactly as the real interpreter does.\n"
+    '( while true; do echo tick >> "{marker}"; sleep 0.05; done ) &\n'
+    "sleep {lifetime}\n"
+)
+
+# `uv` hands off and exits, which is what the real one does. The leader is
+# reaped before the timeout fires, so its pid no longer resolves to a group.
+UV_EXITS = '#!/bin/sh\n( while true; do echo tick >> "{marker}"; sleep 0.05; done ) &\nexit 0\n'
+
+
+def plan_for(
+    tmp_path: Path,
+    *,
+    timeout: float | None = TIMEOUT,
+    versions: list[str] | None = None,
+    parallel: bool = False,
+) -> RunPlan:
+    # Built in one go: RunPlan.__post_init__ renders the argv per version, so
+    # assigning .versions afterwards leaves those commands stale.
+    return RunPlan(
+        versions=versions or ["3.12"],
+        working_dir=tmp_path,
+        timeout=timeout,
+        parallel=parallel,
+        capture_output=True,
+    )
+
+
+def assert_tree_is_dead(marker: Path) -> None:
+    """The grandchild has stopped running, so the marker stops growing."""
+    # A process killed microseconds ago may still have a write in flight.
+    time.sleep(0.3)
+    before = marker.stat().st_size if marker.exists() else 0
+    time.sleep(0.5)
+    after = marker.stat().st_size if marker.exists() else 0
+    assert after == before, (
+        "the process tree outlived the run: the grandchild is still writing "
+        f"({before} -> {after} bytes)"
+    )
+
+
+def assert_timed_out(result: TestResult) -> None:
+    assert result.success is False
+    assert "timed out" in (result.error or "")
+
+
+class TestTimeoutEndsTheRun:
+    """A timeout returns promptly and leaves nothing behind."""
+
+    def test_sequential_timeout_kills_the_tree(self, tmp_path: Path, stub_uv: StubFactory):
+        marker = stub_uv(UV_WAITS)
+
+        started = time.monotonic()
+        result = run_single_test(plan_for(tmp_path), "3.12")
+        elapsed = time.monotonic() - started
+
+        assert_timed_out(result)
+        assert elapsed < STUB_LIFETIME / 10, f"took {elapsed:.1f}s; the timeout did not end it"
+        assert_tree_is_dead(marker)
+
+    async def test_async_timeout_kills_the_tree(self, tmp_path: Path, stub_uv: StubFactory):
+        marker = stub_uv(UV_WAITS)
+
+        # Bounded so a regression fails the test instead of hanging the suite --
+        # an unbounded wait here is the bug under test.
+        started = time.monotonic()
+        result = await asyncio.wait_for(
+            run_single_test_async(plan_for(tmp_path), "3.12"), timeout=30
+        )
+        elapsed = time.monotonic() - started
+
+        assert_timed_out(result)
+        assert elapsed < STUB_LIFETIME / 10, f"took {elapsed:.1f}s; the timeout did not end it"
+        assert_tree_is_dead(marker)
+
+    async def test_parallel_timeout_kills_the_tree(self, tmp_path: Path, stub_uv: StubFactory):
+        """The path most runs take: --parallel goes through the async executor."""
+        marker = stub_uv(UV_WAITS)
+
+        plan = plan_for(tmp_path, versions=["3.11", "3.12"], parallel=True)
+        results = await asyncio.wait_for(run_tests_parallel_async(plan), timeout=30)
+
+        assert set(results) == {"3.11", "3.12"}
+        for result in results.values():
+            assert_timed_out(result)
+        assert_tree_is_dead(marker)
+
+
+class TestLeaderExitsBeforeTheTimeout:
+    """The shape the real `uv run` has, and the one a getpgid lookup misses.
+
+    `uv` execs the interpreter and exits, so by the time the timeout fires the
+    leader has been reaped. Deriving the group from os.getpgid(leader_pid) then
+    raises, no signal is sent to the group, and the suite runs on -- the very
+    orphan this module exists to prevent.
+    """
+
+    def test_sequential_kills_the_tree_after_the_leader_exits(
+        self, tmp_path: Path, stub_uv: StubFactory
+    ):
+        marker = stub_uv(UV_EXITS)
+
+        result = run_single_test(plan_for(tmp_path), "3.12")
+
+        assert_timed_out(result)
+        assert_tree_is_dead(marker)
+
+    async def test_async_kills_the_tree_after_the_leader_exits(
+        self, tmp_path: Path, stub_uv: StubFactory
+    ):
+        marker = stub_uv(UV_EXITS)
+
+        result = await asyncio.wait_for(
+            run_single_test_async(plan_for(tmp_path), "3.12"), timeout=30
+        )
+
+        assert_timed_out(result)
+        assert_tree_is_dead(marker)
+
+
+class TestTimeoutKeepsWhatWasPrinted:
+    """Where the suite got to before it hung is usually the only clue."""
+
+    PRINTS_THEN_HANGS = (
+        "#!/bin/sh\necho 'collected 3 items'\necho 'a warning' >&2\nsleep {lifetime}\n"
+    )
+
+    def test_sequential_reports_output_produced_before_the_kill(
+        self, tmp_path: Path, stub_uv: StubFactory
+    ):
+        stub_uv(self.PRINTS_THEN_HANGS)
+
+        result = run_single_test(plan_for(tmp_path), "3.12")
+
+        assert_timed_out(result)
+        assert "collected 3 items" in (result.output or "")
+        assert "a warning" in (result.error or "")
+
+
+class TestTimeoutDuration:
+    """A timed-out result must not claim it ran longer than its own timeout."""
+
+    IGNORES_SIGTERM = "#!/bin/sh\ntrap '' TERM\necho started\nsleep {lifetime}\n"
+
+    def test_duration_excludes_the_time_spent_killing(self, tmp_path: Path, stub_uv: StubFactory):
+        stub_uv(self.IGNORES_SIGTERM)
+
+        result = run_single_test(plan_for(tmp_path), "3.12")
+
+        assert_timed_out(result)
+        # The stub ignores SIGTERM, so termination burns the whole grace
+        # period; the reported duration is the run, not the cleanup.
+        assert result.duration is not None
+        assert result.duration < TIMEOUT * 3, (
+            f"duration {result.duration:.1f}s includes the termination grace period"
+        )
+
+
+class TestCancellationKillsTheTree:
+    """Ctrl-C must not leave the suite running."""
+
+    async def test_cancelling_the_run_kills_the_tree(self, tmp_path: Path, stub_uv: StubFactory):
+        marker = stub_uv(UV_WAITS)
+
+        # No timeout: cancellation, not expiry, is what stops this one.
+        task = asyncio.create_task(run_single_test_async(plan_for(tmp_path, timeout=None), "3.12"))
+
+        # Let the stub get far enough to fork its grandchild -- bounded, since
+        # an unbounded wait is exactly the failure mode this module is about.
+        deadline = time.monotonic() + 30
+        while not marker.exists():
+            assert time.monotonic() < deadline, "the stub never ran; is it on PATH?"
+            await asyncio.sleep(0.05)
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=30)
+
+        assert_tree_is_dead(marker)
+
+
+class TestTimeoutIsStillOptional:
+    """A run without a timeout is unaffected by any of the above."""
+
+    def test_no_timeout_runs_to_completion(self, tmp_path: Path, stub_uv: StubFactory):
+        stub_uv("#!/bin/sh\necho ran\nexit 0\n")
+
+        result = run_single_test(plan_for(tmp_path, timeout=None), "3.12")
+
+        assert result.success is True
+        assert result.return_code == 0
+        assert "ran" in (result.output or "")

@@ -4,18 +4,24 @@ This module handles running tests across multiple Python versions
 using uv's isolated environment feature.
 
 Security Note:
-    All command arguments are passed as a list to subprocess.run() without
-    shell=True, which prevents shell injection attacks. The validation
-    functions below add additional safety by rejecting potentially
-    dangerous input patterns.
+    Commands are always executed as an argv list with shell=False, so shell
+    metacharacters are inert bytes: there is no shell for them to reach. The
+    validation below is not a second boundary -- it catches values that would
+    otherwise produce a confusing `uv` failure. See docs/ARCHITECTURE.md.
+
+Process lifecycle:
+    Test processes lead their own process group and are signalled as a group,
+    because `uv run` forks the interpreter that actually runs the tests.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import re
 import shlex
+import signal
 import subprocess
 import time
 from collections.abc import Callable
@@ -301,6 +307,104 @@ class TestResult:
     skipped: bool = False
 
 
+# How long a doomed process tree gets to exit on its own before SIGKILL.
+TERMINATE_GRACE_PERIOD = 5.0
+
+# Process groups are a POSIX concept. Windows would need
+# CREATE_NEW_PROCESS_GROUP plus taskkill; testudos is not tested there, so the
+# helpers below degrade to killing the direct child, which is what they did
+# before process groups existed.
+_HAVE_PROCESS_GROUPS = hasattr(os, "killpg") and hasattr(os, "getpgid")
+
+
+# Spawn every test process as its own process-group leader.
+#
+# ``uv run`` forks the interpreter that actually runs the tests, so the tree is
+# ``testudos -> uv -> python``. Killing only ``uv`` leaves the test process
+# alive, and since it inherited the pipes they stay open: the async executor's
+# ``await proc.wait()`` then never returned, and a timeout hung the run instead
+# of ending it. A process group is what makes the whole tree signallable.
+#
+# ``subprocess`` accepts and ignores this on Windows, so passing False there is
+# a no-op rather than a special case at each call site.
+START_NEW_SESSION = _HAVE_PROCESS_GROUPS
+
+
+def _signal_group(pgid: int, sig: int) -> None:
+    """Signal a process group, ignoring one that has already exited."""
+    with contextlib.suppress(OSError):
+        os.killpg(pgid, sig)
+
+
+def _group_of(pid: int) -> int | None:
+    """The group led by a child we spawned, or None if it does not lead one.
+
+    ``start_new_session`` makes the child its own group leader, so the group
+    id *is* the child's pid. Deriving it that way rather than asking
+    ``os.getpgid()`` matters: ``uv`` exits as soon as it has handed off to the
+    interpreter, and once the leader is reaped ``getpgid`` raises — precisely
+    when the surviving grandchild still needs killing. It is also the safer
+    failure mode, since a pid that leads no group resolves to no group at all
+    rather than to whichever group the pid happens to sit in.
+    """
+    return pid if START_NEW_SESSION else None
+
+
+def _first_signal(interrupted: bool) -> int:
+    """What to send before SIGKILL.
+
+    An interrupted run forwards SIGINT, because that is what Ctrl-C used to
+    deliver before the child got its own session: pytest handles SIGINT by
+    running fixture teardown, flushing coverage and printing a summary, and
+    dies silently on SIGTERM. A timeout is not a user interrupt, so it asks
+    for a plain SIGTERM.
+    """
+    return signal.SIGINT if interrupted else signal.SIGTERM
+
+
+def _terminate_process_group(proc: subprocess.Popen[str], *, interrupted: bool = False) -> None:
+    """Stop a test run and everything it started."""
+    pgid = _group_of(proc.pid)
+    if pgid is None:
+        proc.kill()
+        return
+
+    _signal_group(pgid, _first_signal(interrupted))
+    try:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=TERMINATE_GRACE_PERIOD)
+    finally:
+        # In a finally so a second Ctrl-C landing in the wait above cannot
+        # skip it: a tree that ignored the first signal must still be killed.
+        _signal_group(pgid, signal.SIGKILL)
+
+
+async def _terminate_process_group_async(
+    proc: asyncio.subprocess.Process, *, interrupted: bool = False
+) -> None:
+    """Async counterpart of :func:`_terminate_process_group`.
+
+    Every wait here is bounded. The bug this exists for was an unbounded
+    ``await proc.wait()`` that a surviving grandchild could block forever, so
+    no path through this function may be able to do that again.
+    """
+    pgid = _group_of(proc.pid)
+    if pgid is None:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+    else:
+        _signal_group(pgid, _first_signal(interrupted))
+
+    try:
+        # CancelledError is suppressed too: this runs while the task is being
+        # cancelled, and a second cancellation must not skip the SIGKILL.
+        with contextlib.suppress(asyncio.TimeoutError, asyncio.CancelledError):
+            await asyncio.wait_for(proc.wait(), timeout=TERMINATE_GRACE_PERIOD)
+    finally:
+        if pgid is not None:
+            _signal_group(pgid, signal.SIGKILL)
+
+
 def check_uv_available() -> bool:
     """Check if uv is available on the system.
 
@@ -454,42 +558,68 @@ def run_single_test(plan: RunPlan, version: str) -> TestResult:
         ensure_coverage_dir(plan.working_dir or Path("."))
 
     start_time = time.time()
+    pipe = subprocess.PIPE if capture_output else None
+
+    # Popen rather than subprocess.run: run() kills only the direct child on
+    # timeout, which leaves the test process orphaned and still writing to the
+    # project (and, on Windows, still holding the pipes run() then waits on).
     try:
-        result = subprocess.run(
+        proc = subprocess.Popen(
             cmd,
-            capture_output=capture_output,
+            stdout=pipe,
+            stderr=pipe,
             text=True,
             cwd=plan.working_dir,
-            timeout=plan.timeout,
-        )
-        duration = time.time() - start_time
-
-        return TestResult(
-            version=version,
-            success=result.returncode == 0,
-            return_code=result.returncode,
-            output=result.stdout if capture_output else None,
-            error=result.stderr if capture_output else None,
-            duration=duration,
-        )
-    except subprocess.TimeoutExpired:
-        duration = time.time() - start_time
-        return TestResult(
-            version=version,
-            success=False,
-            return_code=-1,
-            error=f"Test timed out after {plan.timeout} seconds",
-            duration=duration,
+            start_new_session=START_NEW_SESSION,
         )
     except FileNotFoundError:
-        duration = time.time() - start_time
         return TestResult(
             version=version,
             success=False,
             return_code=-1,
             error="uv not found. Install from https://docs.astral.sh/uv/",
+            duration=time.time() - start_time,
+        )
+
+    try:
+        stdout, stderr = proc.communicate(timeout=plan.timeout)
+    except subprocess.TimeoutExpired:
+        # Measured before termination: the grace period is time spent stopping
+        # the run, not running it, and reporting 310s against a 300s timeout
+        # reads as a contradiction in the results table.
+        duration = time.time() - start_time
+        _terminate_process_group(proc)
+        # Now that the tree is gone the pipes are closed, so this drains
+        # whatever the suite managed to print before it was stopped. Worth
+        # keeping: it is usually the only clue to where the suite hung.
+        stdout, stderr = None, None
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            stdout, stderr = proc.communicate(timeout=TERMINATE_GRACE_PERIOD)
+
+        timed_out = f"Test timed out after {plan.timeout} seconds"
+        return TestResult(
+            version=version,
+            success=False,
+            return_code=-1,
+            output=stdout if capture_output else None,
+            error=f"{timed_out}\n{stderr}" if capture_output and stderr else timed_out,
             duration=duration,
         )
+    except KeyboardInterrupt:
+        # The child leads its own session, so Ctrl-C at the terminal no longer
+        # reaches it. Forward the interrupt to the tree rather than orphaning
+        # it, and let the suite shut itself down the way it always did.
+        _terminate_process_group(proc, interrupted=True)
+        raise
+
+    return TestResult(
+        version=version,
+        success=proc.returncode == 0,
+        return_code=proc.returncode,
+        output=stdout if capture_output else None,
+        error=stderr if capture_output else None,
+        duration=time.time() - start_time,
+    )
 
 
 async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
@@ -516,6 +646,7 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=plan.working_dir,
+            start_new_session=START_NEW_SESSION,
         )
         try:
             stdout, stderr = await asyncio.wait_for(
@@ -523,10 +654,17 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
                 timeout=plan.timeout,
             )
         except asyncio.TimeoutError:
-            # Kill the process on timeout
-            proc.kill()
-            await proc.wait()
+            # Take down the whole tree, not just `uv`: a surviving grandchild
+            # holds the pipes open, and waiting on the transport then never
+            # returns -- which is how a timeout used to hang the run.
+            #
+            # Output printed before the kill is lost here, unlike the
+            # sequential path: cancelling communicate() discards what it had
+            # already read, and recovering it means owning the read buffers.
+            # That is a change to the busiest path in the executor, so it is
+            # left to its own PR.
             duration = time.time() - start_time
+            await _terminate_process_group_async(proc)
             return TestResult(
                 version=version,
                 success=False,
@@ -534,6 +672,11 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
                 error=f"Test timed out after {plan.timeout} seconds",
                 duration=duration,
             )
+        except asyncio.CancelledError:
+            # Ctrl-C, or a sibling package failing the gather. The child leads
+            # its own session, so nothing else will stop it.
+            await _terminate_process_group_async(proc, interrupted=True)
+            raise
 
         duration = time.time() - start_time
 
