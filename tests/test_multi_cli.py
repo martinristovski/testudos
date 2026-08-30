@@ -105,6 +105,67 @@ class TestMultiPackageRouting:
         request = mock_run.call_args.args[0]
         assert [p.name for p in request.paths] == ["pkg-a", "pkg-b"]
 
+    def test_package_options_alone_do_not_add_the_current_directory(self, packages, monkeypatch):
+        """--package names the packages; the cwd is not silently one of them."""
+        elsewhere = packages[0].parent / "not-a-package"
+        elsewhere.mkdir()
+        monkeypatch.chdir(elsewhere)
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.run_workspace") as mock_run,
+        ):
+            result = runner.invoke(
+                app,
+                ["run", "--package", str(packages[0]), "--package", str(packages[1])],
+            )
+
+        assert result.exit_code == 0
+        request = mock_run.call_args.args[0]
+        assert [p.name for p in request.paths] == ["pkg-a", "pkg-b"]
+
+    def test_a_named_current_directory_is_still_tested(self, packages, monkeypatch):
+        """`testudos run . --package ./other` means both, and still does."""
+        monkeypatch.chdir(packages[0])
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.run_workspace") as mock_run,
+        ):
+            result = runner.invoke(app, ["run", ".", "--package", str(packages[1])])
+
+        assert result.exit_code == 0
+        request = mock_run.call_args.args[0]
+        assert [p.name for p in request.paths] == ["pkg-a", "pkg-b"]
+
+    def test_one_package_option_is_a_single_package_run(self, packages, monkeypatch):
+        """One --package is one package, not that package plus the cwd."""
+        monkeypatch.chdir(packages[0])
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.run_workspace") as mock_run,
+        ):
+            result = runner.invoke(app, ["run", "--package", str(packages[1]), "--dry-run"])
+
+        assert result.exit_code == 0
+        mock_run.assert_not_called()
+        assert str(packages[1]) in strip_ansi(result.stdout).replace("\n", "")
+
+    def test_bare_run_still_tests_the_current_directory(self, packages, monkeypatch):
+        """No positional and no --package still means "test where I am"."""
+        monkeypatch.chdir(packages[0])
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.run_workspace") as mock_run,
+        ):
+            result = runner.invoke(app, ["run", "--dry-run"])
+
+        assert result.exit_code == 0
+        mock_run.assert_not_called()
+        assert str(packages[0]) in strip_ansi(result.stdout).replace("\n", "")
+
     def test_discover_routes_to_the_workspace(self, packages, tmp_path):
         with (
             patch("testudos.cli.check_uv_available", return_value=True),

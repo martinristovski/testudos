@@ -136,8 +136,12 @@ is already running by the time the first failure is known.
 testudos run --package ./pkg1 --package ./pkg2   # explicit packages (-k)
 testudos run ./monorepo --discover               # every dir with a pyproject.toml (-d)
 testudos run ./pkg1 --package ./pkg2 --package-jobs 2   # cap package concurrency (-J)
-testudos run --package ./pkg2 --no-parallel-packages    # one package at a time
+testudos run --package ./pkg1 --package ./pkg2 --no-parallel-packages   # one at a time
 ```
+
+`--package` names the packages to test. The current directory is included
+only when you name it (`testudos run . --package ./other`), so the first
+example above tests exactly the two packages it lists.
 
 Package-level and version-level concurrency are independent: `--parallel` /
 `--jobs` control versions within a package, `--parallel-packages` /
