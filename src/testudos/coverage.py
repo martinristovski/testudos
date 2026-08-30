@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
+from testudos.python_version import version_sort_key
+
 if sys.version_info >= (3, 11):
     import tomllib
 else:
@@ -641,20 +643,30 @@ def clean_coverage_data(working_dir: Path) -> None:
         shutil.rmtree(coverage_dir)
 
 
+def coverage_data_version(data_file: Path) -> str:
+    """The Python version a per-version data file holds coverage for."""
+    return data_file.name.removeprefix(".coverage.")
+
+
 def list_coverage_data_files(working_dir: Path) -> list[Path]:
-    """List all version-specific coverage data files.
+    """List version-specific coverage data files, oldest Python version first.
+
+    Sorted by version rather than by name: a plain sort on the filename puts
+    "3.10" before "3.9", and would put "3.14rc1" wherever the string happens
+    to fall. ``version_sort_key`` is the project's one answer to that.
 
     Args:
         working_dir: Project working directory
 
     Returns:
-        List of coverage data file paths
+        List of coverage data file paths, in Python version order
     """
     coverage_dir = working_dir / COVERAGE_DIR
     if not coverage_dir.exists():
         return []
 
     # Match .coverage.X.Y pattern (version-specific files)
-    return sorted(
+    files = [
         f for f in coverage_dir.glob(".coverage.*") if re.match(r"\.coverage\.\d+\.\d+", f.name)
-    )
+    ]
+    return sorted(files, key=lambda f: version_sort_key(coverage_data_version(f)))

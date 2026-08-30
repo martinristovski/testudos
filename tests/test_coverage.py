@@ -13,6 +13,7 @@ from testudos.coverage import (
     CoverageSummary,
     check_coverage_available,
     clean_coverage_data,
+    coverage_data_version,
     ensure_coverage_dir,
     generate_coverage_report,
     get_combined_coverage_path,
@@ -159,6 +160,42 @@ class TestCleanCoverageData:
         """Test cleaning when directory doesn't exist."""
         # Should not raise
         clean_coverage_data(tmp_path)
+
+
+def _make_data_files(root: Path, *versions: str) -> None:
+    """Create empty per-version coverage data files."""
+    ensure_coverage_dir(root)
+    for version in versions:
+        (root / COVERAGE_DIR / f".coverage.{version}").touch()
+
+
+class TestDataFileOrdering:
+    """Version order, not name order: "3.9" is newer than "3.10" as a string."""
+
+    def test_files_are_sorted_by_version_not_by_name(self, tmp_path):
+        _make_data_files(tmp_path, "3.9", "3.10", "3.13")
+
+        listed = [coverage_data_version(f) for f in list_coverage_data_files(tmp_path)]
+
+        assert listed == ["3.9", "3.10", "3.13"]
+
+    def test_a_prerelease_version_sorts_where_it_belongs(self, tmp_path):
+        _make_data_files(tmp_path, "3.13", "3.14")
+
+        listed = [coverage_data_version(f) for f in list_coverage_data_files(tmp_path)]
+
+        assert listed == ["3.13", "3.14"]
+
+    def test_the_combined_file_is_not_listed(self, tmp_path):
+        _make_data_files(tmp_path, "3.11")
+        (tmp_path / COVERAGE_DIR / ".coverage.combined").touch()
+
+        listed = [f.name for f in list_coverage_data_files(tmp_path)]
+
+        assert listed == [".coverage.3.11"]
+
+    def test_the_version_is_read_off_the_filename(self):
+        assert coverage_data_version(Path("/x/.testudos/coverage/.coverage.3.14")) == "3.14"
 
 
 class TestCheckCoverageAvailable:
