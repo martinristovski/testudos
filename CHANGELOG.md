@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.27.4] - 2026-08-30
+
+### Fixed
+- The dry-run JSON payloads carry the `schema` key. Both run payloads had it,
+  and `output.py` exists to give CI "one machine-readable shape whichever mode
+  produced it", but a consumer reading a dry run had to special-case the one
+  shape missing the key it was told to version-check against. Additive, so the
+  schema version is unchanged.
+  ([#82](https://github.com/martinristovski/testudos/issues/82))
+
 ## [0.27.3] - 2026-08-30
 
 ### Fixed

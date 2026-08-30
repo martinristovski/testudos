@@ -26,6 +26,7 @@ from testudos.multi_cli import (
     run_workspace,
 )
 from testudos.multi_runner import MultiPackageRunner
+from testudos.output import SCHEMA_VERSION
 from testudos.runner import RunOptions
 from testudos.workspace import PackageResult, PackageSpec, WorkspaceConfig, WorkspaceResult
 
@@ -276,6 +277,16 @@ class TestWorkspaceJsonFormat:
         assert payload["dry_run"] is True
         assert set(payload["packages"]) == {"pkg-a", "pkg-b"}
         assert payload["packages"]["pkg-a"]["versions"] == ["3.11"]
+
+    def test_dry_run_json_carries_the_schema(self, packages, capsys):
+        """The workspace dry-run payload was the other one missing it."""
+        request = WorkspaceRequest(paths=packages, options=RunOptions(dry_run=True), format="json")
+
+        run_workspace(request)
+
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["schema"] == SCHEMA_VERSION
+        assert payload["dry_run"] is True
 
     def test_dry_run_json_prints_no_rich_text(self, packages, capsys):
         request = WorkspaceRequest(paths=packages, options=RunOptions(dry_run=True), format="json")
