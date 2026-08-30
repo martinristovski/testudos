@@ -391,10 +391,19 @@ worse than no exception type.
 
 ## Testing
 
-455 tests. The suite is hermetic: `tests/conftest.py` stubs the endoflife.date
-API with a canned response and redirects the version cache per test, and the
-stub raises on any other host so a new network call cannot slip in. Contract
-tests exercise the real parsing path against that response.
+The suite is hermetic: `tests/conftest.py` stubs the endoflife.date API with a
+canned response and redirects the version cache per test, and the stub raises
+on any other host so a new network call cannot slip in. Contract tests
+exercise the real parsing path against that response.
+
+`tests/test_timeout.py` is the exception to "mock the subprocess": a timeout
+exists to terminate a real process tree, so a mocked one cannot test it — that
+gap is why the timeout hang survived to release. It puts a stub `uv` on PATH
+that forks a grandchild outliving it, and asks the three questions that matter
+of every executor entry point: does the call return promptly, does the result
+name the timeout, and does the tree actually die. Both stub shapes are covered
+(`uv` waiting on the interpreter, and `uv` exiting straight after forking,
+which is what the real one does).
 
 CI runs lint, strict mypy, the full 3.10–3.13 matrix, and a dogfood run of
 testudos against itself — all of them on pull requests, not just on `main`.
