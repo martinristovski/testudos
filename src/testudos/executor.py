@@ -52,14 +52,90 @@ SKIPPED_RETURN_CODE = -2
 FALLBACK_MAX_CONCURRENCY = 4
 
 
+def _cgroup_cpu_quota() -> int | None:
+    """CPUs a cgroup v2 (or v1) quota allows this process, if one is set.
+
+    A CPU limit imposed by a container runtime or a Kubernetes pod spec does
+    not narrow the affinity mask, so neither ``os.process_cpu_count()`` nor
+    ``sched_getaffinity`` can see it: on a pod limited to 2 CPUs of a 64-core
+    node they both still say 64. The quota is readable, so it is read.
+
+    Returns:
+        The whole number of CPUs the quota allows (at least 1), or None when
+        there is no quota, it is unlimited, or the files are unreadable.
+    """
+    # cgroup v2: "<quota> <period>", quota "max" when unlimited.
+    try:
+        quota_s, period_s = Path("/sys/fs/cgroup/cpu.max").read_text().split()[:2]
+    except (OSError, ValueError, IndexError):
+        pass
+    else:
+        if quota_s == "max":
+            return None
+        try:
+            quota_v2, period_v2 = int(quota_s), int(period_s)
+        except ValueError:
+            return None
+        if quota_v2 <= 0 or period_v2 <= 0:
+            return None
+        return max(1, int(quota_v2 / period_v2))
+
+    # cgroup v1: the same pair, in two files; a negative quota is unlimited.
+    try:
+        quota = int(Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us").read_text())
+        period = int(Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us").read_text())
+    except (OSError, ValueError):
+        return None
+    if quota <= 0 or period <= 0:
+        return None
+    return max(1, int(quota / period))
+
+
+def _usable_cpus() -> int | None:
+    """How many CPUs this process may actually use.
+
+    ``os.cpu_count()`` reports the host's logical CPUs and is blind to both
+    affinity masks and cgroup quotas, so in a container pinned to 2 CPUs of a
+    64-core node it says 64 -- and the ceiling that exists to prevent
+    oversubscription is then sized from the wrong machine. Each source below
+    sees something the ones after it cannot.
+    """
+    counts: list[int] = []
+
+    # Affinity, from the most informed source this interpreter has. Each may
+    # come back empty -- process_cpu_count() is 3.13+ and may return None,
+    # sched_getaffinity is Linux-only -- so they are tried in order rather
+    # than assumed.
+    affinity: int | None = None
+    process_cpu_count = getattr(os, "process_cpu_count", None)
+    if process_cpu_count is not None:
+        affinity = process_cpu_count()
+    if affinity is None and hasattr(os, "sched_getaffinity"):
+        affinity = len(os.sched_getaffinity(0))
+    if affinity is None:
+        affinity = os.cpu_count()
+    if affinity:
+        counts.append(affinity)
+
+    # A cgroup CPU limit does not narrow the affinity mask, so nothing above
+    # can see it; equally, a quota knows nothing about pinning. Whichever is
+    # tighter is the one this process actually has.
+    quota = _cgroup_cpu_quota()
+    if quota is not None:
+        counts.append(quota)
+
+    return min(counts) if counts else None
+
+
 def default_max_concurrency() -> int:
     """How many concurrent ``uv`` processes a run gets by default.
 
-    One per CPU. Each process resolves and builds an isolated environment,
-    which is CPU- and IO-heavy enough that oversubscribing shows up as
-    timeouts rather than as throughput.
+    One per usable CPU. Each process resolves and builds an isolated
+    environment, which is CPU- and IO-heavy enough that oversubscribing shows
+    up as timeouts rather than as throughput -- so "usable" has to mean what
+    this process may really use, not what the host happens to have.
     """
-    return os.cpu_count() or FALLBACK_MAX_CONCURRENCY
+    return _usable_cpus() or FALLBACK_MAX_CONCURRENCY
 
 
 def resolve_max_concurrency(*values: int | None) -> int:

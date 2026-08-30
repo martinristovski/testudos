@@ -261,6 +261,15 @@ since sequential-within-a-package is still one process per package. The
 per-level semaphores stay, nested inside it, so `--jobs` and
 `--package-jobs` can lower a level's share but never raise the total.
 
+The default is one process per *usable* CPU, which is not what
+`os.cpu_count()` reports: that is the host's logical CPU count, blind to both
+affinity masks and cgroup quotas, so a container pinned to 2 CPUs of a 64-core
+node would default to 64 — the ceiling that exists to prevent oversubscription,
+sized from the wrong machine. `_usable_cpus()` takes the smallest of what
+`os.process_cpu_count()` (or `sched_getaffinity`) reports and what a cgroup v2
+or v1 CPU quota allows, since a CPU limit does not narrow the affinity mask and
+an affinity mask is invisible to the quota.
+
 A ceiling protects one machine, so it belongs to the run: a package's own
 `max-concurrency` applies when that package is tested on its own, and in a
 workspace only `--max-concurrency` moves the limit

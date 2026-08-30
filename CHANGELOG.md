@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.26.7] - 2026-08-30
+
+### Fixed
+- The default `--max-concurrency` is now measured from the CPUs this process
+  can actually use. It came from `os.cpu_count()`, which reports the host's
+  logical CPUs and is blind to both affinity masks and cgroup quotas, so a
+  container pinned to 2 CPUs of a 64-core node defaulted to a ceiling of 64 --
+  the limiter that exists to prevent exactly that oversubscription, sized from
+  the wrong machine. Kubernetes runners with a `cpu` limit, `docker run
+  --cpus=N` and `taskset` are all affected; GitHub-hosted runners are full VMs,
+  which is why it had not bitten yet. The default is now the smallest of
+  `os.process_cpu_count()` (or `sched_getaffinity` before Python 3.13) and any
+  cgroup v2/v1 CPU quota, since a CPU limit does not narrow the affinity mask
+  and an affinity mask is invisible to the quota.
+  ([#75](https://github.com/martinristovski/testudos/issues/75))
+
 ## [0.26.6] - 2026-08-30
 
 ### Fixed
