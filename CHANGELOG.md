@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.27.10] - 2026-08-30
+
+### Fixed
+- `RunPlan.from_options()` copies every list instead of storing the config's
+  own list object. `test_args` was a direct alias, and the `or` expressions
+  for `coverage_source`, `index` and `find_links` yielded the config's list
+  whenever the CLI side was empty, so a plan and the `TestudosConfig` it came
+  from shared mutable state. Nothing mutates them today, but in a workspace
+  that config is held for the whole run and re-read afterwards for coverage
+  settings, so one `plan.test_args.append(...)` would have quietly rewritten a
+  package's configuration for every later reader. `test_dependencies` already
+  copied; the rest now match it, as do the caller's `versions` and any list
+  arriving from the CLI.
+  ([#88](https://github.com/martinristovski/testudos/issues/88))
+
 ## [0.27.9] - 2026-08-30
 
 ### Fixed

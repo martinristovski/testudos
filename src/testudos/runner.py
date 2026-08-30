@@ -82,6 +82,15 @@ class RunOptions:
     capture_output: bool = False
 
 
+def _copy_list(values: list[str] | None) -> list[str] | None:
+    """Copy a list into the plan, treating empty as absent.
+
+    The plan must not alias a list the configuration still owns, and an
+    empty list means "nothing configured" everywhere these are read.
+    """
+    return list(values) if values else None
+
+
 def _resolve_flag(requested: bool | None, configured: bool) -> bool:
     """Decide a boolean setting from the request and the configuration.
 
@@ -211,11 +220,19 @@ class RunPlan:
         """Resolve CLI options against project configuration into a plan.
 
         CLI options win where they were given; the config supplies the rest.
+
+        Every list is copied on the way in. Storing the config's own list
+        object would leave the plan and the ``TestudosConfig`` it came from
+        sharing mutable state -- and in a workspace that config is held for
+        the whole run and re-read afterwards for coverage settings, so one
+        ``plan.test_args.append(...)`` would quietly rewrite the package's
+        configuration for every later reader. ``test_dependencies`` already
+        copied; the rest now match it.
         """
         return cls(
-            versions=versions,
+            versions=list(versions),
             test_command=config.test_command,
-            test_args=config.test_args,
+            test_args=list(config.test_args),
             test_dependencies=(
                 list(config.test_dependencies) + list(options.test_dependencies or [])
             ),
@@ -229,10 +246,10 @@ class RunPlan:
             fail_fast=options.fail_fast,
             capture_output=options.capture_output,
             coverage=_resolve_flag(options.coverage, config.coverage),
-            coverage_source=options.coverage_source or (config.coverage_source or None),
+            coverage_source=_copy_list(options.coverage_source or config.coverage_source),
             default_index=options.default_index or config.default_index,
-            index=options.index or (config.index or None),
-            find_links=options.find_links or (config.find_links or None),
+            index=_copy_list(options.index or config.index),
+            find_links=_copy_list(options.find_links or config.find_links),
             no_index=_resolve_flag(options.no_index, config.no_index),
             index_strategy=options.index_strategy or config.index_strategy,
         )
