@@ -19,9 +19,10 @@ from typer.testing import CliRunner
 
 from testudos import ui
 from testudos.cli import app
-from testudos.executor import TestResult, TestStatus
+from testudos.executor import CommandValidationError, TestResult, TestStatus
 from testudos.multi_cli import (
     WorkspaceRequest,
+    _package_plans,
     _run_multi_package_with_display_async,
     run_workspace,
 )
@@ -261,6 +262,118 @@ class TestWorkspaceDryRun:
         run_workspace(request)
 
         assert "per-package configuration" in strip_ansi(capsys.readouterr().out)
+
+
+class TestWorkspaceDryRunShowsCommands:
+    """The commands are what a workspace dry-run is for.
+
+    Per-package configuration -- a differing test-command,
+    test-dependencies, index settings -- is invisible in the workspace
+    settings block, and the text rendering stopped at the version list. The
+    JSON rendering carried the commands all along.
+    """
+
+    @pytest.fixture
+    def differing_packages(self, tmp_path):
+        made = []
+        for name, extra in (
+            ("pkg-a", 'test-command = "pytest"\ntest-args = ["-v"]\n'),
+            ("pkg-b", 'test-command = "nose2"\ntest-dependencies = ["pytest-mock"]\n'),
+        ):
+            pkg = tmp_path / name
+            pkg.mkdir()
+            (pkg / "pyproject.toml").write_text(
+                f"""[project]
+name = "{name}"
+requires-python = ">=3.11"
+version = "0.1.0"
+
+[tool.testudos]
+python-versions = ["3.11"]
+{extra}"""
+            )
+            made.append(pkg)
+        return made
+
+    def _dry_run(self, paths, capsys):
+        request = WorkspaceRequest(paths=paths, options=RunOptions(dry_run=True))
+        run_workspace(request)
+        return strip_ansi(capsys.readouterr().out).replace("\n", "")
+
+    def test_each_package_shows_its_own_command(self, differing_packages, capsys):
+        output = self._dry_run(differing_packages, capsys)
+
+        assert "Commands that would be executed" in output
+        assert "pytest -v" in output
+        assert "nose2" in output
+        assert "pytest-mock" in output
+
+    def test_both_renderings_come_from_the_same_plans(self, differing_packages, capsys):
+        """The text output wraps, so compare the source rather than the pixels."""
+        request = WorkspaceRequest(
+            paths=differing_packages, options=RunOptions(dry_run=True), format="json"
+        )
+        run_workspace(request)
+        payload = json.loads(capsys.readouterr().out)
+
+        multi_runner = MultiPackageRunner(config=WorkspaceConfig.from_paths(differing_packages))
+        plans = _package_plans(multi_runner, RunOptions(dry_run=True))
+
+        for name in ("pkg-a", "pkg-b"):
+            plan, error = plans[name]
+            assert error is None
+            assert plan is not None
+            assert plan.commands == payload["packages"][name]["commands"]
+
+    def test_a_package_that_cannot_be_planned_shows_why_instead(self, tmp_path, capsys):
+        good = tmp_path / "good"
+        good.mkdir()
+        (good / "pyproject.toml").write_text(
+            '[project]\nname = "good"\nrequires-python = ">=3.11"\nversion = "0.1.0"\n'
+            '\n[tool.testudos]\npython-versions = ["3.11"]\n'
+        )
+        bad = tmp_path / "bad"
+        bad.mkdir()
+        (bad / "pyproject.toml").write_text(
+            '[project]\nname = "bad"\nrequires-python = ">=99.0"\nversion = "0.1.0"\n'
+        )
+
+        with pytest.raises(typer.Exit):
+            self._dry_run([good, bad], capsys)
+
+        output = strip_ansi(capsys.readouterr().out).replace("\n", "")
+        assert "Cannot be planned" in output
+
+    def test_a_plan_that_will_not_build_is_that_package_s_error(self, differing_packages, capsys):
+        """Building a plan renders the argv, so it can reject the command."""
+        request = WorkspaceRequest(paths=differing_packages, options=RunOptions(dry_run=True))
+
+        with patch(
+            "testudos.multi_cli.RunPlan.from_options",
+            side_effect=CommandValidationError("shell metacharacters are not allowed"),
+        ):
+            with pytest.raises(typer.Exit) as exc:
+                run_workspace(request)
+
+        output = strip_ansi(capsys.readouterr().out).replace("\n", "")
+        assert exc.value.exit_code == 1
+        assert "Cannot be planned" in output
+        assert "shell metacharacters" in output
+
+    def test_the_json_rendering_records_it_too(self, differing_packages, capsys):
+        request = WorkspaceRequest(
+            paths=differing_packages, options=RunOptions(dry_run=True), format="json"
+        )
+
+        with patch(
+            "testudos.multi_cli.RunPlan.from_options",
+            side_effect=CommandValidationError("shell metacharacters are not allowed"),
+        ):
+            with pytest.raises(typer.Exit):
+                run_workspace(request)
+
+        payload = json.loads(capsys.readouterr().out)
+        assert "shell metacharacters" in payload["packages"]["pkg-a"]["error"]
 
 
 class TestWorkspaceJsonFormat:

@@ -176,10 +176,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
         # This used to leave the command through an unhandled exception,
         # which also exited non-zero; now the whole workspace is shown
         # first and every unplannable package is named.
-        if any(
-            multi_runner.get_package_error(pkg.display_name) is not None
-            for pkg in workspace_config.packages
-        ):
+        if any(plan is None for plan, _ in _package_plans(multi_runner, options).values()):
             raise typer.Exit(1) from None
         return
 
@@ -281,6 +278,40 @@ def run_workspace(request: WorkspaceRequest) -> None:
         raise typer.Exit(1) from None
 
 
+def _package_plans(
+    multi_runner: MultiPackageRunner,
+    options: RunOptions,
+) -> dict[str, tuple[RunPlan | None, str | None]]:
+    """Build every package's plan, or record why there isn't one.
+
+    Both dry-run renderings go through here, so the text output cannot show
+    something the JSON output does not. Building a plan renders the argv, so
+    an invalid test-command or version surfaces here too -- as that package's
+    error, not as an exception out of the command.
+
+    Returns:
+        Package display name -> (plan, error); exactly one is not None.
+    """
+    plans: dict[str, tuple[RunPlan | None, str | None]] = {}
+    for pkg in multi_runner.packages:
+        error = multi_runner.get_package_error(pkg.display_name)
+        if error is not None:
+            plans[pkg.display_name] = (None, error)
+            continue
+        try:
+            plan = RunPlan.from_options(
+                versions=multi_runner.get_package_versions(pkg.display_name),
+                working_dir=pkg.path,
+                config=multi_runner.get_package_config(pkg.display_name),
+                options=options,
+            )
+        except Exception as e:  # noqa: BLE001 - recorded as this package's error
+            plans[pkg.display_name] = (None, str(e))
+        else:
+            plans[pkg.display_name] = (plan, None)
+    return plans
+
+
 def _build_multi_package_dry_run_json(
     multi_runner: MultiPackageRunner,
     options: RunOptions,
@@ -296,19 +327,13 @@ def _build_multi_package_dry_run_json(
         ``--dry-run --format json`` payload.
     """
     packages: dict[str, object] = {}
-    for pkg in multi_runner.packages:
-        error = multi_runner.get_package_error(pkg.display_name)
-        if error is not None:
+    for name, (plan, error) in _package_plans(multi_runner, options).items():
+        if plan is None:
             # An empty version list would read as "nothing to do" rather
             # than "this package could not be planned".
-            packages[pkg.display_name] = {"dry_run": True, "error": error}
-            continue
-        versions = multi_runner.get_package_versions(pkg.display_name)
-        config = multi_runner.get_package_config(pkg.display_name)
-        plan = RunPlan.from_options(
-            versions=versions, working_dir=pkg.path, config=config, options=options
-        )
-        packages[pkg.display_name] = build_dry_run_json(plan)
+            packages[name] = {"dry_run": True, "error": error}
+        else:
+            packages[name] = build_dry_run_json(plan)
 
     return {"schema": SCHEMA_VERSION, "dry_run": True, "packages": packages}
 
@@ -357,16 +382,23 @@ def _display_multi_package_dry_run(
     ui.console.print(f"[bold]Timeout:[/bold] {timeout_label}")
     ui.console.print("")
 
-    # Per-package details
+    # Per-package details. The commands matter most here: per-package
+    # configuration -- a differing test-command, test-dependencies or index
+    # setting -- is exactly what a workspace dry-run is for, and it is
+    # invisible in the settings above. The JSON rendering carried them all
+    # along; only this one did not show them.
+    plans = _package_plans(multi_runner, options)
     for pkg in packages:
+        plan, error = plans[pkg.display_name]
         ui.console.print(f"[bold cyan]{pkg.display_name}[/bold cyan]")
         ui.console.print(f"  Path: {pkg.path}")
-        error = multi_runner.get_package_error(pkg.display_name)
-        if error is not None:
+        if plan is None:
             ui.console.print(f"  [red]Cannot be planned: {error}[/red]")
         else:
-            versions = multi_runner.get_package_versions(pkg.display_name)
-            ui.console.print(f"  Versions: {', '.join(versions)}")
+            ui.console.print(f"  Versions: {', '.join(plan.versions)}")
+            ui.console.print("  Commands that would be executed:")
+            for cmd in plan.commands:
+                ui.console.print(f"    [dim]$[/dim] {cmd}")
         ui.console.print("")
 
 

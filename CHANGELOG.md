@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.27.8] - 2026-08-30
+
+### Fixed
+- A workspace text dry-run prints the commands that would run, per package.
+  It stopped at the version list, while the single-package text output and the
+  workspace JSON output both showed them -- and per-package configuration (a
+  differing `test-command`, `test-dependencies` or index setting) is exactly
+  what a workspace dry-run exists to verify, and is invisible in the settings
+  block above. ([#86](https://github.com/martinristovski/testudos/issues/86))
+- A package whose plan will not build -- an invalid test command, say -- is
+  reported as that package's error in both renderings rather than leaving the
+  command as an unhandled exception. Building a plan renders the argv, so this
+  is where such a command is rejected.
+
+### Changed
+- Both workspace dry-run renderings build their plans through one helper, so
+  the text output cannot show something the JSON output does not.
+
 ## [0.27.7] - 2026-08-30
 
 ### Fixed
