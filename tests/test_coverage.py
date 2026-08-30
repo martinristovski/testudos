@@ -16,6 +16,7 @@ from testudos.coverage import (
     generate_coverage_report,
     get_combined_coverage_path,
     get_coverage_data_path,
+    host_coverage_version,
     list_coverage_data_files,
     run_coverage_combine,
 )
@@ -172,6 +173,93 @@ class TestCheckCoverageAvailable:
         """Test when coverage is not available."""
         mock_run.side_effect = FileNotFoundError()
         assert check_coverage_available() is False
+
+
+class TestHostCoverageVersion:
+    """The version the isolated environment is pinned to.
+
+    Coverage data files carry a schema version, and a newer writer and an
+    older reader do not interoperate. The environment used to get `coverage`
+    unpinned -- whatever was newest on PyPI at run time -- while combine and
+    report shell out to the host's copy.
+    """
+
+    def setup_method(self):
+        host_coverage_version.cache_clear()
+
+    def teardown_method(self):
+        host_coverage_version.cache_clear()
+
+    @pytest.mark.parametrize(
+        ("stdout", "expected"),
+        [
+            ("Coverage.py, version 7.13.0 with C extension\n", "7.13.0"),
+            ("Coverage.py, version 7.6 with C extension\n", "7.6"),
+            ("Coverage.py, version 8.0.0b1 without C extension\n", "8.0.0b1"),
+            ("something unexpected\n", None),
+        ],
+    )
+    @patch("testudos.coverage.subprocess.run")
+    def test_version_is_parsed(self, mock_run, stdout, expected):
+        mock_run.return_value = MagicMock(returncode=0, stdout=stdout)
+        assert host_coverage_version() == expected
+
+    @patch("testudos.coverage.subprocess.run")
+    def test_a_missing_coverage_has_no_version(self, mock_run):
+        mock_run.side_effect = FileNotFoundError()
+        assert host_coverage_version() is None
+
+    @patch("testudos.coverage.subprocess.run")
+    def test_a_failing_coverage_has_no_version(self, mock_run):
+        mock_run.return_value = MagicMock(returncode=1, stdout="")
+        assert host_coverage_version() is None
+
+    @patch("testudos.coverage.subprocess.run")
+    def test_the_version_is_read_once(self, mock_run):
+        mock_run.return_value = MagicMock(returncode=0, stdout="Coverage.py, version 7.13.0\n")
+        host_coverage_version()
+        host_coverage_version()
+        assert mock_run.call_count == 1
+
+
+class TestCombineNamesVersionSkew:
+    """coverage's own message names the data file, not the skew."""
+
+    def setup_method(self):
+        host_coverage_version.cache_clear()
+
+    def teardown_method(self):
+        host_coverage_version.cache_clear()
+
+    async def _combine_failing_with(self, tmp_path, stderr):
+        coverage_dir = ensure_coverage_dir(tmp_path)
+        data_file = coverage_dir / ".coverage.3.11"
+        data_file.touch()
+
+        proc = AsyncMock()
+        proc.communicate.return_value = (b"", stderr.encode())
+        proc.returncode = 1
+        with patch("asyncio.create_subprocess_exec", return_value=proc):
+            return await run_coverage_combine(tmp_path, [data_file])
+
+    async def test_a_schema_error_explains_the_skew(self, tmp_path):
+        with patch("testudos.coverage.subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0, stdout="Coverage.py, version 7.6.0\n")
+            result = await self._combine_failing_with(
+                tmp_path, "Couldn't use data file '.coverage.3.11': wrong schema: 8 instead of 7"
+            )
+
+        assert result.success is False
+        assert "wrong schema" in result.error
+        assert "different version" in result.error
+        assert "coverage 7.6.0" in result.error
+
+    async def test_an_unrelated_error_is_left_alone(self, tmp_path):
+        result = await self._combine_failing_with(tmp_path, "Permission denied")
+
+        assert result.success is False
+        assert "Permission denied" in result.error
+        assert "different version" not in result.error
 
 
 class TestCoverageThresholdPrecision:

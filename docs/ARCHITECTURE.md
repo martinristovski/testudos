@@ -183,7 +183,13 @@ anything else the suite needs comes from `test-dependencies` / `--with`.
 
 With `--coverage`, the command becomes
 `coverage run --data-file=… --source=… --branch -m pytest`, and `coverage` is
-added to the environment too.
+added to the environment too — pinned to the version on the host's `PATH`,
+because that is the copy that will `combine` and `report` the data. Data files
+carry a schema version and a newer writer cannot be read by an older reader, so
+an unpinned `coverage` (whatever is newest on PyPI that day) breaks against a
+host copy that has fallen behind. When the host copy cannot be interrogated the
+pin is dropped, and `combine` names the skew in its error rather than leaving
+coverage's message, which names only the data file.
 
 `--source` matters more than it looks: coverage collects nothing at all from a
 source that does not exist, the test run still exits 0, and every report format
