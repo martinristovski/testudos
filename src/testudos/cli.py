@@ -211,7 +211,7 @@ def _workspace_request(
     python: list[str] | None,
     include_prerelease: bool,
     offline: bool,
-    parallel: bool,
+    parallel: bool | None,
     jobs: int | None,
     parallel_packages: bool,
     package_jobs: int | None,
@@ -222,7 +222,7 @@ def _workspace_request(
     dry_run: bool,
     timeout: float | None,
     no_timeout: bool,
-    coverage: bool,
+    coverage: bool | None,
     coverage_report: list[str] | None,
     coverage_fail_under: float | None,
     coverage_source: list[str] | None,
@@ -230,7 +230,7 @@ def _workspace_request(
     default_index: str | None,
     index: list[str] | None,
     find_links: list[str] | None,
-    no_index: bool,
+    no_index: bool | None,
     index_strategy: str | None,
     format: str,
     output: Path | None,
@@ -339,13 +339,15 @@ def run(
         ),
     ] = True,
     parallel: Annotated[
-        bool,
+        bool | None,
         typer.Option(
-            "--parallel",
+            "--parallel/--no-parallel",
             "-P",
-            help="Run tests in parallel across Python versions",
+            help="Run tests in parallel across Python versions "
+            "(--no-parallel overrides a configured parallel = true)",
+            show_default=False,
         ),
-    ] = False,
+    ] = None,
     jobs: Annotated[
         int | None,
         typer.Option(
@@ -406,13 +408,15 @@ def run(
         ),
     ] = False,
     coverage: Annotated[
-        bool,
+        bool | None,
         typer.Option(
-            "--coverage",
+            "--coverage/--no-coverage",
             "-c",
-            help="Collect test coverage data",
+            help="Collect test coverage data "
+            "(--no-coverage overrides a configured coverage = true)",
+            show_default=False,
         ),
-    ] = False,
+    ] = None,
     coverage_report: Annotated[
         list[str] | None,
         typer.Option(
@@ -482,12 +486,16 @@ def run(
         ),
     ] = None,
     no_index: Annotated[
-        bool,
+        bool | None,
         typer.Option(
-            "--no-index",
-            help="Ignore registry indexes, use only --find-links",
+            # --index is already taken (it names an extra index URL), so the
+            # off switch for a configured no-index = true is --use-index.
+            "--no-index/--use-index",
+            help="Ignore registry indexes, use only --find-links "
+            "(--use-index overrides a configured no-index = true)",
+            show_default=False,
         ),
-    ] = False,
+    ] = None,
     index_strategy: Annotated[
         str | None,
         typer.Option(

@@ -68,7 +68,7 @@ class CoverageSettings:
 
 def resolve_coverage_settings(
     config: TestudosConfig,
-    coverage: bool,
+    coverage: bool | None,
     coverage_report: list[str] | None,
     coverage_fail_under: float | None,
     coverage_source: list[str] | None = None,
@@ -77,7 +77,8 @@ def resolve_coverage_settings(
 
     Args:
         config: The package's loaded configuration
-        coverage: Whether --coverage was passed
+        coverage: True for --coverage, False for --no-coverage, None when
+            neither was passed and the configuration decides
         coverage_report: Report formats from --coverage-report
         coverage_fail_under: Threshold from --coverage-fail-under
         coverage_source: Source directories from --coverage-source
@@ -86,7 +87,7 @@ def resolve_coverage_settings(
         The settings that apply to this package
     """
     return CoverageSettings(
-        enabled=coverage or config.coverage,
+        enabled=config.coverage if coverage is None else coverage,
         report_formats=coverage_report if coverage_report else config.coverage_report,
         fail_under=(
             coverage_fail_under if coverage_fail_under is not None else config.coverage_fail_under

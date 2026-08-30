@@ -117,6 +117,7 @@ Offline mode is also enabled by setting `TESTUDOS_OFFLINE`.
 ```bash
 testudos run --parallel                     # concurrent across versions (-P)
 testudos run --parallel --jobs 4            # cap concurrency (-j)
+testudos run --no-parallel                  # override a configured parallel
 testudos run --no-fail-fast                 # keep going after a failure (-F)
 testudos run --timeout 300                  # seconds per version (-t)
 testudos run --no-timeout                   # override a configured timeout
@@ -174,6 +175,7 @@ testudos run --coverage --coverage-report html
 testudos run --coverage --coverage-report html --coverage-report xml
 testudos run --coverage --coverage-fail-under 80
 testudos run --coverage --coverage-source mypackage      # default: src
+testudos run --no-coverage                               # override a configured coverage
 ```
 
 Formats: `term`, `term-missing`, `html`, `xml`, `json`, `lcov`. Data lands in
