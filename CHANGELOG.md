@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.26.0] - 2026-08-30
+
+### Fixed
+- `--timeout` now ends a run instead of hanging it. `uv run` forks the
+  interpreter that runs the tests, so the tree is `testudos -> uv -> python`;
+  killing only the direct child left the test process alive holding the
+  inherited pipes, and the async executor's `await proc.wait()` then never
+  returned. A configured timeout therefore hung `--parallel` runs and every
+  multi-package run -- both go through the async path -- rather than stopping
+  them. Test processes are now spawned as their own process-group leader and
+  the whole group is signalled on timeout (SIGTERM, then SIGKILL), and every
+  wait on the way out is bounded so no descendant can block the coroutine
+  again. ([#67](https://github.com/martinristovski/testudos/issues/67))
+- A timeout no longer orphans the test process. Previously it kept running
+  after the run recorded it as timed out: burning CPU, still writing
+  `.testudos/coverage/`, invisible to the `--max-concurrency` limiter, and
+  holding the inherited stdout so anything piping testudos' output blocked
+  until the runaway finished on its own. Interrupting a run (Ctrl-C, or a
+  cancelled task in a workspace) takes the tree down for the same reason.
+  ([#68](https://github.com/martinristovski/testudos/issues/68))
+- The sequential path now reports whatever the suite printed before a timeout,
+  rather than discarding it.
+
+### Added
+- `tests/test_timeout.py`: the timeout paths had no test at all, which is how
+  the hang shipped. The new tests drive a stub `uv` that forks a grandchild
+  and assert the tree is actually dead afterwards -- they fail on the previous
+  release. ([#77](https://github.com/martinristovski/testudos/issues/77))
+
 ## [0.25.4] - 2026-08-30
 
 ### Fixed
