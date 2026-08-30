@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.27.12] - 2026-08-30
+
+### Fixed
+- `--jobs` without parallel mode says so instead of being silently ignored.
+  It caps concurrency inside the parallel executor and is read nowhere else,
+  while its help text promised "maximum number of parallel jobs" without
+  mentioning the requirement. The check reads the resolved plan rather than
+  the flag, so `parallel = true` in `[tool.testudos]` counts -- and in a
+  workspace, one package configuring parallelism is enough to make the flag
+  meaningful. ([#90](https://github.com/martinristovski/testudos/issues/90))
+
+### Changed
+- `CLAUDE.md` no longer states a test count. It said 347 against a suite of
+  449, and a hardcoded number drifts on every PR that adds a test --
+  `docs/ARCHITECTURE.md` dropped its own in 0.26.9 for the same reason.
+
 ## [0.27.11] - 2026-08-30
 
 ### Fixed

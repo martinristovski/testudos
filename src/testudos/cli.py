@@ -43,6 +43,7 @@ from testudos.ui import (
     display_versions_table,
     print_error,
     print_info,
+    print_warning,
 )
 from testudos.versions import (
     VersionResolutionError,
@@ -382,7 +383,8 @@ def run(
         typer.Option(
             "--jobs",
             "-j",
-            help="Maximum number of parallel jobs (default: number of versions)",
+            help="Maximum number of parallel jobs; requires --parallel "
+            "(default: number of versions)",
             min=1,
         ),
     ] = None,
@@ -778,6 +780,13 @@ def run(
     except CommandValidationError as e:
         print_error(str(e))
         raise typer.Exit(1) from None
+
+    # --jobs caps concurrency within the parallel executor and is read
+    # nowhere else, so on a sequential run it does nothing. Checked against
+    # the plan rather than the flag, because [tool.testudos] can turn
+    # parallelism on without --parallel being passed.
+    if jobs is not None and not plan.parallel and not json_mode:
+        print_warning("--jobs has no effect without --parallel; the run is sequential")
 
     # Handle dry-run mode
     if dry_run:

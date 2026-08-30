@@ -117,7 +117,7 @@ Offline mode is also enabled by setting `TESTUDOS_OFFLINE` to anything except
 
 ```bash
 testudos run --parallel                     # concurrent across versions (-P)
-testudos run --parallel --jobs 4            # cap concurrency (-j)
+testudos run --parallel --jobs 4            # cap concurrency (-j; needs --parallel)
 testudos run --no-parallel                  # override a configured parallel
 testudos run --no-fail-fast                 # keep going after a failure (-F)
 testudos run --timeout 300                  # seconds per version (-t)
