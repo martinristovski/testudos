@@ -67,11 +67,18 @@ def _cgroup_cpu_quota() -> int | None:
     # cgroup v2: "<quota> <period>", quota "max" when unlimited.
     try:
         quota_s, period_s = Path("/sys/fs/cgroup/cpu.max").read_text().split()[:2]
-        if quota_s != "max":
-            return max(1, int(int(quota_s) / int(period_s)))
-        return None
     except (OSError, ValueError, IndexError):
         pass
+    else:
+        if quota_s == "max":
+            return None
+        try:
+            quota_v2, period_v2 = int(quota_s), int(period_s)
+        except ValueError:
+            return None
+        if quota_v2 <= 0 or period_v2 <= 0:
+            return None
+        return max(1, int(quota_v2 / period_v2))
 
     # cgroup v1: the same pair, in two files; a negative quota is unlimited.
     try:
@@ -95,23 +102,29 @@ def _usable_cpus() -> int | None:
     """
     counts: list[int] = []
 
-    # 3.13+: honours the affinity mask, on every platform that has one.
+    # Affinity, from the most informed source this interpreter has. Each may
+    # come back empty -- process_cpu_count() is 3.13+ and may return None,
+    # sched_getaffinity is Linux-only -- so they are tried in order rather
+    # than assumed.
+    affinity: int | None = None
     process_cpu_count = getattr(os, "process_cpu_count", None)
     if process_cpu_count is not None:
-        counts.append(process_cpu_count())
-    elif hasattr(os, "sched_getaffinity"):
-        counts.append(len(os.sched_getaffinity(0)))
-    else:
-        cpu_count = os.cpu_count()
-        if cpu_count:
-            counts.append(cpu_count)
+        affinity = process_cpu_count()
+    if affinity is None and hasattr(os, "sched_getaffinity"):
+        affinity = len(os.sched_getaffinity(0))
+    if affinity is None:
+        affinity = os.cpu_count()
+    if affinity:
+        counts.append(affinity)
 
+    # A cgroup CPU limit does not narrow the affinity mask, so nothing above
+    # can see it; equally, a quota knows nothing about pinning. Whichever is
+    # tighter is the one this process actually has.
     quota = _cgroup_cpu_quota()
     if quota is not None:
         counts.append(quota)
 
-    usable = [c for c in counts if c > 0]
-    return min(usable) if usable else None
+    return min(counts) if counts else None
 
 
 def default_max_concurrency() -> int:

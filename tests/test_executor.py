@@ -713,6 +713,8 @@ class TestConcurrencyCeiling:
             ("200000 100000", 2),
             ("150000 100000", 1),  # a fractional quota still allows one process
             ("max 100000", None),
+            ("200000 0", None),  # a zero period must not divide by zero
+            ("0 100000", None),
             ("", None),
             ("garbage", None),
         ],
@@ -729,6 +731,15 @@ class TestConcurrencyCeiling:
 
         with patch.object(Path, "read_text", fake_read_text):
             assert _cgroup_cpu_quota() == expected
+
+    def test_process_cpu_count_returning_none_falls_through(self):
+        """os.process_cpu_count() is documented as possibly undeterminable."""
+        with (
+            patch("testudos.executor.os.process_cpu_count", return_value=None, create=True),
+            patch("testudos.executor.os.sched_getaffinity", return_value={0, 1, 2}, create=True),
+            patch("testudos.executor._cgroup_cpu_quota", return_value=None),
+        ):
+            assert default_max_concurrency() == 3
 
     def test_no_cgroup_files_is_not_an_error(self):
         def missing(self, *args, **kwargs):
