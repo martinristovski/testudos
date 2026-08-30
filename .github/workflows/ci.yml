@@ -122,6 +122,31 @@ jobs:
           fail_ci_if_error: false
           verbose: true
 
+  network-tests:
+    name: Network Tests
+    needs: [lint, type-check]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.13
+
+      - name: Install dependencies
+        run: uv sync --extra dev
+
+      # Deselected from the default suite: these really run `uv`, which
+      # resolves packages from PyPI in a subprocess. Running them as their
+      # own step means an index outage fails a step that names the cause,
+      # rather than looking like a test regression.
+      - name: Run tests that reach the network
+        run: uv run pytest -m network -v
+
   dogfood:
     name: Self-Test (Dogfooding)
     needs: test
@@ -148,7 +173,7 @@ jobs:
   status-check:
     name: Status Check
     if: always()
-    needs: [version-check, lint, type-check, test, dogfood]
+    needs: [version-check, lint, type-check, test, network-tests, dogfood]
     runs-on: ubuntu-latest
     steps:
       - name: Check all jobs passed
@@ -157,6 +182,7 @@ jobs:
              [[ "${{ needs.lint.result }}" != "success" ]] || \
              [[ "${{ needs.type-check.result }}" != "success" ]] || \
              [[ "${{ needs.test.result }}" != "success" ]] || \
+             [[ "${{ needs.network-tests.result }}" != "success" ]] || \
              [[ "${{ needs.dogfood.result }}" != "success" ]]; then
             echo "One or more jobs failed"
             exit 1

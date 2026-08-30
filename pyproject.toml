@@ -1,6 +1,6 @@
 [project]
 name = "testudos"
-version = "0.26.9"
+version = "0.27.0"
 description = "A testing harness for Python packages using uv's isolated environments"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -96,6 +96,14 @@ python_files = ["test_*.py"]
 python_functions = ["test_*"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+# The default suite is hermetic. Tests that really run `uv` -- and so really
+# resolve packages from an index, in a subprocess no in-process stub can see
+# -- are marked `network` and deselected here, so their cost is opted into
+# rather than paid silently. Run them with `pytest -m network`.
+addopts = "-m 'not network'"
+markers = [
+    "network: runs a real `uv`, which resolves packages from a package index",
+]
 
 [tool.mypy]
 python_version = "3.10"

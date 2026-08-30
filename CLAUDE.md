@@ -110,9 +110,15 @@ docs/ARCHITECTURE.md  # Single design reference, with a decision log
 ## Testing Conventions
 
 - Test files mirror source structure: `test_executor.py` tests `executor.py`
-- The suite is hermetic. `tests/conftest.py` stubs the endoflife.date API and
-  redirects the version cache per test; the stub raises on any other host.
-  Never add a test that reaches the network.
+- The default suite is hermetic. `tests/conftest.py` stubs the endoflife.date
+  API and redirects the version cache per test; the stub raises on any other
+  host. A test that reaches the network belongs in the opt-in `network` suite
+  and nowhere else — the stub only covers this process, so anything that
+  really runs `uv` resolves from a package index where it cannot see.
+- `pytest -m network` runs that suite (five tests exercising the real `uv`
+  boundary); `addopts = -m 'not network'` deselects it by default, and CI runs
+  it as its own step. Every run in it needs an explicit `timeout`: without
+  one, an unreachable index hangs the job instead of failing it.
 - Use `strip_ansi()` helper when testing Rich output
 - Use `CliRunner` from typer.testing for CLI tests
 - Async tests work automatically (asyncio_mode="auto")

@@ -1,15 +1,35 @@
-"""Tests for verifying that dependencies are correctly installed for subject projects.
+"""Dependencies must really be installed in the isolated environment.
 
-These tests verify that when testudos runs tests on a subject project,
-the project's dependencies are properly installed in the isolated environment.
+These are the only tests that exercise the real `uv` boundary, which is worth
+having: it is the same boundary whose absence let the timeout hang ship. They
+are also the only tests that are not hermetic -- `uv run --isolated` resolves
+hatchling, httpx, packaging and pytest from PyPI, in a subprocess no in-process
+stub can see, so a cold cache means a real download.
+
+That cost is declared rather than hidden. They carry the `network` marker and
+are deselected by default (`addopts = -m 'not network'` in pyproject.toml); CI
+runs them as their own step, so a PyPI outage fails a step that names the
+cause. Every run here has a timeout: without one, a slow or unreachable index
+hangs the job until CI's own limit kills it, with nothing said about why.
+
+Run them with: `pytest -m network`
 """
 
-import subprocess
+import shutil
 import sys
 
 import pytest
 
 from testudos.runner import RunPlan
+
+# Generous: these builds are slow on a cold cache, and the timeout is here to
+# turn a hang into a failure, not to police how long a resolve may take.
+NETWORK_TIMEOUT = 300.0
+
+pytestmark = [
+    pytest.mark.network,
+    pytest.mark.skipif(shutil.which("uv") is None, reason="uv not available"),
+]
 
 
 @pytest.fixture
@@ -218,10 +238,6 @@ def test_both_dependencies_work_together():
 class TestDependencyInstallation:
     """Tests verifying that uv properly installs dependencies for subject projects."""
 
-    @pytest.mark.skipif(
-        subprocess.run(["which", "uv"], capture_output=True).returncode != 0,
-        reason="uv not available",
-    )
     def test_single_dependency_installed(self, package_with_dependencies):
         """Test that a single dependency (httpx) is properly installed.
 
@@ -235,6 +251,7 @@ class TestDependencyInstallation:
                 test_args=["-v"],
                 working_dir=package_with_dependencies,
                 capture_output=True,
+                timeout=NETWORK_TIMEOUT,
             ),
             f"3.{sys.version_info.minor}",
         )
@@ -250,10 +267,6 @@ class TestDependencyInstallation:
             f"Error: {result.error}"
         )
 
-    @pytest.mark.skipif(
-        subprocess.run(["which", "uv"], capture_output=True).returncode != 0,
-        reason="uv not available",
-    )
     def test_multiple_dependencies_installed(self, package_with_multiple_dependencies):
         """Test that multiple dependencies are properly installed."""
         from testudos.executor import run_single_test
@@ -264,6 +277,7 @@ class TestDependencyInstallation:
                 test_args=["-v"],
                 working_dir=package_with_multiple_dependencies,
                 capture_output=True,
+                timeout=NETWORK_TIMEOUT,
             ),
             f"3.{sys.version_info.minor}",
         )
@@ -277,10 +291,6 @@ class TestDependencyInstallation:
             f"Error: {result.error}"
         )
 
-    @pytest.mark.skipif(
-        subprocess.run(["which", "uv"], capture_output=True).returncode != 0,
-        reason="uv not available",
-    )
     def test_package_itself_is_importable(self, package_with_dependencies):
         """Test that the package itself is installed and importable.
 
@@ -294,6 +304,7 @@ class TestDependencyInstallation:
                 test_args=["-v", "-k", "test_package_module_uses_dependency"],
                 working_dir=package_with_dependencies,
                 capture_output=True,
+                timeout=NETWORK_TIMEOUT,
             ),
             f"3.{sys.version_info.minor}",
         )
@@ -306,10 +317,6 @@ class TestDependencyInstallation:
             f"Package import test failed - package may not be installed.\nError: {result.error}"
         )
 
-    @pytest.mark.skipif(
-        subprocess.run(["which", "uv"], capture_output=True).returncode != 0,
-        reason="uv not available",
-    )
     def test_runner_handles_dependencies(self, package_with_dependencies):
         """Test that the full TestRunner properly handles dependencies."""
         from testudos.runner import RunOptions, TestRunner
@@ -319,7 +326,7 @@ class TestDependencyInstallation:
             explicit_versions=[f"3.{sys.version_info.minor}"],
         )
 
-        results = runner.run(RunOptions(verbose=True))
+        results = runner.run(RunOptions(verbose=True, timeout=NETWORK_TIMEOUT))
 
         assert len(results) == 1
         for version, result in results.items():
@@ -382,10 +389,6 @@ def test_certifi_available():
 
         return pkg_dir
 
-    @pytest.mark.skipif(
-        subprocess.run(["which", "uv"], capture_output=True).returncode != 0,
-        reason="uv not available",
-    )
     def test_transitive_dependencies_installed(self, package_with_transitive_dependencies):
         """Test that transitive dependencies (dependencies of dependencies) are installed."""
         from testudos.executor import run_single_test
@@ -396,6 +399,7 @@ def test_certifi_available():
                 test_args=["-v"],
                 working_dir=package_with_transitive_dependencies,
                 capture_output=True,
+                timeout=NETWORK_TIMEOUT,
             ),
             f"3.{sys.version_info.minor}",
         )

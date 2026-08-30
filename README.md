@@ -321,9 +321,14 @@ just fix           # auto-fix lint and formatting
 just dogfood       # run testudos on itself
 ```
 
-The test suite is hermetic: the endoflife.date API is stubbed and the version
-cache is redirected per test, so no test touches the network or your real
-`~/.cache/testudos`.
+The default test suite is hermetic: the endoflife.date API is stubbed and the
+version cache is redirected per test, so no test touches the network or your
+real `~/.cache/testudos`.
+
+Five tests do exercise the real `uv` boundary, and so resolve packages from
+PyPI. They are marked `network` and deselected by default; run them with
+`pytest -m network`. CI runs them as their own step, so an index outage fails
+a step that names the cause.
 
 ## License
 

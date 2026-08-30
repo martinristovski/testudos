@@ -391,10 +391,20 @@ worse than no exception type.
 
 ## Testing
 
-The suite is hermetic: `tests/conftest.py` stubs the endoflife.date API with a
-canned response and redirects the version cache per test, and the stub raises
-on any other host so a new network call cannot slip in. Contract tests
+The default suite is hermetic: `tests/conftest.py` stubs the endoflife.date API
+with a canned response and redirects the version cache per test, and the stub
+raises on any other host so a new network call cannot slip in. Contract tests
 exercise the real parsing path against that response.
+
+That stub only covers this process. `tests/test_dependency_installation.py`
+really runs `uv run --isolated`, which resolves hatchling, httpx, packaging and
+pytest from PyPI in a subprocess no in-process stub can see — the five tests
+that were quietly non-hermetic, fast enough on a warm cache to look like the
+rest. They are worth keeping (they are the only tests that exercise the real
+`uv` boundary at all) but their cost is now declared: the `network` marker,
+`addopts = -m 'not network'`, a CI step of their own so an index outage names
+itself, and an explicit timeout on every run so an unreachable index fails
+rather than hangs.
 
 `tests/test_timeout.py` is the exception to "mock the subprocess": a timeout
 exists to terminate a real process tree, so a mocked one cannot test it — that
