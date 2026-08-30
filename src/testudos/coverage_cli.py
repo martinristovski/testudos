@@ -23,6 +23,7 @@ from testudos.coverage import (
     CoverageResult,
     check_coverage_available,
     clean_coverage_data,
+    coverage_data_version,
     detect_coverage_source,
     generate_coverage_report,
     get_combined_coverage_path,
@@ -30,6 +31,7 @@ from testudos.coverage import (
     list_coverage_data_files,
     run_coverage_combine,
 )
+from testudos.python_version import version_sort_key
 from testudos.ui import (
     display_coverage_reports,
     display_coverage_summary,
@@ -339,8 +341,26 @@ def coverage_report_cmd(
         if not data_files:
             print_error("No coverage data found. Run tests with --coverage first.")
             raise typer.Exit(1) from None
-        data_file = data_files[-1]  # Use most recent
+        # Genuinely the most recent. `data_files[-1]` was a lexicographic
+        # pick dressed up as one: sorted() on the names puts ".coverage.3.9"
+        # last of {3.9, 3.10, 3.13}, so the oldest version in the set won.
+        # Versions of one run finish close enough together that their mtimes
+        # can be identical, so the newest Python version breaks the tie
+        # rather than leaving it to iteration order.
+        data_file = max(
+            data_files,
+            key=lambda f: (f.stat().st_mtime, version_sort_key(coverage_data_version(f))),
+        )
         print_info(f"[bold]Using coverage data:[/bold] {data_file}")
+        if len(data_files) > 1:
+            # Reporting on one version out of several, without saying so,
+            # looks like a report on the whole run.
+            others = ", ".join(coverage_data_version(f) for f in data_files if f != data_file)
+            print_warning(
+                f"Reporting on Python {coverage_data_version(data_file)} only; "
+                f"data for {others} is also present. "
+                "Run `testudos coverage combine` first to cover all of them."
+            )
 
     async def do_report() -> CoverageResult:
         return await generate_coverage_report(path, data_file, format, fail_under)

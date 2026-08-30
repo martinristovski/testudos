@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.27.2] - 2026-08-30
+
+### Fixed
+- `testudos coverage report` picks the data file it says it does. The comment
+  said "most recent" but the code took the last of a lexicographic sort, which
+  is neither chronological nor version order: with data from 3.9, 3.10 and
+  3.13 present it chose 3.9. It now takes the most recently written file, with
+  the newest Python version breaking a tie -- versions of one run finish close
+  enough together to share an mtime.
+  ([#80](https://github.com/martinristovski/testudos/issues/80))
+- Reporting on one version when several data files exist now says so, and
+  points at `testudos coverage combine`. Silently, a single-version report
+  looked like a report on the whole run.
+- `list_coverage_data_files()` sorts by `version_sort_key` rather than by
+  filename, so "3.9" no longer sorts after "3.10" and a pre-release suffix
+  lands where it belongs.
+
 ## [0.27.1] - 2026-08-30
 
 ### Fixed

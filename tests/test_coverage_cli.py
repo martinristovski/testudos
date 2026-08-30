@@ -5,6 +5,7 @@ These paths were the largest untested region of the CLI: every branch of
 the same gap that let the `coverage combine` and coverage-gating bugs ship.
 """
 
+import os
 import re
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -140,6 +141,80 @@ class TestCoverageReportCommand:
 
         assert result.exit_code == 0
         assert mock_report.call_args.args[1] == files[-1]
+
+    def test_picks_the_most_recently_written_file(self, tmp_path):
+        """ "Most recent" was a lexicographic pick: 3.9 wins over 3.10 by name."""
+        files = make_data_files(tmp_path, "3.9", "3.10", "3.13")
+        by_version = dict(zip(["3.9", "3.10", "3.13"], files, strict=True))
+        # 3.10 written last, whatever the names sort to.
+        os.utime(by_version["3.9"], (1000, 1000))
+        os.utime(by_version["3.13"], (2000, 2000))
+        os.utime(by_version["3.10"], (3000, 3000))
+
+        with (
+            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
+            patch(
+                "testudos.coverage_cli.generate_coverage_report",
+                new_callable=AsyncMock,
+                return_value=CoverageResult(success=True),
+            ) as mock_report,
+        ):
+            result = runner.invoke(app, ["coverage", "report", str(tmp_path)])
+
+        assert result.exit_code == 0
+        assert mock_report.call_args.args[1] == by_version["3.10"]
+
+    def test_equal_mtimes_are_broken_by_version(self, tmp_path):
+        """Versions of one run finish close enough to share an mtime."""
+        files = make_data_files(tmp_path, "3.9", "3.10", "3.13")
+        for f in files:
+            os.utime(f, (1000, 1000))
+
+        with (
+            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
+            patch(
+                "testudos.coverage_cli.generate_coverage_report",
+                new_callable=AsyncMock,
+                return_value=CoverageResult(success=True),
+            ) as mock_report,
+        ):
+            result = runner.invoke(app, ["coverage", "report", str(tmp_path)])
+
+        assert result.exit_code == 0
+        assert mock_report.call_args.args[1].name == ".coverage.3.13"
+
+    def test_a_single_version_report_says_so(self, tmp_path):
+        """Reporting one version out of several looked like the whole run."""
+        make_data_files(tmp_path, "3.11", "3.12")
+
+        with (
+            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
+            patch(
+                "testudos.coverage_cli.generate_coverage_report",
+                new_callable=AsyncMock,
+                return_value=CoverageResult(success=True),
+            ),
+        ):
+            result = runner.invoke(app, ["coverage", "report", str(tmp_path)])
+
+        output = strip_ansi(result.stdout).replace("\n", " ")
+        assert "only" in output
+        assert "coverage combine" in output
+
+    def test_one_data_file_needs_no_warning(self, tmp_path):
+        make_data_files(tmp_path, "3.11")
+
+        with (
+            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
+            patch(
+                "testudos.coverage_cli.generate_coverage_report",
+                new_callable=AsyncMock,
+                return_value=CoverageResult(success=True),
+            ),
+        ):
+            result = runner.invoke(app, ["coverage", "report", str(tmp_path)])
+
+        assert "coverage combine" not in strip_ansi(result.stdout)
 
     def test_shows_the_summary_and_report_paths(self, tmp_path):
         make_data_files(tmp_path, "3.11")
