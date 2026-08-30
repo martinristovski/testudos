@@ -6,11 +6,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from testudos import executor as testudos_executor
 from testudos.executor import (
     FALLBACK_MAX_CONCURRENCY,
     CommandValidationError,
     TestResult,
     TestStatus,
+    _cgroup_cpu_quota,
     build_test_command,
     check_uv_available,
     default_max_concurrency,
@@ -670,21 +672,86 @@ class TestConcurrencyCeiling:
             await runner(plan, None, limiter)
         return peak
 
+    def test_affinity_beats_the_host_cpu_count(self):
+        """A pinned process must not size its ceiling from the whole host."""
+        with (
+            patch("testudos.executor.os.cpu_count", return_value=64),
+            patch("testudos.executor.os.process_cpu_count", return_value=2, create=True),
+            patch("testudos.executor._cgroup_cpu_quota", return_value=None),
+        ):
+            assert default_max_concurrency() == 2
+
+    def test_sched_getaffinity_is_used_before_3_13(self):
+        """os.process_cpu_count() only exists from 3.13."""
+        with (
+            patch("testudos.executor.os.cpu_count", return_value=64),
+            patch("testudos.executor.os.sched_getaffinity", return_value={0, 1}, create=True),
+            patch("testudos.executor._cgroup_cpu_quota", return_value=None),
+        ):
+            with patch.object(testudos_executor.os, "process_cpu_count", None, create=True):
+                assert default_max_concurrency() == 2
+
+    def test_a_cgroup_quota_beats_an_unrestricted_affinity_mask(self):
+        """A container CPU limit does not narrow the affinity mask."""
+        with (
+            patch("testudos.executor.os.cpu_count", return_value=64),
+            patch("testudos.executor.os.process_cpu_count", return_value=64, create=True),
+            patch("testudos.executor._cgroup_cpu_quota", return_value=2),
+        ):
+            assert default_max_concurrency() == 2
+
+    def test_the_tightest_limit_wins(self):
+        with (
+            patch("testudos.executor.os.process_cpu_count", return_value=2, create=True),
+            patch("testudos.executor._cgroup_cpu_quota", return_value=8),
+        ):
+            assert default_max_concurrency() == 2
+
+    @pytest.mark.parametrize(
+        ("cpu_max", "expected"),
+        [
+            ("200000 100000", 2),
+            ("150000 100000", 1),  # a fractional quota still allows one process
+            ("max 100000", None),
+            ("", None),
+            ("garbage", None),
+        ],
+    )
+    def test_cgroup_v2_quota_is_read(self, tmp_path, cpu_max, expected):
+        cpu_max_file = tmp_path / "cpu.max"
+        cpu_max_file.write_text(cpu_max)
+        real_read_text = Path.read_text
+
+        def fake_read_text(self, *args, **kwargs):
+            if str(self) == "/sys/fs/cgroup/cpu.max":
+                return real_read_text(cpu_max_file)
+            raise FileNotFoundError(str(self))
+
+        with patch.object(Path, "read_text", fake_read_text):
+            assert _cgroup_cpu_quota() == expected
+
+    def test_no_cgroup_files_is_not_an_error(self):
+        def missing(self, *args, **kwargs):
+            raise FileNotFoundError(str(self))
+
+        with patch.object(Path, "read_text", missing):
+            assert _cgroup_cpu_quota() is None
+
     def test_default_is_one_process_per_cpu(self):
-        """Nothing configured means one uv process per CPU."""
-        with patch("testudos.executor.os.cpu_count", return_value=6):
+        """Nothing configured means one uv process per usable CPU."""
+        with patch("testudos.executor._usable_cpus", return_value=6):
             assert default_max_concurrency() == 6
 
-    def test_falls_back_when_cpu_count_is_unknown(self):
-        """os.cpu_count() returns None on some platforms."""
-        with patch("testudos.executor.os.cpu_count", return_value=None):
+    def test_falls_back_when_the_cpu_count_is_unknown(self):
+        """Every source can come back empty on some platforms."""
+        with patch("testudos.executor._usable_cpus", return_value=None):
             assert default_max_concurrency() == FALLBACK_MAX_CONCURRENCY
 
     def test_resolve_prefers_the_first_value_given(self):
         """CLI beats config beats the default."""
         assert resolve_max_concurrency(2, 8) == 2
         assert resolve_max_concurrency(None, 8) == 8
-        with patch("testudos.executor.os.cpu_count", return_value=6):
+        with patch("testudos.executor._usable_cpus", return_value=6):
             assert resolve_max_concurrency(None, None) == 6
 
     async def test_ceiling_bounds_versions_below_max_jobs(self):

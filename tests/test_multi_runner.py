@@ -450,7 +450,7 @@ class TestWorkspaceConcurrencyCeiling:
         config = WorkspaceConfig.from_paths(sample_packages, parallel=True)
         options = RunOptions(parallel=True)
 
-        with patch("testudos.executor.os.cpu_count", return_value=2):
+        with patch("testudos.executor._usable_cpus", return_value=2):
             peak = await self._peak_for(config, options, ["3.11", "3.12", "3.13"])
 
         assert peak == 2
@@ -494,7 +494,7 @@ max-concurrency = 64
         config = WorkspaceConfig.from_paths(sample_packages)
         runner = MultiPackageRunner(config=config)
 
-        with patch("testudos.executor.os.cpu_count", return_value=3):
+        with patch("testudos.executor._usable_cpus", return_value=3):
             assert runner.max_concurrency(RunOptions()) == 3
         assert runner.max_concurrency(RunOptions(max_concurrency=5)) == 5
 
