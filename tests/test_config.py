@@ -147,3 +147,47 @@ max-jobs = 3
         assert config.test_args == ["-v", "--cov=mypackage"]
         assert config.parallel is True
         assert config.max_jobs == 3
+
+
+class TestBooleansAreNotIntegers:
+    """bool subclasses int, so every numeric setting used to accept one.
+
+    The range checks did not catch it either -- True < 1 is False -- so
+    `max-jobs = true` validated and became 1, and `timeout = true` became a
+    one-second timeout that fails a real suite for reasons that look nothing
+    like a config typo.
+    """
+
+    @pytest.mark.parametrize(
+        "setting",
+        ["max-jobs", "max-concurrency", "timeout", "coverage-fail-under"],
+    )
+    @pytest.mark.parametrize("literal", ["true", "false"])
+    def test_a_boolean_is_rejected_for_a_numeric_setting(self, temp_pyproject, setting, literal):
+        pyproject = temp_pyproject(f"{setting} = {literal}\n")
+
+        with pytest.raises(ConfigValidationError, match="got bool"):
+            TestudosConfig.from_pyproject(pyproject)
+
+    def test_the_error_names_the_types_it_wanted(self, temp_pyproject):
+        pyproject = temp_pyproject("timeout = true\n")
+
+        with pytest.raises(ConfigValidationError, match="expected int or float or null"):
+            TestudosConfig.from_pyproject(pyproject)
+
+    @pytest.mark.parametrize(
+        "setting",
+        ["parallel", "coverage", "offline", "include-prerelease", "no-index"],
+    )
+    def test_a_boolean_setting_still_takes_a_boolean(self, temp_pyproject, setting):
+        pyproject = temp_pyproject(f"{setting} = true\n")
+
+        assert TestudosConfig.from_pyproject(pyproject) is not None
+
+    def test_numbers_still_work(self, temp_pyproject):
+        pyproject = temp_pyproject("max-jobs = 4\ntimeout = 30.5\n")
+
+        config = TestudosConfig.from_pyproject(pyproject)
+
+        assert config.max_jobs == 4
+        assert config.timeout == 30.5
