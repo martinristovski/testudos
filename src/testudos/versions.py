@@ -9,6 +9,7 @@ This module handles:
 import json
 import os
 import sys
+import tempfile
 import time
 
 if sys.version_info >= (3, 11):
@@ -159,53 +160,114 @@ def _cached_versions(data: dict[str, Any]) -> list[SupportedVersion]:
     Caches written before pre-release tracking existed hold only a list of
     strings; treat those cycles as stable, which is what the old behaviour
     assumed anyway.
+
+    The payload has already been shape-checked by :func:`_valid_cache`, so
+    this cannot fail on a malformed file.
     """
     prereleases = set(data.get("prereleases", []))
     return [SupportedVersion(cycle=v, prerelease=v in prereleases) for v in data["versions"]]
 
 
+def _valid_cache(data: Any) -> bool:
+    """Check that a cache payload has the shape the readers assume.
+
+    The cache file is shared by every testudos process on the machine and is
+    not written under a lock, so a wrong shape is reachable in practice, not
+    just through hand-editing. Anything unexpected here means "no usable
+    cache" and falls through to the rest of the chain; it is never fatal.
+    """
+    if not isinstance(data, dict):
+        return False
+    if not isinstance(data.get("timestamp"), str):
+        return False
+    versions = data.get("versions")
+    if not isinstance(versions, list) or not all(isinstance(v, str) for v in versions):
+        return False
+    prereleases = data.get("prereleases", [])
+    return isinstance(prereleases, list) and all(isinstance(v, str) for v in prereleases)
+
+
 def _load_cache(ignore_ttl: bool = False) -> dict[str, Any] | None:
     """Load cached version data if it exists and hasn't expired.
+
+    Returns None for anything unusable — a missing file, an unreadable one
+    (no permission, or a directory sitting at the cache path), invalid JSON,
+    or valid JSON of the wrong shape. Every one of those is a cache miss the
+    caller falls through, not a failure of the run.
 
     Args:
         ignore_ttl: If True, return cached data even if it has expired
             (used by offline mode, where a stale cache is still better
             than no data at all)
     """
-    if not _cache_config.cache_file.exists():
-        return None
-
     try:
         with open(_cache_config.cache_file) as f:
             data = json.load(f)
-
-        # Check if cache has expired
-        if not ignore_ttl:
-            cached_time = datetime.fromisoformat(data["timestamp"])
-            if datetime.now() - cached_time > _cache_config.ttl:
-                return None
-
-        return dict(data)
-    except (KeyError, ValueError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return None
+
+    if not _valid_cache(data):
+        return None
+
+    if not ignore_ttl:
+        try:
+            cached_time = datetime.fromisoformat(data["timestamp"])
+        except ValueError:
+            return None
+        if datetime.now() - cached_time > _cache_config.ttl:
+            return None
+
+    return dict(data)
 
 
 def _save_cache(versions: list[SupportedVersion]) -> None:
-    """Save version data to cache.
+    """Save version data to cache, best-effort.
+
+    A cache write is an optimisation for the next run, never part of this
+    one's answer, so every filesystem error is swallowed: a read-only $HOME,
+    an unwritable XDG_CACHE_HOME, a full disk or a hardened sandbox must not
+    fail a run that already has the versions it asked for.
+
+    The write goes to a temporary file in the same directory and is moved
+    into place with ``os.replace()``, which is atomic, so a concurrent reader
+    sees either the old file or the new one and never a half-written one.
+    Testudos processes share ``~/.cache/testudos/endoflife.json`` and take no
+    lock, so interleaved writes are the normal case in a monorepo or a CI
+    matrix with a shared cache mount.
 
     ``versions`` stays a plain list of strings so that a cache written by a
     newer testudos is still readable by an older one.
     """
-    _ensure_cache_dir()
-
     data = {
         "timestamp": datetime.now().isoformat(),
         "versions": [v.cycle for v in versions],
         "prereleases": [v.cycle for v in versions if v.prerelease],
     }
 
-    with open(_cache_config.cache_file, "w") as f:
-        json.dump(data, f)
+    cache_file = _cache_config.cache_file
+    tmp_path: str | None = None
+    try:
+        _ensure_cache_dir()
+        fd, tmp_path = tempfile.mkstemp(
+            dir=str(cache_file.parent), prefix=f".{cache_file.name}.", suffix=".tmp"
+        )
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f)
+        # mkstemp() creates the file 0600, which is narrower than the 0644 an
+        # ordinary open() produced under a default umask. The payload is a
+        # list of Python versions -- nothing private -- and a cache directory
+        # shared between users (a CI cache mount) has to stay readable, so
+        # widen it back before the file goes into place.
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, cache_file)
+        tmp_path = None
+    except OSError:
+        # Best-effort: the caller already has its answer.
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 
 def _is_prerelease_cycle(release: dict[str, Any]) -> bool:

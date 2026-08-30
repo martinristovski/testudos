@@ -1,6 +1,7 @@
 """Tests for version resolution."""
 
 import json
+import warnings
 from datetime import datetime, timedelta
 from unittest.mock import Mock, patch
 
@@ -10,6 +11,7 @@ from conftest import PRERELEASE_CYCLES, STABLE_CYCLES, SUPPORTED_CYCLES
 from packaging.specifiers import SpecifierSet
 
 from testudos.versions import (
+    FALLBACK_VERSIONS,
     CacheConfig,
     SupportedVersion,
     VersionResolutionError,
@@ -452,6 +454,113 @@ class TestSupportedVersionCache:
         )
 
         assert get_supported_versions() == [SupportedVersion("3.13"), SupportedVersion("3.14")]
+
+
+class TestUnusableCacheFallsThrough:
+    """A cache the process cannot write or read is never fatal.
+
+    The documented chain is fresh cache -> API -> stale cache -> bundled
+    fallback. Every failure below used to break out of it with an unhandled
+    exception, which surfaced as a raw traceback at the CLI.
+    """
+
+    @pytest.mark.parametrize(
+        "failing",
+        ["testudos.versions._ensure_cache_dir", "tempfile.mkstemp", "os.replace"],
+    )
+    def test_unwritable_cache_does_not_discard_a_successful_fetch(self, temp_cache_config, failing):
+        """The answer is already in hand; a failed write must not lose it.
+
+        Each patched call is one step of the write: a read-only $HOME fails
+        at the mkdir, a full disk or hardened sandbox at the temp file, and
+        a cross-device or permission problem at the rename.
+        """
+        fetched = [SupportedVersion("3.12")]
+        with (
+            patch("testudos.versions._fetch_from_api", return_value=fetched),
+            patch(failing, side_effect=PermissionError("read-only file system")),
+        ):
+            assert get_supported_versions(use_cache=False) == fetched
+
+    def test_failed_write_leaves_no_temp_file_behind(self, temp_cache_config):
+        """A rename that fails must not litter the cache directory."""
+        temp_cache_config.cache_dir.mkdir(parents=True, exist_ok=True)
+        with (
+            patch("testudos.versions._fetch_from_api", return_value=[SupportedVersion("3.12")]),
+            patch("os.replace", side_effect=OSError("boom")),
+        ):
+            get_supported_versions(use_cache=False)
+
+        assert list(temp_cache_config.cache_dir.iterdir()) == []
+
+    def test_directory_at_the_cache_path_is_a_miss(self, temp_cache_config):
+        """A stale directory where the cache file belongs reads as no cache."""
+        temp_cache_config.cache_file.mkdir(parents=True)
+
+        with pytest.warns(UserWarning, match="no cached version data"):
+            assert get_supported_versions(offline=True) == [
+                SupportedVersion(v) for v in FALLBACK_VERSIONS
+            ]
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            pytest.param('{"timestamp": "2026-01-01T00:00:00"}', id="missing-versions-key"),
+            pytest.param("[1, 2, 3]", id="list-not-object"),
+            pytest.param(
+                '{"timestamp": "2026-01-01T00:00:00", "versions": null}', id="versions-null"
+            ),
+            pytest.param('{"timestamp": 5, "versions": ["3.12"]}', id="timestamp-not-a-string"),
+            pytest.param(
+                '{"timestamp": "nonsense", "versions": ["3.12"]}', id="timestamp-unparseable"
+            ),
+            pytest.param(
+                '{"timestamp": "2026-01-01T00:00:00", "versions": [3.12]}',
+                id="versions-not-strings",
+            ),
+            pytest.param(
+                '{"timestamp": "2026-01-01T00:00:00", "versions": ["3.12"], "prereleases": 1}',
+                id="prereleases-not-a-list",
+            ),
+            pytest.param("{not json", id="truncated"),
+        ],
+    )
+    @pytest.mark.parametrize("offline", [False, True])
+    def test_malformed_cache_payloads_fall_through(self, temp_cache_config, payload, offline):
+        """Valid JSON of the wrong shape is a cache miss, not a crash.
+
+        These shapes are reachable without hand-editing: the cache file is
+        shared by every testudos process and written without a lock.
+        """
+        temp_cache_config.cache_dir.mkdir(parents=True, exist_ok=True)
+        temp_cache_config.cache_file.write_text(payload)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            versions = get_supported_versions(offline=offline)
+
+        assert versions
+
+    def test_cache_file_stays_readable(self, temp_cache_config):
+        """A shared cache directory must not end up with a 0600 cache file."""
+        with patch("testudos.versions._fetch_from_api", return_value=[SupportedVersion("3.12")]):
+            get_supported_versions(use_cache=False)
+
+        assert temp_cache_config.cache_file.stat().st_mode & 0o777 == 0o644
+
+    def test_cache_write_is_atomic(self, temp_cache_config):
+        """A reader never sees a half-written file, and no temp file is left."""
+        fetched = [SupportedVersion("3.13"), SupportedVersion("3.15", prerelease=True)]
+        with patch("testudos.versions._fetch_from_api", return_value=fetched):
+            get_supported_versions(use_cache=False)
+
+        assert json.loads(temp_cache_config.cache_file.read_text())["versions"] == [
+            "3.13",
+            "3.15",
+        ]
+        assert [p.name for p in temp_cache_config.cache_dir.iterdir()] == [
+            temp_cache_config.cache_file.name
+        ]
 
 
 class TestEndoflifeApiContract:
