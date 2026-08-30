@@ -82,6 +82,12 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
 VALID_KEYS = set(CONFIG_SCHEMA.keys())
 
 
+def _type_names(expected_type: type | tuple[type, ...]) -> str:
+    """Render a schema entry's types the way a person would read them."""
+    types = expected_type if isinstance(expected_type, tuple) else (expected_type,)
+    return " or ".join("null" if t is type(None) else t.__name__ for t in types)
+
+
 def validate_config(config: dict[str, Any]) -> list[str]:
     """Validate a testudos configuration dictionary.
 
@@ -118,14 +124,25 @@ def validate_config(config: dict[str, Any]) -> list[str]:
                 f"Configuration '{key}' cannot be null. Expected {description}"
             )
 
+        # bool is a subclass of int, so isinstance(True, int) is True and
+        # every numeric setting accepted a TOML boolean. The range checks
+        # below did not catch it either (True < 1 is False), so `max-jobs =
+        # true` validated and became 1, and `timeout = true` became a
+        # one-second timeout that fails a real suite for reasons that look
+        # nothing like a config typo.
+        expected_types = expected_type if isinstance(expected_type, tuple) else (expected_type,)
+        if isinstance(value, bool) and bool not in expected_types:
+            raise ConfigValidationError(
+                f"Configuration '{key}' has wrong type: expected "
+                f"{_type_names(expected_type)}, got bool. Expected {description}"
+            )
+
         # Type check
         if not isinstance(value, expected_type):
-            type_name = (
-                expected_type.__name__ if isinstance(expected_type, type) else str(expected_type)
-            )
             raise ConfigValidationError(
-                f"Configuration '{key}' has wrong type: expected {type_name}, "
-                f"got {type(value).__name__}. Expected {description}"
+                f"Configuration '{key}' has wrong type: expected "
+                f"{_type_names(expected_type)}, got {type(value).__name__}. "
+                f"Expected {description}"
             )
 
         # Additional validation for specific fields

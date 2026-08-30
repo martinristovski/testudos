@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.27.6] - 2026-08-30
+
+### Fixed
+- Config validation rejects booleans for numeric settings. `bool` is a
+  subclass of `int`, so `isinstance(True, int)` is true and every setting
+  declared `int` or `float` -- `max-jobs`, `max-concurrency`, `timeout`,
+  `coverage-fail-under` -- accepted a TOML boolean. The range checks did not
+  catch it either (`True < 1` is false), so `max-jobs = true` validated and
+  became 1, and `timeout = true` became a one-second timeout that fails a real
+  suite for reasons that look nothing like a config typo.
+  ([#84](https://github.com/martinristovski/testudos/issues/84))
+
+### Changed
+- Type errors in configuration name the accepted types readably (`expected int
+  or float or null`) rather than printing a raw tuple of Python classes.
+
 ## [0.27.5] - 2026-08-30
 
 ### Fixed
