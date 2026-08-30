@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, TypeAlias
 
 # Import coverage utilities
 from testudos.coverage import (
+    detect_coverage_source,
     ensure_coverage_dir,
     get_coverage_data_path,
 )
@@ -493,7 +494,10 @@ def build_test_command(plan: RunPlan, version: str) -> list[str]:
     if plan.coverage:
         # Run tests through coverage
         coverage_data_file = get_coverage_data_path(plan.working_dir or Path("."), version)
-        source_dirs = plan.coverage_source if plan.coverage_source else ["src"]
+        # The default is resolved in resolve_coverage_settings(), which
+        # detects the project's layout and warns when the result does not
+        # exist. This stays only as a backstop for a plan built directly.
+        source_dirs = plan.coverage_source or detect_coverage_source(plan.working_dir or Path("."))
 
         cmd.extend(
             [

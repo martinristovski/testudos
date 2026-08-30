@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.26.6] - 2026-08-30
+
+### Fixed
+- Coverage no longer silently measures nothing on a flat-layout project. With
+  no `coverage-source` configured, `src` was substituted deep inside the
+  command builder -- downstream of the only place that checks the value
+  against the filesystem -- so a project whose code sits at the repo root got
+  `--source=src` pointing at nothing, with no warning. Coverage then collected
+  no data, the test run still exited 0, and every report format failed with
+  "No data to report" without naming the `src` assumption that caused it.
+  ([#74](https://github.com/martinristovski/testudos/issues/74))
+
+### Added
+- The coverage source is detected instead of assumed when none is configured:
+  the packages declared to the build backend (hatch or setuptools), else
+  `src/`, else the importable packages and modules at the project root. The
+  resolution now happens where the value is validated, so a source that does
+  not exist is warned about however it was chosen, and the warning says how to
+  set one.
+
 ## [0.26.5] - 2026-08-30
 
 ### Fixed

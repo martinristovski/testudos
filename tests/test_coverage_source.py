@@ -8,6 +8,7 @@ This module tests the coverage-source configuration feature including:
 - CLI flag wiring
 """
 
+import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -16,10 +17,17 @@ from typer.testing import CliRunner
 
 from testudos.cli import app
 from testudos.config import ConfigValidationError, TestudosConfig, validate_config
+from testudos.coverage import detect_coverage_source
+from testudos.coverage_cli import resolve_coverage_settings
 from testudos.executor import TestResult, build_test_command
 from testudos.runner import RunOptions, RunPlan, TestRunner
 
 cli_runner = CliRunner()
+
+
+def strip_ansi(text: str) -> str:
+    """Remove ANSI escape codes from text."""
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
 
 
 class TestConfigValidation:
@@ -79,15 +87,151 @@ coverage = true
         assert config.coverage_source == []
 
 
+class TestDetectCoverageSource:
+    """What gets measured when no coverage source is configured.
+
+    ``["src"]`` used to be assumed unconditionally, downstream of the only
+    check against the filesystem. On a flat-layout project that measured a
+    directory that did not exist: coverage collected nothing, every report
+    format then failed, and nothing in the output mentioned ``src``.
+    """
+
+    @staticmethod
+    def _project(tmp_path, pyproject="", **tree):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "probe"\nversion = "0.1.0"\n' + pyproject
+        )
+        for name, is_package in tree.items():
+            if is_package:
+                (tmp_path / name).mkdir()
+                (tmp_path / name / "__init__.py").touch()
+            else:
+                (tmp_path / f"{name}.py").touch()
+        return tmp_path
+
+    def test_src_layout_is_still_src(self, tmp_path):
+        (tmp_path / "src").mkdir()
+        assert detect_coverage_source(self._project(tmp_path)) == ["src"]
+
+    def test_flat_package_is_measured_by_name(self, tmp_path):
+        assert detect_coverage_source(self._project(tmp_path, mypkg=True)) == ["mypkg"]
+
+    def test_single_module_is_named_without_its_extension(self, tmp_path):
+        """coverage --source takes directories or importable names."""
+        assert detect_coverage_source(self._project(tmp_path, mymod=False)) == ["mymod"]
+
+    def test_tests_and_docs_are_not_sources(self, tmp_path):
+        project = self._project(tmp_path, mypkg=True, tests=True, docs=True, conftest=False)
+        assert detect_coverage_source(project) == ["mypkg"]
+
+    def test_a_declared_hatch_package_wins(self, tmp_path):
+        project = self._project(
+            tmp_path,
+            '\n[tool.hatch.build.targets.wheel]\npackages = ["src/probe"]\n',
+            other=True,
+        )
+        (project / "src" / "probe").mkdir(parents=True)
+        assert detect_coverage_source(project) == ["src/probe"]
+
+    def test_a_declared_package_that_does_not_exist_is_ignored(self, tmp_path):
+        project = self._project(
+            tmp_path,
+            '\n[tool.hatch.build.targets.wheel]\npackages = ["src/gone"]\n',
+            mypkg=True,
+        )
+        assert detect_coverage_source(project) == ["mypkg"]
+
+    def test_setuptools_where_is_read(self, tmp_path):
+        project = self._project(tmp_path, '\n[tool.setuptools.packages.find]\nwhere = ["lib"]\n')
+        (project / "lib").mkdir()
+        assert detect_coverage_source(project) == ["lib"]
+
+    def test_nothing_detectable_falls_back_to_src(self, tmp_path):
+        """The caller then warns, because that src does not exist."""
+        assert detect_coverage_source(self._project(tmp_path)) == ["src"]
+
+    def test_a_malformed_pyproject_does_not_raise(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text("{not toml")
+        (tmp_path / "mypkg").mkdir()
+        (tmp_path / "mypkg" / "__init__.py").touch()
+        assert detect_coverage_source(tmp_path) == ["mypkg"]
+
+
+class TestResolvedSourceIsTheWarnedSource:
+    """One value is both checked against the filesystem and measured."""
+
+    @staticmethod
+    def _flat_project(tmp_path):
+        (tmp_path / "pyproject.toml").write_text(
+            """[project]
+name = "flatpkg"
+requires-python = ">=3.11"
+version = "0.1.0"
+
+[tool.testudos]
+python-versions = ["3.11"]
+coverage = true
+"""
+        )
+        (tmp_path / "flatpkg").mkdir()
+        (tmp_path / "flatpkg" / "__init__.py").touch()
+        return tmp_path
+
+    def test_settings_carry_the_resolved_default(self, tmp_path):
+        project = self._flat_project(tmp_path)
+        settings = resolve_coverage_settings(
+            TestudosConfig(), None, None, None, None, project_path=project
+        )
+        assert settings.source == ["flatpkg"]
+
+    def test_a_flat_project_measures_itself_not_src(self, tmp_path):
+        project = self._flat_project(tmp_path)
+        result = cli_runner.invoke(app, ["run", str(project), "--offline", "--dry-run"])
+
+        assert result.exit_code == 0, result.stdout
+        assert "--source=flatpkg" in strip_ansi(result.stdout).replace("\n", "")
+
+    def test_a_missing_source_is_warned_about_however_it_was_chosen(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text(
+            """[project]
+name = "empty"
+requires-python = ">=3.11"
+version = "0.1.0"
+
+[tool.testudos]
+python-versions = ["3.11"]
+coverage = true
+"""
+        )
+        result = cli_runner.invoke(app, ["run", str(tmp_path), "--offline", "--dry-run"])
+
+        assert result.exit_code == 0, result.stdout
+        output = strip_ansi(result.stdout).replace("\n", " ")
+        assert "Coverage source directory not found" in output
+        assert "coverage-source" in output
+
+
 class TestBuildTestCommand:
     """Tests for command building with custom coverage source directories."""
 
-    def test_build_command_default_source(self):
-        """Test that coverage defaults to 'src' when not specified."""
+    def test_build_command_default_source(self, tmp_path):
+        """With no source configured, the project's layout decides."""
+        (tmp_path / "src").mkdir()
         cmd = build_test_command(
-            RunPlan(test_command="pytest", test_args=[], coverage=True), "3.11"
+            RunPlan(test_command="pytest", test_args=[], coverage=True, working_dir=tmp_path),
+            "3.11",
         )
         assert "--source=src" in cmd
+
+    def test_build_command_default_source_on_a_flat_layout(self, tmp_path):
+        """A flat project measures its own module, not a src/ it lacks."""
+        (tmp_path / "mypkg").mkdir()
+        (tmp_path / "mypkg" / "__init__.py").touch()
+        cmd = build_test_command(
+            RunPlan(test_command="pytest", test_args=[], coverage=True, working_dir=tmp_path),
+            "3.11",
+        )
+        assert "--source=mypkg" in cmd
 
     def test_build_command_custom_source(self):
         """Test that a custom coverage source directory is used."""

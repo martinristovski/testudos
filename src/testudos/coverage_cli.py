@@ -22,6 +22,7 @@ from testudos.coverage import (
     CoverageResult,
     check_coverage_available,
     clean_coverage_data,
+    detect_coverage_source,
     generate_coverage_report,
     get_combined_coverage_path,
     get_coverage_data_path,
@@ -72,8 +73,15 @@ def resolve_coverage_settings(
     coverage_report: list[str] | None,
     coverage_fail_under: float | None,
     coverage_source: list[str] | None = None,
+    project_path: Path | None = None,
 ) -> CoverageSettings:
     """Merge coverage CLI options over a package's configuration.
+
+    The source directories are resolved here, defaults included, so the value
+    that is warned about is the value that will be measured. The default used
+    to be substituted inside the command builder instead -- downstream of the
+    only check against the filesystem -- so a flat-layout project silently
+    measured a ``src`` directory it did not have.
 
     Args:
         config: The package's loaded configuration
@@ -82,10 +90,17 @@ def resolve_coverage_settings(
         coverage_report: Report formats from --coverage-report
         coverage_fail_under: Threshold from --coverage-fail-under
         coverage_source: Source directories from --coverage-source
+        project_path: The package directory, used to detect the layout when
+            no source is configured. Without it the source stays None and the
+            executor's own fallback applies.
 
     Returns:
         The settings that apply to this package
     """
+    source = coverage_source if coverage_source else (config.coverage_source or None)
+    if source is None and project_path is not None:
+        source = detect_coverage_source(project_path)
+
     return CoverageSettings(
         enabled=config.coverage if coverage is None else coverage,
         report_formats=coverage_report if coverage_report else config.coverage_report,
@@ -93,7 +108,7 @@ def resolve_coverage_settings(
             coverage_fail_under if coverage_fail_under is not None else config.coverage_fail_under
         ),
         combine=config.coverage_combine,
-        source=coverage_source if coverage_source else (config.coverage_source or None),
+        source=source,
     )
 
 
