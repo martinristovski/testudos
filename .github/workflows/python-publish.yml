@@ -9,14 +9,17 @@
 name: Upload Python Package
 
 on:
-  # Manually-created releases (from the GitHub UI) still trigger this directly.
+  # Manually-created releases (from the GitHub UI) trigger this directly.
+  # Releases created by release.yml do NOT: GitHub does not start a workflow
+  # run from an event created with the default GITHUB_TOKEN (issue #91).
   release:
     types: [published]
-  # Releases created by release.yml do NOT: GitHub does not start a workflow run
-  # from an event created with the default GITHUB_TOKEN. release.yml therefore
-  # calls this workflow instead of relying on the event above. See issue #91.
-  workflow_call:
-  # Retained for manual publishes and for backfilling a version that was missed.
+  # How an automated release reaches this workflow: release.yml dispatches it.
+  # This must stay a top-level workflow rather than one called with `uses:` --
+  # PyPI Trusted Publishing does not support reusable workflows, and rejected
+  # v0.25.3 on exactly that basis (issue #93).
+  #
+  # Also used for manual publishes and for backfilling a missed version.
   # Dispatch against the release tag (--ref v1.2.3), not against main, or the
   # build takes whatever version main currently holds.
   workflow_dispatch:
