@@ -1036,7 +1036,7 @@ class TestVersionsCommand:
                     SupportedVersion("3.13"),
                 ],
             ),
-            patch("testudos.cli.resolve_test_versions", return_value=["3.11", "3.12"]),
+            patch("testudos.runner.resolve_test_versions", return_value=["3.11", "3.12"]),
         ):
             result = runner.invoke(app, ["versions", str(temp_project)])
 
@@ -1054,7 +1054,7 @@ class TestVersionsCommand:
                 return_value=[SupportedVersion("3.11"), SupportedVersion("3.12")],
             ) as mock_get_supported,
             patch(
-                "testudos.cli.resolve_test_versions", return_value=["3.11", "3.12"]
+                "testudos.runner.resolve_test_versions", return_value=["3.11", "3.12"]
             ) as mock_resolve,
         ):
             result = runner.invoke(app, ["versions", str(temp_project), "--offline"])
@@ -1072,7 +1072,7 @@ class TestVersionsCommand:
                 return_value=[SupportedVersion("3.11"), SupportedVersion("3.12")],
             ),
             patch(
-                "testudos.cli.resolve_test_versions",
+                "testudos.runner.resolve_test_versions",
                 side_effect=VersionResolutionError("Error resolving versions"),
             ),
         ):
@@ -1091,6 +1091,116 @@ class TestVersionsCommand:
 
             assert result.exit_code == 1
             assert "Error fetching" in result.stdout or "API error" in result.stdout
+
+    def test_versions_honours_configured_python_versions(self, tmp_path):
+        """A pinned matrix in [tool.testudos] is what `versions` reports."""
+        (tmp_path / "pyproject.toml").write_text(
+            """[project]
+name = "probe"
+version = "0.1.0"
+requires-python = ">=3.10"
+
+[tool.testudos]
+python-versions = ["3.11"]
+"""
+        )
+        with patch(
+            "testudos.cli.get_supported_versions",
+            return_value=[
+                SupportedVersion("3.11"),
+                SupportedVersion("3.12"),
+                SupportedVersion("3.13"),
+            ],
+        ):
+            result = runner.invoke(app, ["versions", str(tmp_path)])
+
+        assert result.exit_code == 0
+        assert "Will test: 3.11" in strip_ansi(result.stdout)
+
+    def test_versions_honours_configured_offline(self, tmp_path):
+        """`offline = true` in config keeps the command off the network."""
+        (tmp_path / "pyproject.toml").write_text(
+            """[project]
+name = "probe"
+version = "0.1.0"
+requires-python = ">=3.10"
+
+[tool.testudos]
+offline = true
+"""
+        )
+        with (
+            patch(
+                "testudos.cli.get_supported_versions",
+                return_value=[SupportedVersion("3.11"), SupportedVersion("3.12")],
+            ) as mock_get_supported,
+            patch(
+                "testudos.runner.resolve_test_versions", return_value=["3.11", "3.12"]
+            ) as mock_resolve,
+        ):
+            result = runner.invoke(app, ["versions", str(tmp_path)])
+
+        assert result.exit_code == 0
+        assert "Offline mode" in strip_ansi(result.stdout)
+        assert mock_get_supported.call_args.kwargs.get("offline") is True
+        assert mock_resolve.call_args.kwargs.get("offline") is True
+
+    def test_versions_honours_configured_include_prerelease(self, tmp_path):
+        """`include-prerelease = true` in config reaches version resolution."""
+        (tmp_path / "pyproject.toml").write_text(
+            """[project]
+name = "probe"
+version = "0.1.0"
+requires-python = ">=3.10"
+
+[tool.testudos]
+include-prerelease = true
+"""
+        )
+        with (
+            patch(
+                "testudos.cli.get_supported_versions",
+                return_value=[SupportedVersion("3.11")],
+            ),
+            patch("testudos.runner.resolve_test_versions", return_value=["3.11"]) as mock_resolve,
+        ):
+            result = runner.invoke(app, ["versions", str(tmp_path)])
+
+        assert result.exit_code == 0
+        assert mock_resolve.call_args.kwargs.get("include_prerelease") is True
+
+    def test_versions_fetches_supported_versions_once(self, temp_project):
+        """The supported list is fetched once and reused for resolution."""
+        supported = [SupportedVersion("3.11"), SupportedVersion("3.12")]
+        with (
+            patch(
+                "testudos.cli.get_supported_versions", return_value=supported
+            ) as mock_get_supported,
+            patch(
+                "testudos.runner.resolve_test_versions", return_value=["3.11", "3.12"]
+            ) as mock_resolve,
+        ):
+            result = runner.invoke(app, ["versions", str(temp_project)])
+
+        assert result.exit_code == 0
+        assert mock_get_supported.call_count == 1
+        assert mock_resolve.call_args.kwargs.get("supported") == supported
+
+    def test_versions_reports_config_errors(self, tmp_path):
+        """An unloadable config is reported, not raised as a traceback."""
+        (tmp_path / "pyproject.toml").write_text(
+            """[project]
+name = "probe"
+version = "0.1.0"
+
+[tool.testudos]
+max-jobs = "many"
+"""
+        )
+        result = runner.invoke(app, ["versions", str(tmp_path)])
+
+        assert result.exit_code == 1
+        assert "Loading config" in strip_ansi(result.stdout)
 
 
 class TestParallelProgressDisplay:

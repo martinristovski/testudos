@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.26.1] - 2026-08-30
+
+### Fixed
+- `testudos versions` now answers with the versions `run` would actually
+  test. It resolved versions without ever loading `[tool.testudos]`, so a
+  pinned `python-versions` matrix was ignored entirely, `offline = true` was
+  overridden by a network call the project had disabled, and
+  `include-prerelease` had no effect. It now resolves through the same
+  `TestRunner` that `run` uses, and the supported-version list is fetched
+  once and handed to that resolution, so the API is consulted a single time
+  and a fallback warning is printed once rather than twice.
+  ([#69](https://github.com/martinristovski/testudos/issues/69))
+
 ## [0.26.0] - 2026-08-30
 
 ### Fixed
