@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.27.5] - 2026-08-30
+
+### Fixed
+- `TESTUDOS_OFFLINE=no` no longer enables offline mode. Only `""`, `"0"` and
+  `"false"` counted as off, so every other value -- including the ones a user
+  reaches for to turn something off -- enabled it. The failure was silent and
+  in the wrong direction: someone overriding an inherited `TESTUDOS_OFFLINE`
+  got exactly what they were trying to disable, and the version matrix then
+  came from a stale cache with nothing looking wrong. `no`, `off`, `n`, `f`
+  and surrounding whitespace are now handled, and the `--offline` help says
+  which values mean off.
+  ([#83](https://github.com/martinristovski/testudos/issues/83))
+
 ## [0.27.4] - 2026-08-30
 
 ### Fixed
