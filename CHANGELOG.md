@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.27.3] - 2026-08-30
+
+### Fixed
+- The collapsed multi-package progress display counts skipped versions as
+  done. `TestStatus.SKIPPED` was tallied nowhere, so a package whose run
+  fail-fasted sat at "1/3" for the rest of the workspace run despite having
+  finished -- the same defect the decision log already records for the
+  single-package results table ("0/1 passed after a fail-fast on three
+  versions is a lie"). The status text names them too (`1 failed, 2
+  skipped`), and a package whose versions were all skipped no longer reports
+  "All 0 passed". ([#81](https://github.com/martinristovski/testudos/issues/81))
+
 ## [0.27.2] - 2026-08-30
 
 ### Fixed
