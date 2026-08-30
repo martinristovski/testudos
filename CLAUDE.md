@@ -59,7 +59,8 @@ src/testudos/
 ├── python_version.py # Validated PythonVersion type
 ├── multi_runner.py   # Multi-package orchestration
 ├── workspace.py      # Workspace/monorepo data structures
-└── output.py         # --format json payload
+├── output.py         # --format json payload
+└── tools.py          # Pre-flight checks for uv and coverage
 
 tests/                # 14 files incl. conftest.py; 347 tests
 docs/ARCHITECTURE.md  # Single design reference, with a decision log

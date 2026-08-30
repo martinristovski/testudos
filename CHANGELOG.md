@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.27.11] - 2026-08-30
+
+### Fixed
+- The `uv` and `coverage` pre-flight checks answer instead of raising. Only
+  `FileNotFoundError` was caught, which covers a tool that is absent but not
+  one that is present and unusable: a `uv` without its execute bit raises
+  `PermissionError` and a bad `PATH` component raises `NotADirectoryError`.
+  Both are `OSError`, so the check that exists to produce a friendly message
+  produced a traceback instead.
+  ([#89](https://github.com/martinristovski/testudos/issues/89))
+- Both checks pass a timeout. A tool that hangs on `--version` -- a stale
+  network mount, a shim waiting on something -- hung the run before any test
+  had started, with nothing to show for the wait.
+
+### Changed
+- The two checks share one `tools.tool_available()`, so they cannot diverge.
+
 ## [0.27.10] - 2026-08-30
 
 ### Fixed
