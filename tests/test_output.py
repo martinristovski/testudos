@@ -10,9 +10,12 @@ from pathlib import Path
 from testudos.coverage import CoverageResult, CoverageSummary
 from testudos.executor import TestResult
 from testudos.output import (
+    SCHEMA_VERSION,
+    build_dry_run_json,
     build_run_result_json,
     build_workspace_result_json,
 )
+from testudos.runner import RunPlan
 from testudos.workspace import PackageResult, PackageSpec, WorkspaceResult
 
 
@@ -101,6 +104,32 @@ class TestCoverageMissingLinesInJson:
         )
 
         assert "missing_lines" not in payload["coverage"]
+
+
+class TestEveryPayloadCarriesTheSchema:
+    """One machine-readable shape means every shape is version-checkable.
+
+    The dry-run payloads omitted the `schema` key that both run payloads
+    carry, so a consumer reading all of them had to special-case the one
+    missing the key it was told to rely on.
+    """
+
+    def test_the_dry_run_payload_carries_it(self):
+        payload = build_dry_run_json(RunPlan(versions=["3.11"], test_command="pytest"))
+
+        assert payload["schema"] == SCHEMA_VERSION
+
+    def test_the_run_payload_carries_it(self):
+        payload = build_run_result_json(
+            {"3.11": TestResult(version="3.11", success=True, return_code=0)}
+        )
+
+        assert payload["schema"] == SCHEMA_VERSION
+
+    def test_the_workspace_payload_carries_it(self):
+        payload = build_workspace_result_json(WorkspaceResult(package_results={}))
+
+        assert payload["schema"] == SCHEMA_VERSION
 
 
 class TestBuildWorkspaceResultJson:

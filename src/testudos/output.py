@@ -217,9 +217,13 @@ def build_dry_run_json(plan: RunPlan) -> dict[str, object]:
         plan: The run plan that would be executed
 
     Returns:
-        A dict describing the plan, for ``--dry-run --format json``.
+        A dict describing the plan, for ``--dry-run --format json``, carrying
+        the same ``schema`` key as the run payloads so a consumer can version
+        -check every shape this module produces rather than special-casing
+        the one that lacked it.
     """
     return {
+        "schema": SCHEMA_VERSION,
         "dry_run": True,
         "versions": plan.versions,
         "test_command": plan.test_command,

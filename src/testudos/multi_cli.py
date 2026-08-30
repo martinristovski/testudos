@@ -20,7 +20,12 @@ from testudos.coverage import CoverageResult, check_coverage_available
 from testudos.coverage_cli import handle_coverage_reporting, resolve_coverage_settings
 from testudos.executor import TestResult, TestStatus
 from testudos.multi_runner import MultiPackageRunner
-from testudos.output import build_dry_run_json, build_workspace_result_json, write_json_output
+from testudos.output import (
+    SCHEMA_VERSION,
+    build_dry_run_json,
+    build_workspace_result_json,
+    write_json_output,
+)
 from testudos.runner import RunOptions, RunPlan
 from testudos.ui import (
     MultiPackageProgressDisplay,
@@ -282,7 +287,7 @@ def _build_multi_package_dry_run_json(
         )
         packages[pkg.display_name] = build_dry_run_json(plan)
 
-    return {"dry_run": True, "packages": packages}
+    return {"schema": SCHEMA_VERSION, "dry_run": True, "packages": packages}
 
 
 def _display_multi_package_dry_run(
