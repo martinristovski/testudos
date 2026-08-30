@@ -411,6 +411,98 @@ class TestUnplannablePackage:
         assert payload["summary"]["errored_packages"] == 1
 
 
+class TestWorkspaceCoverageSourceWarning:
+    """The check the single-package path runs, which the workspace lacked.
+
+    Coverage collects nothing from a source that does not exist, so the run
+    passes its tests and then fails its report with "No data to report" --
+    warned when a package is tested on its own, silent when it is tested
+    alongside its neighbours.
+    """
+
+    @pytest.fixture
+    def packages_with_bad_source(self, tmp_path):
+        made = []
+        for name in ("pkg-a", "pkg-b"):
+            pkg = tmp_path / name
+            pkg.mkdir()
+            (pkg / "pyproject.toml").write_text(
+                f"""[project]
+name = "{name}"
+requires-python = ">=3.11"
+version = "0.1.0"
+
+[tool.testudos]
+python-versions = ["3.11"]
+coverage = true
+coverage-source = ["missing-{name}"]
+"""
+            )
+            made.append(pkg)
+        return made
+
+    def _dry_run(self, paths, capsys, **kwargs):
+        request = WorkspaceRequest(
+            paths=paths, options=RunOptions(dry_run=True, **kwargs), format="text"
+        )
+        run_workspace(request)
+        return strip_ansi(capsys.readouterr().out).replace("\n", " ")
+
+    def test_every_package_with_a_missing_source_is_named(self, packages_with_bad_source, capsys):
+        output = self._dry_run(packages_with_bad_source, capsys)
+
+        assert "pkg-a: Coverage source directory not found: missing-pkg-a" in output
+        assert "pkg-b: Coverage source directory not found: missing-pkg-b" in output
+
+    def test_a_source_that_exists_is_not_warned_about(self, packages_with_bad_source, capsys):
+        for pkg in packages_with_bad_source:
+            (pkg / f"missing-{pkg.name}").mkdir()
+
+        assert "not found" not in self._dry_run(packages_with_bad_source, capsys)
+
+    def test_a_cli_source_overrides_the_configured_one(self, packages_with_bad_source, capsys):
+        """--coverage-source wins, so it is what gets checked."""
+        output = self._dry_run(packages_with_bad_source, capsys, coverage_source=["also-missing"])
+
+        assert "also-missing" in output
+        assert "missing-pkg-a" not in output
+
+    def test_json_mode_stays_pure_json(self, packages_with_bad_source, capsys):
+        request = WorkspaceRequest(
+            paths=packages_with_bad_source,
+            options=RunOptions(dry_run=True),
+            format="json",
+        )
+
+        run_workspace(request)
+
+        # Parsing is the assertion: a warning printed to stdout would break it.
+        assert json.loads(capsys.readouterr().out)["dry_run"] is True
+
+    def test_a_package_without_coverage_is_not_warned_about(self, tmp_path, capsys):
+        pkg = tmp_path / "no-coverage"
+        pkg.mkdir()
+        (pkg / "pyproject.toml").write_text(
+            """[project]
+name = "no-coverage"
+requires-python = ">=3.11"
+version = "0.1.0"
+
+[tool.testudos]
+python-versions = ["3.11"]
+coverage-source = ["missing"]
+"""
+        )
+        other = tmp_path / "other"
+        other.mkdir()
+        (other / "pyproject.toml").write_text(
+            '[project]\nname = "other"\nrequires-python = ">=3.11"\nversion = "0.1.0"\n'
+            '\n[tool.testudos]\npython-versions = ["3.11"]\n'
+        )
+
+        assert "not found" not in self._dry_run([pkg, other], capsys)
+
+
 class TestWorkspaceFailures:
     """The failure branches that decide the exit code."""
 

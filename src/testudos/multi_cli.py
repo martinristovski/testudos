@@ -17,7 +17,11 @@ from rich.live import Live
 
 from testudos import ui
 from testudos.coverage import CoverageResult, check_coverage_available
-from testudos.coverage_cli import handle_coverage_reporting, resolve_coverage_settings
+from testudos.coverage_cli import (
+    handle_coverage_reporting,
+    resolve_coverage_settings,
+    warn_about_missing_coverage_source,
+)
 from testudos.executor import TestResult, TestStatus
 from testudos.multi_runner import MultiPackageRunner
 from testudos.output import (
@@ -129,12 +133,31 @@ def run_workspace(request: WorkspaceRequest) -> None:
             coverage=options.coverage,
             coverage_report=request.coverage_report,
             coverage_fail_under=request.coverage_fail_under,
+            # Resolved with the same inputs the plan builder uses, so these
+            # settings describe what will really be measured. Omitted, the
+            # source came out None and nothing checked it -- the executed
+            # command was right, which is exactly why the gap was invisible.
+            coverage_source=options.coverage_source,
+            project_path=pkg.path,
         )
         for pkg in workspace_config.packages
     }
 
     # Check coverage availability if any package will collect it
     any_coverage = any(s.enabled for s in package_coverage.values())
+
+    # The same check the single-package path runs. Without it, a package
+    # whose coverage-source pointed at a missing directory collected nothing
+    # and reported "No data to report" -- warned when tested on its own, and
+    # silent when tested alongside its neighbours.
+    if not json_mode:
+        for pkg in workspace_config.packages:
+            settings = package_coverage[pkg.display_name]
+            if settings.enabled:
+                warn_about_missing_coverage_source(
+                    pkg.path, settings.source, package_name=pkg.display_name
+                )
+
     if any_coverage and not options.dry_run and not check_coverage_available():
         print_error(
             "coverage not found. Install with: pip install coverage\n"

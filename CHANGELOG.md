@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.27.7] - 2026-08-30
+
+### Fixed
+- A workspace run warns about coverage source directories that do not exist,
+  naming the package. Only the single-package path checked, so in a monorepo a
+  package whose `coverage-source` pointed at a missing directory collected
+  nothing and reported "No data to report" -- warned when tested on its own,
+  silent when tested alongside its neighbours. The check is now one shared
+  helper, so the two paths cannot drift apart again.
+  ([#85](https://github.com/martinristovski/testudos/issues/85))
+- The workspace resolves complete coverage settings. `coverage_source` was
+  never passed in, so `settings.source` came out None and nothing read it --
+  the executed command was right, which is exactly what made the omission
+  invisible. It is now resolved from the same inputs the plan builder uses,
+  and it is what the warning checks.
+
 ## [0.27.6] - 2026-08-30
 
 ### Fixed

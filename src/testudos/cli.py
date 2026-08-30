@@ -20,6 +20,7 @@ from testudos.coverage_cli import (
     coverage_app,
     handle_coverage_reporting,
     resolve_coverage_settings,
+    warn_about_missing_coverage_source,
 )
 from testudos.executor import (
     CommandValidationError,
@@ -37,7 +38,6 @@ from testudos.ui import (
     display_versions_table,
     print_error,
     print_info,
-    print_warning,
 )
 from testudos.versions import (
     VersionResolutionError,
@@ -718,19 +718,10 @@ def run(
     effective_coverage_source = coverage_settings.source
 
     # Warn about coverage source directories that don't exist. The settings
-    # now carry the resolved default too, so the directory that will actually
-    # be measured is the one checked here -- coverage collects nothing at all
-    # from a source that does not exist, and every report then fails with no
-    # hint as to why.
-    if enable_coverage and effective_coverage_source and not json_mode:
-        for source_dir in effective_coverage_source:
-            if not (path / source_dir).exists():
-                # The brackets are escaped: print_warning renders Rich
-                # markup, which would otherwise swallow [tool.testudos].
-                print_warning(
-                    f"Coverage source directory not found: {source_dir} "
-                    r"(set coverage-source in \[tool.testudos] or pass --coverage-source)"
-                )
+    # carry the resolved default too, so the directory that will actually be
+    # measured is the one checked here.
+    if enable_coverage and not json_mode:
+        warn_about_missing_coverage_source(path, effective_coverage_source)
 
     # Check coverage is available if enabled
     if enable_coverage and not dry_run and not check_coverage_available():

@@ -115,6 +115,40 @@ def resolve_coverage_settings(
     )
 
 
+def warn_about_missing_coverage_source(
+    project_path: Path,
+    source: list[str] | None,
+    *,
+    package_name: str | None = None,
+) -> None:
+    """Warn about coverage source directories that do not exist.
+
+    Coverage collects nothing at all from a source that is not there: the
+    test run still exits 0, and every report format then fails with "No data
+    to report" naming nothing that would point at the source. Shared by the
+    single-package and workspace paths so the two cannot drift again -- the
+    workspace had no such check, so a package whose `coverage-source` pointed
+    at a missing directory was warned when tested on its own and not when
+    tested alongside its neighbours.
+
+    Args:
+        project_path: The package directory the sources are relative to
+        source: The resolved source directories, or None
+        package_name: Names the package in the warning, for a workspace run
+            where several packages are being reported on at once
+    """
+    for source_dir in source or []:
+        if (project_path / source_dir).exists():
+            continue
+        where = f"{package_name}: " if package_name else ""
+        # The brackets are escaped: print_warning renders Rich markup, which
+        # would otherwise swallow [tool.testudos].
+        print_warning(
+            f"{where}Coverage source directory not found: {source_dir} "
+            r"(set coverage-source in \[tool.testudos] or pass --coverage-source)"
+        )
+
+
 async def handle_coverage_reporting_async(
     working_dir: Path,
     versions: list[str],
