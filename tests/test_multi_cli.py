@@ -305,6 +305,13 @@ class TestUnplannablePackage:
         assert "badpkg" in out
         assert "requires-python" in out
 
+    def test_the_reason_survives_quiet(self, mixed, capsys):
+        """--quiet drops captured test output, not the reason a package never ran."""
+        self._run(mixed, quiet=True)
+
+        out = strip_ansi(capsys.readouterr().out)
+        assert out.count("requires-python") == 1
+
     def test_dry_run_names_the_package_and_exits_one(self, mixed, capsys):
         request = WorkspaceRequest(paths=mixed, options=RunOptions(dry_run=True))
 

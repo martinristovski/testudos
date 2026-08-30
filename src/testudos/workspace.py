@@ -127,15 +127,14 @@ class PackageResult:
     def get_failed_output(self) -> str:
         """Get formatted output for failed tests.
 
+        A package that never ran has no such output; its ``error`` is
+        reported with the summary instead, which ``--quiet`` does not
+        suppress.
+
         Returns:
             Formatted string with failure details for each failed version
         """
         lines: list[str] = []
-        if self.error:
-            lines.append(f"\n{'=' * 60}")
-            lines.append(f"Package: {self.package.display_name}")
-            lines.append("=" * 60)
-            lines.append(self.error)
         for version, result in sorted(self.results.items()):
             if not result.success and not result.skipped:
                 lines.append(f"\n{'=' * 60}")
