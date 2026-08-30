@@ -7,11 +7,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from testudos.config import TestudosConfig
 from testudos.executor import TestResult, TestStatus
 from testudos.multi_runner import MultiPackageRunner
 from testudos.runner import RunOptions
 from testudos.versions import SupportedVersion
-from testudos.workspace import WorkspaceConfig
+from testudos.workspace import PackageResult, WorkspaceConfig
 
 
 @pytest.fixture
@@ -249,6 +250,144 @@ class TestMultiPackageRunner:
         # Verify runners were created with explicit versions
         for ctx in runner._contexts.values():
             assert ctx.runner._explicit_versions == explicit
+
+
+class TestOnePackageDoesNotAbortTheWorkspace:
+    """A package that cannot be planned is that package's failure.
+
+    The parallel gather used to run without ``return_exceptions``, so the
+    first package to fail resolution cancelled its siblings and discarded
+    every result already collected -- one package's configuration mistake
+    took out the whole monorepo's CI signal.
+    """
+
+    @pytest.fixture
+    def mixed_workspace(self, tmp_path: Path) -> WorkspaceConfig:
+        """A good package, one with no testable version, one unloadable."""
+        good = tmp_path / "good"
+        good.mkdir()
+        (good / "pyproject.toml").write_text(
+            '[project]\nname = "goodpkg"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n'
+        )
+        bad = tmp_path / "bad"
+        bad.mkdir()
+        (bad / "pyproject.toml").write_text(
+            '[project]\nname = "badpkg"\nversion = "0.1.0"\nrequires-python = ">=99.0"\n'
+        )
+        broken = tmp_path / "broken"
+        broken.mkdir()
+        (broken / "pyproject.toml").write_text(
+            '[project]\nname = "brokenpkg"\nversion = "0.1.0"\n'
+            '\n[tool.testudos]\nmax-jobs = "many"\n'
+        )
+        return WorkspaceConfig.from_paths([good, bad, broken])
+
+    def _passing_run(self) -> AsyncMock:
+        return AsyncMock(
+            return_value={
+                "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0)
+            }
+        )
+
+    @pytest.mark.parametrize("parallel_packages", [True, False])
+    @pytest.mark.asyncio
+    async def test_good_package_still_runs_and_reports(
+        self, mixed_workspace: WorkspaceConfig, parallel_packages: bool
+    ) -> None:
+        mixed_workspace.parallel_packages = parallel_packages
+        runner = MultiPackageRunner(config=mixed_workspace)
+
+        with patch("testudos.runner.TestRunner.run_async", self._passing_run()):
+            result = await runner.run_all_async(RunOptions())
+
+        assert set(result.package_results) == {"goodpkg", "badpkg", "brokenpkg"}
+        assert result.package_results["goodpkg"].success is True
+        assert result.package_results["goodpkg"].results["3.11"].success is True
+
+    @pytest.mark.asyncio
+    async def test_unplannable_packages_are_recorded_not_raised(
+        self, mixed_workspace: WorkspaceConfig
+    ) -> None:
+        runner = MultiPackageRunner(config=mixed_workspace)
+
+        with patch("testudos.runner.TestRunner.run_async", self._passing_run()):
+            result = await runner.run_all_async(RunOptions())
+
+        bad = result.package_results["badpkg"]
+        assert bad.errored is True
+        assert bad.success is False
+        assert "requires-python" in bad.error
+
+        broken = result.package_results["brokenpkg"]
+        assert broken.errored is True
+        assert "max-jobs" in broken.error
+
+    @pytest.mark.asyncio
+    async def test_workspace_summary_counts_unplanned_packages(
+        self, mixed_workspace: WorkspaceConfig
+    ) -> None:
+        runner = MultiPackageRunner(config=mixed_workspace)
+
+        with patch("testudos.runner.TestRunner.run_async", self._passing_run()):
+            result = await runner.run_all_async(RunOptions())
+
+        summary = result.get_summary()
+        assert summary["total_packages"] == 3
+        assert summary["passed_packages"] == 1
+        assert summary["failed_packages"] == 2
+        assert summary["errored_packages"] == 2
+        assert result.all_passed is False
+
+    @pytest.mark.asyncio
+    async def test_a_failure_escaping_the_run_is_confined_to_its_package(
+        self, workspace_config: WorkspaceConfig
+    ) -> None:
+        """The gather's return_exceptions backstop, exercised directly."""
+        runner = MultiPackageRunner(config=workspace_config)
+        names = [pkg.display_name for pkg in workspace_config.packages]
+
+        async def explode_for_one(name, ctx, *args, **kwargs):
+            if name == names[0]:
+                raise RuntimeError("kaboom")
+            return name, PackageResult(package=ctx.package, results={})
+
+        with (
+            patch("testudos.runner.resolve_test_versions", return_value=["3.11"]),
+            patch.object(runner, "_run_package", side_effect=explode_for_one),
+        ):
+            result = await runner.run_all_async(RunOptions())
+
+        assert set(result.package_results) == set(names)
+        assert result.package_results[names[0]].error == "kaboom"
+        assert result.package_results[names[1]].errored is False
+
+    def test_planning_error_is_reported_before_any_run(
+        self, mixed_workspace: WorkspaceConfig
+    ) -> None:
+        """Dry-run and display paths need the error without running anything."""
+        runner = MultiPackageRunner(config=mixed_workspace)
+
+        assert runner.get_package_error("goodpkg") is None
+        assert "requires-python" in runner.get_package_error("badpkg")
+        assert "max-jobs" in runner.get_package_error("brokenpkg")
+
+    def test_unplannable_package_has_no_versions(self, mixed_workspace: WorkspaceConfig) -> None:
+        """Callers that only want versions get an empty list, not an exception."""
+        runner = MultiPackageRunner(config=mixed_workspace)
+
+        assert runner.get_all_versions() == {
+            "goodpkg": ["3.11", "3.12", "3.13", "3.14"],
+            "badpkg": [],
+            "brokenpkg": [],
+        }
+
+    def test_unloadable_config_falls_back_to_defaults(
+        self, mixed_workspace: WorkspaceConfig
+    ) -> None:
+        """Coverage settings are resolved per package before the run starts."""
+        runner = MultiPackageRunner(config=mixed_workspace)
+
+        assert runner.get_package_config("brokenpkg") == TestudosConfig()
 
 
 class TestWorkspaceConcurrencyCeiling:

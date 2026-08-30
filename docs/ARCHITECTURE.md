@@ -257,6 +257,14 @@ value types
 (`PackageSpec`, `PackageResult`, `WorkspaceResult`, `WorkspaceConfig`) and the
 `--discover` search.
 
+A package's failure stays that package's. One whose configuration will not
+load, or whose `requires-python` leaves no testable version, is recorded as a
+`PackageResult` carrying an `error` and no versions — the same way a
+fail-fast skip is recorded rather than dropped — so every other package still
+runs and still reports. The parallel gather passes `return_exceptions=True`
+as a backstop, and the workspace summary counts the packages that could not
+be planned and names them. Such a run exits non-zero, dry runs included.
+
 The CLI routes to this path whenever more than one package is named, or
 `--discover` is passed.
 

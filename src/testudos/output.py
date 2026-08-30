@@ -179,6 +179,11 @@ def build_workspace_result_json(
             "versions_tested": _versions_tested(pkg_result.results),
             "results": _version_results_json(pkg_result.results),
         }
+        if pkg_result.error is not None:
+            # A package that never ran is not the same as one that ran
+            # nothing: consumers need to tell "could not be planned" from
+            # "no versions matched".
+            entry["error"] = pkg_result.error
         if name in package_coverage:
             entry["coverage"] = _coverage_json(package_coverage[name], package_fail_under.get(name))
         packages[name] = entry

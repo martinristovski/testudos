@@ -112,6 +112,7 @@ class TestBuildWorkspaceResultJson:
             "total_packages": 2,
             "passed_packages": 1,
             "failed_packages": 1,
+            "errored_packages": 0,
             "total_versions": 2,
             "passed_versions": 1,
             "failed_versions": 1,
