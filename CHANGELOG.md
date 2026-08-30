@@ -26,7 +26,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cancelled task in a workspace) takes the tree down for the same reason.
   ([#68](https://github.com/martinristovski/testudos/issues/68))
 - The sequential path now reports whatever the suite printed before a timeout,
-  rather than discarding it.
+  rather than discarding it. (The async path still discards it; recovering it
+  means owning the read buffers, which is left to its own change.)
+- An interrupted run forwards SIGINT to the tree rather than SIGTERM, so the
+  suite still runs its own teardown -- pytest flushes coverage and prints a
+  summary on SIGINT and dies silently on SIGTERM. Giving the child its own
+  session is what stopped the terminal from delivering that SIGINT itself.
+- A timed-out result no longer counts the time spent stopping the run toward
+  its duration, which could report 310s against a 300s timeout.
 
 ### Added
 - `tests/test_timeout.py`: the timeout paths had no test at all, which is how
