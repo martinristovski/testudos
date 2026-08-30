@@ -285,7 +285,9 @@ workspace only `--max-concurrency` moves the limit
 (`MultiPackageRunner.max_concurrency()`).
 
 Each package keeps its own configuration, its own results and its own
-`.testudos/coverage/`. That includes the coverage settings: report formats,
+`.testudos/coverage/`, and is warned about a coverage source that does not
+exist exactly as it would be on its own (`warn_about_missing_coverage_source()`
+is shared, so the two paths cannot drift apart again). That includes the coverage settings: report formats,
 `coverage-fail-under` and `coverage-combine` are read from the package being
 reported on (`MultiPackageRunner.get_package_config()`), with CLI options
 overriding, exactly as in single-package mode. Output is captured per package
