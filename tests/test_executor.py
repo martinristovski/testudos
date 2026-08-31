@@ -1419,6 +1419,70 @@ class TestCapturedOutputIsCapped:
         assert result.output_truncated is True
 
 
+class TestConcurrencyHasAFloor:
+    """A ceiling below one is a deadlock, not a narrower run.
+
+    ``resolve_max_concurrency`` returned the first value it was given with no
+    lower bound, so a caller building ``RunOptions`` in code with
+    ``max_concurrency=0`` got an ``asyncio.Semaphore(0)``: one that never
+    admits anyone. The run never completed and never spawned a process. A
+    negative value raised ValueError from the constructor mid-run rather than
+    at plan time. The CLI declares ``min=1`` and the config schema rejects
+    anything below 1, but ``RunOptions`` is a public export, so the library
+    boundary has to hold on its own.
+    """
+
+    @pytest.mark.parametrize("requested", [0, -1, -64])
+    def test_a_nonsense_ceiling_becomes_one(self, requested):
+        assert resolve_max_concurrency(requested) == 1
+
+    def test_a_sensible_ceiling_is_untouched(self):
+        assert resolve_max_concurrency(7) == 7
+
+    def test_the_floor_applies_to_whichever_source_answers(self):
+        """Sources are consulted in order; the floor applies to the winner."""
+        assert resolve_max_concurrency(None, 0) == 1
+        assert resolve_max_concurrency(None, 2) == 2
+        assert resolve_max_concurrency(3, 0) == 3
+
+    def test_no_source_at_all_falls_back_to_the_cpu_count(self):
+        with patch("testudos.executor.default_max_concurrency", return_value=5):
+            assert resolve_max_concurrency(None, None) == 5
+
+    def test_a_zero_reaches_the_plan_as_one(self, tmp_path):
+        from testudos.config import TestudosConfig
+        from testudos.runner import RunOptions
+
+        plan = RunPlan.from_options(
+            versions=["3.11"],
+            working_dir=tmp_path,
+            config=TestudosConfig(),
+            options=RunOptions(max_concurrency=0),
+        )
+
+        assert plan.max_concurrency == 1
+
+    async def test_a_zero_ceiling_still_runs_the_tests(self, tmp_path):
+        """The regression: this used to hang instead of finishing."""
+        from testudos.config import TestudosConfig
+        from testudos.runner import RunOptions
+
+        plan = RunPlan.from_options(
+            versions=["3.11", "3.12"],
+            working_dir=tmp_path,
+            config=TestudosConfig(),
+            options=RunOptions(max_concurrency=0, parallel=True),
+        )
+
+        async def fake_run(_plan, version):
+            return TestResult(version=version, success=True, return_code=0)
+
+        with patch("testudos.executor.run_single_test_async", fake_run):
+            results = await asyncio.wait_for(run_tests_parallel_async(plan), timeout=10)
+
+        assert sorted(results) == ["3.11", "3.12"]
+
+
 class TestExecutedVersions:
     """Which versions a results dict says actually ran."""
 

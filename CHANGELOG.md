@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.4] - 2026-08-31
+
+### Fixed
+- A concurrency ceiling below one no longer hangs the run.
+  `resolve_max_concurrency()` returned the first value it was given with no
+  lower bound, so `RunOptions(max_concurrency=0)` -- a supported call, since
+  `RunOptions` and `MultiPackageRunner` are both public exports -- produced
+  an `asyncio.Semaphore(0)`, which never admits anyone: the run never
+  completed and never spawned a single process. A negative value raised
+  `ValueError` from the semaphore constructor mid-run rather than at plan
+  time. The resolved ceiling is now at least 1, whichever source supplied
+  it. The CLI (`--max-concurrency`, `min=1`) and the config schema already
+  rejected these values, so nothing reachable from the command line
+  changes.
+
 ## [0.33.3] - 2026-08-31
 
 ### Fixed

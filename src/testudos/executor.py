@@ -150,10 +150,18 @@ def resolve_max_concurrency(*values: int | None) -> int:
     configuration); the default applies when none of them said anything.
     Both the plan builder and the multi-package runner resolve through here,
     so what a dry-run prints is the ceiling that will be enforced.
+
+    The result is at least 1. ``--max-concurrency`` declares ``min=1`` and
+    the config schema rejects anything below 1, so this is unreachable from
+    the CLI -- but ``RunOptions`` is a public export, and
+    ``RunOptions(max_concurrency=0)`` produced ``Semaphore(0)``, which never
+    admits anyone: the run never completed and never spawned a single
+    process. A negative value raised ValueError from the Semaphore
+    constructor mid-run rather than at plan time.
     """
     for value in values:
         if value is not None:
-            return value
+            return max(1, value)
     return default_max_concurrency()
 
 
