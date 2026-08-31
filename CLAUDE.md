@@ -61,7 +61,7 @@ src/testudos/
 ├── workspace.py      # Workspace/monorepo data structures
 ├── output.py         # --format json payload
 ├── cli_common.py     # Shared CLI exit path: error message + JSON error document
-└── tools.py          # Pre-flight checks for uv and coverage
+└── tools.py          # Pre-flight checks for uv/coverage, and process-tree termination
 
 tests/                # mirrors src/, plus conftest.py and test_timeout.py
 docs/ARCHITECTURE.md  # Single design reference, with a decision log

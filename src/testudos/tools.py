@@ -3,14 +3,94 @@
 `uv` and `coverage` are looked up the same way and fail the same ways, so
 the check lives in one place. It is a leaf module -- stdlib only -- because
 both `executor` and `coverage` need it and one already imports the other.
+
+Stopping a process and everything it started lives here too, for the same
+reason: the executor needs it for a test run and the pre-flight check needs
+it for a tool that hangs, and a second copy of process-group handling is the
+last thing this project needs.
 """
 
+import contextlib
+import os
+import signal
 import subprocess
 
 # Generous for a `--version` call, and short enough that a tool which hangs
 # fails the check rather than the run. Nothing has started at this point, so
 # there is no work to lose by giving up quickly.
 TOOL_CHECK_TIMEOUT = 5.0
+
+
+# How long a doomed process tree gets to exit on its own before SIGKILL.
+TERMINATE_GRACE_PERIOD = 5.0
+
+# Process groups are a POSIX concept. Windows would need
+# CREATE_NEW_PROCESS_GROUP plus taskkill; testudos is not tested there, so the
+# helpers below degrade to killing the direct child, which is what they did
+# before process groups existed.
+HAVE_PROCESS_GROUPS = hasattr(os, "killpg") and hasattr(os, "getpgid")
+
+
+# Spawn every test process as its own process-group leader.
+#
+# ``uv run`` forks the interpreter that actually runs the tests, so the tree is
+# ``testudos -> uv -> python``. Killing only ``uv`` leaves the test process
+# alive, and since it inherited the pipes they stay open: the async executor's
+# ``await proc.wait()`` then never returned, and a timeout hung the run instead
+# of ending it. A process group is what makes the whole tree signallable.
+#
+# ``subprocess`` accepts and ignores this on Windows, so passing False there is
+# a no-op rather than a special case at each call site.
+START_NEW_SESSION = HAVE_PROCESS_GROUPS
+
+
+def signal_group(pgid: int, sig: int) -> None:
+    """Signal a process group, ignoring one that has already exited."""
+    with contextlib.suppress(OSError):
+        os.killpg(pgid, sig)
+
+
+def group_of(pid: int) -> int | None:
+    """The group led by a child we spawned, or None if it does not lead one.
+
+    ``start_new_session`` makes the child its own group leader, so the group
+    id *is* the child's pid. Deriving it that way rather than asking
+    ``os.getpgid()`` matters: ``uv`` exits as soon as it has handed off to the
+    interpreter, and once the leader is reaped ``getpgid`` raises — precisely
+    when the surviving grandchild still needs killing. It is also the safer
+    failure mode, since a pid that leads no group resolves to no group at all
+    rather than to whichever group the pid happens to sit in.
+    """
+    return pid if START_NEW_SESSION else None
+
+
+def first_signal(interrupted: bool) -> int:
+    """What to send before SIGKILL.
+
+    An interrupted run forwards SIGINT, because that is what Ctrl-C used to
+    deliver before the child got its own session: pytest handles SIGINT by
+    running fixture teardown, flushing coverage and printing a summary, and
+    dies silently on SIGTERM. A timeout is not a user interrupt, so it asks
+    for a plain SIGTERM.
+    """
+    return signal.SIGINT if interrupted else signal.SIGTERM
+
+
+def terminate_process_group(proc: subprocess.Popen[bytes], *, interrupted: bool = False) -> None:
+    """Stop a test run and everything it started."""
+    pgid = group_of(proc.pid)
+    if pgid is None:
+        proc.kill()
+        return
+
+    signal_group(pgid, first_signal(interrupted))
+    try:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=TERMINATE_GRACE_PERIOD)
+    finally:
+        # In a finally so a second Ctrl-C landing in the wait above cannot
+        # skip it: a tree that ignored the first signal must still be killed.
+        signal_group(pgid, signal.SIGKILL)
 
 
 def tool_available(command: str, *, timeout: float = TOOL_CHECK_TIMEOUT) -> bool:
@@ -37,15 +117,34 @@ def tool_available(command: str, *, timeout: float = TOOL_CHECK_TIMEOUT) -> bool
         True if the tool ran and exited 0
     """
     try:
-        result = subprocess.run(
+        proc = subprocess.Popen(
             [command, "--version"],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            # Its own process group, for the same reason the executor spawns
+            # one: `subprocess.run(timeout=...)` kills the direct child only,
+            # so anything a hanging shim forked outlived the check. The check
+            # itself always returned promptly; the processes it left behind
+            # were the defect.
+            start_new_session=START_NEW_SESSION,
         )
     except (OSError, subprocess.SubprocessError):
-        # SubprocessError covers TimeoutExpired: a tool that hangs on
-        # --version -- a stale network mount, a shim waiting on something --
-        # is not usable, and must not hang the run before it starts.
         return False
-    return result.returncode == 0
+
+    try:
+        proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # A tool that hangs on --version -- a stale network mount, a shim
+        # waiting on something -- is not usable, and must not hang the run
+        # before it starts. Take its whole tree with it.
+        terminate_process_group(proc)
+        # communicate() that timed out has reaped nothing and closed nothing,
+        # so this one collects the child and the pipes we opened. With the
+        # tree gone it returns at once; it is bounded anyway, in case
+        # something escaped the group still holding the write ends.
+        with contextlib.suppress(subprocess.SubprocessError, OSError):
+            proc.communicate(timeout=TERMINATE_GRACE_PERIOD)
+        return False
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0
