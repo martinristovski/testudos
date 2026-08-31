@@ -60,6 +60,7 @@ src/testudos/
 ├── multi_runner.py   # Multi-package orchestration
 ├── workspace.py      # Workspace/monorepo data structures
 ├── output.py         # --format json payload
+├── cli_common.py     # Shared CLI exit path: error message + JSON error document
 └── tools.py          # Pre-flight checks for uv and coverage
 
 tests/                # mirrors src/, plus conftest.py and test_timeout.py

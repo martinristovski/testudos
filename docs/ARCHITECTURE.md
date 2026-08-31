@@ -27,6 +27,7 @@ The approach is drawn from:
 | `cli.py` | Typer commands, option parsing, output routing |
 | `multi_cli.py` | The workspace half of the CLI: `WorkspaceRequest`, display |
 | `coverage_cli.py` | Coverage settings, report rendering, `coverage` subcommands |
+| `cli_common.py` | Ending a run: the error message, and the JSON error document |
 | `runner.py` | `RunOptions` → `RunPlan` resolution, and `TestRunner` |
 | `executor.py` | Command construction, validation, subprocess execution |
 | `versions.py` | endoflife.date fetch, caching, version resolution |
@@ -36,8 +37,16 @@ The approach is drawn from:
 | `tools.py` | Pre-flight checks for the external tools we shell out to |
 | `workspace.py` | Package discovery and multi-package result types |
 | `multi_runner.py` | Concurrent orchestration across packages |
-| `ui.py` | Rich tables and live progress displays |
+| `ui.py` | Rich tables, live progress displays, the stdout/stderr consoles |
 | `output.py` | The `--format json` payload |
+
+Two consoles, not one: `ui.console` writes the run's output to stdout, and
+`ui.err_console` writes everything else — `print_error` and `print_warning` —
+to stderr. `--format json` promises stdout is one parseable document, and
+before the split every error path emitted styled, hard-wrapped prose there
+instead. In JSON mode `cli_common.fail()` also writes an error document
+(`{"schema", "success": false, "error"}`) so a consumer receives an object on
+the runs it most needs to understand, not just on the ones that worked.
 
 ```mermaid
 flowchart TB
