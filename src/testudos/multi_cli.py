@@ -407,11 +407,16 @@ def _build_multi_package_dry_run_json(
             # than "this package could not be planned".
             packages[name] = {"dry_run": True, "error": error}
         else:
-            packages[name] = build_dry_run_json(plan)
+            # Without the per-package ceiling: each plan carries what that
+            # package would get on its own, and a workspace enforces one
+            # shared limiter instead. Reported once below, as the text
+            # rendering has always done.
+            packages[name] = build_dry_run_json(plan, include_max_concurrency=False)
 
     payload: dict[str, object] = {
         "schema": SCHEMA_VERSION,
         "dry_run": True,
+        "max_concurrency": multi_runner.max_concurrency(options),
         "packages": packages,
     }
     # Workspace-wide: the supported-version list is fetched once for the
