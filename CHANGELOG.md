@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.3] - 2026-08-31
+
+### Fixed
+- A partial `coverage combine` failure is no longer silent. `coverage
+  combine` exits **0** when only *some* inputs are unreadable: it prints
+  "Couldn't combine data file ..." and skips them. Only the exit code was
+  inspected, so a version whose data could not be read vanished from the
+  combined report and `--coverage-fail-under` was checked against the
+  versions that were left -- reporting green. The realistic trigger is a
+  schema skew, host coverage 7.x against a 8.x isolated environment, which
+  is exactly the case the skew hint was written for and could never reach.
+  Combine's output is now read as well as its exit code, and its stdout is
+  captured into the error, so a total failure with `disable_warnings` set no
+  longer reports only "Unknown error".
+  ([#134](https://github.com/martinristovski/testudos/issues/134))
+
 ## [0.33.2] - 2026-08-31
 
 ### Fixed

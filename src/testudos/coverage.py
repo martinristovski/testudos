@@ -441,6 +441,24 @@ def get_combined_coverage_path(working_dir: Path) -> Path:
     return working_dir / COVERAGE_DIR / ".coverage.combined"
 
 
+# What `coverage combine` prints for an input it could not read. It says this
+# and carries on, exiting 0, so it is the only signal that a version was
+# dropped from the combined data.
+_UNCOMBINABLE_PATTERN = re.compile(r"^Couldn't combine data file .+$", re.MULTILINE)
+
+
+def _uncombinable(output: str) -> list[str]:
+    """The inputs ``coverage combine`` reported it could not read.
+
+    Args:
+        output: Everything combine wrote, both streams
+
+    Returns:
+        One line per skipped input, empty when everything was combined
+    """
+    return [match.group(0).strip() for match in _UNCOMBINABLE_PATTERN.finditer(output)]
+
+
 def _with_skew_hint(error: str) -> str:
     """Name the version skew when coverage rejects a data file for it.
 
@@ -523,12 +541,30 @@ async def run_coverage_combine(
             stderr=asyncio.subprocess.PIPE,
         )
         stdout, stderr = await proc.communicate()
+        # Both streams: combine reports a skipped input on stdout and warns
+        # about it on stderr, and a failure with `disable_warnings` set has
+        # nothing on stderr at all -- which used to be reported as the
+        # entirely uninformative "Unknown error".
+        output = "\n".join(part for part in (stdout.decode(), stderr.decode()) if part)
 
         if proc.returncode != 0:
-            error_msg = stderr.decode() if stderr else "Unknown error"
+            reported = output.strip() or "Unknown error"
             return CoverageResult(
                 success=False,
-                error=f"Failed to combine coverage: {_with_skew_hint(error_msg)}",
+                error=f"Failed to combine coverage: {_with_skew_hint(reported)}",
+            )
+
+        # `coverage combine` exits 0 when only *some* inputs are unreadable:
+        # it names them and moves on. Trusting the exit code alone meant a
+        # version silently vanished from the combined report -- and
+        # --coverage-fail-under was then checked against the versions that
+        # were left, and reported green.
+        skipped = _uncombinable(output)
+        if skipped:
+            reported = "\n".join(skipped)
+            return CoverageResult(
+                success=False,
+                error=f"Failed to combine coverage: {_with_skew_hint(reported)}",
             )
 
         return CoverageResult(
