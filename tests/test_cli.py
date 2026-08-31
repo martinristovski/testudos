@@ -1148,6 +1148,87 @@ class TestOfflineAndPrereleaseCanBeRefused:
         assert "Offline mode" not in strip_ansi(result.stdout)
 
 
+class TestDebugFlag:
+    """`--debug` is the difference between a diagnosable CI failure and not.
+
+    Regression: twelve broad handlers reduced an internal failure to one line
+    and re-raised as `typer.Exit(1) from None`, which suppresses the chain
+    entirely, and there was no flag or environment variable that asked for
+    the stack back.
+    """
+
+    def teardown_method(self):
+        ui.set_debug(False)
+
+    @staticmethod
+    def _project(tmp_path):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "probe"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n'
+        )
+        return tmp_path
+
+    def test_a_failure_shows_no_traceback_by_default(self, tmp_path):
+        project = self._project(tmp_path)
+
+        with patch("testudos.cli.TestRunner", side_effect=RuntimeError("boom")):
+            result = runner.invoke(app, ["run", str(project), "--offline", "--dry-run"])
+
+        assert result.exit_code == 1
+        assert "Traceback" not in result.stderr
+
+    def test_debug_shows_the_traceback(self, tmp_path):
+        project = self._project(tmp_path)
+
+        with patch("testudos.cli.TestRunner", side_effect=RuntimeError("boom")):
+            result = runner.invoke(app, ["--debug", "run", str(project), "--offline", "--dry-run"])
+
+        assert result.exit_code == 1
+        assert "Traceback" in result.stderr
+        assert "RuntimeError: boom" in result.stderr
+
+    def test_the_environment_variable_turns_it_on(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("TESTUDOS_TRACEBACK", "1")
+        project = self._project(tmp_path)
+
+        with patch("testudos.cli.TestRunner", side_effect=RuntimeError("boom")):
+            result = runner.invoke(app, ["run", str(project), "--offline", "--dry-run"])
+
+        assert "Traceback" in result.stderr
+
+    def test_no_debug_wins_over_the_environment(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("TESTUDOS_TRACEBACK", "1")
+        project = self._project(tmp_path)
+
+        with patch("testudos.cli.TestRunner", side_effect=RuntimeError("boom")):
+            result = runner.invoke(
+                app, ["--no-debug", "run", str(project), "--offline", "--dry-run"]
+            )
+
+        assert "Traceback" not in result.stderr
+
+    def test_a_skipped_package_name_is_explained(self, tmp_path, capsys):
+        """One of the two handlers that swallowed silently."""
+        from testudos.workspace import PackageSpec
+
+        (tmp_path / "pyproject.toml").write_text("{not toml")
+        ui.set_debug(True)
+
+        spec = PackageSpec(path=tmp_path)
+
+        assert spec.display_name == tmp_path.name
+        assert "Could not read a package name" in capsys.readouterr().err
+
+    def test_nothing_is_said_when_debug_is_off(self, tmp_path, capsys):
+        from testudos.workspace import PackageSpec
+
+        (tmp_path / "pyproject.toml").write_text("{not toml")
+        ui.set_debug(False)
+
+        PackageSpec(path=tmp_path)
+
+        assert capsys.readouterr().err == ""
+
+
 class TestConfigEnabledFlagsCanBeTurnedOff:
     """A configured true has to be refusable from the CLI.
 

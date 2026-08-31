@@ -106,6 +106,7 @@ testudos run --include-prerelease           # include unreleased cycles when aut
 testudos run --offline                      # skip the API, use cached or bundled data
 testudos run --no-offline                   # refuse a configured offline = true
 testudos run ./path/to/project              # a project other than the cwd
+testudos --debug run                        # show the traceback behind a failure
 ```
 
 `testudos versions` shows the same resolution as a table, marking each cycle

@@ -77,8 +77,17 @@ def _write_json_or_exit(payload: dict[str, object], output: Path | None) -> None
     try:
         write_json_output(payload, output)
     except OutputWriteError as e:
-        print_error(str(e))
-        raise typer.Exit(1) from None
+        fail(str(e))
+
+
+def _debug_from_env() -> bool:
+    """Whether TESTUDOS_TRACEBACK asks for debug output.
+
+    Read like TESTUDOS_OFFLINE, minus the third answer: nothing defers to
+    here, so unset and "no" are the same.
+    """
+    value = os.environ.get("TESTUDOS_TRACEBACK", "")
+    return value.strip().lower() not in _FALSEY_ENV_VALUES
 
 
 def _offline_from_env() -> bool | None:
@@ -965,8 +974,7 @@ def versions(
             offline=offline if offline is not None else _offline_from_env(),
         )
     except Exception as e:
-        print_error(f"Loading config: {e}")
-        raise typer.Exit(1) from None
+        fail(f"Loading config: {e}")
 
     requested_offline = runner.offline
     if requested_offline:
@@ -978,8 +986,7 @@ def versions(
     try:
         resolution = get_supported_versions_with_source(offline=requested_offline)
     except Exception as e:
-        print_error(f"Fetching supported versions: {e}")
-        raise typer.Exit(1) from None
+        fail(f"Fetching supported versions: {e}")
 
     runner.use_supported_versions(resolution.versions, resolution.source)
 
@@ -990,8 +997,7 @@ def versions(
     try:
         test_versions = runner.versions
     except VersionResolutionError as e:
-        print_error(str(e))
-        raise typer.Exit(1) from None
+        fail(str(e))
 
     display_versions_table(supported, test_versions, prereleases)
 
@@ -1007,6 +1013,15 @@ def main(
             show_default=False,
         ),
     ] = None,
+    debug: Annotated[
+        bool | None,
+        typer.Option(
+            "--debug/--no-debug",
+            help="Show the traceback behind a failure, and what a run skipped "
+            "(also set by TESTUDOS_TRACEBACK)",
+            show_default=False,
+        ),
+    ] = None,
 ) -> None:
     """Testudos - Multi-Python version test harness.
 
@@ -1015,6 +1030,7 @@ def main(
     currently supported versions and your package's requires-python setting.
     """
     configure_console(color=color)
+    ui.set_debug(debug if debug is not None else _debug_from_env())
 
 
 if __name__ == "__main__":

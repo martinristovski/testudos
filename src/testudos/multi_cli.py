@@ -36,6 +36,7 @@ from testudos.runner import RunOptions, RunPlan
 from testudos.ui import (
     MultiPackageProgressDisplay,
     display_multi_package_results,
+    print_debug,
     print_error,
     print_info,
     print_warning,
@@ -311,8 +312,7 @@ def _write_json_or_exit(payload: dict[str, object], output: Path | None) -> None
     try:
         write_json_output(payload, output)
     except OutputWriteError as e:
-        print_error(str(e))
-        raise typer.Exit(1) from None
+        fail(str(e))
 
 
 def _package_plans(
@@ -472,9 +472,11 @@ async def _run_multi_package_with_display_async(
         try:
             versions = multi_runner.get_package_versions(pkg.display_name)
             progress.register_versions(pkg.display_name, versions)
-        except Exception:
-            # Will be handled during execution
-            pass
+        except Exception as e:  # noqa: BLE001 - the run reports it properly
+            # A package whose versions will not resolve is recorded as that
+            # package's error during execution, which is where it belongs.
+            # Pre-registering it here is only for the live display.
+            print_debug(f"{pkg.display_name}: not registered in the display: {e}")
 
     def on_status_change(
         package_name: str,

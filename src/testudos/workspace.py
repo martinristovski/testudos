@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from testudos.ui import print_debug
+
 if TYPE_CHECKING:
     from testudos.executor import TestResult
 
@@ -79,8 +81,10 @@ class PackageSpec:
                 poetry_name = data.get("tool", {}).get("poetry", {}).get("name")
                 if poetry_name:
                     return str(poetry_name)
-            except Exception:
-                pass
+            except Exception as e:  # noqa: BLE001 - a name is not worth failing over
+                # The directory name below is a perfectly good fallback, so
+                # this is not a failure -- but --debug can ask what happened.
+                print_debug(f"Could not read a package name from {pyproject_path}: {e}")
         # Fallback to directory name
         return self.path.name
 

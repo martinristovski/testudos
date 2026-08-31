@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.9] - 2026-08-31
+
+### Added
+- `--debug` (and `TESTUDOS_TRACEBACK`) prints the traceback behind a failure
+  and the reasons for what a run skips. Every broad handler collapsed its
+  exception into one line and re-raised `from None`, which suppresses the
+  chain entirely, so a bug in the run path reached a CI log as a single
+  sentence with no stack. The collapsing is right for a user whose
+  pyproject.toml has a typo; the flag is how a maintainer asks for the rest.
+  The two handlers that swallowed silently -- reading a package name from
+  pyproject.toml, and pre-registering a package's versions with the live
+  display -- now say what they skipped and why under the same flag.
+  `--no-debug` overrides the environment variable.
+
 ## [0.33.8] - 2026-08-31
 
 ### Changed
