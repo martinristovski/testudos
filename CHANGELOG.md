@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.31.1] - 2026-08-31
+
+### Fixed
+- Undecodable test output no longer crashes the run. The sequential capture
+  path opened its pipes with `text=True`, which wraps them in a
+  `TextIOWrapper` with `errors="strict"`, so one byte the locale cannot
+  decode raised `UnicodeDecodeError` out of `communicate()` and took down the
+  whole run -- losing the results of versions that had already passed. Under
+  `LC_ALL=C` in a minimal container, a check mark in a plugin's summary line
+  is enough. Both executor paths now capture bytes and decode through
+  `_decoded()` with `errors="replace"`, as the async path always did, and the
+  timeout path's post-kill drain is covered too. This also removes a second
+  inconsistency: `text=True` translated pytest's `\r` progress rewrites to
+  `\n`, so the same run reported different captured text depending on
+  `--parallel`.
+  ([#126](https://github.com/martinristovski/testudos/issues/126))
+
 ## [0.31.0] - 2026-08-31
 
 ### Fixed

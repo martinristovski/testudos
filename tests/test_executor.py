@@ -1,6 +1,7 @@
 """Tests for test execution."""
 
 import asyncio
+import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -194,8 +195,12 @@ class TestRunSingleTest:
     # testudos itself, and each level spawns another.
 
     @staticmethod
-    def _popen(mock_popen, *, returncode=0, stdout="", stderr=""):
-        """Point a patched Popen at one finished process."""
+    def _popen(mock_popen, *, returncode=0, stdout=b"", stderr=b""):
+        """Point a patched Popen at one finished process.
+
+        The pipes carry bytes: the executor decodes them itself rather than
+        letting Popen's text mode raise on the first undecodable one.
+        """
         proc = MagicMock()
         proc.communicate.return_value = (stdout, stderr)
         proc.returncode = returncode
@@ -205,7 +210,7 @@ class TestRunSingleTest:
     def test_successful_run(self, tmp_path):
         """Test successful test run."""
         with patch("subprocess.Popen") as mock_popen:
-            self._popen(mock_popen, returncode=0, stdout="test output", stderr="")
+            self._popen(mock_popen, returncode=0, stdout=b"test output", stderr=b"")
 
             result = run_single_test(
                 RunPlan(
@@ -226,7 +231,7 @@ class TestRunSingleTest:
     def test_failed_run(self, tmp_path):
         """Test failed test run."""
         with patch("subprocess.Popen") as mock_popen:
-            self._popen(mock_popen, returncode=1, stdout="", stderr="test failed")
+            self._popen(mock_popen, returncode=1, stdout=b"", stderr=b"test failed")
 
             result = run_single_test(
                 RunPlan(
@@ -1188,6 +1193,86 @@ class TestStaleCoverageDataIsCleared:
             )
 
         assert get_coverage_data_path(tmp_path, "3.11").exists()
+
+
+class TestUndecodableOutputIsReported:
+    """A byte the locale cannot decode is a diagnostic, not a crash.
+
+    Regression: the sync path used `text=True` with the default
+    `errors="strict"`, so `communicate()` raised UnicodeDecodeError and took
+    down the whole run -- losing the versions that had already passed. Under
+    `LC_ALL=C`, a check mark in a plugin's summary line was enough. The async
+    path was deliberately built the other way.
+    """
+
+    UNDECODABLE = b"collected 3 items\nok \xff\xfe done\n"
+
+    def test_the_sync_path_replaces_the_bytes(self, tmp_path):
+        proc = MagicMock()
+        proc.communicate.return_value = (self.UNDECODABLE, b"")
+        proc.returncode = 0
+
+        with patch("subprocess.Popen", return_value=proc):
+            result = run_single_test(
+                RunPlan(
+                    test_command="pytest",
+                    test_args=[],
+                    working_dir=tmp_path,
+                    capture_output=True,
+                ),
+                "3.11",
+            )
+
+        assert result.success is True
+        assert result.output is not None
+        assert "collected 3 items" in result.output
+
+    def test_a_timeout_replaces_them_too(self, tmp_path):
+        """The drain after the kill is not covered by suppress(TimeoutExpired)."""
+        proc = MagicMock()
+        proc.communicate.side_effect = [
+            subprocess.TimeoutExpired(cmd="uv", timeout=1),
+            (self.UNDECODABLE, b"boom \xff"),
+        ]
+
+        with (
+            patch("subprocess.Popen", return_value=proc),
+            patch("testudos.executor._terminate_process_group"),
+        ):
+            result = run_single_test(
+                RunPlan(
+                    test_command="pytest",
+                    test_args=[],
+                    working_dir=tmp_path,
+                    capture_output=True,
+                    timeout=1,
+                ),
+                "3.11",
+            )
+
+        assert result.success is False
+        assert result.output is not None
+        assert "collected 3 items" in result.output
+        assert "boom" in (result.error or "")
+
+    def test_carriage_returns_survive(self, tmp_path):
+        """text=True translated \r to \n; the parallel path never did."""
+        proc = MagicMock()
+        proc.communicate.return_value = (b"25%\r50%\r100%\n", b"")
+        proc.returncode = 0
+
+        with patch("subprocess.Popen", return_value=proc):
+            result = run_single_test(
+                RunPlan(
+                    test_command="pytest",
+                    test_args=[],
+                    working_dir=tmp_path,
+                    capture_output=True,
+                ),
+                "3.11",
+            )
+
+        assert result.output == "25%\r50%\r100%\n"
 
 
 class TestExecutedVersions:

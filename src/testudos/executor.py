@@ -442,7 +442,7 @@ def _first_signal(interrupted: bool) -> int:
     return signal.SIGINT if interrupted else signal.SIGTERM
 
 
-def _terminate_process_group(proc: subprocess.Popen[str], *, interrupted: bool = False) -> None:
+def _terminate_process_group(proc: subprocess.Popen[bytes], *, interrupted: bool = False) -> None:
     """Stop a test run and everything it started."""
     pgid = _group_of(proc.pid)
     if pgid is None:
@@ -646,12 +646,20 @@ def run_single_test(plan: RunPlan, version: str) -> TestResult:
     # Popen rather than subprocess.run: run() kills only the direct child on
     # timeout, which leaves the test process orphaned and still writing to the
     # project (and, on Windows, still holding the pipes run() then waits on).
+    #
+    # Bytes rather than text=True: that wraps the pipes in a TextIOWrapper
+    # with errors="strict", so one undecodable byte -- a check mark in a
+    # plugin's summary line under LC_ALL=C is enough -- raised
+    # UnicodeDecodeError out of communicate() and killed the whole run,
+    # losing the versions that had already passed. _decoded() replaces those
+    # bytes, as the async path always did. It also keeps pytest's \r progress
+    # rewrites intact instead of translating them to \n, so the same run no
+    # longer reports different captured text depending on --parallel.
     try:
         proc = subprocess.Popen(
             cmd,
             stdout=pipe,
             stderr=pipe,
-            text=True,
             cwd=plan.working_dir,
             start_new_session=START_NEW_SESSION,
         )
@@ -665,7 +673,7 @@ def run_single_test(plan: RunPlan, version: str) -> TestResult:
         )
 
     try:
-        stdout, stderr = proc.communicate(timeout=plan.timeout)
+        out_bytes, err_bytes = proc.communicate(timeout=plan.timeout)
     except subprocess.TimeoutExpired:
         # Measured before termination: the grace period is time spent stopping
         # the run, not running it, and reporting 310s against a 300s timeout
@@ -675,17 +683,18 @@ def run_single_test(plan: RunPlan, version: str) -> TestResult:
         # Now that the tree is gone the pipes are closed, so this drains
         # whatever the suite managed to print before it was stopped. Worth
         # keeping: it is usually the only clue to where the suite hung.
-        stdout, stderr = None, None
+        out_bytes, err_bytes = None, None
         with contextlib.suppress(subprocess.TimeoutExpired):
-            stdout, stderr = proc.communicate(timeout=TERMINATE_GRACE_PERIOD)
+            out_bytes, err_bytes = proc.communicate(timeout=TERMINATE_GRACE_PERIOD)
 
+        stdout, stderr = _decoded(out_bytes), _decoded(err_bytes)
         timed_out = f"Test timed out after {plan.timeout} seconds"
         return TestResult(
             version=version,
             success=False,
             return_code=-1,
-            output=stdout if capture_output else None,
-            error=f"{timed_out}\n{stderr}" if capture_output and stderr else timed_out,
+            output=stdout,
+            error=f"{timed_out}\n{stderr}" if stderr else timed_out,
             duration=duration,
         )
     except KeyboardInterrupt:
@@ -699,8 +708,8 @@ def run_single_test(plan: RunPlan, version: str) -> TestResult:
         version=version,
         success=proc.returncode == 0,
         return_code=proc.returncode,
-        output=stdout if capture_output else None,
-        error=stderr if capture_output else None,
+        output=_decoded(out_bytes),
+        error=_decoded(err_bytes),
         duration=time.time() - start_time,
     )
 
@@ -735,12 +744,17 @@ async def _communicate_into(
     await proc.wait()
 
 
-def _decoded(buf: bytearray) -> str | None:
+def _decoded(buf: bytes | bytearray | None) -> str | None:
     """Text for a captured pipe, or None if nothing was written to it.
 
     ``errors="replace"`` because a timeout can cut the stream mid-character,
-    and a diagnostic that raises UnicodeDecodeError is worse than one with a
-    replacement character at the end.
+    and because a suite's output is not guaranteed to be UTF-8 at all -- under
+    ``LC_ALL=C`` any non-ASCII byte pytest prints would otherwise raise. A
+    diagnostic with a replacement character in it is worth more than a run
+    that dies with UnicodeDecodeError and loses the versions that passed.
+
+    Both executor paths decode through here, so the captured text does not
+    depend on which one ran.
     """
     return buf.decode(errors="replace") if buf else None
 
