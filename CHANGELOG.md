@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.30.1] - 2026-08-31
+
+### Fixed
+- An endoflife.date response that yields no cycles is treated as a failure
+  rather than an answer. An empty array, a CDN edge serving `[]`, or a schema
+  change that makes every entry unparseable raises nothing, so the result was
+  returned without a warning and written to the cache -- where it served "no
+  Python is supported" for the full 24-hour TTL, long after the API
+  recovered, and every run in that window died with "No Python versions
+  found ... Supported versions: ". The documented fallback chain now engages:
+  stale cache, then the bundled list, warning on the way. A cache holding an
+  empty version list is not usable either, so one poisoned by an older
+  testudos is ignored, and an empty result is never written.
+  ([#124](https://github.com/martinristovski/testudos/issues/124))
+
 ## [0.30.0] - 2026-08-31
 
 ### Fixed

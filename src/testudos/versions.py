@@ -192,6 +192,11 @@ def _valid_cache(data: Any) -> bool:
     versions = data.get("versions")
     if not isinstance(versions, list) or not all(isinstance(v, str) for v in versions):
         return False
+    # An empty list is not an answer. It is what a degenerate API response
+    # produces, and a cache holding one would serve "no Python is supported"
+    # for the whole TTL, long after the API recovered.
+    if not versions:
+        return False
     prereleases = data.get("prereleases", [])
     if not isinstance(prereleases, list) or not all(isinstance(v, str) for v in prereleases):
         return False
@@ -252,6 +257,12 @@ def _save_cache(versions: list[SupportedVersion]) -> None:
     ``versions`` stays a plain list of strings so that a cache written by a
     newer testudos is still readable by an older one.
     """
+    # Never persist "no Python is supported". Callers already treat an empty
+    # fetch as a failure; this is the second lock on the door, because a
+    # cache holding one would outlive the outage that produced it.
+    if not versions:
+        return
+
     data = {
         "timestamp": datetime.now().isoformat(),
         "versions": [v.cycle for v in versions],
@@ -423,12 +434,19 @@ def get_supported_versions(use_cache: bool = True, offline: bool = False) -> lis
         if cached:
             return _cached_versions(cached)
 
-    # Try to fetch from API
+    # Try to fetch from API. A response that yields no cycles at all -- an
+    # empty array, a CDN edge serving [], a schema change that makes every
+    # entry unparseable -- raises nothing, so it used to be taken as an
+    # answer: returned without a warning, and written to the cache, where it
+    # then poisoned every run for the full TTL. It is a failure, and it takes
+    # the same path as one.
+    versions: list[SupportedVersion] = []
     try:
         versions = _fetch_from_api()
     except (httpx.HTTPError, OSError, KeyError, ValueError):
         pass
-    else:
+
+    if versions:
         _save_cache(versions)
         return versions
 
@@ -437,7 +455,7 @@ def get_supported_versions(use_cache: bool = True, offline: bool = False) -> lis
         cached = _load_cache(ignore_ttl=True)
         if cached:
             warnings.warn(
-                "Could not reach endoflife.date API, using cached version data",
+                "No usable version data from endoflife.date, using cached version data",
                 UserWarning,
                 stacklevel=2,
             )
@@ -445,7 +463,7 @@ def get_supported_versions(use_cache: bool = True, offline: bool = False) -> lis
 
     # Fall back to bundled versions
     warnings.warn(
-        "Could not reach endoflife.date API, using bundled fallback versions",
+        "No usable version data from endoflife.date, using bundled fallback versions",
         UserWarning,
         stacklevel=2,
     )
