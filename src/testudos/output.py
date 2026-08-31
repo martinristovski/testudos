@@ -43,6 +43,10 @@ def _version_results_json(results: dict[str, TestResult]) -> dict[str, object]:
             entry["output"] = result.output
         if result.error:
             entry["error"] = result.error
+        if result.output_truncated:
+            # The captured streams are capped, so a consumer is told when it
+            # is not seeing everything the suite printed.
+            entry["output_truncated"] = True
         version_results[version] = entry
     return version_results
 

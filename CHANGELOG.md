@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.1] - 2026-08-31
+
+### Fixed
+- Captured test output is capped rather than accumulated without limit.
+  Every byte a suite wrote was kept in memory for the whole run and then
+  serialised into the `--format json` payload, and concurrency multiplies it
+  -- a workspace of twenty packages across four versions holds eighty of
+  those buffers at once, so a runaway loop printing to stdout, or a test
+  dumping a large fixture on failure, was a plausible OOM. Each stream now
+  keeps 512 KiB of its head and 512 KiB of its tail, with a marker naming the
+  bytes elided between them; the async path applies the cap as it reads.
+  `output_truncated` in the JSON payload tells a consumer it is not seeing
+  everything.
+  ([#132](https://github.com/martinristovski/testudos/issues/132))
+
 ## [0.33.0] - 2026-08-31
 
 ### Fixed
