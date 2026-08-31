@@ -272,6 +272,14 @@ executor reads the two pipes into buffers it owns rather than calling
 `proc.communicate()`, because cancelling `communicate()` discards everything
 it had accumulated and leaves nothing in the reader to recover afterwards.
 
+Whether output is captured is the sequential path's argument, not a field of
+the plan. The async paths always pipe -- concurrent runs would interleave --
+so only `run_single_test()` has a choice to make, and only it takes the
+argument. As a `RunPlan` field it read as a property of the run while two of
+the three paths ignored it, in an object `--dry-run` renders and that is
+exported publicly. `RunOptions.capture_output` still carries what the user
+asked for; `TestRunner.run()` hands it to the path that can act on it.
+
 The async sequential variant exists so several `TestRunner`s can make
 progress at once. A blocking `subprocess.run()` inside a coroutine would stall
 the event loop, serialising the packages the multi-package runner is trying to

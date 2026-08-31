@@ -625,18 +625,25 @@ def _coverage_target(command_parts: list[str]) -> list[str]:
     return ["-m", *command_parts]
 
 
-def run_single_test(plan: RunPlan, version: str) -> TestResult:
+def run_single_test(plan: RunPlan, version: str, *, capture_output: bool = False) -> TestResult:
     """Run tests for a single Python version.
 
     Args:
         plan: The execution plan
         version: Python version to test (e.g., "3.11")
+        capture_output: Capture stdout/stderr rather than streaming it to
+            the terminal. This is the only executor path with a choice to
+            make, so it is the only one that takes the argument. It used to
+            be a ``RunPlan`` field, which read as a property of the plan
+            while the async paths ignored it entirely and always piped --
+            a field that meant "maybe" on one path and nothing on the other
+            two, in an object that `--dry-run` renders and that is exported
+            publicly.
 
     Returns:
         TestResult with the outcome
     """
     cmd = plan.command_for(version)
-    capture_output = plan.capture_output
     if plan.coverage:
         ensure_coverage_dir(plan.working_dir or Path("."))
 
@@ -1001,17 +1008,22 @@ def _completion_status(result: TestResult) -> TestStatus:
 def run_tests_sequential(
     plan: RunPlan,
     on_status_change: StatusCallback | None = None,
+    *,
+    capture_output: bool = False,
 ) -> dict[str, TestResult]:
     """Run tests one Python version at a time.
 
     Unlike the async variants, this streams test output straight to the
-    terminal unless the plan asks for it to be captured.
+    terminal unless the caller asks for it to be captured. The async paths
+    have no such choice -- concurrent runs would interleave -- so they always
+    capture, and the decision belongs to this path rather than to the plan.
 
     Args:
         plan: The execution plan
         on_status_change: Optional callback for progress updates.
             Called with (version, status, result) where result is None for
             RUNNING status and TestResult for PASSED/FAILED.
+        capture_output: Capture stdout/stderr rather than streaming it
 
     Returns:
         Dictionary mapping version to TestResult. Versions skipped by
@@ -1023,7 +1035,7 @@ def run_tests_sequential(
     for index, version in enumerate(plan.versions):
         _notify(on_status_change, version, TestStatus.RUNNING)
 
-        result = run_single_test(plan, version)
+        result = run_single_test(plan, version, capture_output=capture_output)
         results[version] = result
 
         _notify(on_status_change, version, _completion_status(result), result)

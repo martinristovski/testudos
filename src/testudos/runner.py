@@ -154,8 +154,6 @@ class RunPlan:
             so the guarantee holds however many packages there are.
         timeout: Timeout in seconds per Python version (None = no timeout)
         fail_fast: Stop after the first failing version (sequential modes only)
-        capture_output: Capture stdout/stderr rather than streaming it
-            (sequential mode only; the async paths always capture)
         coverage: Whether coverage collection is enabled
         coverage_source: Source directories for coverage
         default_index: URL of the default package index (replaces PyPI)
@@ -177,7 +175,6 @@ class RunPlan:
     max_concurrency: int = field(default_factory=default_max_concurrency)
     timeout: float | None = None
     fail_fast: bool = True
-    capture_output: bool = False
     coverage: bool = False
     coverage_source: list[str] | None = None
     default_index: str | None = None
@@ -250,7 +247,6 @@ class RunPlan:
             ),
             timeout=_resolve_timeout(options, config),
             fail_fast=options.fail_fast,
-            capture_output=options.capture_output,
             coverage=_resolve_flag(options.coverage, config.coverage),
             coverage_source=_copy_list(options.coverage_source or config.coverage_source),
             default_index=options.default_index or config.default_index,
@@ -442,7 +438,9 @@ class TestRunner:
 
         if plan.parallel:
             return asyncio.run(run_tests_parallel_async(plan, on_status_change))
-        return run_tests_sequential(plan, on_status_change)
+        # Only the sequential path can honour it: the async ones would
+        # interleave concurrent runs, so they always capture.
+        return run_tests_sequential(plan, on_status_change, capture_output=options.capture_output)
 
     async def run_async(
         self,
