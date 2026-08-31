@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.32.1] - 2026-08-31
+
+### Fixed
+- An invalid `requires-python` is reported instead of dumping a traceback.
+  `SpecifierSet()` raises `InvalidSpecifier` -- or `TypeError` for a
+  non-string -- and the CLI catches only `VersionResolutionError`, so
+  `"^3.11"` (Poetry syntax in a PEP 621 field), `"3.11"` (missing operator)
+  and `3.11` (a TOML float) each produced a full Rich traceback from both
+  `testudos run` and `testudos versions`. Each now names what is wrong and
+  what to write instead.
+  ([#128](https://github.com/martinristovski/testudos/issues/128))
+
 ## [0.32.0] - 2026-08-31
 
 ### Fixed

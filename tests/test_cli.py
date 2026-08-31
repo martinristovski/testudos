@@ -775,6 +775,42 @@ parallel = true
         assert json.loads(result.stdout)["dry_run"] is True
 
 
+class TestInvalidRequiresPythonIsReported:
+    """Both commands report it rather than raising through Typer."""
+
+    @staticmethod
+    def _project(tmp_path, requires_python):
+        (tmp_path / "pyproject.toml").write_text(
+            f'[project]\nname = "probe"\nversion = "0.1.0"\nrequires-python = {requires_python}\n'
+        )
+        return tmp_path
+
+    def test_run_reports_it(self, tmp_path):
+        project = self._project(tmp_path, '"^3.11"')
+
+        result = runner.invoke(app, ["run", str(project), "--offline", "--dry-run"])
+
+        assert result.exit_code == 1
+        assert result.exception is None or isinstance(result.exception, SystemExit)
+        assert "Poetry" in strip_ansi(result.stderr)
+
+    def test_versions_reports_it(self, tmp_path):
+        project = self._project(tmp_path, '"3.11"')
+
+        result = runner.invoke(app, ["versions", str(project), "--offline"])
+
+        assert result.exit_code == 1
+        assert "needs an operator" in strip_ansi(result.stderr).replace("\n", "")
+
+    def test_a_non_string_reports_it(self, tmp_path):
+        project = self._project(tmp_path, "3.11")
+
+        result = runner.invoke(app, ["run", str(project), "--offline", "--dry-run"])
+
+        assert result.exit_code == 1
+        assert "must be a string" in strip_ansi(result.stderr).replace("\n", "")
+
+
 class TestErrorsStayOffStdout:
     """`--format json` promises one parseable document on stdout.
 

@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from packaging.specifiers import SpecifierSet
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
 from testudos.python_version import (
@@ -563,7 +563,41 @@ def parse_requires_python(pyproject_path: Path | str) -> SpecifierSet:
             "requires-python not specified in pyproject.toml. Please add it to [project] section."
         )
 
-    return SpecifierSet(requires_python)
+    if not isinstance(requires_python, str):
+        # `requires-python = 3.11` is a TOML float, and SpecifierSet raises
+        # TypeError on it -- a traceback about an object not being iterable,
+        # which says nothing about the quotes that are missing.
+        raise VersionResolutionError(
+            f"requires-python must be a string, got {type(requires_python).__name__} "
+            f'({requires_python!r}). Quote it: requires-python = ">={requires_python}"'
+        )
+
+    try:
+        return SpecifierSet(requires_python)
+    except InvalidSpecifier as e:
+        raise VersionResolutionError(_bad_specifier_message(requires_python)) from e
+
+
+def _bad_specifier_message(requires_python: str) -> str:
+    """Explain a ``requires-python`` that PEP 440 will not parse.
+
+    The two ways to get this wrong both have a specific fix, and the
+    packaging library's own "Invalid specifier" says neither of them.
+    """
+    value = requires_python.strip()
+    base = f"Invalid requires-python in pyproject.toml: {requires_python!r}."
+
+    if value.startswith(("^", "~")) and not value.startswith("~="):
+        return (
+            f"{base} PEP 621's requires-python takes PEP 440 specifiers, not "
+            f"Poetry's caret/tilde syntax. Write {value[0]}{value[1:]} as "
+            f'">={value[1:]}" with an upper bound if you need one.'
+        )
+
+    if value[:1].isdigit():
+        return f'{base} A bare version needs an operator, e.g. ">={value}".'
+
+    return f'{base} It must be a PEP 440 specifier, e.g. ">=3.11".'
 
 
 def _resolvable_release(version: SupportedVersion) -> str | None:
