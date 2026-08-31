@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.23] - 2026-08-31
+
+### Changed
+- `RunOptions` and `RunPlan` are defined in `executor.py`, with the code that
+  consumes them, and re-exported from `runner.py`. Every executor entry point
+  takes a `RunPlan`, but the plan lived in `runner.py`, which imports
+  `executor` -- so `executor` imported it back under `if TYPE_CHECKING:`. That
+  was correct and there was never a runtime cycle, but the guard was
+  load-bearing rather than incidental, and the executor's input contract sat
+  one layer above it. Importing either name from `testudos.runner` keeps
+  working.
+- `resolve_flag()` is public. It crosses a module boundary now that
+  `TestRunner` resolves `offline` and `include_prerelease` with the same
+  merge rule the plan builder uses.
+
+### Added
+- `tests/test_import_graph.py` asserts the properties the architecture
+  claims: the runtime import graph is acyclic, the leaf modules import
+  nothing internal, and no core module imports the presentation layer except
+  the two edges that do, named explicitly. A new edge fails the test rather
+  than passing unnoticed.
+
 ## [0.33.22] - 2026-08-31
 
 ### Added
