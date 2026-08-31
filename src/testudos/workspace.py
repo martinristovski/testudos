@@ -20,6 +20,31 @@ if TYPE_CHECKING:
     from testudos.executor import TestResult
 
 
+def _declares_a_package(pyproject_path: Path) -> bool:
+    """Whether a pyproject.toml describes a package rather than just settings.
+
+    A repository root often carries a pyproject.toml holding only tool
+    configuration -- ruff, pytest, testudos itself -- with the real packages
+    underneath. A ``[project]`` or ``[tool.poetry]`` table is what makes it a
+    package in its own right and therefore something to test.
+
+    Args:
+        pyproject_path: The file to read
+
+    Returns:
+        True when the file declares a package; False for anything
+        unreadable, which is the same answer as "not a package" here
+    """
+    try:
+        with open(pyproject_path, "rb") as f:
+            data = tomllib.load(f)
+    except (OSError, ValueError):
+        return False
+    tool = data.get("tool")
+    poetry = tool.get("poetry") if isinstance(tool, dict) else None
+    return bool(data.get("project")) or bool(poetry)
+
+
 @dataclass
 class PackageSpec:
     """Specification for a single package in a workspace.
@@ -309,8 +334,12 @@ class WorkspaceConfig:
             ):
                 continue
 
-            # Skip the root itself if it has a pyproject.toml (that's not a package discovery)
-            if pkg_dir == root:
+            # The root counts when it is itself a package. Skipping it
+            # unconditionally meant `--discover` failed with "No packages
+            # found" on a single-package repository -- testudos does this to
+            # its own -- and, in a monorepo whose root is also distributable,
+            # silently left that package untested behind a plausible count.
+            if pkg_dir == root and not _declares_a_package(pyproject):
                 continue
 
             packages.append(PackageSpec(path=pkg_dir))
