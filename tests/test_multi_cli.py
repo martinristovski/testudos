@@ -19,6 +19,7 @@ from typer.testing import CliRunner
 
 from testudos import ui
 from testudos.cli import app
+from testudos.coverage import CoverageResult
 from testudos.executor import CommandValidationError, TestResult, TestStatus
 from testudos.multi_cli import (
     WorkspaceRequest,
@@ -963,3 +964,58 @@ class TestWorkspaceDryRunReportsTheRealCeiling:
         plan = RunPlan(versions=["3.11"], test_command="pytest", test_args=[], max_concurrency=7)
 
         assert build_dry_run_json(plan)["max_concurrency"] == 7
+
+
+class TestAnUnplannablePackageGetsNoCoverageReport:
+    """One failure per package, not two.
+
+    Regression: with --coverage, a package recorded as unplannable still
+    went through `handle_coverage_reporting(pkg_path, [], ...)` with an
+    empty version list. That printed "No coverage data files found" and set
+    `coverage_failed`, producing a second, misleading failure for a package
+    that never ran and whose real reason is already recorded.
+    """
+
+    @staticmethod
+    def _mixed_result(packages):
+        """One package that ran and passed, one that could not be planned."""
+        ran, unplannable = packages
+        return WorkspaceResult(
+            package_results={
+                ran.name: PackageResult(
+                    package=PackageSpec(path=ran),
+                    results={"3.11": TestResult(version="3.11", success=True, return_code=0)},
+                ),
+                unplannable.name: PackageResult(
+                    package=PackageSpec(path=unplannable),
+                    error="No compatible Python versions",
+                ),
+            }
+        )
+
+    def _reported_packages(self, packages, capsys):
+        reported = []
+
+        def record(pkg_path, versions, *_args, **_kwargs):
+            reported.append(Path(pkg_path).name)
+            return CoverageResult(success=True, report_paths={})
+
+        with (
+            patch("testudos.multi_cli.check_coverage_available", return_value=True),
+            patch("testudos.multi_cli.check_coverage_source", return_value=True),
+            patch("testudos.multi_cli.handle_coverage_reporting", side_effect=record),
+            patch(
+                "testudos.multi_cli.MultiPackageRunner.run_all_async",
+                AsyncMock(return_value=self._mixed_result(packages)),
+            ),
+        ):
+            request = WorkspaceRequest(
+                paths=packages, options=RunOptions(coverage=True), quiet=True
+            )
+            with pytest.raises(typer.Exit):
+                run_workspace(request)
+        capsys.readouterr()
+        return reported
+
+    def test_only_the_package_that_ran_is_reported_on(self, packages, capsys):
+        assert self._reported_packages(packages, capsys) == ["pkg-a"]

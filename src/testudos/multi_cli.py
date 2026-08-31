@@ -302,6 +302,12 @@ def run_workspace(request: WorkspaceRequest) -> None:
             settings = package_coverage[pkg_name]
             if not settings.enabled:
                 continue
+            # A package that could not be planned never ran, so it has no
+            # coverage data and reporting on it produced "No coverage data
+            # files found" plus a second, misleading failure for a package
+            # whose real failure is already recorded.
+            if pkg_result.errored:
+                continue
             pkg_path = pkg_result.package.path
             # Only the versions this package actually ran: a fail-fast
             # skipped version has no coverage data of its own.
