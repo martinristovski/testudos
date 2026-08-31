@@ -29,6 +29,7 @@ from testudos.coverage import (
     get_combined_coverage_path,
     get_coverage_data_path,
     list_coverage_data_files,
+    missing_coverage_sources,
     run_coverage_combine,
 )
 from testudos.python_version import version_sort_key
@@ -115,38 +116,47 @@ def resolve_coverage_settings(
     )
 
 
-def warn_about_missing_coverage_source(
+def check_coverage_source(
     project_path: Path,
     source: list[str] | None,
     *,
     package_name: str | None = None,
-) -> None:
-    """Warn about coverage source directories that do not exist.
+) -> bool:
+    """Report coverage source directories that do not exist.
 
     Coverage collects nothing at all from a source that is not there: the
-    test run still exits 0, and every report format then fails with "No data
-    to report" naming nothing that would point at the source. Shared by the
-    single-package and workspace paths so the two cannot drift again -- the
-    workspace had no such check, so a package whose `coverage-source` pointed
-    at a missing directory was warned when tested on its own and not when
-    tested alongside its neighbours.
+    test run still exits 0, every report format then fails with "No data to
+    report", and nothing in that names the source. This used to be a
+    warning the run continued past, which meant the build's coverage verdict
+    was reached on no data. It stops the run instead.
+
+    Shared by the single-package and workspace paths so the two cannot drift
+    again -- the workspace had no such check at all, so a package whose
+    `coverage-source` pointed at a missing directory was warned when tested
+    on its own and not when tested alongside its neighbours.
 
     Args:
         project_path: The package directory the sources are relative to
         source: The resolved source directories, or None
-        package_name: Names the package in the warning, for a workspace run
-            where several packages are being reported on at once
+        package_name: Names the package in the message, for a workspace run
+            where several packages are being checked at once
+
+    Returns:
+        True when every source exists, False when at least one does not
     """
-    for source_dir in source or []:
-        if (project_path / source_dir).exists():
-            continue
-        where = f"{package_name}: " if package_name else ""
-        # The brackets are escaped: print_warning renders Rich markup, which
-        # would otherwise swallow [tool.testudos].
-        print_warning(
-            f"{where}Coverage source directory not found: {source_dir} "
-            r"(set coverage-source in \[tool.testudos] or pass --coverage-source)"
-        )
+    missing = missing_coverage_sources(project_path, source)
+    if not missing:
+        return True
+
+    where = f"{package_name}: " if package_name else ""
+    # The brackets are escaped: print_error renders Rich markup, which
+    # would otherwise swallow [tool.testudos].
+    print_error(
+        f"{where}Coverage source not found: {', '.join(missing)}. "
+        "Nothing would be measured, so the coverage report would be empty "
+        r"(set coverage-source in \[tool.testudos] or pass --coverage-source)"
+    )
+    return False
 
 
 async def handle_coverage_reporting_async(

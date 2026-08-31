@@ -18,9 +18,9 @@ from rich.live import Live
 from testudos import ui
 from testudos.coverage import CoverageResult, check_coverage_available
 from testudos.coverage_cli import (
+    check_coverage_source,
     handle_coverage_reporting,
     resolve_coverage_settings,
-    warn_about_missing_coverage_source,
 )
 from testudos.executor import TestResult, TestStatus, executed_versions
 from testudos.multi_runner import MultiPackageRunner
@@ -151,14 +151,15 @@ def run_workspace(request: WorkspaceRequest) -> None:
     # The same check the single-package path runs. Without it, a package
     # whose coverage-source pointed at a missing directory collected nothing
     # and reported "No data to report" -- warned when tested on its own, and
-    # silent when tested alongside its neighbours.
-    if not json_mode:
-        for pkg in workspace_config.packages:
-            settings = package_coverage[pkg.display_name]
-            if settings.enabled:
-                warn_about_missing_coverage_source(
-                    pkg.path, settings.source, package_name=pkg.display_name
-                )
+    # silent when tested alongside its neighbours. Every package is checked
+    # before any is failed, so one run names all of them.
+    checked = [
+        check_coverage_source(pkg.path, settings.source, package_name=pkg.display_name)
+        for pkg in workspace_config.packages
+        if (settings := package_coverage[pkg.display_name]).enabled
+    ]
+    if not all(checked):
+        raise typer.Exit(1) from None
 
     if any_coverage and not options.dry_run and not check_coverage_available():
         print_error(

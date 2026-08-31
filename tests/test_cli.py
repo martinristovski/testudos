@@ -42,6 +42,11 @@ version = "0.1.0"
 test-command = "pytest"
 """
     )
+    # Real code to measure: a coverage run with no source to point at is an
+    # error, so a project fixture used by --coverage tests needs one.
+    package = tmp_path / "src" / "test_package"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
     return tmp_path
 
 
@@ -944,6 +949,9 @@ coverage = true
 no-index = true
 """
         )
+        package = tmp_path / "probe"
+        package.mkdir(exist_ok=True)
+        (package / "__init__.py").touch()
         return tmp_path
 
     def _dry_run(self, tmp_path, *args):
@@ -1227,6 +1235,9 @@ python-versions = ["3.11"]
 {testudos_section}
 """
         )
+        module = pkg / name.replace("-", "_")
+        module.mkdir()
+        (module / "__init__.py").touch()
         return pkg
 
     @staticmethod

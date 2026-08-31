@@ -17,10 +17,10 @@ from rich.table import Table
 from testudos import ui
 from testudos.coverage import CoverageResult, check_coverage_available
 from testudos.coverage_cli import (
+    check_coverage_source,
     coverage_app,
     handle_coverage_reporting,
     resolve_coverage_settings,
-    warn_about_missing_coverage_source,
 )
 from testudos.executor import (
     CommandValidationError,
@@ -738,11 +738,12 @@ def run(
     enable_coverage = coverage_settings.enabled
     effective_coverage_source = coverage_settings.source
 
-    # Warn about coverage source directories that don't exist. The settings
+    # Stop on coverage source directories that don't exist. The settings
     # carry the resolved default too, so the directory that will actually be
-    # measured is the one checked here.
-    if enable_coverage and not json_mode:
-        warn_about_missing_coverage_source(path, effective_coverage_source)
+    # measured is the one checked here. Continuing would measure nothing and
+    # reach a coverage verdict on no data at all.
+    if enable_coverage and not check_coverage_source(path, effective_coverage_source):
+        raise typer.Exit(1) from None
 
     # Check coverage is available if enabled
     if enable_coverage and not dry_run and not check_coverage_available():

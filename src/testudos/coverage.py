@@ -109,46 +109,125 @@ class CoverageResult:
     data_file: Path | None = None
 
 
+def _str_list(value: object) -> list[str]:
+    """The strings in ``value`` if it is a list, else nothing."""
+    if not isinstance(value, list):
+        return []
+    return [v for v in value if isinstance(v, str)]
+
+
+def _table(parent: object, *keys: str) -> dict[str, object]:
+    """Walk a chain of TOML tables, returning {} the moment one is missing."""
+    current = parent
+    for key in keys:
+        if not isinstance(current, dict):
+            return {}
+        current = current.get(key, {})
+    return current if isinstance(current, dict) else {}
+
+
+def _hatch_packages(tool: dict[str, object]) -> list[str]:
+    """Hatchling's declared packages, from the wheel target or the global table.
+
+    ``[tool.hatch.build] packages`` applies to every target, so a project
+    that sets it there and nothing under ``targets.wheel`` was invisible.
+    """
+    declared = _str_list(_table(tool, "hatch", "build", "targets", "wheel").get("packages"))
+    return declared + _str_list(_table(tool, "hatch", "build").get("packages"))
+
+
+def _setuptools_packages(tool: dict[str, object]) -> list[str]:
+    """Setuptools' declared packages, find-directories and single modules."""
+    setuptools = _table(tool, "setuptools")
+    found = _str_list(setuptools.get("packages"))
+    if not found:
+        found += _str_list(_table(setuptools, "packages", "find").get("where"))
+    # A py-modules entry is a module name: "mymod" is the file mymod.py.
+    # coverage --source takes the importable name, so it is recorded as-is
+    # and _source_exists() is what knows to look for the .py.
+    return found + _str_list(setuptools.get("py-modules"))
+
+
+def _poetry_packages(tool: dict[str, object]) -> list[str]:
+    """Poetry's ``packages = [{include = "mypkg", from = "lib"}]``."""
+    found: list[str] = []
+    packages = _table(tool, "poetry").get("packages")
+    if not isinstance(packages, list):
+        return found
+    for entry in packages:
+        if not isinstance(entry, dict):
+            continue
+        include = entry.get("include")
+        if not isinstance(include, str) or "*" in include:
+            continue
+        source = entry.get("from")
+        found.append(f"{source}/{include}" if isinstance(source, str) and source else include)
+    return found
+
+
+def _flit_module(tool: dict[str, object]) -> list[str]:
+    """Flit's ``[tool.flit.module] name``."""
+    name = _table(tool, "flit", "module").get("name")
+    return [name] if isinstance(name, str) and name else []
+
+
+def _pdm_includes(tool: dict[str, object]) -> list[str]:
+    """PDM's ``[tool.pdm.build] includes``, minus the glob patterns."""
+    return [p for p in _str_list(_table(tool, "pdm", "build").get("includes")) if "*" not in p]
+
+
 def _declared_packages(pyproject: dict[str, object]) -> list[str]:
     """Package paths a build backend has already been told about.
 
     A project that spells out where its code lives is the most reliable
     signal there is, so it is consulted before guessing from the layout.
+    Every backend the ecosystem actually uses is read: reading only
+    hatchling's wheel target and setuptools left Poetry, flit and PDM
+    projects falling through to a ``src/`` that does not exist in those
+    layouts, which is the exact failure this function exists to prevent.
+
+    The project root is never a source. ``[tool.setuptools.packages.find]
+    where = ["."]`` is the documented default, and ``--source=.`` measures
+    ``tests/``, ``noxfile.py`` and anything else lying around, diluting the
+    total until the threshold means nothing.
     """
     tool = pyproject.get("tool")
     if not isinstance(tool, dict):
         return []
 
-    found: list[str] = []
+    found = (
+        _hatch_packages(tool)
+        + _setuptools_packages(tool)
+        + _poetry_packages(tool)
+        + _flit_module(tool)
+        + _pdm_includes(tool)
+    )
 
-    hatch = tool.get("hatch")
-    if isinstance(hatch, dict):
-        wheel = hatch.get("build", {})
-        if isinstance(wheel, dict):
-            targets = wheel.get("targets", {})
-            if isinstance(targets, dict):
-                packages = targets.get("wheel", {})
-                if isinstance(packages, dict):
-                    declared = packages.get("packages")
-                    if isinstance(declared, list):
-                        found += [p for p in declared if isinstance(p, str)]
+    seen: set[str] = set()
+    unique: list[str] = []
+    for entry in found:
+        cleaned = entry.strip().rstrip("/")
+        if cleaned in ("", ".", "./") or cleaned in seen:
+            continue
+        seen.add(cleaned)
+        unique.append(cleaned)
+    return unique
 
-    setuptools = tool.get("setuptools")
-    if isinstance(setuptools, dict):
-        packages = setuptools.get("packages")
-        if isinstance(packages, list):
-            found += [p for p in packages if isinstance(p, str)]
-        elif isinstance(packages, dict):
-            find = packages.get("find", {})
-            if isinstance(find, dict):
-                where = find.get("where")
-                if isinstance(where, list):
-                    found += [w for w in where if isinstance(w, str)]
-        py_modules = setuptools.get("py-modules")
-        if isinstance(py_modules, list):
-            found += [m for m in py_modules if isinstance(m, str)]
 
-    return found
+def _source_exists(project_path: Path, source: str) -> bool:
+    """Whether a ``--source`` entry names something that is actually there.
+
+    A ``py-modules`` entry is an importable name rather than a path, so
+    ``mymod`` is on disk as ``mymod.py``. Checking the bare path alone meant
+    such an entry could never survive the existence filter.
+    """
+    target = project_path / source
+    return target.exists() or (target.parent / f"{target.name}.py").exists()
+
+
+def missing_coverage_sources(project_path: Path, source: list[str] | None) -> list[str]:
+    """The ``--source`` entries that do not exist under ``project_path``."""
+    return [entry for entry in source or [] if not _source_exists(project_path, entry)]
 
 
 def _top_level_modules(project_path: Path) -> list[str]:
@@ -160,7 +239,14 @@ def _top_level_modules(project_path: Path) -> list[str]:
         if entry.is_dir():
             if entry.name in _NON_SOURCE_DIRS or entry.name.endswith(".egg-info"):
                 continue
-            if (entry / "__init__.py").exists():
+            # A PEP 420 namespace package has no __init__.py at its root, so
+            # requiring one made "myns/sub/__init__.py" invisible and sent
+            # detection to a src/ that was not there. A child package is the
+            # signal, not any .py file: a directory of loose scripts is not a
+            # package, and measuring it would dilute the total.
+            if (entry / "__init__.py").exists() or next(
+                entry.glob("*/__init__.py"), None
+            ) is not None:
                 found.append(entry.name)
         elif entry.suffix == ".py" and entry.stem not in _NON_SOURCE_MODULES:
             # coverage --source takes directories or importable names, so a
@@ -197,7 +283,7 @@ def detect_coverage_source(project_path: Path) -> list[str]:
                 pyproject = tomllib.load(f)
         except (OSError, ValueError):
             pyproject = {}
-        declared = [p for p in _declared_packages(pyproject) if (project_path / p).exists()]
+        declared = [p for p in _declared_packages(pyproject) if _source_exists(project_path, p)]
         if declared:
             return declared
 

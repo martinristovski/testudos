@@ -205,10 +205,15 @@ then fails with "No data to report" — naming nothing that would point at the
 source. So an unconfigured source is detected rather than assumed
 (`detect_coverage_source()`): the packages a build backend has been told
 about, else `src/`, else the importable packages and modules at the project
-root. The resolution happens in `resolve_coverage_settings()`, the same place
-the value is checked against the filesystem, so what gets warned about is what
-gets measured. `["src"]` remains only as the last resort, and it is warned
-about when it does not exist.
+root. Every backend is read — hatchling (wheel target and the global
+`[tool.hatch.build]`), setuptools, Poetry, flit and PDM — because reading only
+some of them sent the rest to a `src/` their layout does not have. The project
+root is never a source: `--source=.` measures `tests/` and everything else
+lying around. The resolution happens in `resolve_coverage_settings()`, the same
+place the value is checked against the filesystem, so what gets reported is
+what gets measured. `["src"]` remains only as the last resort, and a source
+that does not exist stops the run (`check_coverage_source()`) rather than
+letting it reach a coverage verdict on no data.
 
 ### Execution modes
 
