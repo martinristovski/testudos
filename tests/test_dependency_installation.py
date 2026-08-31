@@ -250,10 +250,10 @@ class TestDependencyInstallation:
                 test_command="pytest",
                 test_args=["-v"],
                 working_dir=package_with_dependencies,
-                capture_output=True,
                 timeout=NETWORK_TIMEOUT,
             ),
             f"3.{sys.version_info.minor}",
+            capture_output=True,
         )
 
         # Print output for debugging if test fails
@@ -276,10 +276,10 @@ class TestDependencyInstallation:
                 test_command="pytest",
                 test_args=["-v"],
                 working_dir=package_with_multiple_dependencies,
-                capture_output=True,
                 timeout=NETWORK_TIMEOUT,
             ),
             f"3.{sys.version_info.minor}",
+            capture_output=True,
         )
 
         if not result.success:
@@ -303,10 +303,10 @@ class TestDependencyInstallation:
                 test_command="pytest",
                 test_args=["-v", "-k", "test_package_module_uses_dependency"],
                 working_dir=package_with_dependencies,
-                capture_output=True,
                 timeout=NETWORK_TIMEOUT,
             ),
             f"3.{sys.version_info.minor}",
+            capture_output=True,
         )
 
         if not result.success:
@@ -398,10 +398,10 @@ def test_certifi_available():
                 test_command="pytest",
                 test_args=["-v"],
                 working_dir=package_with_transitive_dependencies,
-                capture_output=True,
                 timeout=NETWORK_TIMEOUT,
             ),
             f"3.{sys.version_info.minor}",
+            capture_output=True,
         )
 
         if not result.success:
