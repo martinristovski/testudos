@@ -404,6 +404,28 @@ def get_coverage_data_path(working_dir: Path, version: str) -> Path:
     return working_dir / COVERAGE_DIR / f".coverage.{version}"
 
 
+def coverage_data_files(working_dir: Path, version: str) -> list[Path]:
+    """Every data file one version's run produced, base name and fragments.
+
+    A project whose own ``[tool.coverage.run] parallel = true`` is set turns
+    ``--data-file=X`` into a *base* name: coverage appends a
+    machine/pid/random suffix, so nothing is ever written to X itself.
+    Testudos looked for X alone, so a run reported "No coverage data files
+    found" and exited 1 with the data sitting right there, and the suffixed
+    files -- never overwritten -- grew without bound.
+
+    Args:
+        working_dir: Project working directory
+        version: Python version (e.g., "3.11")
+
+    Returns:
+        The files that exist, base name first
+    """
+    base = get_coverage_data_path(working_dir, version)
+    files = [base] if base.exists() else []
+    return files + sorted(base.parent.glob(f"{base.name}.*"))
+
+
 def get_combined_coverage_path(working_dir: Path) -> Path:
     """Get the path for the combined coverage data file.
 
@@ -441,18 +463,27 @@ def _with_skew_hint(error: str) -> str:
 async def run_coverage_combine(
     working_dir: Path,
     data_files: list[Path],
+    *,
+    target: Path | None = None,
+    keep: bool = True,
 ) -> CoverageResult:
     """Combine multiple coverage data files into one.
 
     This uses coverage combine to merge data from multiple Python versions.
-    The per-version inputs are kept: ``coverage combine`` deletes what it
-    reads unless told otherwise, which made this callable exactly once and
-    threw away the per-version detail the run was collected for.
+    The per-version inputs are kept by default: ``coverage combine`` deletes
+    what it reads unless told otherwise, which made this callable exactly
+    once and threw away the per-version detail the run was collected for.
     ``testudos coverage clean`` is the only thing that removes coverage data.
 
     Args:
         working_dir: Project working directory
         data_files: List of coverage data files to combine
+        target: Where to write the combined data (default: the workspace's
+            ``.coverage.combined``). Folding one version's parallel-mode
+            fragments back into its own file writes to that file instead.
+        keep: Whether to leave the inputs in place. False when the inputs are
+            fragments of the file being written, which would otherwise
+            accumulate in the coverage directory run after run.
 
     Returns:
         CoverageResult with the combined data file path
@@ -472,10 +503,11 @@ async def run_coverage_combine(
         )
 
     ensure_coverage_dir(working_dir)
-    combined_path = get_combined_coverage_path(working_dir)
+    combined_path = target if target is not None else get_combined_coverage_path(working_dir)
 
-    # Remove existing combined file if present
-    if combined_path.exists():
+    # Remove an existing target, unless it is one of the inputs being folded
+    # back into itself.
+    if combined_path.exists() and combined_path not in existing_files:
         combined_path.unlink()
 
     try:
@@ -483,7 +515,7 @@ async def run_coverage_combine(
         proc = await asyncio.create_subprocess_exec(
             "coverage",
             "combine",
-            "--keep",
+            *(["--keep"] if keep else []),
             f"--data-file={combined_path}",
             *[str(f) for f in existing_files],
             cwd=working_dir,
@@ -768,7 +800,14 @@ def clear_coverage_data(working_dir: Path, versions: Iterable[str]) -> None:
         versions: The Python versions this run intends to measure
     """
     for version in versions:
-        get_coverage_data_path(working_dir, version).unlink(missing_ok=True)
+        # Fragments too: under the project's own parallel mode the run writes
+        # suffixed files and never the base name, so deleting only the base
+        # would leave the previous run's numbers behind.
+        for path in [
+            get_coverage_data_path(working_dir, version),
+            *coverage_data_files(working_dir, version),
+        ]:
+            path.unlink(missing_ok=True)
     get_combined_coverage_path(working_dir).unlink(missing_ok=True)
 
 
@@ -805,8 +844,13 @@ def list_coverage_data_files(working_dir: Path) -> list[Path]:
     if not coverage_dir.exists():
         return []
 
-    # Match .coverage.X.Y pattern (version-specific files)
+    # Match .coverage.X.Y exactly (plus a pre-release suffix like 3.14rc1).
+    # Anchored: unanchored, this also matched the machine/pid/random suffixes
+    # coverage's parallel mode appends, and coverage_data_version() then
+    # yielded "3.11.vm.7140.XPXvIdVx", which version_sort_key sorts last.
     files = [
-        f for f in coverage_dir.glob(".coverage.*") if re.match(r"\.coverage\.\d+\.\d+", f.name)
+        f
+        for f in coverage_dir.glob(".coverage.*")
+        if re.fullmatch(r"\.coverage\.\d+\.\d+(?:(?:a|b|rc)\d+)?", f.name)
     ]
     return sorted(files, key=lambda f: version_sort_key(coverage_data_version(f)))

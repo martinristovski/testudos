@@ -14,6 +14,8 @@ from testudos.coverage import (
     _leading_json,
     check_coverage_available,
     clean_coverage_data,
+    clear_coverage_data,
+    coverage_data_files,
     coverage_data_version,
     ensure_coverage_dir,
     generate_coverage_report,
@@ -24,6 +26,7 @@ from testudos.coverage import (
     list_coverage_data_files,
     run_coverage_combine,
 )
+from testudos.coverage_cli import handle_coverage_reporting_async
 
 
 class TestCoveragePaths:
@@ -141,6 +144,89 @@ class TestRunCoverageCombine:
         assert second.success, second.error
         assert file_311.exists()
         assert file_312.exists()
+
+
+class TestParallelModeFragments:
+    """A project's own `[tool.coverage.run] parallel = true` is survivable.
+
+    Regression: parallel mode turns `--data-file=X` into a *base* name --
+    coverage writes `X.<machine>.<pid>.<random>` and never X -- so every
+    `testudos run --coverage` ended with "No coverage data files found" and
+    exit 1, with the data sitting right there.
+    """
+
+    @staticmethod
+    def _fragment(tmp_path, version, suffix):
+        base = get_coverage_data_path(tmp_path, version)
+        ensure_coverage_dir(tmp_path)
+        path = base.parent / f"{base.name}.{suffix}"
+        path.write_text("fragment")
+        return path
+
+    def test_fragments_are_found(self, tmp_path):
+        one = self._fragment(tmp_path, "3.11", "vm.7140.XPXvIdVx")
+        two = self._fragment(tmp_path, "3.11", "vm.7141.ABCDefGh")
+
+        assert coverage_data_files(tmp_path, "3.11") == sorted([one, two])
+
+    def test_the_base_file_comes_first(self, tmp_path):
+        base = get_coverage_data_path(tmp_path, "3.11")
+        ensure_coverage_dir(tmp_path)
+        base.write_text("base")
+        fragment = self._fragment(tmp_path, "3.11", "vm.1.a")
+
+        assert coverage_data_files(tmp_path, "3.11") == [base, fragment]
+
+    def test_no_data_is_no_files(self, tmp_path):
+        assert coverage_data_files(tmp_path, "3.11") == []
+
+    def test_fragments_are_not_listed_as_versions(self, tmp_path):
+        """`.coverage.3.11.vm.7140.X` is not a version's data file."""
+        self._fragment(tmp_path, "3.11", "vm.7140.XPXvIdVx")
+        base = get_coverage_data_path(tmp_path, "3.12")
+        base.write_text("base")
+
+        assert list_coverage_data_files(tmp_path) == [base]
+
+    def test_a_prerelease_version_is_still_listed(self, tmp_path):
+        ensure_coverage_dir(tmp_path)
+        path = get_coverage_data_path(tmp_path, "3.14rc1")
+        path.write_text("base")
+
+        assert list_coverage_data_files(tmp_path) == [path]
+
+    def test_clearing_removes_fragments_too(self, tmp_path):
+        fragment = self._fragment(tmp_path, "3.11", "vm.7140.XPXvIdVx")
+
+        clear_coverage_data(tmp_path, ["3.11"])
+
+        assert not fragment.exists()
+
+    async def test_reporting_folds_them_into_the_versions_file(self, tmp_path):
+        """End to end, with real coverage data written in parallel mode."""
+        (tmp_path / "m.py").write_text("def f(x):\n    return x\n")
+        (tmp_path / "t.py").write_text("import m\n\nm.f(1)\n")
+        (tmp_path / ".coveragerc").write_text("[run]\nparallel = true\n")
+        base = get_coverage_data_path(tmp_path, "3.11")
+        ensure_coverage_dir(tmp_path)
+        subprocess.run(
+            ["coverage", "run", f"--data-file={base}", "--source=.", "t.py"],
+            cwd=tmp_path,
+            capture_output=True,
+        )
+
+        # Parallel mode means the base name is not what got written.
+        assert not base.exists()
+        assert coverage_data_files(tmp_path, "3.11")
+
+        result = await handle_coverage_reporting_async(
+            tmp_path, ["3.11"], ["term"], None, combine=False
+        )
+
+        assert result.success is True
+        assert base.exists()
+        # The fragments were consumed, so they cannot pile up run after run.
+        assert coverage_data_files(tmp_path, "3.11") == [base]
 
 
 class TestCleanCoverageData:

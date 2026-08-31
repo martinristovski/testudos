@@ -23,6 +23,7 @@ from testudos.coverage import (
     CoverageResult,
     check_coverage_available,
     clean_coverage_data,
+    coverage_data_files,
     coverage_data_version,
     detect_coverage_source,
     generate_coverage_report,
@@ -159,6 +160,30 @@ def check_coverage_source(
     return False
 
 
+async def _consolidate_fragments(working_dir: Path, versions: list[str], *, quiet: bool) -> None:
+    """Fold each version's parallel-mode fragments into its own data file.
+
+    A project with ``[tool.coverage.run] parallel = true`` turns
+    ``--data-file=X`` into a base name: coverage writes
+    ``X.<machine>.<pid>.<random>`` and never X. Combining those into X here
+    means the rest of reporting -- and ``testudos coverage combine`` -- sees
+    the file it asked for, and the fragments do not accumulate.
+
+    Args:
+        working_dir: Project working directory
+        versions: The versions to look for fragments of
+        quiet: Suppress Rich console output
+    """
+    for version in versions:
+        base = get_coverage_data_path(working_dir, version)
+        files = coverage_data_files(working_dir, version)
+        if not files or files == [base]:
+            continue
+        result = await run_coverage_combine(working_dir, files, target=base, keep=False)
+        if not result.success and not quiet:
+            print_warning(f"Could not combine coverage fragments for {version}: {result.error}")
+
+
 async def handle_coverage_reporting_async(
     working_dir: Path,
     versions: list[str],
@@ -187,7 +212,11 @@ async def handle_coverage_reporting_async(
         The CoverageResult of the final reporting step, ``success`` set to
         whether the coverage check passed
     """
-    # Get coverage data files
+    # Get coverage data files. A version whose run wrote parallel-mode
+    # fragments gets them folded back into its own data file first, so
+    # everything below sees one file per version whatever the project's
+    # [tool.coverage.run] settings are.
+    await _consolidate_fragments(working_dir, versions, quiet=quiet)
     covered = [v for v in versions if get_coverage_data_path(working_dir, v).exists()]
     existing_files = [get_coverage_data_path(working_dir, v) for v in covered]
 
