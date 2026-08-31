@@ -30,12 +30,18 @@ if TYPE_CHECKING:
 # ui.py, while everything cli.py printed itself stayed coloured.
 console = Console()
 
+# Rich console for anything that is not the run's output. Warnings go here so
+# that ``--format json`` keeps stdout parseable: a degraded version matrix has
+# to be reported *and* must not be reported into the middle of a JSON
+# document. Read it through the module, for the same reason as ``console``.
+err_console = Console(stderr=True)
+
 
 def configure_console(*, color: bool | None = None) -> None:
-    """Configure the global console's color output mode.
+    """Configure the global consoles' color output mode.
 
-    This rebinds the module-level ``console``, so every caller has to reach
-    it through the module for the new setting to apply.
+    This rebinds the module-level ``console`` and ``err_console``, so every
+    caller has to reach them through the module for the new setting to apply.
 
     Args:
         color: Color mode setting
@@ -43,16 +49,19 @@ def configure_console(*, color: bool | None = None) -> None:
             - False: Disable colored output
             - None: Auto-detect based on terminal (default behavior)
     """
-    global console
+    global console, err_console
     if color is True:
         # Force colored output
         console = Console(force_terminal=True)
+        err_console = Console(stderr=True, force_terminal=True)
     elif color is False:
         # Disable colored output
         console = Console(force_terminal=False, no_color=True)
+        err_console = Console(stderr=True, force_terminal=False, no_color=True)
     else:
         # Auto-detect (default)
         console = Console()
+        err_console = Console(stderr=True)
 
 
 class ParallelProgressDisplay:
@@ -419,12 +428,16 @@ def print_info(message: str) -> None:
 
 
 def print_warning(message: str) -> None:
-    """Print a warning message.
+    """Print a warning message, to stderr.
+
+    Not stdout: ``--format json`` promises a parseable document there, and a
+    warning about a degraded version matrix is exactly the thing that must
+    reach the user without breaking the promise.
 
     Args:
         message: Warning message to display
     """
-    console.print(f"[yellow]Warning:[/yellow] {message}")
+    err_console.print(f"[yellow]Warning:[/yellow] {message}")
 
 
 def display_coverage_summary(summary: CoverageSummary) -> None:

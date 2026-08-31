@@ -13,6 +13,7 @@ from testudos.coverage import CoverageResult
 from testudos.executor import TestResult
 from testudos.python_version import version_sort_key
 from testudos.runner import RunPlan
+from testudos.versions import VersionSource
 from testudos.workspace import WorkspaceResult
 
 # Bumped whenever a key is removed or an existing key's meaning changes.
@@ -119,6 +120,7 @@ def build_run_result_json(
     wall_clock_time: float | None = None,
     coverage: CoverageResult | None = None,
     coverage_fail_under: float | None = None,
+    version_source: VersionSource | None = None,
 ) -> dict[str, object]:
     """Build the JSON-serializable payload for a completed single-package run.
 
@@ -128,6 +130,9 @@ def build_run_result_json(
             sum of individual durations when available, e.g. for parallel runs)
         coverage: The coverage reporting result, if coverage was enabled
         coverage_fail_under: The threshold coverage was checked against, if any
+        version_source: Which step of the fallback chain resolved the
+            matrix, when it was auto-detected. Omitted for a run given
+            explicit versions, where no chain was consulted.
 
     Returns:
         A dict matching the ``--format json`` schema: success, versions_tested,
@@ -145,6 +150,8 @@ def build_run_result_json(
         "results": _version_results_json(results),
         "summary": _summary_json(results, wall_clock_time=wall_clock_time),
     }
+    if version_source is not None:
+        payload["version_source"] = version_source.value
     if coverage is not None:
         payload["coverage"] = _coverage_json(coverage, coverage_fail_under)
     return payload
@@ -156,6 +163,7 @@ def build_workspace_result_json(
     wall_clock_time: float | None = None,
     package_coverage: dict[str, CoverageResult] | None = None,
     package_fail_under: dict[str, float | None] | None = None,
+    version_source: VersionSource | None = None,
 ) -> dict[str, object]:
     """Build the JSON-serializable payload for a completed multi-package run.
 
@@ -169,6 +177,9 @@ def build_workspace_result_json(
             name, for packages that had coverage enabled
         package_fail_under: The threshold each package's coverage was
             checked against, if any, keyed the same way
+        version_source: Which step of the fallback chain resolved the
+            matrix. Workspace-wide: the list is fetched once for the whole
+            run, not per package
 
     Returns:
         A dict with success, a per-package breakdown (each shaped like the
@@ -202,19 +213,25 @@ def build_workspace_result_json(
         wall_clock_time if wall_clock_time is not None else workspace_result.total_duration
     )
 
-    return {
+    payload: dict[str, object] = {
         "schema": SCHEMA_VERSION,
         "success": success,
         "packages": packages,
         "summary": workspace_summary,
     }
+    if version_source is not None:
+        payload["version_source"] = version_source.value
+    return payload
 
 
-def build_dry_run_json(plan: RunPlan) -> dict[str, object]:
+def build_dry_run_json(
+    plan: RunPlan, *, version_source: VersionSource | None = None
+) -> dict[str, object]:
     """Build the JSON-serializable payload for a dry-run test plan.
 
     Args:
         plan: The run plan that would be executed
+        version_source: Which step of the fallback chain resolved the matrix
 
     Returns:
         A dict describing the plan, for ``--dry-run --format json``, carrying
@@ -222,7 +239,7 @@ def build_dry_run_json(plan: RunPlan) -> dict[str, object]:
         -check every shape this module produces rather than special-casing
         the one that lacked it.
     """
-    return {
+    payload: dict[str, object] = {
         "schema": SCHEMA_VERSION,
         "dry_run": True,
         "versions": plan.versions,
@@ -236,6 +253,9 @@ def build_dry_run_json(plan: RunPlan) -> dict[str, object]:
         "coverage": plan.coverage,
         "commands": plan.commands,
     }
+    if version_source is not None:
+        payload["version_source"] = version_source.value
+    return payload
 
 
 class OutputWriteError(Exception):

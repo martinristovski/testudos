@@ -11,7 +11,7 @@ from testudos.config import TestudosConfig
 from testudos.executor import TestResult, TestStatus
 from testudos.multi_runner import MultiPackageRunner
 from testudos.runner import RunOptions
-from testudos.versions import SupportedVersion
+from testudos.versions import SupportedVersion, VersionResolution, VersionSource
 from testudos.workspace import PackageResult, WorkspaceConfig
 
 
@@ -104,7 +104,8 @@ class TestMultiPackageRunner:
 
         supported = [SupportedVersion(cycle="3.11"), SupportedVersion(cycle="3.12")]
         with patch(
-            "testudos.multi_runner.get_supported_versions", return_value=supported
+            "testudos.multi_runner.get_supported_versions_with_source",
+            return_value=VersionResolution(supported, VersionSource.API),
         ) as mock_get_supported:
             runner._ensure_initialized()
 
@@ -112,6 +113,8 @@ class TestMultiPackageRunner:
         assert len(runner._contexts) == 3
         for ctx in runner._contexts.values():
             assert ctx.runner._supported_versions == supported
+            assert ctx.runner.version_source is VersionSource.API
+        assert runner.version_source is VersionSource.API
 
     @pytest.mark.asyncio
     async def test_run_all_async_parallel(self, workspace_config: WorkspaceConfig) -> None:

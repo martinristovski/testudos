@@ -22,6 +22,7 @@ from testudos.output import (
     write_json_output,
 )
 from testudos.runner import RunPlan
+from testudos.versions import VersionSource
 from testudos.workspace import PackageResult, PackageSpec, WorkspaceResult
 
 
@@ -253,3 +254,45 @@ class TestWriteJsonOutput:
         write_json_output({"ok": True}, None)
 
         assert json.loads(capsys.readouterr().out) == {"ok": True}
+
+
+class TestVersionSourceInThePayload:
+    """A machine consumer can tell a resolved matrix from a guessed one.
+
+    Regression: a network failure left nothing in the JSON to say the
+    matrix came from the bundled fallback list rather than endoflife.date.
+    """
+
+    @staticmethod
+    def _results():
+        return {"3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0)}
+
+    def test_run_payload_carries_it(self):
+        payload = build_run_result_json(self._results(), version_source=VersionSource.FALLBACK)
+
+        assert payload["version_source"] == "fallback"
+
+    def test_omitted_when_versions_were_explicit(self):
+        """No chain was consulted, so there is nothing to report."""
+        assert "version_source" not in build_run_result_json(self._results())
+
+    def test_dry_run_payload_carries_it(self):
+        plan = RunPlan(versions=["3.11"], test_command="pytest", test_args=[])
+
+        payload = build_dry_run_json(plan, version_source=VersionSource.STALE_CACHE)
+
+        assert payload["version_source"] == "stale-cache"
+
+    def test_workspace_payload_carries_it(self):
+        workspace = WorkspaceResult(
+            package_results={
+                "pkg": PackageResult(
+                    package=PackageSpec(path=Path("pkg")),
+                    results=self._results(),
+                )
+            }
+        )
+
+        payload = build_workspace_result_json(workspace, version_source=VersionSource.CACHE)
+
+        assert payload["version_source"] == "cache"

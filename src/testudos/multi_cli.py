@@ -285,6 +285,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
             build_workspace_result_json(
                 workspace_result,
                 wall_clock_time=wall_clock_time,
+                version_source=multi_runner.version_source,
                 package_coverage=package_coverage_results,
                 package_fail_under={
                     name: settings.fail_under for name, settings in package_coverage.items()
@@ -368,7 +369,16 @@ def _build_multi_package_dry_run_json(
         else:
             packages[name] = build_dry_run_json(plan)
 
-    return {"schema": SCHEMA_VERSION, "dry_run": True, "packages": packages}
+    payload: dict[str, object] = {
+        "schema": SCHEMA_VERSION,
+        "dry_run": True,
+        "packages": packages,
+    }
+    # Workspace-wide: the supported-version list is fetched once for the
+    # whole run, so it belongs beside the packages rather than inside each.
+    if multi_runner.version_source is not None:
+        payload["version_source"] = multi_runner.version_source.value
+    return payload
 
 
 def _display_multi_package_dry_run(

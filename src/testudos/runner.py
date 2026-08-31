@@ -23,7 +23,13 @@ from testudos.executor import (
     run_tests_sequential,
     run_tests_sequential_async,
 )
-from testudos.versions import SupportedVersion, resolve_test_versions
+from testudos.versions import (
+    SupportedVersion,
+    VersionResolution,
+    VersionSource,
+    get_supported_versions_with_source,
+    resolve_test_versions,
+)
 
 
 @dataclass
@@ -275,6 +281,7 @@ class TestRunner:
         include_prerelease: bool = False,
         offline: bool = False,
         supported_versions: list[SupportedVersion] | None = None,
+        version_source: VersionSource | None = None,
     ) -> None:
         """Initialize the test runner.
 
@@ -292,6 +299,9 @@ class TestRunner:
                 caller resolving several packages (the multi-package runner)
                 fetches this once and passes it to every ``TestRunner`` that
                 shares the same effective ``offline`` setting.
+            version_source: Which step of the fallback chain produced
+                ``supported_versions``, so a runner that did not fetch them
+                can still report a degraded matrix.
         """
         self.project_path = project_path
         self.pyproject_path = project_path / "pyproject.toml"
@@ -299,6 +309,7 @@ class TestRunner:
         self._include_prerelease = include_prerelease
         self._offline = offline
         self._supported_versions = supported_versions
+        self._version_source: VersionSource | None = version_source
 
         # Load configuration if not provided
         if config is None:
@@ -329,13 +340,32 @@ class TestRunner:
         """Whether pre-release cycles are included during auto-detection."""
         return self._include_prerelease or self._config.include_prerelease
 
-    def use_supported_versions(self, supported: list[SupportedVersion]) -> None:
+    def use_supported_versions(
+        self, supported: list[SupportedVersion], source: VersionSource | None = None
+    ) -> None:
         """Resolve against an already-fetched supported-version list.
 
         Only useful before ``versions`` is first read; afterwards the
         resolution is already cached and this has no effect.
+
+        Args:
+            supported: The cycles to resolve against
+            source: Which step of the fallback chain produced them, so this
+                runner can still report a degraded matrix it did not fetch
+                itself
         """
         self._supported_versions = supported
+        self._version_source = source
+
+    @property
+    def version_source(self) -> VersionSource | None:
+        """Where this run's supported-version list came from.
+
+        None until ``versions`` has been resolved, and for a run given
+        explicit versions -- there is no chain to report on when the user
+        named the versions.
+        """
+        return self._version_source
 
     @property
     def versions(self) -> list[str]:
@@ -346,6 +376,15 @@ class TestRunner:
         """
         if self._resolved_versions is None:
             explicit = self._explicit_versions or self._config.python_versions
+            if not explicit and self._supported_versions is None:
+                # Fetched here rather than inside resolve_test_versions() so
+                # that the step of the fallback chain that answered is known
+                # to the run, and can reach the --format json payload.
+                resolution: VersionResolution = get_supported_versions_with_source(
+                    offline=self.offline
+                )
+                self._supported_versions = resolution.versions
+                self._version_source = resolution.source
             self._resolved_versions = resolve_test_versions(
                 pyproject_path=self.pyproject_path,
                 explicit_versions=explicit,

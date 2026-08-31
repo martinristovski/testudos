@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.31.0] - 2026-08-31
+
+### Fixed
+- The fallback warnings can no longer be switched off by the environment.
+  All three went through `warnings.warn`, so a CI job with
+  `PYTHONWARNINGS=ignore` set for unrelated reasons lost them entirely and
+  the run proceeded on the bundled `FALLBACK_VERSIONS` with no indication at
+  all -- a project with `requires-python = ">=3.9"` silently dropped 3.9 and
+  3.10 from its matrix and reported success. They go through the project's
+  own `print_warning` now, which also drops the `versions.py:529: UserWarning:`
+  prefix that meant nothing to anyone without the source.
+  ([#125](https://github.com/martinristovski/testudos/issues/125))
+
+### Added
+- `version_source` in the `--format json` payloads (`api`, `cache`,
+  `stale-cache` or `fallback`), so a machine consumer can tell a resolved
+  matrix from a guessed one. Present for run, dry-run and workspace payloads
+  whenever versions were auto-detected; omitted when the user named them, as
+  no fallback chain was consulted. The workspace reports the least
+  trustworthy source any of its packages resolved through.
+  ([#125](https://github.com/martinristovski/testudos/issues/125))
+- `ui.err_console`, a stderr console. `print_warning` writes there, so a
+  warning can no longer land in the middle of the JSON document `--format
+  json` promises on stdout.
+  ([#125](https://github.com/martinristovski/testudos/issues/125))
+
 ## [0.30.1] - 2026-08-31
 
 ### Fixed
