@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.7] - 2026-08-31
+
+### Fixed
+- Two packages sharing a `[project].name` no longer abort the whole
+  workspace. `--discover` could find them on the user's behalf and the run
+  then failed with "Duplicate package name: shared" and tested nothing. The
+  guard was load-bearing -- the runner's contexts, the workspace results and
+  the per-package coverage settings are all keyed by display name -- so the
+  names are now made unique at construction instead: a collision renders as
+  `shared (libs/a)`, relative to what the colliding packages have in common.
+  `validate()` keeps its duplicate check as a backstop.
+
 ## [0.33.6] - 2026-08-31
 
 ### Fixed
