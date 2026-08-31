@@ -1090,9 +1090,51 @@ class TestTestDependencies:
         assert validate_test_dependency(requirement) == requirement
 
     @pytest.mark.parametrize("requirement", ["", "   ", "pkg`whoami`", "pkg$(id)", "pkg&&ls"])
-    def test_rejects_shell_metacharacters(self, requirement):
+    def test_rejects_what_is_not_a_requirement(self, requirement):
+        """Not because a shell would run it -- this is one argv element and
+        never reaches one -- but because uv would reject it too, later and
+        less clearly."""
         with pytest.raises(CommandValidationError):
             validate_test_dependency(requirement)
+
+    @pytest.mark.parametrize(
+        "requirement",
+        [
+            # The standard way to install from a monorepo subdirectory, and
+            # the standard way to pin a wheel by hash. Both were rejected at
+            # plan time, with no workaround, because the character class this
+            # replaced omitted `#`.
+            "pkg @ git+https://github.com/o/r.git@main#subdirectory=libs/pkg",
+            "pkg @ https://example.com/pkg-1.0-py3-none-any.whl#sha256=deadbeef",
+            "pkg @ file:///wheels/pkg-1.0-py3-none-any.whl",
+        ],
+    )
+    def test_accepts_direct_references(self, requirement):
+        assert validate_test_dependency(requirement) == requirement
+
+    @pytest.mark.parametrize(
+        "requirement",
+        ["C:\\wheels\\pkg.whl", "./local/wheelhouse/pkg.whl", "~/wheels/pkg.whl", "../sibling"],
+    )
+    def test_accepts_paths_uv_can_install_from(self, requirement):
+        """`--with` takes a wheel or a directory as readily as a name."""
+        assert validate_test_dependency(requirement) == requirement
+
+    def test_whitespace_is_stripped_rather_than_forwarded(self, requirement="  pytest-cov  "):
+        """The emptiness check stripped and the pattern match did not, so a
+        padded value was accepted and passed to uv with its spaces."""
+        assert validate_test_dependency(requirement) == "pytest-cov"
+
+    def test_an_option_is_not_a_package(self):
+        with pytest.raises(CommandValidationError, match="reads as one of its own options"):
+            validate_test_dependency("--index-url=https://evil.example")
+
+    def test_the_message_names_the_value_and_a_good_shape(self):
+        with pytest.raises(CommandValidationError) as exc:
+            validate_test_dependency("pytest cov")
+
+        assert "pytest cov" in str(exc.value)
+        assert "pytest-cov>=7" in str(exc.value)
 
     def test_cli_with_flag_adds_to_configured_dependencies(self, tmp_path):
         from testudos.config import TestudosConfig

@@ -31,6 +31,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypeAlias
 
 # Import coverage utilities
+from packaging.requirements import InvalidRequirement, Requirement
+
 from testudos.coverage import (
     clear_coverage_data,
     detect_coverage_source,
@@ -247,35 +249,77 @@ def validate_test_command(command: str) -> list[str]:
     return parts
 
 
-# PEP 508 requirement strings: name, extras, version specifiers, environment
-# markers, URLs. The semicolon separating a marker is fine here — this becomes
-# one element of an argv list and never reaches a shell — but $ and backticks
-# are not, so a requirement can never be a command substitution.
-SAFE_REQUIREMENT_PATTERN = re.compile(r"^[A-Za-z0-9._\-\[\],<>=!~^*+:/@;' \"()]+$")
+# A requirement that uv would read as one of its own options rather than as a
+# package to install. The same trap validate_test_command() guards against.
+_OPTION_LIKE = "-"
+
+
+def _looks_like_a_path_or_url(value: str) -> bool:
+    """Whether a value uv would accept is a path or URL rather than a name.
+
+    ``uv run --with`` takes a local wheel, a directory or a URL as readily as
+    it takes a requirement, and none of those parse as PEP 508. A Windows
+    path (``C:\\wheels\\pkg.whl``) is included deliberately: the character
+    class this replaced rejected it outright.
+    """
+    return (
+        "/" in value
+        or "\\" in value
+        or value.startswith((".", "~"))
+        or bool(re.match(r"^[A-Za-z]:", value))
+    )
 
 
 def validate_test_dependency(requirement: str) -> str:
     """Validate an extra dependency to install into the isolated environment.
 
+    Validated by parsing it as PEP 508 rather than by matching a character
+    class. The class omitted ``#``, so the standard way to install from a
+    monorepo subdirectory (``pkg @ git+https://host/r.git@main#subdirectory=libs/pkg``)
+    and the standard way to pin a wheel by hash (``...whl#sha256=...``) were
+    both rejected at plan time, with no workaround. It omitted ``\\`` too, so
+    a Windows path could not be passed either.
+
+    The class was never a security boundary: the value becomes one element of
+    an argv list and never reaches a shell, which is the same reasoning the
+    decision log records for removing the test-args filter. What is worth
+    catching is a value uv would misread -- a leading ``-`` is an option, not
+    a package -- and a value that is not a requirement at all, which is
+    almost always a missing comma.
+
     Args:
-        requirement: A PEP 508 requirement, e.g. "pytest-asyncio>=1.3"
+        requirement: A PEP 508 requirement, e.g. "pytest-asyncio>=1.3", or a
+            path or URL uv can install from
 
     Returns:
-        The validated requirement
+        The validated requirement, stripped
 
     Raises:
         CommandValidationError: If the requirement is empty or malformed
     """
-    if not requirement.strip():
+    value = requirement.strip()
+
+    if not value:
         raise CommandValidationError("Test dependency cannot be empty")
 
-    if not SAFE_REQUIREMENT_PATTERN.match(requirement):
+    if value.startswith(_OPTION_LIKE):
         raise CommandValidationError(
-            f"Test dependency '{requirement}' contains invalid characters. "
-            "Expected a requirement like 'pytest-asyncio' or 'pytest-cov>=7'."
+            f"Test dependency '{value}' starts with '-', which `uv run` reads as one of "
+            "its own options rather than as a package to install."
         )
 
-    return requirement
+    try:
+        Requirement(value)
+    except InvalidRequirement as e:
+        if not _looks_like_a_path_or_url(value):
+            raise CommandValidationError(
+                f"Test dependency '{value}' is not a valid requirement: {e}. "
+                "Expected something like 'pytest-asyncio', 'pytest-cov>=7', "
+                "'pkg @ git+https://host/repo.git@main#subdirectory=libs/pkg', "
+                "or a path to a wheel."
+            ) from e
+
+    return value
 
 
 def validate_test_dependencies(requirements: list[str]) -> list[str]:
@@ -285,7 +329,7 @@ def validate_test_dependencies(requirements: list[str]) -> list[str]:
         requirements: List of PEP 508 requirement strings
 
     Returns:
-        The validated list
+        The validated list, each entry stripped
 
     Raises:
         CommandValidationError: If any requirement is invalid
