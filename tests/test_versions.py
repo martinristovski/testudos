@@ -403,6 +403,122 @@ class TestResolveTestVersions:
             assert "3.13" not in versions
 
 
+class TestPatchLevelRequiresPython:
+    """A cycle is placed by the release uv will install, not by X.Y.0.
+
+    Regression: a cycle was admitted or rejected on whether its ``.0``
+    release satisfied ``requires-python``, but ``uv run --python=3.12``
+    installs the newest 3.12.x. The two disagree for every patch-level
+    bound, in both directions.
+    """
+
+    SUPPORTED = [
+        SupportedVersion("3.10", latest="3.10.18"),
+        SupportedVersion("3.11", latest="3.11.13"),
+        SupportedVersion("3.12", latest="3.12.11"),
+        SupportedVersion("3.13", latest="3.13.7"),
+    ]
+
+    def _resolve(self, temp_pyproject, requires_python, supported=None):
+        return resolve_test_versions(
+            temp_pyproject(requires_python), supported=supported or self.SUPPORTED
+        )
+
+    def test_a_patch_level_floor_keeps_its_cycle(self, temp_pyproject):
+        """`>=3.12.4` is satisfied by 3.12.11, which is what uv installs."""
+        assert self._resolve(temp_pyproject, ">=3.12.4") == ["3.12", "3.13"]
+
+    def test_a_patch_level_ceiling_drops_its_cycle(self, temp_pyproject):
+        """`<3.12.5` is not satisfied by 3.12.11, so 3.12 must not be tested."""
+        assert self._resolve(temp_pyproject, ">=3.11,<3.12.5") == ["3.11"]
+
+    def test_an_exclusive_floor_keeps_the_cycle_above_it(self, temp_pyproject):
+        """PEP 440 `>3.10` excludes 3.10.0 but not 3.10.18."""
+        assert self._resolve(temp_pyproject, ">3.10") == ["3.10", "3.11", "3.12", "3.13"]
+
+    def test_one_excluded_patch_does_not_drop_the_cycle(self, temp_pyproject):
+        assert self._resolve(temp_pyproject, ">=3.10,!=3.11.0") == [
+            "3.10",
+            "3.11",
+            "3.12",
+            "3.13",
+        ]
+
+    def test_a_cycle_without_a_known_latest_falls_back_to_zero(self, temp_pyproject):
+        """An old cache, or the bundled fallback, records no `latest`."""
+        supported = [SupportedVersion("3.11"), SupportedVersion("3.12")]
+
+        with pytest.raises(VersionResolutionError):
+            self._resolve(temp_pyproject, ">=3.12.4", supported)
+        assert self._resolve(temp_pyproject, ">=3.11", supported) == ["3.11", "3.12"]
+
+    def test_an_unparseable_latest_falls_back_to_zero(self, temp_pyproject):
+        supported = [SupportedVersion("3.12", latest="not-a-version")]
+
+        assert self._resolve(temp_pyproject, ">=3.12") == ["3.12", "3.13"]
+        assert self._resolve(temp_pyproject, ">=3.12", supported) == ["3.12"]
+
+    def test_a_cycle_that_is_not_a_version_is_skipped(self, temp_pyproject):
+        supported = [SupportedVersion("nightly", latest="4.0.0"), SupportedVersion("3.12")]
+
+        assert self._resolve(temp_pyproject, ">=3.11", supported) == ["3.12"]
+
+    def test_the_canned_api_response_drives_the_same_answer(
+        self, temp_pyproject, temp_cache_config
+    ):
+        """End to end, through the real parsing path: 3.12's latest is 3.12.11."""
+        assert resolve_test_versions(temp_pyproject(">=3.12.4")) == ["3.12", "3.13", "3.14"]
+
+
+class TestLatestSurvivesTheCache:
+    """The release to match against has to outlive one process."""
+
+    def test_round_trip(self, temp_cache_config):
+        first = get_supported_versions()
+        assert {v.cycle: v.latest for v in first}["3.12"] == "3.12.11"
+
+        # Second call is served from the cache written by the first.
+        with patch("testudos.versions._fetch_from_api") as mock_fetch:
+            cached = get_supported_versions()
+
+        mock_fetch.assert_not_called()
+        assert {v.cycle: v.latest for v in cached} == {v.cycle: v.latest for v in first}
+
+    def test_a_cache_written_before_latest_existed_is_still_usable(self, temp_cache_config):
+        temp_cache_config.cache_dir.mkdir(parents=True, exist_ok=True)
+        temp_cache_config.cache_file.write_text(
+            json.dumps(
+                {
+                    "timestamp": datetime.now().isoformat(),
+                    "versions": ["3.11", "3.12"],
+                    "prereleases": [],
+                }
+            )
+        )
+
+        with patch("testudos.versions._fetch_from_api") as mock_fetch:
+            versions = get_supported_versions()
+
+        mock_fetch.assert_not_called()
+        assert [(v.cycle, v.latest) for v in versions] == [("3.11", None), ("3.12", None)]
+
+    def test_a_malformed_latest_map_is_not_a_usable_cache(self, temp_cache_config):
+        temp_cache_config.cache_dir.mkdir(parents=True, exist_ok=True)
+        temp_cache_config.cache_file.write_text(
+            json.dumps(
+                {
+                    "timestamp": datetime.now().isoformat(),
+                    "versions": ["3.11"],
+                    "prereleases": [],
+                    "latest": ["3.11.13"],
+                }
+            )
+        )
+
+        # Falls through to the API rather than reading a shape it cannot trust.
+        assert [v.cycle for v in get_supported_versions()] == SUPPORTED_CYCLES
+
+
 class TestPrereleaseCycleDetection:
     """Tests for reading release status out of an endoflife.date entry."""
 

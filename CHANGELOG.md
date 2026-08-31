@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.29.0] - 2026-08-31
+
+### Changed
+- Auto-detection now places a Python cycle by the release `uv` will actually
+  install, not by `X.Y.0`. A cycle used to be admitted or rejected on whether
+  its `.0` release satisfied `requires-python`, while `uv run --python=3.12`
+  installs the newest 3.12.x -- so `>=3.12.4` dropped 3.12 although uv
+  installs 3.12.11, and `>=3.11,<3.12.5` tested 3.12 with a release the
+  project declares unsupported. The cycle's `latest` from endoflife.date is
+  matched instead, with `X.Y.0` kept as the fallback when it is unknown (an
+  older cache, or the bundled fallback list). **This changes which versions
+  get tested for any project with a patch-level bound in `requires-python`.**
+  ([#122](https://github.com/martinristovski/testudos/issues/122))
+
 ## [0.28.2] - 2026-08-31
 
 ### Fixed
