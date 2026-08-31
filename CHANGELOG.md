@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.32.3] - 2026-08-31
+
+### Fixed
+- A timed-out sequential run keeps what the suite printed even when the
+  post-kill drain times out too. The pipes can outlive the kill whenever the
+  suite left a process outside the group -- a double-forking daemon, or a
+  fixture using `Popen(start_new_session=True)` -- and the second
+  `communicate()` was wrapped in `suppress(TimeoutExpired)` with the locals
+  left at None, so the bytes the exception carried were dropped on the floor.
+  That is the only clue to where a suite hung, on the path that is the
+  default mode. They are read off the exception now.
+  ([#130](https://github.com/martinristovski/testudos/issues/130))
+
 ## [0.32.2] - 2026-08-31
 
 ### Fixed

@@ -333,6 +333,30 @@ class TestTimeoutKeepsWhatWasPrinted:
         assert "collected 3 items" in (result.output or "")
         assert "a warning" in (result.error or "")
 
+    # A suite that leaves a process outside the group -- a double-forking
+    # daemon, a fixture using start_new_session -- keeps the inherited write
+    # ends open, so the drain after the kill times out in turn. The bytes read
+    # before it gave up were dropped on the floor.
+    PRINTS_THEN_LEAVES_A_PIPE_HOLDER = (
+        "#!/bin/sh\n"
+        "echo 'collected 3 items'\n"
+        "echo 'a warning' >&2\n"
+        "setsid sh -c 'while true; do echo tick >> \"{marker}\"; sleep 0.05; done' &\n"
+        "sleep {lifetime}\n"
+    )
+
+    def test_sequential_keeps_output_when_the_drain_times_out_too(
+        self, tmp_path: Path, stub_uv: StubFactory
+    ):
+        """The pipes outlive the kill, so the second communicate() times out."""
+        stub_uv(self.PRINTS_THEN_LEAVES_A_PIPE_HOLDER)
+
+        result = run_single_test(plan_for(tmp_path), "3.12")
+
+        assert_timed_out(result)
+        assert "collected 3 items" in (result.output or "")
+        assert "a warning" in (result.error or "")
+
     async def test_parallel_reports_output_produced_before_the_kill(
         self, tmp_path: Path, stub_uv: StubFactory
     ):
