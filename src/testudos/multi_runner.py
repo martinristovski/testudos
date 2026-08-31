@@ -107,8 +107,8 @@ class MultiPackageRunner:
         self,
         config: WorkspaceConfig,
         explicit_versions: list[str] | None = None,
-        include_prerelease: bool = False,
-        offline: bool = False,
+        include_prerelease: bool | None = None,
+        offline: bool | None = None,
     ) -> None:
         """Initialize the multi-package runner.
 

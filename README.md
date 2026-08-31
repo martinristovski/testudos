@@ -104,6 +104,7 @@ testudos run --python 3.11 --python 3.12    # explicit (-p)
 testudos run --python 3.14.0rc1             # pre-releases are allowed explicitly
 testudos run --include-prerelease           # include unreleased cycles when auto-detecting
 testudos run --offline                      # skip the API, use cached or bundled data
+testudos run --no-offline                   # refuse a configured offline = true
 testudos run ./path/to/project              # a project other than the cwd
 ```
 
@@ -111,7 +112,10 @@ testudos run ./path/to/project              # a project other than the cwd
 stable or pre-release and naming any pre-release it left out.
 
 Offline mode is also enabled by setting `TESTUDOS_OFFLINE` to anything except
-`0`, `false`, `no` or `off` (case-insensitive).
+`0`, `false`, `no`, `off`, `n`, `f` or the empty string (case-insensitive, and
+surrounding whitespace is ignored). Those values turn it *off*, overriding a
+configured `offline = true`; leaving the variable unset says nothing, so the
+configuration decides. `--offline` / `--no-offline` win over both.
 
 ### Execution
 

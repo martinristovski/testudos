@@ -72,8 +72,8 @@ class WorkspaceRequest:
     paths: list[Path]
     options: RunOptions
     explicit_versions: list[str] | None = None
-    include_prerelease: bool = False
-    offline: bool = False
+    include_prerelease: bool | None = None
+    offline: bool | None = None
     parallel_packages: bool = True
     package_jobs: int | None = None
     coverage_report: list[str] | None = None

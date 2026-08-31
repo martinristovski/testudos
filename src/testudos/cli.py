@@ -81,14 +81,20 @@ def _write_json_or_exit(payload: dict[str, object], output: Path | None) -> None
         raise typer.Exit(1) from None
 
 
-def _offline_from_env() -> bool:
-    """Check whether offline mode is requested via the TESTUDOS_OFFLINE env var.
+def _offline_from_env() -> bool | None:
+    """What TESTUDOS_OFFLINE says about offline mode, if anything.
 
-    Anything that plainly means "no" means no, whitespace and case aside;
-    anything else -- ``1``, ``true``, ``yes``, or the bare ``TESTUDOS_OFFLINE=``
-    that CI systems produce for a set-but-empty variable -- means yes.
+    Three answers, not two. Unset is None -- the variable said nothing, so
+    the project's own ``offline`` setting decides. Anything that plainly
+    means "no" is False, whitespace and case aside, including the bare
+    ``TESTUDOS_OFFLINE=`` that CI systems produce for a set-but-empty
+    variable; that is a refusal and overrides a configured ``true``, the same
+    way ``--no-offline`` does. Anything else -- ``1``, ``true``, ``yes`` --
+    is True.
     """
-    value = os.environ.get("TESTUDOS_OFFLINE", "")
+    value = os.environ.get("TESTUDOS_OFFLINE")
+    if value is None:
+        return None
     return value.strip().lower() not in _FALSEY_ENV_VALUES
 
 
@@ -247,8 +253,8 @@ def _workspace_request(
     paths: list[Path],
     *,
     python: list[str] | None,
-    include_prerelease: bool,
-    offline: bool,
+    include_prerelease: bool | None,
+    offline: bool | None,
     parallel: bool | None,
     jobs: int | None,
     parallel_packages: bool,
@@ -354,20 +360,21 @@ def run(
         ),
     ] = None,
     include_prerelease: Annotated[
-        bool,
+        bool | None,
         typer.Option(
-            "--include-prerelease",
-            help="Include pre-release Python versions (alpha/beta/rc) during auto-detection",
+            "--include-prerelease/--no-include-prerelease",
+            help="Include pre-release Python versions (alpha/beta/rc) during auto-detection "
+            "(default: from [tool.testudos])",
         ),
-    ] = False,
+    ] = None,
     offline: Annotated[
-        bool,
+        bool | None,
         typer.Option(
-            "--offline",
+            "--offline/--no-offline",
             help="Skip the endoflife.date API call; use cached/bundled Python versions only "
-            "(also enabled by TESTUDOS_OFFLINE, unless it is set to 0/false/no/off)",
+            "(also set by TESTUDOS_OFFLINE; default: from [tool.testudos])",
         ),
-    ] = False,
+    ] = None,
     fail_fast: Annotated[
         bool,
         typer.Option(
@@ -604,8 +611,12 @@ def run(
     if output is not None and not json_mode:
         fail("--output is only supported with --format json")
 
-    effective_offline = offline or _offline_from_env()
-    if effective_offline and not json_mode:
+    # Tri-state, all the way down: the flag if it was given, else the
+    # environment if it said anything, else the project's own setting -- which
+    # only the runner knows. `or` here made a configured `offline = true`
+    # unturnoffable.
+    requested_offline = offline if offline is not None else _offline_from_env()
+    if requested_offline and not json_mode:
         print_info("[bold]Offline mode:[/bold] using cached/bundled Python versions")
 
     # Handle auto-discovery mode
@@ -628,7 +639,7 @@ def run(
                 discovered_paths,
                 python=python,
                 include_prerelease=include_prerelease,
-                offline=effective_offline,
+                offline=requested_offline,
                 parallel=parallel,
                 jobs=jobs,
                 parallel_packages=parallel_packages,
@@ -685,7 +696,7 @@ def run(
                 all_paths,
                 python=python,
                 include_prerelease=include_prerelease,
-                offline=effective_offline,
+                offline=requested_offline,
                 parallel=parallel,
                 jobs=jobs,
                 parallel_packages=parallel_packages,
@@ -720,7 +731,7 @@ def run(
             project_path=path,
             explicit_versions=python,
             include_prerelease=include_prerelease,
-            offline=effective_offline,
+            offline=requested_offline,
         )
     except Exception as e:
         fail(f"Loading config: {e}", json_mode=json_mode, output=output)
@@ -914,20 +925,21 @@ def versions(
         ),
     ] = Path("."),
     include_prerelease: Annotated[
-        bool,
+        bool | None,
         typer.Option(
-            "--include-prerelease",
-            help="Include pre-release Python versions (alpha/beta/rc) during auto-detection",
+            "--include-prerelease/--no-include-prerelease",
+            help="Include pre-release Python versions (alpha/beta/rc) during auto-detection "
+            "(default: from [tool.testudos])",
         ),
-    ] = False,
+    ] = None,
     offline: Annotated[
-        bool,
+        bool | None,
         typer.Option(
-            "--offline",
+            "--offline/--no-offline",
             help="Skip the endoflife.date API call; use cached/bundled Python versions only "
-            "(also enabled by TESTUDOS_OFFLINE, unless it is set to 0/false/no/off)",
+            "(also set by TESTUDOS_OFFLINE; default: from [tool.testudos])",
         ),
-    ] = False,
+    ] = None,
 ) -> None:
     """Show Python versions that would be tested.
 
@@ -950,21 +962,21 @@ def versions(
         runner = TestRunner(
             project_path=path,
             include_prerelease=include_prerelease,
-            offline=offline or _offline_from_env(),
+            offline=offline if offline is not None else _offline_from_env(),
         )
     except Exception as e:
         print_error(f"Loading config: {e}")
         raise typer.Exit(1) from None
 
-    effective_offline = runner.offline
-    if effective_offline:
+    requested_offline = runner.offline
+    if requested_offline:
         print_info("[bold]Offline mode:[/bold] using cached/bundled Python versions")
 
     # Get supported versions. Fetching them here and handing them to the
     # runner keeps this to a single resolution, so the API is consulted once
     # and any fallback warning is emitted once.
     try:
-        resolution = get_supported_versions_with_source(offline=effective_offline)
+        resolution = get_supported_versions_with_source(offline=requested_offline)
     except Exception as e:
         print_error(f"Fetching supported versions: {e}")
         raise typer.Exit(1) from None

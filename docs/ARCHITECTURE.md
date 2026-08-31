@@ -138,10 +138,16 @@ small because this runs before any test starts and a stale cache is a
 perfectly good answer.
 
 `--offline` (or `TESTUDOS_OFFLINE`) skips the API entirely and accepts an
-expired cache. The environment variable reads the usual falsey set — `0`,
-`false`, `no`, `off`, empty — as off, and anything else as on. A deny-list of
-only `{"", "0", "false"}` meant `TESTUDOS_OFFLINE=no` turned offline mode on,
-silently and in the direction opposite to the one asked for.
+expired cache. All three sources are tri-state and read in that order —
+`--offline/--no-offline`, then the environment variable, then
+`[tool.testudos] offline` — so a configured `true` can be refused;
+`include-prerelease` works the same way. Merging with `or` left no value the
+CLI could pass that meant "no". The environment variable reads the usual
+falsey set — `0`, `false`, `no`, `off`, `n`, `f`, empty — as off, anything
+else as on, and *unset* as "said nothing", which is the case that defers to
+the configuration. A deny-list of only `{"", "0", "false"}` meant
+`TESTUDOS_OFFLINE=no` turned offline mode on, silently and in the direction
+opposite to the one asked for.
 
 Nothing about the cache can fail a run. A cache that cannot be read — no
 permission, a directory sitting at the path, invalid JSON, or valid JSON of
