@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.28.2] - 2026-08-31
+
+### Fixed
+- A project's own `[tool.coverage.report] fail_under` no longer turns a
+  successful report into a testudos error. `coverage report/html/json/lcov`
+  exit 2 when that threshold is not met -- *after* writing the report -- and
+  any non-zero exit was read as a generation failure, so the rendered
+  coverage table was surfaced as an error message. It also made
+  `_get_coverage_summary()` return None, which left testudos' own
+  `--coverage-fail-under` unevaluable ("Could not read coverage totals").
+  Exit 2 is now "written, threshold not met", and the totals are parsed off
+  the front of `coverage json -o -` so the `Coverage failure: ...` line
+  coverage appends after the payload no longer breaks the parse.
+  ([#121](https://github.com/martinristovski/testudos/issues/121))
+
 ## [0.28.1] - 2026-08-31
 
 ### Fixed

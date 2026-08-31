@@ -20,6 +20,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from testudos.python_version import version_sort_key
 from testudos.tools import TOOL_CHECK_TIMEOUT, tool_available
@@ -31,6 +32,12 @@ else:
 
 # Default directory for coverage data storage
 COVERAGE_DIR = ".testudos/coverage"
+
+# coverage's exit code for "the report was written, but the total is below
+# the fail_under configured in the *project's* own coverage settings". It is
+# not a generation failure: the report exists, and testudos' own
+# --coverage-fail-under is the threshold testudos judges a run by.
+THRESHOLD_NOT_MET = 2
 
 # Directories that are never the code under measurement, so a layout scan
 # must not offer them as a coverage source.
@@ -557,7 +564,7 @@ async def _generate_single_report(
         )
         stdout, stderr = await proc.communicate()
 
-        if proc.returncode != 0:
+        if proc.returncode not in (0, THRESHOLD_NOT_MET):
             error_msg = stderr.decode() if stderr else stdout.decode()
             return CoverageResult(
                 success=False,
@@ -579,6 +586,22 @@ async def _generate_single_report(
             success=False,
             error="coverage command not found. Install with: pip install coverage",
         )
+
+
+def _leading_json(text: str) -> dict[str, Any] | None:
+    """The JSON object at the start of ``text``, ignoring anything after it.
+
+    ``coverage json -o -`` writes the payload to stdout and then, when the
+    project's own ``fail_under`` is not met, appends its ``Coverage failure:
+    ...`` line to the same stream. ``json.loads`` rejects the whole thing
+    over that trailing line, which is how an unmet project threshold used to
+    make testudos' own threshold unevaluable.
+    """
+    try:
+        data, _ = json.JSONDecoder().raw_decode(text.lstrip())
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
 
 
 async def _get_coverage_summary(working_dir: Path, data_file: Path) -> CoverageSummary | None:
@@ -604,10 +627,14 @@ async def _get_coverage_summary(working_dir: Path, data_file: Path) -> CoverageS
         )
         stdout, stderr = await proc.communicate()
 
-        if proc.returncode != 0:
+        # Exit 2 is "the report was written, the project's own fail_under was
+        # not met" -- the totals are in the payload either way.
+        if proc.returncode not in (0, THRESHOLD_NOT_MET):
             return None
 
-        data = json.loads(stdout.decode())
+        data = _leading_json(stdout.decode())
+        if data is None:
+            return None
         totals = data.get("totals", {})
 
         # The per-file missing lines are already in this payload, so the
@@ -631,7 +658,7 @@ async def _get_coverage_summary(working_dir: Path, data_file: Path) -> CoverageS
             missing_lines=missing_lines,
         )
 
-    except (FileNotFoundError, json.JSONDecodeError):
+    except FileNotFoundError:
         return None
 
 

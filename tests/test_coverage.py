@@ -11,6 +11,7 @@ from testudos.coverage import (
     COVERAGE_DIR,
     CoverageResult,
     CoverageSummary,
+    _leading_json,
     check_coverage_available,
     clean_coverage_data,
     coverage_data_version,
@@ -459,6 +460,106 @@ class TestCoverageThresholdPrecision:
     async def test_coverage_above_threshold_passes(self, tmp_path):
         result = await self._report(tmp_path, ["term"], 80.4)
         assert result.success is True
+
+
+class TestProjectFailUnderIsNotAGenerationFailure:
+    """The project's own `[tool.coverage.report] fail_under` is not our verdict.
+
+    Regression: `coverage report/html/json` exit 2 when the project's own
+    threshold is not met -- *after* writing the report. Any non-zero exit was
+    read as a generation failure, so the rendered table was surfaced as an
+    error message, and `_get_coverage_summary()` returned None, which made
+    testudos' own `--coverage-fail-under` unevaluable.
+    """
+
+    @staticmethod
+    def _project_below_its_own_threshold(tmp_path: Path) -> Path:
+        """Real coverage data, and a project threshold it does not meet."""
+        (tmp_path / "m.py").write_text("def f(x):\n    if x:\n        return 1\n    return 2\n")
+        (tmp_path / "t.py").write_text("from m import f\n\n\ndef test_f():\n    assert f(1) == 1\n")
+        (tmp_path / ".coveragerc").write_text("[report]\nfail_under = 99\n")
+        data_file = ensure_coverage_dir(tmp_path) / ".coverage.3.11"
+        subprocess.run(
+            [
+                "coverage",
+                "run",
+                f"--data-file={data_file}",
+                "--source=.",
+                "--branch",
+                "-m",
+                "pytest",
+                "-q",
+                "t.py",
+            ],
+            cwd=tmp_path,
+            capture_output=True,
+        )
+        return data_file
+
+    async def test_the_report_succeeds_and_is_the_report(self, tmp_path):
+        data_file = self._project_below_its_own_threshold(tmp_path)
+
+        result = await generate_coverage_report(tmp_path, data_file, ["term"], None)
+
+        assert result.success is True
+        assert result.error is None
+        assert result.terminal_report is not None
+        assert "TOTAL" in result.terminal_report
+
+    async def test_the_totals_are_still_readable(self, tmp_path):
+        """`coverage json -o -` appends its failure line after the payload."""
+        data_file = self._project_below_its_own_threshold(tmp_path)
+
+        result = await generate_coverage_report(tmp_path, data_file, ["term"], None)
+
+        assert result.summary is not None
+        assert result.summary.percent_covered > 0
+
+    async def test_testudos_own_threshold_is_still_evaluated(self, tmp_path):
+        data_file = self._project_below_its_own_threshold(tmp_path)
+
+        passing = await generate_coverage_report(tmp_path, data_file, ["term"], 1.0)
+        failing = await generate_coverage_report(tmp_path, data_file, ["term"], 100.0)
+
+        assert passing.success is True
+        assert failing.success is False
+        assert "below threshold" in (failing.error or "")
+        assert "cannot be checked" not in (failing.error or "")
+
+    async def test_a_file_format_is_still_written(self, tmp_path):
+        data_file = self._project_below_its_own_threshold(tmp_path)
+
+        result = await generate_coverage_report(tmp_path, data_file, ["xml"], None)
+
+        assert result.success is True
+        assert result.report_paths["xml"].exists()
+
+    async def test_a_real_failure_is_still_a_failure(self, tmp_path):
+        """Exit 1 -- no data at all -- must not be swallowed with exit 2."""
+        data_file = ensure_coverage_dir(tmp_path) / ".coverage.3.11"
+        data_file.write_text("not a coverage database")
+
+        result = await generate_coverage_report(tmp_path, data_file, ["term"], None)
+
+        assert result.success is False
+        assert "Failed to generate term report" in (result.error or "")
+
+
+class TestLeadingJson:
+    """Trailing text after the JSON payload is ignored, not fatal."""
+
+    def test_trailing_failure_line_is_ignored(self):
+        payload = json.dumps({"totals": {"percent_covered": 12.0}})
+        data = _leading_json(payload + "\nCoverage failure: total of 12 is less than 90\n")
+
+        assert data is not None
+        assert data["totals"]["percent_covered"] == 12.0
+
+    def test_garbage_is_none(self):
+        assert _leading_json("Coverage failure: nothing to report") is None
+
+    def test_a_non_object_payload_is_none(self):
+        assert _leading_json("[1, 2, 3]") is None
 
 
 class TestCoverageSummary:
