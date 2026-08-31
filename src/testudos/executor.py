@@ -640,7 +640,11 @@ def run_single_test(plan: RunPlan, version: str) -> TestResult:
     if plan.coverage:
         ensure_coverage_dir(plan.working_dir or Path("."))
 
-    start_time = time.time()
+    # monotonic, not wall clock: an NTP step during a long matrix run turns
+    # a duration negative or wildly inflated, in the results table and in the
+    # JSON payload. Nothing reads these as absolute timestamps, and cli.py
+    # already measures its wall clock this way.
+    start_time = time.monotonic()
     pipe = subprocess.PIPE if capture_output else None
 
     # Popen rather than subprocess.run: run() kills only the direct child on
@@ -669,7 +673,7 @@ def run_single_test(plan: RunPlan, version: str) -> TestResult:
             success=False,
             return_code=-1,
             error="uv not found. Install from https://docs.astral.sh/uv/",
-            duration=time.time() - start_time,
+            duration=time.monotonic() - start_time,
         )
 
     try:
@@ -678,7 +682,7 @@ def run_single_test(plan: RunPlan, version: str) -> TestResult:
         # Measured before termination: the grace period is time spent stopping
         # the run, not running it, and reporting 310s against a 300s timeout
         # reads as a contradiction in the results table.
-        duration = time.time() - start_time
+        duration = time.monotonic() - start_time
         _terminate_process_group(proc)
         # With the tree gone the pipes are usually closed, so this drains
         # whatever the suite managed to print before it was stopped -- usually
@@ -719,7 +723,7 @@ def run_single_test(plan: RunPlan, version: str) -> TestResult:
         return_code=proc.returncode,
         output=_decoded(out_bytes),
         error=_decoded(err_bytes),
-        duration=time.time() - start_time,
+        duration=time.monotonic() - start_time,
     )
 
 
@@ -872,7 +876,11 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
     if plan.coverage:
         ensure_coverage_dir(plan.working_dir or Path("."))
 
-    start_time = time.time()
+    # monotonic, not wall clock: an NTP step during a long matrix run turns
+    # a duration negative or wildly inflated, in the results table and in the
+    # JSON payload. Nothing reads these as absolute timestamps, and cli.py
+    # already measures its wall clock this way.
+    start_time = time.monotonic()
     stdout_buf, stderr_buf = CappedBuffer(), CappedBuffer()
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -891,7 +899,7 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
             # Take down the whole tree, not just `uv`: a surviving grandchild
             # holds the pipes open, and waiting on the transport then never
             # returns -- which is how a timeout used to hang the run.
-            duration = time.time() - start_time
+            duration = time.monotonic() - start_time
             await _terminate_process_group_async(proc)
             # The buffers are ours, so cancelling the read above did not take
             # what the suite had already printed with it: a cancelled
@@ -927,7 +935,7 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
             await _terminate_process_group_async(proc, interrupted=True)
             raise
 
-        duration = time.time() - start_time
+        duration = time.monotonic() - start_time
 
         return TestResult(
             version=version,
@@ -938,7 +946,7 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
             duration=duration,
         )
     except FileNotFoundError:
-        duration = time.time() - start_time
+        duration = time.monotonic() - start_time
         return TestResult(
             version=version,
             success=False,

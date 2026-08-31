@@ -1487,6 +1487,49 @@ class TestConcurrencyHasAFloor:
         assert sorted(results) == ["3.11", "3.12"]
 
 
+class TestDurationsAreMonotonic:
+    """A wall-clock step must not turn a duration negative.
+
+    Regression: both executor paths measured with `time.time()`, so an NTP
+    step or any clock adjustment during a long matrix run produced a
+    negative or wildly inflated duration in the results table and in the
+    JSON payload -- while `cli.py` had always measured its wall clock with
+    `time.monotonic()`, so the two disagreed about what elapsed time is.
+    """
+
+    def test_the_sync_path_is_immune_to_a_clock_step(self, tmp_path):
+        proc = MagicMock()
+        proc.communicate.return_value = (b"", b"")
+        proc.returncode = 0
+
+        # A clock that jumps an hour backwards between the two readings.
+        with (
+            patch("subprocess.Popen", return_value=proc),
+            patch("time.time", side_effect=[10_000.0, 6_400.0]),
+        ):
+            result = run_single_test(
+                RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path), "3.11"
+            )
+
+        assert result.duration is not None
+        assert result.duration >= 0
+
+    async def test_the_async_path_is_immune_too(self, tmp_path):
+        with (
+            patch(
+                "asyncio.create_subprocess_exec",
+                new=AsyncMock(return_value=fake_proc()),
+            ),
+            patch("time.time", side_effect=[10_000.0, 6_400.0]),
+        ):
+            result = await run_single_test_async(
+                RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path), "3.11"
+            )
+
+        assert result.duration is not None
+        assert result.duration >= 0
+
+
 class TestExecutedVersions:
     """Which versions a results dict says actually ran."""
 
