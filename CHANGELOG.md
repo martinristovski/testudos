@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.0] - 2026-08-31
+
+### Fixed
+- `--with` and `test-dependencies` accept the PEP 508 direct references they
+  always should have. The character class they were matched against omitted
+  `#`, so installing from a monorepo subdirectory
+  (`pkg @ git+https://host/r.git@main#subdirectory=libs/pkg`) and pinning a
+  wheel by hash (`...whl#sha256=...`) were both rejected at plan time with no
+  workaround; it omitted `\` too, so a Windows path could not be passed
+  either. Requirements are parsed with `packaging.requirements.Requirement`
+  now -- which answers the actual question -- with paths and URLs uv can
+  install from allowed alongside, and the value is stripped rather than
+  forwarded to uv with its whitespace. A leading `-`, which uv would read as
+  one of its own options, is still rejected.
+  ([#131](https://github.com/martinristovski/testudos/issues/131))
+
 ## [0.32.3] - 2026-08-31
 
 ### Fixed
