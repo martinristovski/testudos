@@ -157,6 +157,105 @@ class TestDetectCoverageSource:
         assert detect_coverage_source(tmp_path) == ["mypkg"]
 
 
+class TestDetectionReadsEveryBackend:
+    """Poetry, flit, PDM and hatch's global table declare packages too.
+
+    Regression: only hatchling's wheel target and setuptools were read, so
+    those layouts fell through to a ``src/`` that does not exist in them --
+    coverage measured nothing, the run still exited 0, and every report
+    failed with "No data to report".
+    """
+
+    @staticmethod
+    def _project(tmp_path, pyproject, *dirs, files=()):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "probe"\nversion = "0.1.0"\n' + pyproject
+        )
+        for name in dirs:
+            path = tmp_path / name
+            path.mkdir(parents=True)
+            (path / "__init__.py").touch()
+        for name in files:
+            (tmp_path / name).touch()
+        return tmp_path
+
+    def test_poetry_include_and_from_become_a_path(self, tmp_path):
+        project = self._project(
+            tmp_path,
+            '\n[tool.poetry]\npackages = [{include = "mypkg", from = "lib"}]\n',
+            "lib/mypkg",
+        )
+        assert detect_coverage_source(project) == ["lib/mypkg"]
+
+    def test_poetry_include_without_from(self, tmp_path):
+        project = self._project(
+            tmp_path, '\n[tool.poetry]\npackages = [{include = "mypkg"}]\n', "mypkg"
+        )
+        assert detect_coverage_source(project) == ["mypkg"]
+
+    def test_poetry_glob_includes_are_left_to_the_layout_scan(self, tmp_path):
+        project = self._project(
+            tmp_path, '\n[tool.poetry]\npackages = [{include = "my*"}]\n', "mypkg"
+        )
+        assert detect_coverage_source(project) == ["mypkg"]
+
+    def test_flit_module_name_is_read(self, tmp_path):
+        project = self._project(
+            tmp_path, '\n[tool.flit.module]\nname = "mypkg"\n', "mypkg", "vendor"
+        )
+        assert detect_coverage_source(project) == ["mypkg"]
+
+    def test_pdm_includes_are_read(self, tmp_path):
+        project = self._project(
+            tmp_path, '\n[tool.pdm.build]\nincludes = ["mypkg", "extra/*.py"]\n', "mypkg"
+        )
+        assert detect_coverage_source(project) == ["mypkg"]
+
+    def test_hatchs_global_build_table_is_read(self, tmp_path):
+        """`[tool.hatch.build] packages` applies to every target."""
+        project = self._project(
+            tmp_path, '\n[tool.hatch.build]\npackages = ["pkgdir"]\n', "pkgdir", "vendor"
+        )
+        assert detect_coverage_source(project) == ["pkgdir"]
+
+    def test_the_project_root_is_never_a_source(self, tmp_path):
+        """`where = ["."]` is setuptools' documented default.
+
+        `--source=.` measures tests/, noxfile.py and anything else lying
+        around, diluting the total until the threshold means nothing.
+        """
+        project = self._project(
+            tmp_path,
+            '\n[tool.setuptools.packages.find]\nwhere = ["."]\n',
+            "mypkg",
+            "tests",
+        )
+        assert detect_coverage_source(project) == ["mypkg"]
+
+    def test_a_py_modules_entry_survives_the_existence_check(self, tmp_path):
+        """`py-modules = ["mymod"]` is on disk as mymod.py."""
+        project = self._project(
+            tmp_path, '\n[tool.setuptools]\npy-modules = ["mymod"]\n', files=("mymod.py",)
+        )
+        assert detect_coverage_source(project) == ["mymod"]
+
+    def test_a_namespace_package_is_found(self, tmp_path):
+        """PEP 420: no __init__.py at the namespace root."""
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "probe"\nversion = "0.1.0"\n')
+        (tmp_path / "myns" / "sub").mkdir(parents=True)
+        (tmp_path / "myns" / "sub" / "__init__.py").touch()
+
+        assert detect_coverage_source(tmp_path) == ["myns"]
+
+    def test_declarations_are_deduplicated_in_order(self, tmp_path):
+        project = self._project(
+            tmp_path,
+            '\n[tool.hatch.build]\npackages = ["mypkg"]\n\n[tool.flit.module]\nname = "mypkg"\n',
+            "mypkg",
+        )
+        assert detect_coverage_source(project) == ["mypkg"]
+
+
 class TestResolvedSourceIsTheWarnedSource:
     """One value is both checked against the filesystem and measured."""
 
@@ -191,7 +290,7 @@ coverage = true
         assert result.exit_code == 0, result.stdout
         assert "--source=flatpkg" in strip_ansi(result.stdout).replace("\n", "")
 
-    def test_a_missing_source_is_warned_about_however_it_was_chosen(self, tmp_path):
+    def test_a_missing_source_stops_the_run_however_it_was_chosen(self, tmp_path):
         (tmp_path / "pyproject.toml").write_text(
             """[project]
 name = "empty"
@@ -205,9 +304,9 @@ coverage = true
         )
         result = cli_runner.invoke(app, ["run", str(tmp_path), "--offline", "--dry-run"])
 
-        assert result.exit_code == 0, result.stdout
+        assert result.exit_code == 1
         output = strip_ansi(result.stdout).replace("\n", " ")
-        assert "Coverage source directory not found" in output
+        assert "Coverage source not found" in output
         assert "coverage-source" in output
 
 
@@ -552,8 +651,8 @@ test-command = "pytest"
         options = mock_runner.plan.call_args[0][0]
         assert options.coverage_source == ["src", "mypackage"]
 
-    def test_warns_on_missing_coverage_source_dir(self, temp_project, mock_runner):
-        """Test that a warning is printed for a nonexistent coverage source directory."""
+    def test_a_missing_coverage_source_dir_stops_the_run(self, temp_project, mock_runner):
+        """Nothing would be measured, so the run does not start."""
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.cli.check_coverage_available", return_value=True),
@@ -571,7 +670,7 @@ test-command = "pytest"
                 ],
             )
 
-        assert result.exit_code == 0
+        assert result.exit_code == 1
         assert "does-not-exist" in result.stdout
 
     def test_no_warning_when_coverage_source_exists(self, temp_project, mock_runner):

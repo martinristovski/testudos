@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.30.0] - 2026-08-31
+
+### Fixed
+- Coverage source detection reads every build backend the ecosystem uses.
+  Only hatchling's wheel target and setuptools were consulted, so Poetry,
+  flit, PDM and hatch's *global* `[tool.hatch.build]` table were invisible
+  and detection fell through to a `src/` those layouts do not have --
+  coverage measured nothing, the run still exited 0, and every report failed
+  with "No data to report". Also fixed alongside it: a `py-modules` entry can
+  now survive the existence check (`mymod` is on disk as `mymod.py`), a PEP
+  420 namespace package is found without an `__init__.py` at its root, and
+  the project root is never offered as a source -- `--source=.`, which
+  `[tool.setuptools.packages.find] where = ["."]` produced, measures
+  `tests/` and everything else lying around and dilutes the total until a
+  threshold means nothing.
+  ([#123](https://github.com/martinristovski/testudos/issues/123))
+
+### Changed
+- A coverage source that does not exist now stops the run instead of warning
+  and continuing. Nothing would be measured, so the coverage verdict would
+  be reached on no data at all; the run failed a step later anyway, with
+  "No data to report" naming nothing that would point at the source. The
+  workspace path names every package with a missing source before it stops,
+  not just the first.
+  ([#123](https://github.com/martinristovski/testudos/issues/123))
+
 ## [0.29.0] - 2026-08-31
 
 ### Changed

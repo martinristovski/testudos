@@ -555,9 +555,9 @@ class TestWorkspaceCoverageSourceWarning:
     """The check the single-package path runs, which the workspace lacked.
 
     Coverage collects nothing from a source that does not exist, so the run
-    passes its tests and then fails its report with "No data to report" --
+    would pass its tests and then fail its report with "No data to report" --
     warned when a package is tested on its own, silent when it is tested
-    alongside its neighbours.
+    alongside its neighbours. It now stops the run in both.
     """
 
     @pytest.fixture
@@ -585,20 +585,27 @@ coverage-source = ["missing-{name}"]
         request = WorkspaceRequest(
             paths=paths, options=RunOptions(dry_run=True, **kwargs), format="text"
         )
-        run_workspace(request)
+        try:
+            run_workspace(request)
+        except typer.Exit as exit_signal:
+            self.exit_code = exit_signal.exit_code
+        else:
+            self.exit_code = 0
         return strip_ansi(capsys.readouterr().out).replace("\n", " ")
 
     def test_every_package_with_a_missing_source_is_named(self, packages_with_bad_source, capsys):
         output = self._dry_run(packages_with_bad_source, capsys)
 
-        assert "pkg-a: Coverage source directory not found: missing-pkg-a" in output
-        assert "pkg-b: Coverage source directory not found: missing-pkg-b" in output
+        assert self.exit_code == 1
+        assert "pkg-a: Coverage source not found: missing-pkg-a" in output
+        assert "pkg-b: Coverage source not found: missing-pkg-b" in output
 
     def test_a_source_that_exists_is_not_warned_about(self, packages_with_bad_source, capsys):
         for pkg in packages_with_bad_source:
             (pkg / f"missing-{pkg.name}").mkdir()
 
         assert "not found" not in self._dry_run(packages_with_bad_source, capsys)
+        assert self.exit_code == 0
 
     def test_a_cli_source_overrides_the_configured_one(self, packages_with_bad_source, capsys):
         """--coverage-source wins, so it is what gets checked."""
@@ -608,6 +615,8 @@ coverage-source = ["missing-{name}"]
         assert "missing-pkg-a" not in output
 
     def test_json_mode_stays_pure_json(self, packages_with_bad_source, capsys):
+        for pkg in packages_with_bad_source:
+            (pkg / f"missing-{pkg.name}").mkdir()
         request = WorkspaceRequest(
             paths=packages_with_bad_source,
             options=RunOptions(dry_run=True),
