@@ -241,7 +241,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
     if not json_mode:
         # Display results
         print_info("")
-        display_multi_package_results(workspace_result)
+        display_multi_package_results(workspace_result, wall_clock_time=wall_clock_time)
 
         # Show captured output for failed tests (unless --quiet)
         if not request.quiet:

@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.5] - 2026-08-31
+
+### Fixed
+- The multi-package results table and summary now account for versions that
+  fail-fast skipped. `WorkspaceResult.get_summary()` computed
+  `skipped_versions` and no text renderer read it, so a package that stopped
+  on its first version rendered a row that did not reconcile -- 4 versions,
+  0 passed, 1 failed, nothing saying where the other three went -- right
+  after the live display had correctly shown "1 failed, 3 skipped". The
+  table gains a Skipped column and the summary a `, N skipped` note,
+  matching what the single-package path and the JSON payload already did.
+- The workspace summary reports elapsed wall-clock time rather than the sum
+  of every version's duration. `wall_clock_time` was measured and handed to
+  the JSON payload only; the text summary fell back to
+  `WorkspaceResult.total_duration`, so four packages across three versions
+  finishing in 1.7s were reported as 5.0s. The overstatement grew with the
+  concurrency ceiling -- the output was least accurate exactly where
+  parallelism helped most.
+
 ## [0.33.4] - 2026-08-31
 
 ### Fixed

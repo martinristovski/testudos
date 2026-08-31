@@ -496,17 +496,30 @@ def display_coverage_reports(report_paths: dict[str, Path]) -> None:
         console.print(f"  {fmt}: {path}")
 
 
-def display_multi_package_results(workspace_result: WorkspaceResult) -> None:
+def display_multi_package_results(
+    workspace_result: WorkspaceResult,
+    wall_clock_time: float | None = None,
+) -> None:
     """Display test results for multiple packages in a formatted table.
 
     Args:
         workspace_result: WorkspaceResult containing all package results
+        wall_clock_time: Actual elapsed time for the whole workspace run.
+            Without it the summary reports the sum of every version's
+            duration, which is not elapsed time once anything runs
+            concurrently -- and the overstatement grows with the
+            concurrency ceiling.
     """
     table = Table(title="Multi-Package Test Results")
     table.add_column("Package", style="cyan")
     table.add_column("Versions", justify="center")
     table.add_column("Passed", justify="center")
     table.add_column("Failed", justify="center")
+    # Without this column a package that fail-fast stopped on its first
+    # version rendered a row whose numbers do not reconcile: 4 versions, 0
+    # passed, 1 failed, and nothing saying where the other three went. The
+    # live display got it right and the final table then contradicted it.
+    table.add_column("Skipped", justify="center")
     table.add_column("Duration", justify="right")
     table.add_column("Status")
 
@@ -516,6 +529,7 @@ def display_multi_package_results(workspace_result: WorkspaceResult) -> None:
         total = len(pkg_result.results)
         passed = pkg_result.passed_count
         failed = pkg_result.failed_count
+        skipped = pkg_result.skipped_count
         duration = f"{pkg_result.total_duration:.1f}s"
 
         if pkg_result.errored:
@@ -532,6 +546,7 @@ def display_multi_package_results(workspace_result: WorkspaceResult) -> None:
             str(total),
             f"[green]{passed}[/green]" if passed > 0 else "0",
             f"[red]{failed}[/red]" if failed > 0 else "0",
+            f"[dim]{skipped}[/dim]" if skipped > 0 else "0",
             duration,
             status,
         )
@@ -542,12 +557,18 @@ def display_multi_package_results(workspace_result: WorkspaceResult) -> None:
     summary = workspace_result.get_summary()
     errored = summary["errored_packages"]
     errored_note = f", {errored} could not be planned" if errored else ""
+    skipped = summary["skipped_versions"]
+    skipped_note = f", {skipped} skipped" if skipped else ""
+    total_duration = (
+        wall_clock_time if wall_clock_time is not None else workspace_result.total_duration
+    )
     console.print(
         f"\n[bold]Summary:[/bold] "
         f"{summary['passed_packages']}/{summary['total_packages']} packages passed"
         f"{errored_note}, "
-        f"{summary['passed_versions']}/{summary['total_versions']} version tests passed "
-        f"in {workspace_result.total_duration:.1f}s"
+        f"{summary['passed_versions']}/{summary['total_versions']} version tests passed"
+        f"{skipped_note} "
+        f"in {total_duration:.1f}s"
     )
 
     for pkg_name in sorted(workspace_result.package_results):
