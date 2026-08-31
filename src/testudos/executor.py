@@ -680,12 +680,21 @@ def run_single_test(plan: RunPlan, version: str) -> TestResult:
         # reads as a contradiction in the results table.
         duration = time.time() - start_time
         _terminate_process_group(proc)
-        # Now that the tree is gone the pipes are closed, so this drains
-        # whatever the suite managed to print before it was stopped. Worth
-        # keeping: it is usually the only clue to where the suite hung.
-        out_bytes, err_bytes = None, None
-        with contextlib.suppress(subprocess.TimeoutExpired):
+        # With the tree gone the pipes are usually closed, so this drains
+        # whatever the suite managed to print before it was stopped -- usually
+        # the only clue to where it hung.
+        #
+        # "Usually": a suite that left a process outside the group -- a
+        # double-forking daemon, a fixture using start_new_session -- still
+        # holds the inherited write ends, so this drain can time out in turn.
+        # TimeoutExpired carries every byte read before it gave up, so it is
+        # read off the exception rather than left at None, which threw away
+        # exactly the diagnostic this drain exists to produce.
+        try:
             out_bytes, err_bytes = proc.communicate(timeout=TERMINATE_GRACE_PERIOD)
+        except subprocess.TimeoutExpired as drain_timeout:
+            out_bytes = drain_timeout.output or b""
+            err_bytes = drain_timeout.stderr or b""
 
         stdout, stderr = _decoded(out_bytes), _decoded(err_bytes)
         timed_out = f"Test timed out after {plan.timeout} seconds"
