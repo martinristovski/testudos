@@ -7,6 +7,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from testudos import executor as testudos_executor
+from testudos.coverage import (
+    ensure_coverage_dir,
+    get_combined_coverage_path,
+    get_coverage_data_path,
+)
 from testudos.executor import (
     FALLBACK_MAX_CONCURRENCY,
     CommandValidationError,
@@ -16,6 +21,7 @@ from testudos.executor import (
     build_test_command,
     check_uv_available,
     default_max_concurrency,
+    executed_versions,
     make_limiter,
     resolve_max_concurrency,
     run_single_test,
@@ -1094,3 +1100,107 @@ class TestTestDependencies:
             options=RunOptions(test_dependencies=["from-cli"]),
         )
         assert plan.test_dependencies == ["from-config", "from-cli"]
+
+
+class TestStaleCoverageDataIsCleared:
+    """A run's coverage data is its own.
+
+    Regression: `coverage run --data-file=X` only truncates X for a version
+    that actually executes, so a fail-fast skipped version left the previous
+    run's file in place and the report — which picks data files by existence
+    — folded a run-old number into this run's `--coverage-fail-under`
+    verdict.
+    """
+
+    @staticmethod
+    def _plan(tmp_path, **kwargs):
+        return RunPlan(
+            versions=["3.11", "3.12"],
+            test_command="pytest",
+            test_args=[],
+            working_dir=tmp_path,
+            coverage=True,
+            **kwargs,
+        )
+
+    @staticmethod
+    def _stale(tmp_path):
+        ensure_coverage_dir(tmp_path)
+        for version in ("3.11", "3.12"):
+            get_coverage_data_path(tmp_path, version).write_text("stale")
+        get_combined_coverage_path(tmp_path).write_text("stale")
+
+    def test_sequential_clears_before_the_first_version_runs(self, tmp_path):
+        self._stale(tmp_path)
+        seen = {}
+
+        def record(plan, version):
+            seen[version] = get_coverage_data_path(tmp_path, "3.12").exists()
+            return TestResult(version=version, success=False, return_code=1)
+
+        with patch("testudos.executor.run_single_test", side_effect=record):
+            results = run_tests_sequential(self._plan(tmp_path, fail_fast=True))
+
+        # 3.12 was skipped, so nothing rewrote its file: it must be gone.
+        assert seen == {"3.11": False}
+        assert results["3.12"].skipped is True
+        assert not get_coverage_data_path(tmp_path, "3.12").exists()
+        assert not get_combined_coverage_path(tmp_path).exists()
+
+    async def test_sequential_async_clears_too(self, tmp_path):
+        self._stale(tmp_path)
+
+        with patch(
+            "testudos.executor.run_single_test_async",
+            new=AsyncMock(return_value=TestResult(version="3.11", success=False, return_code=1)),
+        ):
+            await run_tests_sequential_async(self._plan(tmp_path, fail_fast=True))
+
+        assert not get_coverage_data_path(tmp_path, "3.12").exists()
+
+    async def test_parallel_clears_too(self, tmp_path):
+        self._stale(tmp_path)
+
+        async def never_runs(plan, version):
+            raise AssertionError("the subprocess should not be reached")
+
+        with patch("testudos.executor.run_single_test_async", side_effect=never_runs):
+            await run_tests_parallel_async(self._plan(tmp_path))
+
+        assert not get_coverage_data_path(tmp_path, "3.11").exists()
+        assert not get_coverage_data_path(tmp_path, "3.12").exists()
+
+    def test_a_run_without_coverage_leaves_the_data_alone(self, tmp_path):
+        self._stale(tmp_path)
+
+        with patch(
+            "testudos.executor.run_single_test",
+            return_value=TestResult(version="3.11", success=True, return_code=0),
+        ):
+            run_tests_sequential(
+                RunPlan(
+                    versions=["3.11"],
+                    test_command="pytest",
+                    test_args=[],
+                    working_dir=tmp_path,
+                    coverage=False,
+                )
+            )
+
+        assert get_coverage_data_path(tmp_path, "3.11").exists()
+
+
+class TestExecutedVersions:
+    """Which versions a results dict says actually ran."""
+
+    def test_skipped_versions_are_excluded_in_planned_order(self):
+        results = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0),
+            "3.12": TestResult(version="3.12", success=False, return_code=1),
+            "3.13": TestResult(version="3.13", success=False, return_code=-2, skipped=True),
+        }
+
+        assert executed_versions(results) == ["3.11", "3.12"]
+
+    def test_no_results_is_no_versions(self):
+        assert executed_versions({}) == []

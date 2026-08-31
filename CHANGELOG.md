@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.28.1] - 2026-08-31
+
+### Fixed
+- A coverage run now owns its data directory: every planned version's data
+  file, and the combined file, are deleted before the first version runs.
+  `coverage run --data-file=X` only truncates `X` for a version that actually
+  executes, so a fail-fast skipped or timed-out version left the previous
+  run's file in place -- and the reporting step, which selects data files by
+  existence, folded a run-old number into this run's totals. A
+  `--coverage-fail-under` gate could pass on coverage nothing in this run had
+  measured. Reporting is also handed the versions that ran rather than the
+  versions that were requested.
+  ([#120](https://github.com/martinristovski/testudos/issues/120))
+
 ## [0.28.0] - 2026-08-30
 
 ### Fixed

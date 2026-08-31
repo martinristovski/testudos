@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, TypeAlias
 
 # Import coverage utilities
 from testudos.coverage import (
+    clear_coverage_data,
     detect_coverage_source,
     ensure_coverage_dir,
     get_coverage_data_path,
@@ -837,6 +838,32 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
         )
 
 
+def _prepare_coverage(plan: RunPlan) -> None:
+    """Make the coverage directory this run's, before any version runs.
+
+    Data left by an earlier run is deleted here rather than left to be
+    overwritten: only the versions that execute overwrite theirs, so a
+    skipped or timed-out version would otherwise contribute stale numbers to
+    this run's report. After this, a data file exists only if this run wrote
+    it.
+    """
+    if not plan.coverage:
+        return
+    working_dir = plan.working_dir or Path(".")
+    ensure_coverage_dir(working_dir)
+    clear_coverage_data(working_dir, plan.versions)
+
+
+def executed_versions(results: dict[str, TestResult]) -> list[str]:
+    """The versions a run actually executed, in the order they were planned.
+
+    Fail-fast records the versions it skipped rather than dropping them, so
+    the results dict is not the same thing as the list of versions that ran.
+    Coverage reporting needs the latter: a skipped version measured nothing.
+    """
+    return [version for version, result in results.items() if not result.skipped]
+
+
 def _notify(
     on_status_change: StatusCallback | None,
     version: str,
@@ -873,6 +900,7 @@ def run_tests_sequential(
         fail-fast are recorded with :attr:`TestStatus.SKIPPED`, not omitted.
     """
     results: dict[str, TestResult] = {}
+    _prepare_coverage(plan)
 
     for index, version in enumerate(plan.versions):
         _notify(on_status_change, version, TestStatus.RUNNING)
@@ -916,6 +944,7 @@ async def run_tests_sequential_async(
     """
     results: dict[str, TestResult] = {}
     limiter = limiter or make_limiter(plan.max_concurrency)
+    _prepare_coverage(plan)
 
     for index, version in enumerate(plan.versions):
         async with limiter:
@@ -967,6 +996,8 @@ async def run_tests_parallel_async(
 
     if not plan.versions:
         return results
+
+    _prepare_coverage(plan)
 
     # Initialize all versions as pending
     for version in plan.versions:
