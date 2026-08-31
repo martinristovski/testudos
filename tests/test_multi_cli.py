@@ -17,7 +17,7 @@ import typer
 from rich.console import Console
 from typer.testing import CliRunner
 
-from testudos import ui
+from testudos import multi_cli, ui
 from testudos.cli import app
 from testudos.coverage import CoverageResult
 from testudos.executor import CommandValidationError, TestResult, TestStatus
@@ -1059,3 +1059,38 @@ class TestBothBranchesGetTheSameOptions:
 
         assert options.index_strategy == "unsafe-best-match"
         assert options.max_jobs == 3
+
+
+class TestAWorkspaceDryRunPlansOnce:
+    """Building a plan is not free, and it must not happen twice.
+
+    Regression: the dry-run branch rendered the workspace -- which builds
+    every package's plan -- and then called `_package_plans()` a second time
+    purely to compute the exit code. `RunPlan.__post_init__` renders and
+    validates the argv for every version, so the whole workspace was planned
+    twice, and any future side effect in plan construction would have run
+    twice with it.
+    """
+
+    @staticmethod
+    def _dry_run(packages, capsys, **request_kwargs):
+        real = multi_cli._package_plans
+        calls = []
+
+        def counting(*args, **kwargs):
+            calls.append(1)
+            return real(*args, **kwargs)
+
+        with patch("testudos.multi_cli._package_plans", counting):
+            request = WorkspaceRequest(
+                paths=packages, options=RunOptions(dry_run=True), **request_kwargs
+            )
+            run_workspace(request)
+        capsys.readouterr()
+        return len(calls)
+
+    def test_the_text_dry_run_builds_each_plan_once(self, packages, capsys):
+        assert self._dry_run(packages, capsys) == 1
+
+    def test_the_json_dry_run_builds_each_plan_once(self, packages, capsys):
+        assert self._dry_run(packages, capsys, format="json") == 1

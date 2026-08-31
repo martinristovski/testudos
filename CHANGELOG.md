@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.20] - 2026-08-31
+
+### Changed
+- A workspace dry run builds each package's plan once. The dry-run branch
+  rendered the workspace -- which plans every package -- and then called
+  `_package_plans()` a second time purely to compute the exit code, so the
+  whole workspace was planned twice. `RunPlan.__post_init__` renders and
+  validates the argv for every version, so that validation ran twice too,
+  and any future side effect in plan construction would have as well.
+
 ## [0.33.19] - 2026-08-31
 
 ### Changed
