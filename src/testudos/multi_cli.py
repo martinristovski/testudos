@@ -16,7 +16,7 @@ import typer
 from rich.live import Live
 
 from testudos import ui
-from testudos.cli_common import fail
+from testudos.cli_common import fail, write_json_or_exit
 from testudos.coverage import CoverageResult, check_coverage_available
 from testudos.coverage_cli import (
     check_coverage_source,
@@ -27,10 +27,8 @@ from testudos.executor import TestResult, TestStatus, executed_versions
 from testudos.multi_runner import MultiPackageRunner
 from testudos.output import (
     SCHEMA_VERSION,
-    OutputWriteError,
     build_dry_run_json,
     build_workspace_result_json,
-    write_json_output,
 )
 from testudos.runner import RunOptions, RunPlan
 from testudos.ui import (
@@ -228,7 +226,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
     if options.dry_run:
         if json_mode:
             dry_run_json = _build_multi_package_dry_run_json(multi_runner, options)
-            _write_json_or_exit(dry_run_json, request.output)
+            write_json_or_exit(dry_run_json, request.output)
         else:
             _display_multi_package_dry_run(multi_runner, options)
         # A plan that could not be built for every package is not a plan.
@@ -328,7 +326,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
                 coverage_failed = True
 
     if json_mode:
-        _write_json_or_exit(
+        write_json_or_exit(
             build_workspace_result_json(
                 workspace_result,
                 wall_clock_time=wall_clock_time,
@@ -344,18 +342,6 @@ def run_workspace(request: WorkspaceRequest) -> None:
     # Exit with error if any tests failed or coverage check failed
     if not workspace_result.all_passed or coverage_failed:
         raise typer.Exit(1) from None
-
-
-def _write_json_or_exit(payload: dict[str, object], output: Path | None) -> None:
-    """Write the payload, reporting a bad --output path rather than raising.
-
-    The run has already finished by the time this is reached, so a traceback
-    here loses its results to a message about a directory.
-    """
-    try:
-        write_json_output(payload, output)
-    except OutputWriteError as e:
-        fail(str(e))
 
 
 def _package_plans(

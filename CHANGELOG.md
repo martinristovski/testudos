@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.19] - 2026-08-31
+
+### Changed
+- `_write_json_or_exit()` lives in `cli_common.py` as `write_json_or_exit()`
+  instead of being defined identically in both `cli.py` and `multi_cli.py` --
+  same body, same docstring, same handling. `output.py` keeps owning the
+  writing and stays free of typer; the CLI's reaction to a write that failed
+  sits next to `fail()`, which it uses.
+
 ## [0.33.18] - 2026-08-31
 
 ### Changed
