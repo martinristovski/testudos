@@ -622,11 +622,8 @@ def run(
 
     # Tri-state, all the way down: the flag if it was given, else the
     # environment if it said anything, else the project's own setting -- which
-    # only the runner knows. `or` here made a configured `offline = true`
-    # unturnoffable.
+    # only the runner knows, so the announcement waits until it exists.
     requested_offline = offline if offline is not None else _offline_from_env()
-    if requested_offline and not json_mode:
-        print_info("[bold]Offline mode:[/bold] using cached/bundled Python versions")
 
     # Handle auto-discovery mode
     if discover:
@@ -744,6 +741,13 @@ def run(
         )
     except Exception as e:
         fail(f"Loading config: {e}", json_mode=json_mode, output=output)
+
+    # Announced from the runner, not from the flag: offline can come from
+    # `[tool.testudos]` alone, and reading the request meant `run` stayed
+    # silent about a run it was resolving offline while `versions`, which
+    # reads the runner, said so.
+    if runner.offline and not json_mode:
+        print_info("[bold]Offline mode:[/bold] using cached/bundled Python versions")
 
     # Resolve versions
     try:

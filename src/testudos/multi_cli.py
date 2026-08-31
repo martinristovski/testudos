@@ -85,6 +85,35 @@ class WorkspaceRequest:
     output: Path | None = None
 
 
+def _timeout_label(multi_runner: MultiPackageRunner, options: RunOptions) -> str | None:
+    """How to describe the per-version timeout a workspace run will use.
+
+    ``--timeout`` overrides every package, so it is reported as the number it
+    is. Without it the packages decide for themselves, and reading only the
+    flag said nothing at all about a workspace that configures one -- a
+    single number would be a lie when they disagree, so the count is named
+    instead.
+
+    Args:
+        multi_runner: The workspace runner, asked what its packages configure
+        options: The run options the workspace will be run with
+
+    Returns:
+        The label, or None when there is no timeout to report
+    """
+    if options.no_timeout:
+        return "disabled"
+    if options.timeout:
+        return f"{options.timeout}s per version"
+
+    configured = multi_runner.configured_timeouts()
+    if not configured:
+        return None
+    if len(configured) == 1:
+        return f"{next(iter(configured))}s per version, from package configuration"
+    return "per-package configuration"
+
+
 def run_workspace(request: WorkspaceRequest) -> None:
     """Run tests for every package in a workspace.
 
@@ -188,6 +217,13 @@ def run_workspace(request: WorkspaceRequest) -> None:
                 "versions sequentially"
             )
 
+    # Read from the packages, not from the request: offline can come from a
+    # package's own [tool.testudos], and the run was silent about it while
+    # `testudos versions`, which reads the resolved setting, said so. Before
+    # the dry-run branch, since a dry run resolves versions the same way.
+    if multi_runner.offline and not json_mode:
+        print_info("[bold]Offline mode:[/bold] using cached/bundled Python versions")
+
     # Handle dry-run mode
     if options.dry_run:
         if json_mode:
@@ -213,8 +249,9 @@ def run_workspace(request: WorkspaceRequest) -> None:
         print_info(f"[bold]Mode:[/bold] packages={pkg_mode}, versions={version_mode}")
         if any_coverage:
             print_info("[bold]Coverage:[/bold] enabled")
-        if options.timeout and not options.no_timeout:
-            print_info(f"[bold]Timeout:[/bold] {options.timeout}s per version")
+        timeout_label = _timeout_label(multi_runner, options)
+        if timeout_label:
+            print_info(f"[bold]Timeout:[/bold] {timeout_label}")
         print_info(
             f"[bold]Max concurrent uv processes:[/bold] {multi_runner.max_concurrency(options)}"
         )
@@ -419,13 +456,7 @@ def _display_multi_package_dry_run(
     ui.console.print(
         f"[bold]Max concurrent uv processes:[/bold] {multi_runner.max_concurrency(options)}"
     )
-    if options.no_timeout:
-        timeout_label = "disabled"
-    elif options.timeout:
-        timeout_label = f"{options.timeout}s per version"
-    else:
-        timeout_label = "per-package configuration"
-    ui.console.print(f"[bold]Timeout:[/bold] {timeout_label}")
+    ui.console.print(f"[bold]Timeout:[/bold] {_timeout_label(multi_runner, options) or 'none'}")
     ui.console.print("")
 
     # Per-package details. The commands matter most here: per-package

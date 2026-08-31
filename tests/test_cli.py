@@ -1229,6 +1229,48 @@ class TestDebugFlag:
         assert capsys.readouterr().err == ""
 
 
+class TestOfflineIsAnnouncedWhereverItComesFrom:
+    """The announcement and the behaviour have to agree.
+
+    Regression: `run` computed offline from the flag and the environment
+    before the runner existed, so a project with `offline = true` in
+    `[tool.testudos]` was resolved offline in silence -- while `versions`,
+    which reads `runner.offline`, said so.
+    """
+
+    @staticmethod
+    def _project(tmp_path, extra=""):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "probe"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n'
+            f'\n[tool.testudos]\npython-versions = ["3.11"]\n{extra}\n'
+        )
+        return tmp_path
+
+    def test_run_announces_a_configured_offline(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("TESTUDOS_OFFLINE", raising=False)
+        project = self._project(tmp_path, "offline = true")
+
+        result = runner.invoke(app, ["run", str(project), "--dry-run"])
+
+        assert result.exit_code == 0, result.stdout
+        assert "Offline mode" in strip_ansi(result.stdout)
+
+    def test_run_still_announces_the_flag(self, tmp_path):
+        project = self._project(tmp_path)
+
+        result = runner.invoke(app, ["run", str(project), "--offline", "--dry-run"])
+
+        assert "Offline mode" in strip_ansi(result.stdout)
+
+    def test_nothing_is_said_when_the_run_is_online(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("TESTUDOS_OFFLINE", raising=False)
+        project = self._project(tmp_path)
+
+        result = runner.invoke(app, ["run", str(project), "--dry-run"])
+
+        assert "Offline mode" not in strip_ansi(result.stdout)
+
+
 class TestConfigEnabledFlagsCanBeTurnedOff:
     """A configured true has to be refusable from the CLI.
 
