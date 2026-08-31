@@ -40,6 +40,11 @@ The approach is drawn from:
 | `ui.py` | Rich tables, live progress displays, the stdout/stderr consoles |
 | `output.py` | The `--format json` payload |
 
+`--debug` (or `TESTUDOS_TRACEBACK`) prints the stack behind a failure and the
+reasons for what a run decides to skip. The broad handlers exist so that a
+typo in a pyproject.toml is one line rather than a traceback; the flag is how
+a maintainer reading a CI log asks for the rest.
+
 Two consoles, not one: `ui.console` writes the run's output to stdout, and
 `ui.err_console` writes everything else — `print_error` and `print_warning` —
 to stderr. `--format json` promises stdout is one parseable document, and

@@ -38,6 +38,40 @@ console = Console()
 err_console = Console(stderr=True)
 
 
+# Whether to show the detail behind a failure: the traceback a handler would
+# otherwise collapse into one line, and the reasons for the things a run
+# quietly skips. Off by default -- a stack trace is noise to someone whose
+# pyproject.toml simply has a typo -- and read through the module, like the
+# consoles.
+_debug = False
+
+
+def set_debug(enabled: bool) -> None:
+    """Turn debug output on or off for the process."""
+    global _debug
+    _debug = enabled
+
+
+def debug_enabled() -> bool:
+    """Whether debug output is on."""
+    return _debug
+
+
+def print_debug(message: str) -> None:
+    """Print a debug message to stderr, if debug output is on.
+
+    For the things a run decides not to fail on: a package name that would
+    not parse, a display registration that did not apply. Each was an
+    ``except Exception: pass``, which is the right behaviour and the wrong
+    amount of information -- there was no way to ask what had been skipped.
+
+    Args:
+        message: What was skipped, and why
+    """
+    if _debug:
+        err_console.print(f"[dim]Debug:[/dim] {message}", soft_wrap=True)
+
+
 def configure_console(*, color: bool | None = None) -> None:
     """Configure the global consoles' color output mode.
 

@@ -5,11 +5,14 @@ went wrong where a person will see it, and -- under ``--format json`` -- still
 leave one parseable document on stdout for whatever is consuming it.
 """
 
+import sys
+import traceback
 from pathlib import Path
 from typing import NoReturn
 
 import typer
 
+from testudos import ui
 from testudos.output import OutputWriteError, build_error_json, write_json_output
 from testudos.ui import print_error
 
@@ -30,6 +33,12 @@ def fail(message: str, *, json_mode: bool = False, output: Path | None = None) -
         typer.Exit: Always, with code 1
     """
     print_error(message)
+    # Under --debug, the stack behind the message. Every handler that reaches
+    # here collapses an exception into one line and raises `from None`, which
+    # is right for a user whose pyproject.toml has a typo and useless for a
+    # maintainer reading a CI log for a bug in the run path.
+    if ui.debug_enabled() and sys.exc_info()[0] is not None:
+        traceback.print_exc()
     if json_mode:
         try:
             write_json_output(build_error_json(message), output)
