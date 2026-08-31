@@ -701,9 +701,13 @@ def resolve_test_versions(
     if explicit_versions:
         try:
             validated = [PythonVersion.parse(v) for v in explicit_versions]
-            return [str(v) for v in sorted(validated)]
         except InvalidPythonVersionError as e:
             raise VersionResolutionError(f"Invalid Python version: {e}") from e
+        # De-duplicated after truncation: `--python 3.11 --python 3.11.9`
+        # names one cycle twice, and both truncate to 3.11. Left in, the
+        # suite ran twice -- two identical `uv run` commands -- and was
+        # counted once, since results are keyed by version.
+        return [str(v) for v in sorted(set(validated))]
 
     # Get supported versions, unless the caller already fetched them
     if supported is None:
