@@ -229,6 +229,68 @@ class TestParseRequiresPython:
             parse_requires_python(pyproject)
 
 
+class TestInvalidRequiresPython:
+    """A `requires-python` PEP 440 rejects is an error message, not a traceback.
+
+    Regression: `SpecifierSet()` raised `InvalidSpecifier` (or `TypeError`
+    for a non-string) straight through a CLI that catches only
+    `VersionResolutionError`, so the two most common ways to get the field
+    wrong both dumped a full Rich traceback.
+    """
+
+    @staticmethod
+    def _pyproject(tmp_path, line):
+        path = tmp_path / "pyproject.toml"
+        path.write_text(f'[project]\nname = "probe"\n{line}\n')
+        return path
+
+    def test_poetry_caret_syntax_is_named(self, tmp_path):
+        pyproject = self._pyproject(tmp_path, 'requires-python = "^3.11"')
+
+        with pytest.raises(VersionResolutionError) as exc:
+            parse_requires_python(pyproject)
+
+        assert "^3.11" in str(exc.value)
+        assert "Poetry" in str(exc.value)
+        assert '">=3.11"' in str(exc.value)
+
+    def test_poetry_tilde_syntax_is_named_too(self, tmp_path):
+        pyproject = self._pyproject(tmp_path, 'requires-python = "~3.11"')
+
+        with pytest.raises(VersionResolutionError, match="Poetry"):
+            parse_requires_python(pyproject)
+
+    def test_a_compatible_release_specifier_is_valid(self, tmp_path):
+        """`~=` is PEP 440 and must not be mistaken for Poetry's `~`."""
+        pyproject = self._pyproject(tmp_path, 'requires-python = "~=3.11"')
+
+        assert "3.11.4" in parse_requires_python(pyproject)
+
+    def test_a_missing_operator_is_named(self, tmp_path):
+        pyproject = self._pyproject(tmp_path, 'requires-python = "3.11"')
+
+        with pytest.raises(VersionResolutionError) as exc:
+            parse_requires_python(pyproject)
+
+        assert "needs an operator" in str(exc.value)
+
+    def test_a_non_string_is_named(self, tmp_path):
+        """`requires-python = 3.11` is a TOML float, not a specifier."""
+        pyproject = self._pyproject(tmp_path, "requires-python = 3.11")
+
+        with pytest.raises(VersionResolutionError) as exc:
+            parse_requires_python(pyproject)
+
+        assert "must be a string" in str(exc.value)
+        assert "float" in str(exc.value)
+
+    def test_anything_else_still_explains_itself(self, tmp_path):
+        pyproject = self._pyproject(tmp_path, 'requires-python = ">= not a version"')
+
+        with pytest.raises(VersionResolutionError, match="PEP 440 specifier"):
+            parse_requires_python(pyproject)
+
+
 class TestResolveTestVersions:
     """Tests for resolve_test_versions."""
 
