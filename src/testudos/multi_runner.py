@@ -281,6 +281,31 @@ class MultiPackageRunner:
         self._ensure_initialized()
         return {name: ctx.versions for name, ctx in self._contexts.items()}
 
+    @property
+    def offline(self) -> bool:
+        """Whether any package in this workspace resolves versions offline.
+
+        Offline can come from the request or from a package's own
+        ``[tool.testudos]``, and the run announces it. Asking the packages is
+        what makes a configured setting visible: the CLI's own flag is only
+        half the answer, which is why `run` used to stay silent about a
+        workspace it was resolving offline.
+        """
+        self._ensure_initialized()
+        return any(ctx.runner is not None and ctx.runner.offline for ctx in self._contexts.values())
+
+    def configured_timeouts(self) -> set[float]:
+        """The per-version timeouts the packages configure for themselves.
+
+        The CLI's ``--timeout`` overrides these, but when it was not given
+        they are what the run will actually use, and a display that reads
+        only the flag says nothing at all about them.
+        """
+        self._ensure_initialized()
+        return {
+            ctx.config.timeout for ctx in self._contexts.values() if ctx.config.timeout is not None
+        }
+
     def max_concurrency(self, options: RunOptions) -> int:
         """The ceiling on uv processes in flight at once for this workspace.
 

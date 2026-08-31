@@ -255,13 +255,13 @@ class TestWorkspaceDryRun:
 
         assert "disabled" in strip_ansi(capsys.readouterr().out)
 
-    def test_defers_to_package_config_when_no_timeout_flag_is_given(self, packages, capsys):
-        """Each package may configure its own, so no single number is shown."""
+    def test_says_none_when_nothing_configures_a_timeout(self, packages, capsys):
+        """No flag and no package setting is no timeout, not an unknown one."""
         request = WorkspaceRequest(paths=packages, options=RunOptions(dry_run=True))
 
         run_workspace(request)
 
-        assert "per-package configuration" in strip_ansi(capsys.readouterr().out)
+        assert "Timeout: none" in strip_ansi(capsys.readouterr().out)
 
 
 class TestWorkspaceDryRunShowsCommands:
@@ -844,3 +844,76 @@ class TestWorkspaceRequestDefaults:
         assert request.coverage_fail_under is None
         assert request.verbose is False
         assert request.quiet is False
+
+
+class TestWorkspaceAnnouncesWhatItResolved:
+    """The workspace header reports what will happen, not what was asked.
+
+    Regression: offline came from the CLI request alone, so a workspace
+    whose packages configure it was resolved offline in silence, and the
+    timeout line read `options.timeout` -- nothing at all for a workspace
+    whose packages configure one.
+    """
+
+    @staticmethod
+    def _package(root, name, section=""):
+        pkg = root / name
+        pkg.mkdir(parents=True, exist_ok=True)
+        (pkg / "pyproject.toml").write_text(
+            f'[project]\nname = "{name}"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n'
+            f'\n[tool.testudos]\npython-versions = ["3.11"]\n{section}\n'
+        )
+        return pkg
+
+    def _run(self, paths, capsys, **options):
+        request = WorkspaceRequest(paths=paths, options=RunOptions(dry_run=True, **options))
+        run_workspace(request)
+        captured = capsys.readouterr()
+        return strip_ansi(captured.out + captured.err).replace("\n", " ")
+
+    def test_a_configured_offline_is_announced(self, tmp_path, capsys, monkeypatch):
+        monkeypatch.delenv("TESTUDOS_OFFLINE", raising=False)
+        paths = [
+            self._package(tmp_path, "a", "offline = true"),
+            self._package(tmp_path, "b"),
+        ]
+
+        assert "Offline mode: using cached/bundled" in self._run(paths, capsys)
+
+    def test_an_online_workspace_says_nothing(self, tmp_path, capsys, monkeypatch):
+        monkeypatch.delenv("TESTUDOS_OFFLINE", raising=False)
+        paths = [self._package(tmp_path, "a"), self._package(tmp_path, "b")]
+
+        assert "Offline mode: using cached/bundled" not in self._run(paths, capsys)
+
+    def test_a_configured_timeout_is_reported(self, tmp_path, capsys):
+        paths = [
+            self._package(tmp_path, "a", "timeout = 120"),
+            self._package(tmp_path, "b", "timeout = 120"),
+        ]
+
+        assert "120s per version, from package configuration" in self._run(paths, capsys)
+
+    def test_disagreeing_timeouts_are_not_reported_as_one_number(self, tmp_path, capsys):
+        paths = [
+            self._package(tmp_path, "a", "timeout = 120"),
+            self._package(tmp_path, "b", "timeout = 300"),
+        ]
+
+        assert "per-package configuration" in self._run(paths, capsys)
+
+    def test_the_flag_still_wins(self, tmp_path, capsys):
+        paths = [
+            self._package(tmp_path, "a", "timeout = 120"),
+            self._package(tmp_path, "b"),
+        ]
+
+        assert "45.0s per version" in self._run(paths, capsys, timeout=45.0)
+
+    def test_no_timeout_says_disabled(self, tmp_path, capsys):
+        paths = [
+            self._package(tmp_path, "a", "timeout = 120"),
+            self._package(tmp_path, "b"),
+        ]
+
+        assert "Timeout: disabled" in self._run(paths, capsys, no_timeout=True)

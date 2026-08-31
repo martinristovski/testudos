@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.10] - 2026-08-31
+
+### Fixed
+- `testudos run` announces offline mode when it comes from configuration.
+  The announcement was computed from the flag and the environment before the
+  `TestRunner` existed, so a project with `offline = true` in
+  `[tool.testudos]` was resolved offline in silence -- while `testudos
+  versions`, which reads `runner.offline`, said so. Both now read the
+  resolved setting. The workspace path reads it from the packages, since
+  offline can come from any package's own configuration.
+- A workspace dry run reports the timeout its packages configure. The line
+  read `options.timeout`, the CLI request, so a workspace whose packages
+  configure one displayed nothing. It now names the number when the packages
+  agree, says "per-package configuration" when they do not, and "none" when
+  there is no timeout at all.
+
 ## [0.33.9] - 2026-08-31
 
 ### Added
