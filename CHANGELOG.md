@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.17] - 2026-08-31
+
+### Changed
+- The CLI builds `RunOptions` once and hands the same object to both
+  branches. It was forwarded by hand to a 28-parameter `_workspace_request()`
+  at two call sites, and single-package mode built a third `RunOptions`
+  inline -- so adding one flag touched six places in `cli.py`, which is the
+  drift `RunOptions` exists to prevent. `_workspace_request()` now takes 13
+  parameters, all of them genuinely workspace-scoped.
+
+### Fixed
+- `capture_output` is set for workspace runs. It was set only in the inline
+  single-package construction, so it was silently `False` for every
+  workspace run. No behaviour changes today -- the async executor paths
+  capture unconditionally -- but the two paths no longer disagree about what
+  was asked for.
+
 ## [0.33.16] - 2026-08-31
 
 ### Fixed

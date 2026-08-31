@@ -365,7 +365,11 @@ as a backstop, and the workspace summary counts the packages that could not
 be planned and names them. Such a run exits non-zero, dry runs included.
 
 The CLI routes to this path whenever more than one package is named, or
-`--discover` is passed.
+`--discover` is passed. Both branches take the same `RunOptions`, built once
+in `run()` straight from the parsed arguments; `_workspace_request()` adds
+only what is workspace-scoped. Hand-forwarding them instead gave that packer
+28 parameters and produced a third `RunOptions` inline, and the paths drifted
+apart -- `capture_output` reached one of them only.
 
 `--discover` walks with `os.walk` and prunes the noise directories out of
 `dirnames` in place, so an excluded tree is never descended into rather than
