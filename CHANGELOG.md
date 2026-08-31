@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.22] - 2026-08-31
+
+### Added
+- The workspace types are part of the public API: `MultiPackageRunner`,
+  `WorkspaceConfig`, `WorkspaceResult`, `PackageSpec` and `PackageResult`.
+  Multi-package testing is a documented, flag-supported feature, and
+  `MultiPackageRunner(...).run_all(RunOptions(...))` was already treated as a
+  supported call -- but driving one in code meant importing private module
+  paths covered by no stability promise.
+- `run_single_test_async` is exported, so all three async entry points are.
+  Two of them were, which was an arbitrary line.
+
+### Documentation
+- `testudos/__init__.py` says what the public API is and what is
+  deliberately outside it -- `ui` and `output` (which would tie a caller to
+  Rich and to a moving JSON schema), `tools`, and the CLI entry points -- so
+  the omissions read as decisions rather than oversights.
+
 ## [0.33.21] - 2026-08-31
 
 ### Documentation
