@@ -430,6 +430,16 @@ class TestResult:
     duration: float | None = None
     skipped: bool = False
 
+    @property
+    def output_truncated(self) -> bool:
+        """Whether captured output was too large to keep in full.
+
+        The marker in the text is the record, so this stays true of a result
+        rebuilt from its fields -- and a consumer of the JSON payload is told
+        that it is not seeing everything the suite printed.
+        """
+        return any(ELISION_PREFIX in text for text in (self.output, self.error) if text)
+
 
 # How long a doomed process tree gets to exit on its own before SIGKILL.
 TERMINATE_GRACE_PERIOD = 5.0
@@ -773,7 +783,85 @@ def run_single_test(plan: RunPlan, version: str) -> TestResult:
 _READ_CHUNK = 65536
 
 
-async def _drain(stream: asyncio.StreamReader | None, buf: bytearray) -> None:
+# How much of one captured stream is kept. Every byte a suite writes used to
+# be accumulated with no cap, held in the result until the process exited and
+# then serialised into the --format json payload -- and concurrency multiplies
+# it, since a workspace of twenty packages across four versions holds eighty
+# of these at once. A head and a tail is what a reader wants anyway: the first
+# failure, and how it ended.
+CAPTURE_HEAD_BYTES = 512 * 1024
+CAPTURE_TAIL_BYTES = 512 * 1024
+
+# Written in place of what was dropped, so the text says so rather than
+# silently lying about what the suite printed. The prefix is stable: it is
+# how a result reports that it was truncated.
+ELISION_PREFIX = "\n... [testudos elided "
+
+
+def _elision(dropped: int) -> str:
+    """The marker that stands in for the bytes that were dropped."""
+    return f"{ELISION_PREFIX}{dropped} bytes] ...\n"
+
+
+class CappedBuffer:
+    """A bytes accumulator that keeps a head and a tail, and counts the rest.
+
+    Unbounded capture is a plausible OOM: a runaway loop printing to stdout,
+    or a test dumping a large fixture on failure, is retained in full for the
+    whole run. This keeps the two ends that carry the diagnosis and drops the
+    middle, so the memory a run can hold is bounded by the number of streams
+    rather than by what the suite decided to print.
+    """
+
+    def __init__(
+        self, head_limit: int = CAPTURE_HEAD_BYTES, tail_limit: int = CAPTURE_TAIL_BYTES
+    ) -> None:
+        self._head = bytearray()
+        self._tail = bytearray()
+        self._head_limit = head_limit
+        self._tail_limit = tail_limit
+        self.dropped = 0
+
+    def extend(self, chunk: bytes) -> None:
+        """Take another chunk, keeping the ends and counting what falls out."""
+        room = self._head_limit - len(self._head)
+        if room > 0:
+            self._head.extend(chunk[:room])
+            chunk = chunk[room:]
+        if not chunk:
+            return
+
+        self._tail.extend(chunk)
+        overflow = len(self._tail) - self._tail_limit
+        if overflow > 0:
+            del self._tail[:overflow]
+            self.dropped += overflow
+
+    def __len__(self) -> int:
+        return len(self._head) + len(self._tail)
+
+    @property
+    def truncated(self) -> bool:
+        """Whether anything was dropped."""
+        return self.dropped > 0
+
+    def text(self) -> str | None:
+        """The captured text, or None if nothing was written to the stream.
+
+        ``errors="replace"`` because a timeout can cut the stream
+        mid-character, and because a suite's output is not guaranteed to be
+        UTF-8 at all.
+        """
+        if not len(self):
+            return None
+        head = self._head.decode(errors="replace")
+        tail = self._tail.decode(errors="replace")
+        if not self.truncated:
+            return head + tail
+        return head + _elision(self.dropped) + tail
+
+
+async def _drain(stream: asyncio.StreamReader | None, buf: CappedBuffer) -> None:
     """Read one pipe to EOF, accumulating into a buffer the caller owns."""
     if stream is None:
         return
@@ -782,7 +870,7 @@ async def _drain(stream: asyncio.StreamReader | None, buf: bytearray) -> None:
 
 
 async def _communicate_into(
-    proc: asyncio.subprocess.Process, out: bytearray, err: bytearray
+    proc: asyncio.subprocess.Process, out: CappedBuffer, err: CappedBuffer
 ) -> None:
     """``proc.communicate()``, but the bytes survive cancellation.
 
@@ -800,6 +888,11 @@ async def _communicate_into(
 def _decoded(buf: bytes | bytearray | None) -> str | None:
     """Text for a captured pipe, or None if nothing was written to it.
 
+    Capped the same way the async path caps as it reads: ``communicate()``
+    has already buffered the whole stream by the time this is called, but
+    what the result *retains* -- and serialises into the JSON payload -- is
+    bounded either way.
+
     ``errors="replace"`` because a timeout can cut the stream mid-character,
     and because a suite's output is not guaranteed to be UTF-8 at all -- under
     ``LC_ALL=C`` any non-ASCII byte pytest prints would otherwise raise. A
@@ -809,7 +902,11 @@ def _decoded(buf: bytes | bytearray | None) -> str | None:
     Both executor paths decode through here, so the captured text does not
     depend on which one ran.
     """
-    return buf.decode(errors="replace") if buf else None
+    if not buf:
+        return None
+    capped = CappedBuffer()
+    capped.extend(bytes(buf))
+    return capped.text()
 
 
 async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
@@ -830,7 +927,7 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
         ensure_coverage_dir(plan.working_dir or Path("."))
 
     start_time = time.time()
-    stdout_buf, stderr_buf = bytearray(), bytearray()
+    stdout_buf, stderr_buf = CappedBuffer(), CappedBuffer()
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
@@ -869,12 +966,12 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
                     timeout=TERMINATE_GRACE_PERIOD,
                 )
             timed_out = f"Test timed out after {plan.timeout} seconds"
-            printed = _decoded(stderr_buf)
+            printed = stderr_buf.text()
             return TestResult(
                 version=version,
                 success=False,
                 return_code=-1,
-                output=_decoded(stdout_buf),
+                output=stdout_buf.text(),
                 error=f"{timed_out}\n{printed}" if printed else timed_out,
                 duration=duration,
             )
@@ -890,8 +987,8 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
             version=version,
             success=proc.returncode == 0,
             return_code=proc.returncode or 0,
-            output=_decoded(stdout_buf),
-            error=_decoded(stderr_buf),
+            output=stdout_buf.text(),
+            error=stderr_buf.text(),
             duration=duration,
         )
     except FileNotFoundError:

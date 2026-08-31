@@ -14,7 +14,10 @@ from testudos.coverage import (
     get_coverage_data_path,
 )
 from testudos.executor import (
+    CAPTURE_HEAD_BYTES,
+    CAPTURE_TAIL_BYTES,
     FALLBACK_MAX_CONCURRENCY,
+    CappedBuffer,
     CommandValidationError,
     TestResult,
     TestStatus,
@@ -1315,6 +1318,105 @@ class TestUndecodableOutputIsReported:
             )
 
         assert result.output == "25%\r50%\r100%\n"
+
+
+class TestCapturedOutputIsCapped:
+    """Unbounded capture is a plausible OOM, so both ends are kept.
+
+    Regression: every byte a suite wrote was accumulated with no cap, held in
+    the result until the process exited, and then serialised into the JSON
+    payload. Concurrency multiplies it -- a workspace of twenty packages
+    across four versions holds eighty of these buffers at once.
+    """
+
+    def test_short_output_is_kept_whole(self):
+        buf = CappedBuffer(head_limit=10, tail_limit=10)
+        buf.extend(b"hello")
+
+        assert buf.text() == "hello"
+        assert buf.truncated is False
+
+    def test_nothing_written_is_none(self):
+        assert CappedBuffer().text() is None
+
+    def test_the_head_and_the_tail_survive_the_middle(self):
+        buf = CappedBuffer(head_limit=4, tail_limit=4)
+        buf.extend(b"HEAD" + b"x" * 100 + b"TAIL")
+
+        text = buf.text()
+        assert text is not None
+        assert text.startswith("HEAD")
+        assert text.endswith("TAIL")
+        assert buf.dropped == 100
+        assert "elided 100 bytes" in text
+
+    def test_it_caps_across_chunk_boundaries(self):
+        """A stream arrives in reads, not in one piece."""
+        buf = CappedBuffer(head_limit=4, tail_limit=4)
+        for chunk in (b"HE", b"AD", b"junk", b"more junk", b"TAIL"):
+            buf.extend(chunk)
+
+        text = buf.text()
+        assert text is not None
+        assert text.startswith("HEAD")
+        assert text.endswith("TAIL")
+
+    def test_memory_is_bounded_by_the_limits(self):
+        buf = CappedBuffer(head_limit=1024, tail_limit=1024)
+        buf.extend(b"z" * (8 * 1024 * 1024))
+
+        assert len(buf) == 2048
+
+    def test_the_sync_path_caps_what_it_retains(self, tmp_path):
+        """communicate() has already read it all; what is kept is bounded."""
+        proc = MagicMock()
+        proc.communicate.return_value = (
+            b"z" * (CAPTURE_HEAD_BYTES + CAPTURE_TAIL_BYTES + 5000),
+            b"",
+        )
+        proc.returncode = 0
+
+        with patch("subprocess.Popen", return_value=proc):
+            result = run_single_test(
+                RunPlan(
+                    test_command="pytest",
+                    test_args=[],
+                    working_dir=tmp_path,
+                    capture_output=True,
+                ),
+                "3.11",
+            )
+
+        assert result.output is not None
+        assert len(result.output) < CAPTURE_HEAD_BYTES + CAPTURE_TAIL_BYTES + 200
+        assert result.output_truncated is True
+
+    async def test_the_async_path_caps_as_it_reads(self, tmp_path):
+        loud = b"y" * (CAPTURE_HEAD_BYTES + CAPTURE_TAIL_BYTES + 4096)
+
+        with patch(
+            "asyncio.create_subprocess_exec",
+            new=AsyncMock(return_value=fake_proc(stdout=loud)),
+        ):
+            result = await run_single_test_async(
+                RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path), "3.11"
+            )
+
+        assert result.output is not None
+        assert result.output_truncated is True
+        assert "elided" in result.output
+
+    def test_untruncated_output_says_so(self):
+        result = TestResult(version="3.11", success=True, return_code=0, output="all of it")
+
+        assert result.output_truncated is False
+
+    def test_truncation_in_stderr_counts_too(self):
+        buf = CappedBuffer(head_limit=1, tail_limit=1)
+        buf.extend(b"abcdef")
+        result = TestResult(version="3.11", success=False, return_code=1, error=buf.text())
+
+        assert result.output_truncated is True
 
 
 class TestExecutedVersions:
