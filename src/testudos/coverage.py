@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -632,6 +633,30 @@ async def _get_coverage_summary(working_dir: Path, data_file: Path) -> CoverageS
 
     except (FileNotFoundError, json.JSONDecodeError):
         return None
+
+
+def clear_coverage_data(working_dir: Path, versions: Iterable[str]) -> None:
+    """Delete the data files a coverage run is about to write.
+
+    ``coverage run --data-file=X`` only truncates ``X`` for a version that
+    actually executes. A version that fail-fast skipped, or that was killed
+    by the timeout, therefore leaves the *previous* run's file in place, and
+    the reporting step -- which selects data files by existence -- folds it
+    into this run's totals. A ``--coverage-fail-under`` gate then passes on
+    numbers that are a run old.
+
+    Clearing every planned version up front makes existence mean "this run
+    measured it". The combined file goes too: it is this run's output as
+    much as the per-version files are, and a stale one would otherwise be
+    picked up by ``testudos coverage report``.
+
+    Args:
+        working_dir: Project working directory
+        versions: The Python versions this run intends to measure
+    """
+    for version in versions:
+        get_coverage_data_path(working_dir, version).unlink(missing_ok=True)
+    get_combined_coverage_path(working_dir).unlink(missing_ok=True)
 
 
 def clean_coverage_data(working_dir: Path) -> None:

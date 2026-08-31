@@ -1155,6 +1155,32 @@ class TestCoverageReportedAfterFailures:
         assert result.exit_code == 1
         mock_report.assert_called_once()
 
+    def test_the_report_covers_only_the_versions_that_ran(self, temp_project, mock_runner):
+        """A fail-fast skipped version measured nothing, so it is not reported on.
+
+        Regression: the requested versions were passed, and a skipped
+        version's data file from a previous run then satisfied the gate.
+        """
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=False, return_code=1, duration=1.0),
+            "3.12": TestResult(
+                version="3.12", success=False, return_code=-2, skipped=True, duration=0.0
+            ),
+        }
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.check_coverage_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+            patch(
+                "testudos.cli.handle_coverage_reporting",
+                return_value=CoverageResult(success=True),
+            ) as mock_report,
+        ):
+            runner.invoke(app, ["run", str(temp_project), "--coverage"])
+
+        assert mock_report.call_args.args[1] == ["3.11"]
+
     async def test_report_names_the_versions_it_covers(self, tmp_path):
         """Versions that produced no data are named rather than glossed over."""
         from testudos.coverage import ensure_coverage_dir, get_coverage_data_path
@@ -1251,6 +1277,42 @@ python-versions = ["3.11"]
         assert calls["pkg-b"][2] == ["json"]
         assert calls["pkg-b"][3] is None
         assert calls["pkg-b"][4] is True
+
+    def test_a_packages_skipped_versions_are_not_reported_on(self, tmp_path):
+        """Each package reports on the versions it ran, not the ones it planned."""
+        from testudos.workspace import PackageResult, PackageSpec, WorkspaceResult
+
+        pkg_a = self._make_package(tmp_path, "pkg-a", 'coverage-report = ["term"]')
+        pkg_b = self._make_package(tmp_path, "pkg-b", "")
+        workspace_result = WorkspaceResult(
+            package_results={
+                "pkg-a": PackageResult(
+                    package=PackageSpec(path=pkg_a),
+                    results={
+                        "3.11": TestResult(version="3.11", success=False, return_code=1),
+                        "3.12": TestResult(
+                            version="3.12", success=False, return_code=-2, skipped=True
+                        ),
+                    },
+                )
+            }
+        )
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_cli.check_coverage_available", return_value=True),
+            patch(
+                "testudos.multi_cli._run_multi_package_with_display",
+                return_value=workspace_result,
+            ),
+            patch(
+                "testudos.multi_cli.handle_coverage_reporting",
+                return_value=CoverageResult(success=True),
+            ) as mock_report,
+        ):
+            runner.invoke(app, ["run", str(pkg_a), "--package", str(pkg_b), "--coverage"])
+
+        assert mock_report.call_args.args[1] == ["3.11"]
 
     def test_cli_options_override_package_config(self, tmp_path):
         """--coverage-report and --coverage-fail-under win over config."""

@@ -27,6 +27,7 @@ from testudos.executor import (
     TestResult,
     TestStatus,
     check_uv_available,
+    executed_versions,
 )
 from testudos.multi_cli import WorkspaceRequest, run_workspace
 from testudos.output import (
@@ -854,9 +855,13 @@ def run(
     if enable_coverage:
         if not json_mode:
             print_info("")
+        # The versions that ran, not the versions that were requested: a
+        # fail-fast skipped version measured nothing this run, and asking for
+        # a report on it would only produce a warning about data it never
+        # had.
         coverage_result = handle_coverage_reporting(
             path,
-            test_versions,
+            executed_versions(results),
             coverage_settings.report_formats,
             coverage_settings.fail_under,
             coverage_settings.combine,

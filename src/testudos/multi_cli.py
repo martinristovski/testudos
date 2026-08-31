@@ -22,7 +22,7 @@ from testudos.coverage_cli import (
     resolve_coverage_settings,
     warn_about_missing_coverage_source,
 )
-from testudos.executor import TestResult, TestStatus
+from testudos.executor import TestResult, TestStatus, executed_versions
 from testudos.multi_runner import MultiPackageRunner
 from testudos.output import (
     SCHEMA_VERSION,
@@ -261,7 +261,9 @@ def run_workspace(request: WorkspaceRequest) -> None:
             if not settings.enabled:
                 continue
             pkg_path = pkg_result.package.path
-            versions = list(pkg_result.results.keys())
+            # Only the versions this package actually ran: a fail-fast
+            # skipped version has no coverage data of its own.
+            versions = executed_versions(pkg_result.results)
 
             if not json_mode:
                 print_info(f"\n[cyan]{pkg_name}:[/cyan]")
