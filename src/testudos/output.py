@@ -224,6 +224,23 @@ def build_workspace_result_json(
     return payload
 
 
+def build_error_json(message: str) -> dict[str, object]:
+    """Build the payload for a run that failed before it could report results.
+
+    ``--format json`` promises stdout is one parseable document. Without
+    this, every error path broke that promise -- the consumer got prose on
+    stdout and nothing to parse, on exactly the runs it most needs to
+    understand.
+
+    Args:
+        message: The error, in the same words the terminal was given
+
+    Returns:
+        A dict carrying ``schema``, ``success: false`` and ``error``
+    """
+    return {"schema": SCHEMA_VERSION, "success": False, "error": message}
+
+
 def build_dry_run_json(
     plan: RunPlan, *, version_source: VersionSource | None = None
 ) -> dict[str, object]:

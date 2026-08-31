@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.32.0] - 2026-08-31
+
+### Fixed
+- Errors go to stderr, so `--format json` is machine-readable on every path.
+  There was no stderr console at all: `print_error` wrote to the same console
+  as `print_info`, so `testudos run --format json | jq .` failed to parse on
+  every error exit -- the tool skipped Rich displays, passed `quiet=json_mode`
+  and gated every info print to keep stdout pure, and then each error path
+  defeated all of it with styled prose hard-wrapped at 80 columns.
+  ([#127](https://github.com/martinristovski/testudos/issues/127))
+
+### Added
+- A JSON error document. In `--format json`, a run that fails before it can
+  report results writes `{"schema", "success": false, "error"}` to stdout (or
+  to `--output`), so a consumer always receives one parseable object. The new
+  `cli_common.fail()` is the one place that ends a run this way, shared by the
+  single-package and workspace paths.
+  ([#127](https://github.com/martinristovski/testudos/issues/127))
+
 ## [0.31.1] - 2026-08-31
 
 ### Fixed

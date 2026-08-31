@@ -406,7 +406,7 @@ class TestRunCommand:
             result = runner.invoke(app, ["run", str(temp_project)])
 
             assert result.exit_code == 1
-            assert "uv not found" in result.stdout
+            assert "uv not found" in result.stderr
 
     def test_run_version_resolution_error(self, temp_project):
         """Test error during version resolution."""
@@ -420,7 +420,7 @@ class TestRunCommand:
             result = runner.invoke(app, ["run", str(temp_project)])
 
             assert result.exit_code == 1
-            assert "No compatible versions" in result.stdout
+            assert "No compatible versions" in result.stderr
 
     def test_run_no_versions_to_test(self, temp_project):
         """Test error when no versions to test."""
@@ -435,7 +435,7 @@ class TestRunCommand:
             result = runner.invoke(app, ["run", str(temp_project)])
 
             assert result.exit_code == 1
-            assert "No Python versions to test" in result.stdout
+            assert "No Python versions to test" in result.stderr
 
     def test_run_fail_fast(self, temp_project, mock_runner):
         """Test fail-fast flag."""
@@ -573,7 +573,7 @@ class TestRunCommand:
             result = runner.invoke(app, ["run", str(temp_project), "--format", "yaml"])
 
         assert result.exit_code == 1
-        assert "Invalid --format" in result.stdout
+        assert "Invalid --format" in result.stderr
 
     def test_run_output_without_json_format_rejected(self, temp_project, mock_runner):
         """Test --output without --format json is rejected."""
@@ -584,7 +584,7 @@ class TestRunCommand:
             result = runner.invoke(app, ["run", str(temp_project), "--output", "results.json"])
 
         assert result.exit_code == 1
-        assert "--output is only supported with --format json" in result.stdout
+        assert "--output is only supported with --format json" in result.stderr
 
     def test_run_json_format_supports_multi_package(self, tmp_path):
         """--format json covers multi-package runs (#58): one entry per package."""
@@ -775,6 +775,64 @@ parallel = true
         assert json.loads(result.stdout)["dry_run"] is True
 
 
+class TestErrorsStayOffStdout:
+    """`--format json` promises one parseable document on stdout.
+
+    Regression: there was no stderr console at all, so every error path
+    emitted wrapped, styled prose where a parser expected a document --
+    `testudos run --format json | jq .` failed on every failure.
+    """
+
+    def test_a_resolution_failure_leaves_json_on_stdout(self, temp_project, mock_runner):
+        mock_runner.versions = []
+        type(mock_runner).versions = property(
+            lambda self: (_ for _ in ()).throw(VersionResolutionError("no versions for you"))
+        )
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--format", "json"])
+
+        assert result.exit_code == 1
+        payload = json.loads(result.stdout)
+        assert payload["success"] is False
+        assert "no versions for you" in payload["error"]
+        assert "no versions for you" in strip_ansi(result.stderr)
+
+    def test_text_mode_writes_nothing_to_stdout(self, temp_project, mock_runner):
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(
+                app, ["run", str(temp_project), "--output", "plan.json", "--format", "text"]
+            )
+
+        assert result.exit_code == 1
+        assert result.stdout == ""
+        assert "--output is only supported" in strip_ansi(result.stderr)
+
+    def test_the_error_document_can_go_to_a_file(self, temp_project, mock_runner, tmp_path):
+        output = tmp_path / "result.json"
+        type(mock_runner).versions = property(
+            lambda self: (_ for _ in ()).throw(VersionResolutionError("nope"))
+        )
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(
+                app,
+                ["run", str(temp_project), "--format", "json", "--output", str(output)],
+            )
+
+        assert result.exit_code == 1
+        assert json.loads(output.read_text())["error"] == "nope"
+
+
 class TestOutputPathFailures:
     """The run has already finished; a traceback here loses its results."""
 
@@ -812,7 +870,7 @@ class TestOutputPathFailures:
 
         assert result.exit_code == 1
         assert result.exception is None or isinstance(result.exception, SystemExit)
-        assert "Cannot write --output" in strip_ansi(result.stdout)
+        assert "Cannot write --output" in strip_ansi(result.stderr)
 
     def test_a_dry_run_output_failure_is_reported_too(self, temp_project, mock_runner, tmp_path):
         output = tmp_path / "plan.json"
@@ -836,7 +894,7 @@ class TestOutputPathFailures:
             )
 
         assert result.exit_code == 1
-        assert "Cannot write --output" in strip_ansi(result.stdout)
+        assert "Cannot write --output" in strip_ansi(result.stderr)
 
 
 class TestColorFlagReachesAllOutput:
@@ -1461,7 +1519,7 @@ class TestVersionsCommand:
             result = runner.invoke(app, ["versions", str(temp_project)])
 
             assert result.exit_code == 1
-            assert "Error resolving versions" in result.stdout
+            assert "Error resolving versions" in result.stderr
 
     def test_versions_api_error(self, temp_project):
         """Test versions command when API fetch fails."""
@@ -1472,7 +1530,7 @@ class TestVersionsCommand:
             result = runner.invoke(app, ["versions", str(temp_project)])
 
             assert result.exit_code == 1
-            assert "Error fetching" in result.stdout or "API error" in result.stdout
+            assert "Error fetching" in result.stderr or "API error" in result.stderr
 
     def test_versions_honours_configured_python_versions(self, tmp_path):
         """A pinned matrix in [tool.testudos] is what `versions` reports."""
@@ -1588,7 +1646,7 @@ max-jobs = "many"
         result = runner.invoke(app, ["versions", str(tmp_path)])
 
         assert result.exit_code == 1
-        assert "Loading config" in strip_ansi(result.stdout)
+        assert "Loading config" in strip_ansi(result.stderr)
 
 
 class TestParallelProgressDisplay:

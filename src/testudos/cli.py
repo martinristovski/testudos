@@ -15,6 +15,7 @@ from rich.live import Live
 from rich.table import Table
 
 from testudos import ui
+from testudos.cli_common import fail
 from testudos.coverage import CoverageResult, check_coverage_available
 from testudos.coverage_cli import (
     check_coverage_source,
@@ -595,8 +596,7 @@ def run(
     json_mode = format == "json"
 
     if output is not None and not json_mode:
-        print_error("--output is only supported with --format json")
-        raise typer.Exit(1) from None
+        fail("--output is only supported with --format json")
 
     effective_offline = offline or _offline_from_env()
     if effective_offline and not json_mode:
@@ -606,13 +606,15 @@ def run(
     if discover:
         discovered_config = WorkspaceConfig.auto_discover(path)
         if not discovered_config.packages:
-            print_error(f"No packages found under {path}")
-            raise typer.Exit(1) from None
+            fail(f"No packages found under {path}", json_mode=json_mode, output=output)
 
         # Check uv is available (skip for dry-run)
         if not dry_run and not check_uv_available():
-            print_error("uv not found. Install from [link]https://docs.astral.sh/uv/[/link]")
-            raise typer.Exit(1) from None
+            fail(
+                "uv not found. Install from [link]https://docs.astral.sh/uv/[/link]",
+                json_mode=json_mode,
+                output=output,
+            )
 
         discovered_paths = [pkg.path for pkg in discovered_config.packages]
         run_workspace(
@@ -664,8 +666,11 @@ def run(
 
     # Check uv is available (skip for dry-run)
     if not dry_run and not check_uv_available():
-        print_error("uv not found. Install from [link]https://docs.astral.sh/uv/[/link]")
-        raise typer.Exit(1) from None
+        fail(
+            "uv not found. Install from [link]https://docs.astral.sh/uv/[/link]",
+            json_mode=json_mode,
+            output=output,
+        )
 
     # Route to multi-package or single-package mode
     if len(all_paths) > 1:
@@ -712,19 +717,16 @@ def run(
             offline=effective_offline,
         )
     except Exception as e:
-        print_error(f"Loading config: {e}")
-        raise typer.Exit(1) from None
+        fail(f"Loading config: {e}", json_mode=json_mode, output=output)
 
     # Resolve versions
     try:
         test_versions = runner.versions
     except VersionResolutionError as e:
-        print_error(str(e))
-        raise typer.Exit(1) from None
+        fail(str(e), json_mode=json_mode, output=output)
 
     if not test_versions:
-        print_error("No Python versions to test")
-        raise typer.Exit(1) from None
+        fail("No Python versions to test", json_mode=json_mode, output=output)
 
     # Determine coverage settings
     coverage_settings = resolve_coverage_settings(
@@ -743,15 +745,20 @@ def run(
     # measured is the one checked here. Continuing would measure nothing and
     # reach a coverage verdict on no data at all.
     if enable_coverage and not check_coverage_source(path, effective_coverage_source):
-        raise typer.Exit(1) from None
+        fail(
+            "Coverage would measure nothing; see the source reported above",
+            json_mode=json_mode,
+            output=output,
+        )
 
     # Check coverage is available if enabled
     if enable_coverage and not dry_run and not check_coverage_available():
-        print_error(
+        fail(
             "coverage not found. Install with: pip install coverage\n"
-            "Or add coverage to your project dependencies."
+            "Or add coverage to your project dependencies.",
+            json_mode=json_mode,
+            output=output,
         )
-        raise typer.Exit(1) from None
 
     # Create run options
     # Options carry what the user asked for; RunPlan.from_options is the one
@@ -780,8 +787,7 @@ def run(
     try:
         plan = runner.plan(options)
     except CommandValidationError as e:
-        print_error(str(e))
-        raise typer.Exit(1) from None
+        fail(str(e), json_mode=json_mode, output=output)
 
     # --jobs caps concurrency within the parallel executor and is read
     # nowhere else, so on a sequential run it does nothing. Checked against

@@ -44,14 +44,14 @@ class TestCoverageCombineCommand:
             result = runner.invoke(app, ["coverage", "combine", str(tmp_path)])
 
         assert result.exit_code == 1
-        assert "coverage not found" in strip_ansi(result.stdout)
+        assert "coverage not found" in strip_ansi(result.stderr)
 
     def test_reports_no_data_files(self, tmp_path):
         with patch("testudos.coverage_cli.check_coverage_available", return_value=True):
             result = runner.invoke(app, ["coverage", "combine", str(tmp_path)])
 
         assert result.exit_code == 1
-        assert "No coverage data files found" in strip_ansi(result.stdout)
+        assert "No coverage data files found" in strip_ansi(result.stderr)
 
     def test_combines_and_names_the_files(self, tmp_path):
         make_data_files(tmp_path, "3.11", "3.12")
@@ -87,7 +87,7 @@ class TestCoverageCombineCommand:
             result = runner.invoke(app, ["coverage", "combine", str(tmp_path)])
 
         assert result.exit_code == 1
-        assert "disk full" in strip_ansi(result.stdout)
+        assert "disk full" in strip_ansi(result.stderr)
 
 
 class TestCoverageReportCommand:
@@ -98,14 +98,14 @@ class TestCoverageReportCommand:
             result = runner.invoke(app, ["coverage", "report", str(tmp_path)])
 
         assert result.exit_code == 1
-        assert "coverage not found" in strip_ansi(result.stdout)
+        assert "coverage not found" in strip_ansi(result.stderr)
 
     def test_reports_no_data(self, tmp_path):
         with patch("testudos.coverage_cli.check_coverage_available", return_value=True):
             result = runner.invoke(app, ["coverage", "report", str(tmp_path)])
 
         assert result.exit_code == 1
-        assert "No coverage data found" in strip_ansi(result.stdout)
+        assert "No coverage data found" in strip_ansi(result.stderr)
 
     def test_prefers_the_combined_data_file(self, tmp_path):
         make_data_files(tmp_path, "3.11")
@@ -255,7 +255,7 @@ class TestCoverageReportCommand:
             result = runner.invoke(app, ["coverage", "report", str(tmp_path), "--fail-under", "80"])
 
         assert result.exit_code == 1
-        assert "below 80%" in strip_ansi(result.stdout)
+        assert "below 80%" in strip_ansi(result.stderr)
 
 
 class TestTerminalReportReachesTheTerminal:

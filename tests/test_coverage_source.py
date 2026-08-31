@@ -305,7 +305,7 @@ coverage = true
         result = cli_runner.invoke(app, ["run", str(tmp_path), "--offline", "--dry-run"])
 
         assert result.exit_code == 1
-        output = strip_ansi(result.stdout).replace("\n", " ")
+        output = strip_ansi(result.stderr).replace("\n", " ")
         assert "Coverage source not found" in output
         assert "coverage-source" in output
 
@@ -671,7 +671,7 @@ test-command = "pytest"
             )
 
         assert result.exit_code == 1
-        assert "does-not-exist" in result.stdout
+        assert "does-not-exist" in result.stderr
 
     def test_no_warning_when_coverage_source_exists(self, temp_project, mock_runner):
         """Test that no warning is printed when the coverage source directory exists."""

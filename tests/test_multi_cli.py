@@ -183,7 +183,7 @@ class TestMultiPackageRouting:
         result = runner.invoke(app, ["run", str(tmp_path), "--discover"])
 
         assert result.exit_code == 1
-        assert "No packages found" in strip_ansi(result.stdout)
+        assert "No packages found" in strip_ansi(result.stderr)
 
     def test_cli_options_reach_the_request(self, packages):
         """The request carries user intent, unmerged with any config."""
@@ -593,7 +593,9 @@ coverage-source = ["missing-{name}"]
             self.exit_code = exit_signal.exit_code
         else:
             self.exit_code = 0
-        return strip_ansi(capsys.readouterr().out).replace("\n", " ")
+        captured = capsys.readouterr()
+        # Both streams: the plan goes to stdout, errors to stderr.
+        return strip_ansi(captured.out + captured.err).replace("\n", " ")
 
     def test_every_package_with_a_missing_source_is_named(self, packages_with_bad_source, capsys):
         output = self._dry_run(packages_with_bad_source, capsys)
@@ -654,6 +656,26 @@ coverage-source = ["missing"]
         assert "not found" not in self._dry_run([pkg, other], capsys)
 
 
+class TestWorkspaceErrorsStayOffStdout:
+    """The workspace path keeps the same promise the single-package one does."""
+
+    def test_an_execution_failure_leaves_json_on_stdout(self, packages, capsys):
+        request = WorkspaceRequest(paths=packages, options=RunOptions(), format="json")
+
+        with (
+            patch.object(MultiPackageRunner, "run_all", side_effect=RuntimeError("uv exploded")),
+            pytest.raises(typer.Exit) as exc,
+        ):
+            run_workspace(request)
+
+        captured = capsys.readouterr()
+        assert exc.value.exit_code == 1
+        payload = json.loads(captured.out)
+        assert payload["success"] is False
+        assert "uv exploded" in payload["error"]
+        assert "uv exploded" in strip_ansi(captured.err)
+
+
 class TestWorkspaceOutputPathFailures:
     """The same failure, on the path a workspace run writes through."""
 
@@ -678,7 +700,7 @@ class TestWorkspaceOutputPathFailures:
             run_workspace(request)
 
         assert exc.value.exit_code == 1
-        assert "Cannot write --output" in strip_ansi(capsys.readouterr().out)
+        assert "Cannot write --output" in strip_ansi(capsys.readouterr().err)
 
 
 class TestWorkspaceFailures:
@@ -739,7 +761,7 @@ class TestWorkspaceFailures:
                 run_workspace(request)
 
         assert exc.value.exit_code == 1
-        assert "uv exploded" in strip_ansi(capsys.readouterr().out)
+        assert "uv exploded" in strip_ansi(capsys.readouterr().err)
 
     def test_a_passing_workspace_exits_zero(self, packages):
         request = WorkspaceRequest(paths=packages, options=RunOptions())

@@ -16,6 +16,7 @@ import typer
 from rich.live import Live
 
 from testudos import ui
+from testudos.cli_common import fail
 from testudos.coverage import CoverageResult, check_coverage_available
 from testudos.coverage_cli import (
     check_coverage_source,
@@ -104,15 +105,14 @@ def run_workspace(request: WorkspaceRequest) -> None:
             max_workers=request.package_jobs,
         )
     except ValueError as e:
-        print_error(str(e))
-        raise typer.Exit(1) from None
+        fail(str(e), json_mode=json_mode, output=request.output)
 
     # Validate workspace
     errors = workspace_config.validate()
     if errors:
-        for error in errors:
+        for error in errors[:-1]:
             print_error(error)
-        raise typer.Exit(1) from None
+        fail(errors[-1], json_mode=json_mode, output=request.output)
 
     # Create multi-package runner
     try:
@@ -123,8 +123,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
             offline=request.offline,
         )
     except Exception as e:
-        print_error(f"Initializing multi-package runner: {e}")
-        raise typer.Exit(1) from None
+        fail(f"Initializing multi-package runner: {e}", json_mode=json_mode, output=request.output)
 
     # Resolve coverage settings per package: CLI options win, and each
     # package's own [tool.testudos] supplies the rest, exactly as the
@@ -159,14 +158,19 @@ def run_workspace(request: WorkspaceRequest) -> None:
         if (settings := package_coverage[pkg.display_name]).enabled
     ]
     if not all(checked):
-        raise typer.Exit(1) from None
+        fail(
+            "Coverage would measure nothing; see the sources reported above",
+            json_mode=json_mode,
+            output=request.output,
+        )
 
     if any_coverage and not options.dry_run and not check_coverage_available():
-        print_error(
+        fail(
             "coverage not found. Install with: pip install coverage\n"
-            "Or add coverage to your project dependencies."
+            "Or add coverage to your project dependencies.",
+            json_mode=json_mode,
+            output=request.output,
         )
-        raise typer.Exit(1) from None
 
     # Same check the single-package path makes: --jobs caps concurrency
     # within the parallel executor and does nothing on a sequential run. Any
@@ -231,8 +235,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
                 multi_runner, options, show_versions=request.verbose
             )
     except Exception as e:
-        print_error(f"Test execution failed: {e}")
-        raise typer.Exit(1) from None
+        fail(f"Test execution failed: {e}", json_mode=json_mode, output=request.output)
     wall_clock_time = time.monotonic() - start_time
 
     if not json_mode:

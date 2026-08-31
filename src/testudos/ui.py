@@ -30,10 +30,11 @@ if TYPE_CHECKING:
 # ui.py, while everything cli.py printed itself stayed coloured.
 console = Console()
 
-# Rich console for anything that is not the run's output. Warnings go here so
-# that ``--format json`` keeps stdout parseable: a degraded version matrix has
-# to be reported *and* must not be reported into the middle of a JSON
-# document. Read it through the module, for the same reason as ``console``.
+# Rich console for anything that is not the run's output. Errors and warnings
+# go here so that ``--format json`` keeps stdout parseable: a degraded version
+# matrix, or a failure, has to be reported *and* must not be reported into the
+# middle of a JSON document. Read it through the module, for the same reason
+# as ``console``.
 err_console = Console(stderr=True)
 
 
@@ -410,12 +411,17 @@ def display_versions_table(
 
 
 def print_error(message: str) -> None:
-    """Print an error message.
+    """Print an error message, to stderr.
+
+    Not stdout: the tool takes real care to keep stdout pure JSON under
+    ``--format json`` -- skipping Rich displays, passing ``quiet=json_mode``,
+    gating every info print -- and every error path used to defeat that by
+    emitting wrapped, styled prose where a parser expects a document.
 
     Args:
         message: Error message to display
     """
-    console.print(f"[red]Error:[/red] {message}")
+    err_console.print(f"[red]Error:[/red] {message}")
 
 
 def print_info(message: str) -> None:
