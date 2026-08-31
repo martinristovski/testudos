@@ -383,3 +383,64 @@ class TestWorkspaceConfig:
         )
         errors = config.validate()
         assert any("at least 1" in e for e in errors)
+
+
+class TestDiscoveryIncludesTheRoot:
+    """The root is a package when it says it is.
+
+    Regression: the root's own pyproject.toml was skipped unconditionally,
+    so `--discover` failed with "No packages found" on a single-package
+    repository -- testudos does this to its own -- and, in a monorepo whose
+    root is also distributable, left that package untested behind a count
+    that looked plausible.
+    """
+
+    @staticmethod
+    def _package(path: Path, name: str) -> Path:
+        path.mkdir(parents=True, exist_ok=True)
+        (path / "pyproject.toml").write_text(
+            f'[project]\nname = "{name}"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n'
+        )
+        return path
+
+    def test_a_single_package_repository_is_discovered(self, tmp_path: Path) -> None:
+        self._package(tmp_path, "solo")
+
+        config = WorkspaceConfig.auto_discover(tmp_path)
+
+        assert [pkg.display_name for pkg in config.packages] == ["solo"]
+
+    def test_a_monorepo_root_package_is_included(self, tmp_path: Path) -> None:
+        self._package(tmp_path, "mono")
+        self._package(tmp_path / "libs" / "a", "a")
+        self._package(tmp_path / "libs" / "b", "b")
+
+        config = WorkspaceConfig.auto_discover(tmp_path)
+
+        assert sorted(pkg.display_name for pkg in config.packages) == ["a", "b", "mono"]
+
+    def test_a_poetry_root_counts_too(self, tmp_path: Path) -> None:
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.poetry]\nname = "poetrypkg"\nversion = "0.1.0"\n'
+        )
+
+        config = WorkspaceConfig.auto_discover(tmp_path)
+
+        assert [pkg.display_name for pkg in config.packages] == ["poetrypkg"]
+
+    def test_a_settings_only_root_is_still_skipped(self, tmp_path: Path) -> None:
+        """A root holding only tool configuration is not a package."""
+        (tmp_path / "pyproject.toml").write_text("[tool.ruff]\nline-length = 100\n")
+        self._package(tmp_path / "libs" / "a", "a")
+
+        config = WorkspaceConfig.auto_discover(tmp_path)
+
+        assert [pkg.display_name for pkg in config.packages] == ["a"]
+
+    def test_an_unreadable_root_is_not_a_package(self, tmp_path: Path) -> None:
+        (tmp_path / "pyproject.toml").write_text("{not toml")
+        self._package(tmp_path / "libs" / "a", "a")
+
+        config = WorkspaceConfig.auto_discover(tmp_path)
+
+        assert [pkg.display_name for pkg in config.packages] == ["a"]
