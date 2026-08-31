@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.21] - 2026-08-31
+
+### Documentation
+- `docs/ARCHITECTURE.md`'s module diagram says what it is. It drew 14 edges
+  of a 51-edge runtime graph and read as complete, understating coupling in
+  the one place a reader checks it. It is now labelled as orchestration flow,
+  the `executor -> runner` `TYPE_CHECKING` edge is drawn explicitly (the one
+  mutual dependency in the codebase, and the one a reader would most want to
+  see), and a layer table records the acyclic structure -- including the two
+  edges that run against it, `versions -> ui` and `workspace -> ui`.
+
 ## [0.33.20] - 2026-08-31
 
 ### Changed

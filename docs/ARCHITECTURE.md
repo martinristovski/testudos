@@ -78,11 +78,47 @@ flowchart TB
     Runner --> Versions
     Runner --> Exec
     Exec --> Cov
+    Exec -.->|TYPE_CHECKING| Runner
     Versions --> EOL["endoflife.date"]
     Config --> PyProject["pyproject.toml"]
     Versions --> PyProject
     Exec --> UV["uv run --isolated"]
 ```
+
+The diagram is orchestration flow, not the import graph: it shows how a run
+travels through the modules, and leaves out the leaf utilities almost
+everything depends on (`python_version`, `tools`) and the edges into
+`ui`/`output`. The real graph has 51 runtime edges against the 14 drawn here,
+so read the source for coupling and this for shape.
+
+The one edge worth drawing anyway is the dotted one. Every `executor.py`
+entry point takes a `RunPlan`, but `RunPlan` lives in `runner.py`, which
+imports `executor` -- so the dependency is mutual at the type level and is
+broken with `if TYPE_CHECKING:`. There is no runtime cycle; this is the only
+place the graph is not a plain tree.
+
+### Layers
+
+The runtime import graph is acyclic. Ordered by what depends on what:
+
+| Layer | Modules |
+|---|---|
+| L0 | `python_version`, `tools` — stdlib only |
+| L1 | `config`, `versions`, `coverage`, `workspace` |
+| L2 | `executor` |
+| L3 | `runner`, `ui` |
+| L4 | `multi_runner`, `output`, `coverage_cli` |
+| L5 | `cli_common` |
+| L6 | `multi_cli` |
+| L7 | `cli` |
+
+Two edges run the other way, and both are the same thing: `versions.py` and
+`workspace.py` each import one function from `ui` to report something at the
+moment it happens — a version matrix that had to fall back, a package name
+that would not parse. Nothing else below L3 depends on presentation, and
+these two are worth knowing about rather than glossing: they are why the
+layering is a description of the code rather than an invariant the code
+enforces.
 
 ---
 
