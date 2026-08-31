@@ -119,10 +119,16 @@ def _display_dry_run(plan: RunPlan) -> None:
 
     ui.console.print(table)
 
-    # Commands that would be executed
+    # Commands that would be executed.
+    #
+    # soft_wrap: these are data, not prose. The console wraps at its width,
+    # which defaults to 80 whenever stdout is not a terminal, so a moderately
+    # long project path came back broken mid-token -- `--dry-run > plan.txt`
+    # produced a command that will not run, which is the one thing --dry-run
+    # exists to show.
     ui.console.print("\n[bold]Commands that would be executed:[/bold]")
     for cmd in plan.commands:
-        ui.console.print(f"  [dim]$[/dim] {cmd}")
+        ui.console.print(f"  [dim]$[/dim] {cmd}", soft_wrap=True)
 
 
 async def _run_parallel_with_display_async(

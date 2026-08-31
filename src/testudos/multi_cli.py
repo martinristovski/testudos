@@ -444,7 +444,8 @@ def _display_multi_package_dry_run(
             ui.console.print(f"  Versions: {', '.join(plan.versions)}")
             ui.console.print("  Commands that would be executed:")
             for cmd in plan.commands:
-                ui.console.print(f"    [dim]$[/dim] {cmd}")
+                # soft_wrap: a command is data. See _display_dry_run().
+                ui.console.print(f"    [dim]$[/dim] {cmd}", soft_wrap=True)
         ui.console.print("")
 
 

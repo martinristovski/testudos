@@ -775,6 +775,56 @@ parallel = true
         assert json.loads(result.stdout)["dry_run"] is True
 
 
+class TestDryRunCommandsAreCopyable:
+    """`--dry-run` exists to show the command that will actually run.
+
+    Regression: commands went through the Rich console, which hard-wraps at
+    the console width -- 80 whenever stdout is not a terminal. Redirected to
+    a file or read from a CI log, a moderately long project path came back
+    split mid-token, so the command shown would not run.
+    """
+
+    @staticmethod
+    def _project(tmp_path, name="probe"):
+        deep = tmp_path / ("d" * 60) / ("e" * 60) / "pkg"
+        deep.mkdir(parents=True)
+        (deep / "pyproject.toml").write_text(
+            f'[project]\nname = "{name}"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n'
+            '\n[tool.testudos]\npython-versions = ["3.11"]\n'
+        )
+        return deep
+
+    @staticmethod
+    def _command_lines(output):
+        return [line.strip() for line in output.splitlines() if line.strip().startswith("$ ")]
+
+    def test_a_single_package_command_is_one_line(self, tmp_path):
+        project = self._project(tmp_path)
+
+        result = runner.invoke(app, ["run", str(project), "--offline", "--dry-run"])
+
+        assert result.exit_code == 0, result.stdout
+        commands = self._command_lines(strip_ansi(result.stdout))
+        assert commands
+        for command in commands:
+            assert str(project) in command
+
+    def test_a_workspace_command_is_one_line(self, tmp_path):
+        first = self._project(tmp_path / "one", name="one")
+        second = self._project(tmp_path / "two", name="two")
+
+        result = runner.invoke(
+            app,
+            ["run", str(first), "--package", str(second), "--offline", "--dry-run"],
+        )
+
+        assert result.exit_code == 0, result.stdout + result.stderr
+        commands = self._command_lines(strip_ansi(result.stdout))
+        assert len(commands) == 2
+        assert any(str(first) in command for command in commands)
+        assert any(str(second) in command for command in commands)
+
+
 class TestInvalidRequiresPythonIsReported:
     """Both commands report it rather than raising through Typer."""
 

@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.2] - 2026-08-31
+
+### Fixed
+- `--dry-run` prints commands that can be copied and run. They went through
+  the Rich console, which hard-wraps at the console width -- 80 whenever
+  stdout is not a terminal -- so `testudos run --dry-run > plan.txt` on a
+  project with a moderately long path produced a command broken mid-token,
+  which is the one thing `--dry-run` exists not to do. Command lines are now
+  printed with `soft_wrap`, as are errors and warnings, whose text was
+  wrapped mid-sentence for the same reason.
+  ([#133](https://github.com/martinristovski/testudos/issues/133))
+
 ## [0.33.1] - 2026-08-31
 
 ### Fixed
