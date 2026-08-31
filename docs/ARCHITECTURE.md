@@ -362,6 +362,16 @@ unconditionally made `--discover` fail with "No packages found" on a
 single-package repository, testudos' own included, and silently left a
 distributable root untested in a monorepo.
 
+Display names are made unique at construction. Two packages declaring the
+same `[project].name` used to abort the whole workspace -- exit 1, nothing
+tested, for packages `--discover` found on the user's behalf. The guard was
+load-bearing rather than cosmetic: `_contexts`, `WorkspaceResult.package_results`
+and `multi_cli.package_coverage` are all keyed by display name, so dropping
+it would have silently lost one of the two from the run and from every count.
+`WorkspaceConfig.__post_init__` renames a collision to `shared (libs/a)`
+instead, relative to what the colliding packages have in common, and
+`validate()` keeps the duplicate check as a backstop.
+
 ---
 
 ## Safety

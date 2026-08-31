@@ -6,6 +6,7 @@ packages in a workspace or monorepo setup.
 
 from __future__ import annotations
 
+import os
 import sys
 
 if sys.version_info >= (3, 11):
@@ -248,6 +249,55 @@ class WorkspaceResult:
         }
 
 
+def _disambiguate_names(packages: list[PackageSpec]) -> None:
+    """Give packages that share a name a distinguishable one.
+
+    Two packages declaring the same ``[project].name`` used to abort the
+    whole workspace -- "Duplicate package name: shared", exit 1, nothing
+    tested -- for packages ``--discover`` found on the user's behalf. The
+    guard was load-bearing rather than cosmetic: the runner's contexts, the
+    workspace results and the per-package coverage settings are all keyed by
+    display name, so simply dropping it would silently lose one of the two
+    from the run and from every count.
+
+    Making the name unique keeps that key sound and puts the difference where
+    a reader needs it: ``shared (libs/a)`` and ``shared (libs/b)``. Paths are
+    shown relative to what the packages have in common, which is the part
+    that differs.
+
+    Args:
+        packages: The workspace's packages, renamed in place
+    """
+    by_name: dict[str, list[PackageSpec]] = {}
+    for pkg in packages:
+        by_name.setdefault(pkg.display_name, []).append(pkg)
+
+    collisions = [group for group in by_name.values() if len(group) > 1]
+    if not collisions:
+        return
+
+    for group in collisions:
+        shared = _common_parent([pkg.path for pkg in group])
+        for pkg in group:
+            try:
+                where = pkg.path.relative_to(shared)
+            except ValueError:  # pragma: no cover - defensive
+                where = pkg.path
+            pkg.name = f"{pkg.display_name} ({where})"
+
+
+def _common_parent(paths: list[Path]) -> Path:
+    """The deepest directory every path is under.
+
+    Falls back to the filesystem root rather than raising, so paths on
+    different drives (Windows) still produce a name.
+    """
+    try:
+        return Path(os.path.commonpath([str(path) for path in paths]))
+    except ValueError:  # pragma: no cover - different drives
+        return Path(paths[0].anchor)
+
+
 @dataclass
 class WorkspaceConfig:
     """Configuration for multi-package testing.
@@ -261,6 +311,10 @@ class WorkspaceConfig:
     packages: list[PackageSpec] = field(default_factory=list)
     parallel_packages: bool = True
     max_package_workers: int | None = None
+
+    def __post_init__(self) -> None:
+        """Make every package's display name unique."""
+        _disambiguate_names(self.packages)
 
     @classmethod
     def from_paths(

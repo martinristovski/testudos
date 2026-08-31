@@ -353,8 +353,8 @@ class TestWorkspaceConfig:
         errors = config.validate()
         assert any("no pyproject.toml" in e for e in errors)
 
-    def test_validate_duplicate_names(self, tmp_path: Path) -> None:
-        """Test validate catches duplicate package names."""
+    def test_duplicate_names_are_disambiguated_not_rejected(self, tmp_path: Path) -> None:
+        """Two packages sharing a name are both tested, told apart by path."""
         pkg1 = tmp_path / "pkg1"
         pkg2 = tmp_path / "pkg2"
         pkg1.mkdir()
@@ -368,8 +368,12 @@ class TestWorkspaceConfig:
                 PackageSpec(path=pkg2, name="same-name"),
             ]
         )
-        errors = config.validate()
-        assert any("Duplicate package name" in e for e in errors)
+
+        assert config.validate() == []
+        assert sorted(pkg.display_name for pkg in config.packages) == [
+            "same-name (pkg1)",
+            "same-name (pkg2)",
+        ]
 
     def test_validate_invalid_max_workers(self, tmp_path: Path) -> None:
         """Test validate catches invalid max_package_workers."""
@@ -444,3 +448,71 @@ class TestDiscoveryIncludesTheRoot:
         config = WorkspaceConfig.auto_discover(tmp_path)
 
         assert [pkg.display_name for pkg in config.packages] == ["a"]
+
+
+class TestDuplicatePackageNames:
+    """A name collision is a display problem, not a reason to test nothing.
+
+    Regression: two discovered packages declaring the same `[project].name`
+    aborted the whole workspace -- "Duplicate package name: shared", exit 1,
+    nothing tested -- for packages `--discover` found on the user's behalf.
+    The guard was load-bearing, though: the runner's contexts, the workspace
+    results and the per-package coverage settings are all keyed by display
+    name, so the names have to stay unique.
+    """
+
+    @staticmethod
+    def _package(path: Path, name: str) -> Path:
+        path.mkdir(parents=True, exist_ok=True)
+        (path / "pyproject.toml").write_text(
+            f'[project]\nname = "{name}"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n'
+        )
+        return path
+
+    def test_discovery_keeps_both_packages(self, tmp_path: Path) -> None:
+        self._package(tmp_path / "libs" / "a", "shared")
+        self._package(tmp_path / "libs" / "b", "shared")
+
+        config = WorkspaceConfig.auto_discover(tmp_path)
+
+        assert config.validate() == []
+        assert sorted(pkg.display_name for pkg in config.packages) == [
+            "shared (a)",
+            "shared (b)",
+        ]
+
+    def test_the_path_shown_is_what_differs(self, tmp_path: Path) -> None:
+        self._package(tmp_path / "one" / "deep" / "a", "shared")
+        self._package(tmp_path / "two" / "deep" / "b", "shared")
+
+        config = WorkspaceConfig.auto_discover(tmp_path)
+
+        assert sorted(pkg.display_name for pkg in config.packages) == [
+            "shared (one/deep/a)",
+            "shared (two/deep/b)",
+        ]
+
+    def test_an_uncontested_name_is_left_alone(self, tmp_path: Path) -> None:
+        self._package(tmp_path / "libs" / "a", "alpha")
+        self._package(tmp_path / "libs" / "b", "beta")
+
+        config = WorkspaceConfig.auto_discover(tmp_path)
+
+        assert sorted(pkg.display_name for pkg in config.packages) == ["alpha", "beta"]
+
+    def test_three_of_a_kind(self, tmp_path: Path) -> None:
+        for where in ("a", "b", "c"):
+            self._package(tmp_path / "libs" / where, "shared")
+
+        config = WorkspaceConfig.auto_discover(tmp_path)
+
+        assert len({pkg.display_name for pkg in config.packages}) == 3
+
+    def test_explicit_paths_are_disambiguated_too(self, tmp_path: Path) -> None:
+        first = self._package(tmp_path / "libs" / "a", "shared")
+        second = self._package(tmp_path / "libs" / "b", "shared")
+
+        config = WorkspaceConfig.from_paths([first, second])
+
+        assert config.validate() == []
+        assert len({pkg.display_name for pkg in config.packages}) == 2
