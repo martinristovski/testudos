@@ -16,6 +16,7 @@ from testudos.versions import (
     SupportedVersion,
     VersionResolutionError,
     _is_prerelease_cycle,
+    _save_cache,
     get_supported_python_versions,
     get_supported_versions,
     parse_requires_python,
@@ -677,6 +678,74 @@ class TestUnusableCacheFallsThrough:
         assert [p.name for p in temp_cache_config.cache_dir.iterdir()] == [
             temp_cache_config.cache_file.name
         ]
+
+
+class TestDegenerateApiResponse:
+    """A response that yields no cycles is a failure, not an answer.
+
+    Regression: an empty parse result raised nothing, so it was returned
+    with no warning and written to the cache, where it served "no Python is
+    supported" for the full 24-hour TTL -- long after the API recovered.
+    Every run in that window died with "No Python versions found ...
+    Supported versions: ".
+    """
+
+    def test_an_empty_response_falls_back_and_warns(self, temp_cache_config):
+        with patch("testudos.versions._fetch_from_api", return_value=[]):
+            with pytest.warns(UserWarning, match="bundled fallback versions"):
+                versions = get_supported_versions()
+
+        assert [v.cycle for v in versions] == FALLBACK_VERSIONS
+
+    def test_an_empty_response_is_not_cached(self, temp_cache_config):
+        with patch("testudos.versions._fetch_from_api", return_value=[]):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                get_supported_versions()
+
+        assert not temp_cache_config.cache_file.exists()
+
+    def test_an_empty_response_prefers_a_stale_cache(self, temp_cache_config):
+        temp_cache_config.cache_file.write_text(
+            json.dumps(
+                {
+                    "timestamp": (datetime.now() - timedelta(days=7)).isoformat(),
+                    "versions": ["3.11", "3.12"],
+                    "prereleases": [],
+                }
+            )
+        )
+
+        with patch("testudos.versions._fetch_from_api", return_value=[]):
+            with pytest.warns(UserWarning, match="using cached version data"):
+                versions = get_supported_versions()
+
+        assert [v.cycle for v in versions] == ["3.11", "3.12"]
+
+    def test_a_cache_holding_no_versions_is_not_usable(self, temp_cache_config):
+        """A cache poisoned by an older testudos must not be believed."""
+        temp_cache_config.cache_file.write_text(
+            json.dumps(
+                {
+                    "timestamp": datetime.now().isoformat(),
+                    "versions": [],
+                    "prereleases": [],
+                }
+            )
+        )
+
+        with patch(
+            "testudos.versions._fetch_from_api", return_value=[SupportedVersion("3.13")]
+        ) as mock_fetch:
+            versions = get_supported_versions()
+
+        mock_fetch.assert_called_once()
+        assert [v.cycle for v in versions] == ["3.13"]
+
+    def test_saving_no_versions_writes_nothing(self, temp_cache_config):
+        _save_cache([])
+
+        assert not temp_cache_config.cache_file.exists()
 
 
 class TestEndoflifeApiContract:

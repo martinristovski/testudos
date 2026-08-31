@@ -112,7 +112,11 @@ and their release status separately, so it stays readable by versions of
 testudos that predate pre-release tracking.
 
 The fallback chain, in order: fresh cache → API → stale cache → the bundled
-`FALLBACK_VERSIONS` list. Each fallback warns. The API gets two attempts at a
+`FALLBACK_VERSIONS` list. Each fallback warns. A step that yields *no cycles*
+counts as a failure and moves to the next one — an empty API response, or a
+cache holding an empty list, is never an answer, and an empty result is never
+written to the cache. Taken as one, it was returned silently and cached,
+serving "no Python is supported" for the whole TTL. The API gets two attempts at a
 5-second timeout with a short pause between them; the budget is deliberately
 small because this runs before any test starts and a stale cache is a
 perfectly good answer.
