@@ -421,7 +421,7 @@ def print_error(message: str) -> None:
     Args:
         message: Error message to display
     """
-    err_console.print(f"[red]Error:[/red] {message}")
+    err_console.print(f"[red]Error:[/red] {message}", soft_wrap=True)
 
 
 def print_info(message: str) -> None:
@@ -443,7 +443,7 @@ def print_warning(message: str) -> None:
     Args:
         message: Warning message to display
     """
-    err_console.print(f"[yellow]Warning:[/yellow] {message}")
+    err_console.print(f"[yellow]Warning:[/yellow] {message}", soft_wrap=True)
 
 
 def display_coverage_summary(summary: CoverageSummary) -> None:
