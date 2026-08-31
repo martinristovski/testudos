@@ -406,6 +406,122 @@ class TestCombineNamesVersionSkew:
         assert "different version" not in result.error
 
 
+class TestPartialCombineIsAFailure:
+    """`coverage combine` exits 0 when only *some* inputs are unreadable.
+
+    Regression: only the exit code was inspected, so a version whose data
+    coverage could not read was dropped from the combined report in silence
+    -- and `--coverage-fail-under` was then checked against the versions that
+    were left, and reported green. The skew hint was unreachable in exactly
+    the case it was written for.
+    """
+
+    def setup_method(self):
+        host_coverage_version.cache_clear()
+
+    def teardown_method(self):
+        host_coverage_version.cache_clear()
+
+    async def test_a_skipped_input_fails_the_combine(self, tmp_path):
+        """The real shape: exit 0, the complaint on stdout."""
+        coverage_dir = ensure_coverage_dir(tmp_path)
+        good = coverage_dir / ".coverage.3.11"
+        bad = coverage_dir / ".coverage.3.12"
+        good.touch()
+        bad.touch()
+
+        proc = AsyncMock()
+        proc.communicate.return_value = (
+            b"Combined data file .coverage.3.11\n"
+            b"Couldn't combine data file .coverage.3.12: Couldn't use data file "
+            b"'.coverage.3.12': wrong schema: 99 instead of 7\n",
+            b"",
+        )
+        proc.returncode = 0
+
+        with patch("asyncio.create_subprocess_exec", return_value=proc):
+            result = await run_coverage_combine(tmp_path, [good, bad])
+
+        assert result.success is False
+        assert ".coverage.3.12" in result.error
+        assert "wrong schema" in result.error
+
+    async def test_the_skew_hint_reaches_the_partial_case(self, tmp_path):
+        coverage_dir = ensure_coverage_dir(tmp_path)
+        data_file = coverage_dir / ".coverage.3.11"
+        data_file.touch()
+
+        proc = AsyncMock()
+        proc.communicate.return_value = (
+            b"Couldn't combine data file .coverage.3.11: Couldn't use data file "
+            b"'.coverage.3.11': wrong schema: 99 instead of 7\n",
+            b"",
+        )
+        proc.returncode = 0
+
+        with patch("testudos.coverage.subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0, stdout="Coverage.py, version 7.6.0\n")
+            with patch("asyncio.create_subprocess_exec", return_value=proc):
+                result = await run_coverage_combine(tmp_path, [data_file])
+
+        assert result.success is False
+        assert "different version" in result.error
+        assert "coverage 7.6.0" in result.error
+
+    async def test_a_duplicate_is_not_a_failure(self, tmp_path):
+        """ "Skipping duplicate data" is combine doing its job."""
+        coverage_dir = ensure_coverage_dir(tmp_path)
+        data_file = coverage_dir / ".coverage.3.11"
+        data_file.touch()
+
+        proc = AsyncMock()
+        proc.communicate.return_value = (
+            b"Combined data file .coverage.3.11\nSkipping duplicate data .coverage.3.12\n",
+            b"",
+        )
+        proc.returncode = 0
+
+        with patch("asyncio.create_subprocess_exec", return_value=proc):
+            result = await run_coverage_combine(tmp_path, [data_file])
+
+        assert result.success is True
+
+    async def test_a_silent_total_failure_still_says_something(self, tmp_path):
+        """With warnings disabled there is nothing on stderr to report."""
+        coverage_dir = ensure_coverage_dir(tmp_path)
+        data_file = coverage_dir / ".coverage.3.11"
+        data_file.touch()
+
+        proc = AsyncMock()
+        proc.communicate.return_value = (b"No usable data files\n", b"")
+        proc.returncode = 1
+
+        with patch("asyncio.create_subprocess_exec", return_value=proc):
+            result = await run_coverage_combine(tmp_path, [data_file])
+
+        assert result.success is False
+        assert "No usable data files" in result.error
+        assert "Unknown error" not in result.error
+
+    async def test_a_real_partial_skew_is_caught(self, tmp_path):
+        """End to end against real `coverage combine`, no mocks."""
+        (tmp_path / "m.py").write_text("x = 1\n")
+        coverage_dir = ensure_coverage_dir(tmp_path)
+        good = coverage_dir / ".coverage.3.11"
+        subprocess.run(
+            ["coverage", "run", f"--data-file={good}", "--source=.", "m.py"],
+            cwd=tmp_path,
+            capture_output=True,
+        )
+        bad = coverage_dir / ".coverage.3.12"
+        bad.write_text("not a database")
+
+        result = await run_coverage_combine(tmp_path, [good, bad])
+
+        assert result.success is False
+        assert ".coverage.3.12" in result.error
+
+
 class TestTerminalReportsProduceOutput:
     """term and term-missing write to stdout, so the capture is the report.
 

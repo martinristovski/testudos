@@ -217,7 +217,11 @@ carry a schema version and a newer writer cannot be read by an older reader, so
 an unpinned `coverage` (whatever is newest on PyPI that day) breaks against a
 host copy that has fallen behind. When the host copy cannot be interrogated the
 pin is dropped, and `combine` names the skew in its error rather than leaving
-coverage's message, which names only the data file.
+coverage's message, which names only the data file. That check reads combine's
+*output*, not just its exit code: `coverage combine` exits 0 when only some
+inputs are unreadable, naming them and carrying on, so trusting the exit code
+let a version vanish from the combined report while the threshold was checked
+against what was left.
 
 `--source` matters more than it looks: coverage collects nothing at all from a
 source that does not exist, the test run still exits 0, and every report format
