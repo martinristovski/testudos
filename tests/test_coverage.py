@@ -288,16 +288,18 @@ class TestDataFileOrdering:
 class TestCheckCoverageAvailable:
     """Tests for coverage availability check."""
 
-    @patch("testudos.coverage.subprocess.run")
-    def test_coverage_available(self, mock_run):
+    @patch("testudos.tools.subprocess.Popen")
+    def test_coverage_available(self, mock_popen):
         """Test when coverage is available."""
-        mock_run.return_value = MagicMock(returncode=0)
+        proc = MagicMock(returncode=0)
+        proc.communicate.return_value = (b"", b"")
+        mock_popen.return_value = proc
         assert check_coverage_available() is True
 
-    @patch("testudos.coverage.subprocess.run")
-    def test_coverage_not_available(self, mock_run):
+    @patch("testudos.tools.subprocess.Popen")
+    def test_coverage_not_available(self, mock_popen):
         """Test when coverage is not available."""
-        mock_run.side_effect = FileNotFoundError()
+        mock_popen.side_effect = FileNotFoundError()
         assert check_coverage_available() is False
 
 

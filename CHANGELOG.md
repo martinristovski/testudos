@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.11] - 2026-08-31
+
+### Fixed
+- The pre-flight `uv` and `coverage` checks no longer leave orphaned
+  processes behind when a tool hangs. `subprocess.run(..., timeout=...)` kills
+  the direct child only, so anything a hanging shim had forked -- the shape of
+  a `uv` wrapper waiting on a stale network mount -- survived the check and
+  the whole run. The check itself always returned promptly; the leaked
+  processes were the defect. It now spawns into its own process group and
+  signals the group on timeout, then reaps the child and closes the pipes.
+
+### Changed
+- Process-tree termination moved from `executor.py` to `tools.py`, which both
+  the executor and the pre-flight check already depend on. The alternative
+  was a second copy of process-group handling; `tools.py` stays stdlib-only.
+
 ## [0.33.10] - 2026-08-31
 
 ### Fixed

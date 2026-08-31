@@ -99,21 +99,25 @@ class TestTestResult:
 class TestCheckUvAvailable:
     """Tests for check_uv_available."""
 
+    @staticmethod
+    def _finished(returncode):
+        proc = MagicMock(returncode=returncode)
+        proc.communicate.return_value = (b"", b"")
+        return proc
+
     def test_uv_available(self):
         """Test when uv is available."""
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0)
+        with patch("testudos.tools.subprocess.Popen", return_value=self._finished(0)):
             assert check_uv_available() is True
 
     def test_uv_not_available(self):
         """Test when uv is not available."""
-        with patch("subprocess.run", side_effect=FileNotFoundError):
+        with patch("testudos.tools.subprocess.Popen", side_effect=FileNotFoundError):
             assert check_uv_available() is False
 
     def test_uv_returns_error(self):
         """Test when uv returns non-zero exit code."""
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=1)
+        with patch("testudos.tools.subprocess.Popen", return_value=self._finished(1)):
             assert check_uv_available() is False
 
 

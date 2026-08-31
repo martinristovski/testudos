@@ -41,7 +41,17 @@ from testudos.coverage import (
     host_coverage_pin,
 )
 from testudos.python_version import InvalidPythonVersionError, PythonVersion
-from testudos.tools import tool_available
+from testudos.tools import (
+    START_NEW_SESSION,
+    TERMINATE_GRACE_PERIOD,
+    first_signal,
+    group_of,
+    signal_group,
+    tool_available,
+)
+from testudos.tools import (
+    terminate_process_group as _terminate_process_group,
+)
 
 if TYPE_CHECKING:
     from testudos.runner import RunPlan
@@ -449,78 +459,6 @@ class TestResult:
         return any(ELISION_PREFIX in text for text in (self.output, self.error) if text)
 
 
-# How long a doomed process tree gets to exit on its own before SIGKILL.
-TERMINATE_GRACE_PERIOD = 5.0
-
-# Process groups are a POSIX concept. Windows would need
-# CREATE_NEW_PROCESS_GROUP plus taskkill; testudos is not tested there, so the
-# helpers below degrade to killing the direct child, which is what they did
-# before process groups existed.
-_HAVE_PROCESS_GROUPS = hasattr(os, "killpg") and hasattr(os, "getpgid")
-
-
-# Spawn every test process as its own process-group leader.
-#
-# ``uv run`` forks the interpreter that actually runs the tests, so the tree is
-# ``testudos -> uv -> python``. Killing only ``uv`` leaves the test process
-# alive, and since it inherited the pipes they stay open: the async executor's
-# ``await proc.wait()`` then never returned, and a timeout hung the run instead
-# of ending it. A process group is what makes the whole tree signallable.
-#
-# ``subprocess`` accepts and ignores this on Windows, so passing False there is
-# a no-op rather than a special case at each call site.
-START_NEW_SESSION = _HAVE_PROCESS_GROUPS
-
-
-def _signal_group(pgid: int, sig: int) -> None:
-    """Signal a process group, ignoring one that has already exited."""
-    with contextlib.suppress(OSError):
-        os.killpg(pgid, sig)
-
-
-def _group_of(pid: int) -> int | None:
-    """The group led by a child we spawned, or None if it does not lead one.
-
-    ``start_new_session`` makes the child its own group leader, so the group
-    id *is* the child's pid. Deriving it that way rather than asking
-    ``os.getpgid()`` matters: ``uv`` exits as soon as it has handed off to the
-    interpreter, and once the leader is reaped ``getpgid`` raises — precisely
-    when the surviving grandchild still needs killing. It is also the safer
-    failure mode, since a pid that leads no group resolves to no group at all
-    rather than to whichever group the pid happens to sit in.
-    """
-    return pid if START_NEW_SESSION else None
-
-
-def _first_signal(interrupted: bool) -> int:
-    """What to send before SIGKILL.
-
-    An interrupted run forwards SIGINT, because that is what Ctrl-C used to
-    deliver before the child got its own session: pytest handles SIGINT by
-    running fixture teardown, flushing coverage and printing a summary, and
-    dies silently on SIGTERM. A timeout is not a user interrupt, so it asks
-    for a plain SIGTERM.
-    """
-    return signal.SIGINT if interrupted else signal.SIGTERM
-
-
-def _terminate_process_group(proc: subprocess.Popen[bytes], *, interrupted: bool = False) -> None:
-    """Stop a test run and everything it started."""
-    pgid = _group_of(proc.pid)
-    if pgid is None:
-        proc.kill()
-        return
-
-    _signal_group(pgid, _first_signal(interrupted))
-    try:
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            proc.wait(timeout=TERMINATE_GRACE_PERIOD)
-    finally:
-        # In a finally so a second Ctrl-C landing in the wait above cannot
-        # skip it: a tree that ignored the first signal must still be killed.
-        _signal_group(pgid, signal.SIGKILL)
-
-
 async def _terminate_process_group_async(
     proc: asyncio.subprocess.Process, *, interrupted: bool = False
 ) -> None:
@@ -530,12 +468,12 @@ async def _terminate_process_group_async(
     ``await proc.wait()`` that a surviving grandchild could block forever, so
     no path through this function may be able to do that again.
     """
-    pgid = _group_of(proc.pid)
+    pgid = group_of(proc.pid)
     if pgid is None:
         with contextlib.suppress(ProcessLookupError):
             proc.kill()
     else:
-        _signal_group(pgid, _first_signal(interrupted))
+        signal_group(pgid, first_signal(interrupted))
 
     try:
         # CancelledError is suppressed too: this runs while the task is being
@@ -544,7 +482,7 @@ async def _terminate_process_group_async(
             await asyncio.wait_for(proc.wait(), timeout=TERMINATE_GRACE_PERIOD)
     finally:
         if pgid is not None:
-            _signal_group(pgid, signal.SIGKILL)
+            signal_group(pgid, signal.SIGKILL)
 
 
 def check_uv_available() -> bool:
