@@ -530,7 +530,9 @@ class TestWorkspaceJobsWithoutParallel:
     def _dry_run(self, paths, capsys, **options):
         request = WorkspaceRequest(paths=paths, options=RunOptions(dry_run=True, **options))
         run_workspace(request)
-        return strip_ansi(capsys.readouterr().out).replace("\n", " ")
+        captured = capsys.readouterr()
+        # Both streams: the plan goes to stdout, warnings to stderr.
+        return strip_ansi(captured.out + captured.err).replace("\n", " ")
 
     def test_jobs_alone_warns(self, packages, capsys):
         assert "--jobs has no effect" in self._dry_run(packages, capsys, max_jobs=4)

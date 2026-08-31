@@ -112,7 +112,14 @@ and their release status separately, so it stays readable by versions of
 testudos that predate pre-release tracking.
 
 The fallback chain, in order: fresh cache → API → stale cache → the bundled
-`FALLBACK_VERSIONS` list. Each fallback warns. A step that yields *no cycles*
+`FALLBACK_VERSIONS` list. Each fallback warns — through the project's own
+`print_warning`, on **stderr**, not through `warnings.warn`, which a
+`PYTHONWARNINGS=ignore` in the environment switches off and which would
+otherwise be the whole safety story for a network failure. The step that
+answered is also recorded (`VersionSource`: `api`, `cache`, `stale-cache`,
+`fallback`) and reported as `version_source` in the `--format json` payloads,
+so a CI job can assert its matrix was resolved rather than guessed. A step
+that yields *no cycles*
 counts as a failure and moves to the next one — an empty API response, or a
 cache holding an empty list, is never an answer, and an empty result is never
 written to the cache. Taken as one, it was returned silently and cached,

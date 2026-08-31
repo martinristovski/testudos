@@ -19,7 +19,11 @@ from testudos.executor import (
     resolve_max_concurrency,
 )
 from testudos.runner import RunOptions, TestRunner
-from testudos.versions import SupportedVersion, get_supported_versions
+from testudos.versions import (
+    SupportedVersion,
+    VersionSource,
+    get_supported_versions_with_source,
+)
 from testudos.workspace import (
     PackageResult,
     PackageSpec,
@@ -74,6 +78,16 @@ class PackageRunContext:
     def config(self) -> TestudosConfig:
         """This package's configuration, or defaults if it would not load."""
         return self.runner.config if self.runner is not None else TestudosConfig()
+
+
+# How degraded each resolution is, worst last: the workspace reports the
+# least trustworthy source any of its packages resolved through.
+_SOURCE_TRUST = {
+    VersionSource.API: 0,
+    VersionSource.CACHE: 1,
+    VersionSource.STALE_CACHE: 2,
+    VersionSource.FALLBACK: 3,
+}
 
 
 class MultiPackageRunner:
@@ -143,15 +157,16 @@ class MultiPackageRunner:
         # shares it, so per-package resolution becomes a pure, fast
         # specifier match instead of blocking I/O.
         supported_by_offline: dict[bool, list[SupportedVersion]] = {}
+        source_by_offline: dict[bool, VersionSource] = {}
         if self._explicit_versions is None:
             for pkg in self.config.packages:
                 if pkg.display_name in config_errors:
                     continue
                 effective_offline = self._offline or configs[pkg.display_name].offline
                 if effective_offline not in supported_by_offline:
-                    supported_by_offline[effective_offline] = get_supported_versions(
-                        offline=effective_offline
-                    )
+                    resolution = get_supported_versions_with_source(offline=effective_offline)
+                    supported_by_offline[effective_offline] = resolution.versions
+                    source_by_offline[effective_offline] = resolution.source
 
         for pkg in self.config.packages:
             if pkg.display_name in config_errors:
@@ -169,6 +184,7 @@ class MultiPackageRunner:
                 include_prerelease=self._include_prerelease,
                 offline=self._offline,
                 supported_versions=supported_by_offline.get(effective_offline),
+                version_source=source_by_offline.get(effective_offline),
             )
             self._contexts[pkg.display_name] = PackageRunContext(
                 package=pkg,
@@ -181,6 +197,25 @@ class MultiPackageRunner:
     def packages(self) -> list[PackageSpec]:
         """Get the list of packages to test."""
         return self.config.packages
+
+    @property
+    def version_source(self) -> VersionSource | None:
+        """Where this workspace's supported-version list came from.
+
+        Workspace-wide rather than per package: the list is fetched once for
+        the whole run. With packages on different ``offline`` settings there
+        can be more than one, and the most degraded is reported -- the run
+        is only as trustworthy as its worst resolution. None before
+        ``initialize()``, and for a run given explicit versions.
+        """
+        sources = [
+            ctx.runner.version_source
+            for ctx in self._contexts.values()
+            if ctx.runner is not None and ctx.runner.version_source is not None
+        ]
+        if not sources:
+            return None
+        return max(sources, key=_SOURCE_TRUST.__getitem__)
 
     def get_package_versions(self, package_name: str) -> list[str]:
         """Get the Python versions that will be tested for a package.

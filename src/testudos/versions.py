@@ -16,11 +16,11 @@ if sys.version_info >= (3, 11):
     import tomllib
 else:
     import tomli as tomllib  # type: ignore[import-not-found]
-import warnings
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +33,7 @@ from testudos.python_version import (
     PythonVersion,
     version_sort_key,
 )
+from testudos.ui import print_warning
 
 # API endpoint for Python version data
 ENDOFLIFE_API = "https://endoflife.date/api/python.json"
@@ -61,6 +62,34 @@ class SupportedVersion:
     cycle: str
     prerelease: bool = False
     latest: str | None = None
+
+
+class VersionSource(str, Enum):
+    """Where a run's supported-version list came from.
+
+    Recorded in the ``--format json`` payload so a CI job can assert its
+    matrix was really resolved rather than guessed: a network failure used
+    to leave nothing in the machine-readable output to tell a real matrix
+    from the bundled fallback.
+    """
+
+    API = "api"
+    CACHE = "cache"
+    STALE_CACHE = "stale-cache"
+    FALLBACK = "fallback"
+
+
+@dataclass(frozen=True)
+class VersionResolution:
+    """The supported cycles, and where they came from.
+
+    Attributes:
+        versions: The supported cycles, oldest first
+        source: Which step of the fallback chain answered
+    """
+
+    versions: list[SupportedVersion]
+    source: VersionSource
 
 
 @dataclass
@@ -401,11 +430,18 @@ def _fetch_from_api() -> list[SupportedVersion]:
     raise last_exception  # type: ignore[misc]
 
 
-def get_supported_versions(use_cache: bool = True, offline: bool = False) -> list[SupportedVersion]:
-    """Get currently supported Python cycles, flagged stable or pre-release.
+def get_supported_versions_with_source(
+    use_cache: bool = True, offline: bool = False
+) -> VersionResolution:
+    """Get the supported Python cycles, and say where they came from.
 
     Tries the endoflife.date API, then cached data, then the bundled
-    fallback list.
+    fallback. Every degradation is reported through the project's own
+    ``print_warning`` rather than the ``warnings`` module: "each fallback
+    warns" is the whole safety story for a network failure, and a
+    ``warnings.warn`` is switched off by a ``PYTHONWARNINGS=ignore`` set in
+    the environment for unrelated reasons -- which left a run silently
+    testing the bundled guess instead of the project's real matrix.
 
     Args:
         use_cache: Whether to use cached data (default: True)
@@ -413,26 +449,30 @@ def get_supported_versions(use_cache: bool = True, offline: bool = False) -> lis
             (even if expired) or bundled fallback versions (default: False)
 
     Returns:
-        List of SupportedVersion, oldest first
+        The cycles, oldest first, and the step of the chain that answered
     """
     fallback = [SupportedVersion(cycle=v) for v in FALLBACK_VERSIONS]
 
     if offline:
-        cached = _load_cache(ignore_ttl=True)
-        if cached:
-            return _cached_versions(cached)
-        warnings.warn(
-            "Offline mode: no cached version data available, using bundled fallback versions",
-            UserWarning,
-            stacklevel=2,
+        # An expired cache is what --offline asks for, so it is not a
+        # degradation and does not warn; the source still says it was stale,
+        # because a machine consumer cannot see the TTL.
+        fresh = _load_cache()
+        if fresh:
+            return VersionResolution(_cached_versions(fresh), VersionSource.CACHE)
+        stale = _load_cache(ignore_ttl=True)
+        if stale:
+            return VersionResolution(_cached_versions(stale), VersionSource.STALE_CACHE)
+        print_warning(
+            "Offline mode: no cached version data available, using bundled fallback versions"
         )
-        return fallback
+        return VersionResolution(fallback, VersionSource.FALLBACK)
 
     # Try cache first if enabled
     if use_cache:
         cached = _load_cache()
         if cached:
-            return _cached_versions(cached)
+            return VersionResolution(_cached_versions(cached), VersionSource.CACHE)
 
     # Try to fetch from API. A response that yields no cycles at all -- an
     # empty array, a CDN edge serving [], a schema change that makes every
@@ -448,26 +488,38 @@ def get_supported_versions(use_cache: bool = True, offline: bool = False) -> lis
 
     if versions:
         _save_cache(versions)
-        return versions
+        return VersionResolution(versions, VersionSource.API)
 
     # If the API failed, try the cache even if it has expired
     if use_cache:
         cached = _load_cache(ignore_ttl=True)
         if cached:
-            warnings.warn(
-                "No usable version data from endoflife.date, using cached version data",
-                UserWarning,
-                stacklevel=2,
-            )
-            return _cached_versions(cached)
+            print_warning("No usable version data from endoflife.date, using cached version data")
+            return VersionResolution(_cached_versions(cached), VersionSource.STALE_CACHE)
 
     # Fall back to bundled versions
-    warnings.warn(
-        "No usable version data from endoflife.date, using bundled fallback versions",
-        UserWarning,
-        stacklevel=2,
+    print_warning(
+        "No usable version data from endoflife.date, using bundled fallback versions; "
+        f"the matrix is a guess ({', '.join(FALLBACK_VERSIONS)}), not this project's"
     )
-    return fallback
+    return VersionResolution(fallback, VersionSource.FALLBACK)
+
+
+def get_supported_versions(use_cache: bool = True, offline: bool = False) -> list[SupportedVersion]:
+    """Get currently supported Python cycles, flagged stable or pre-release.
+
+    Tries the endoflife.date API, then cached data, then the bundled
+    fallback list.
+
+    Args:
+        use_cache: Whether to use cached data (default: True)
+        offline: If True, skip the API call entirely and use cached data
+            (even if expired) or bundled fallback versions (default: False)
+
+    Returns:
+        List of SupportedVersion, oldest first
+    """
+    return get_supported_versions_with_source(use_cache=use_cache, offline=offline).versions
 
 
 def get_supported_python_versions(use_cache: bool = True, offline: bool = False) -> list[str]:

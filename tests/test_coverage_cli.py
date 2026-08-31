@@ -197,7 +197,7 @@ class TestCoverageReportCommand:
         ):
             result = runner.invoke(app, ["coverage", "report", str(tmp_path)])
 
-        output = strip_ansi(result.stdout).replace("\n", " ")
+        output = strip_ansi(result.stderr).replace("\n", " ")
         assert "only" in output
         assert "coverage combine" in output
 

@@ -17,7 +17,12 @@ from testudos.config import TestudosConfig
 from testudos.coverage import CoverageResult, CoverageSummary
 from testudos.executor import TestResult
 from testudos.runner import RunPlan, TestRunner
-from testudos.versions import SupportedVersion, VersionResolutionError
+from testudos.versions import (
+    SupportedVersion,
+    VersionResolution,
+    VersionResolutionError,
+    VersionSource,
+)
 
 
 def strip_ansi(text: str) -> str:
@@ -70,6 +75,9 @@ def mock_runner():
         )
 
     mock.plan.side_effect = _plan
+    # A property on the spec would otherwise hand back a MagicMock, which the
+    # JSON payload cannot serialise.
+    mock.version_source = None
     return mock
 
 
@@ -703,7 +711,8 @@ class TestJobsWithoutParallel:
     def _dry_run(self, project, *args):
         result = runner.invoke(app, ["run", str(project), "--offline", "--dry-run", *args])
         assert result.exit_code == 0, result.stdout
-        return strip_ansi(result.stdout).replace("\n", " ")
+        # Both streams: the plan goes to stdout, warnings to stderr.
+        return strip_ansi(result.stdout + result.stderr).replace("\n", " ")
 
     def test_jobs_alone_warns(self, temp_project):
         assert "--jobs has no effect" in self._dry_run(temp_project, "--jobs", "4")
@@ -1395,12 +1404,15 @@ class TestVersionsCommand:
         """Test versions command displays version table."""
         with (
             patch(
-                "testudos.cli.get_supported_versions",
-                return_value=[
-                    SupportedVersion("3.11"),
-                    SupportedVersion("3.12"),
-                    SupportedVersion("3.13"),
-                ],
+                "testudos.cli.get_supported_versions_with_source",
+                return_value=VersionResolution(
+                    [
+                        SupportedVersion("3.11"),
+                        SupportedVersion("3.12"),
+                        SupportedVersion("3.13"),
+                    ],
+                    VersionSource.API,
+                ),
             ),
             patch("testudos.runner.resolve_test_versions", return_value=["3.11", "3.12"]),
         ):
@@ -1416,8 +1428,10 @@ class TestVersionsCommand:
         """Test that --offline is forwarded to version resolution functions."""
         with (
             patch(
-                "testudos.cli.get_supported_versions",
-                return_value=[SupportedVersion("3.11"), SupportedVersion("3.12")],
+                "testudos.cli.get_supported_versions_with_source",
+                return_value=VersionResolution(
+                    [SupportedVersion("3.11"), SupportedVersion("3.12")], VersionSource.API
+                ),
             ) as mock_get_supported,
             patch(
                 "testudos.runner.resolve_test_versions", return_value=["3.11", "3.12"]
@@ -1434,8 +1448,10 @@ class TestVersionsCommand:
         """Test versions command with resolution error."""
         with (
             patch(
-                "testudos.cli.get_supported_versions",
-                return_value=[SupportedVersion("3.11"), SupportedVersion("3.12")],
+                "testudos.cli.get_supported_versions_with_source",
+                return_value=VersionResolution(
+                    [SupportedVersion("3.11"), SupportedVersion("3.12")], VersionSource.API
+                ),
             ),
             patch(
                 "testudos.runner.resolve_test_versions",
@@ -1450,7 +1466,7 @@ class TestVersionsCommand:
     def test_versions_api_error(self, temp_project):
         """Test versions command when API fetch fails."""
         with patch(
-            "testudos.cli.get_supported_versions",
+            "testudos.cli.get_supported_versions_with_source",
             side_effect=httpx.ConnectError("API error"),
         ):
             result = runner.invoke(app, ["versions", str(temp_project)])
@@ -1471,12 +1487,15 @@ python-versions = ["3.11"]
 """
         )
         with patch(
-            "testudos.cli.get_supported_versions",
-            return_value=[
-                SupportedVersion("3.11"),
-                SupportedVersion("3.12"),
-                SupportedVersion("3.13"),
-            ],
+            "testudos.cli.get_supported_versions_with_source",
+            return_value=VersionResolution(
+                [
+                    SupportedVersion("3.11"),
+                    SupportedVersion("3.12"),
+                    SupportedVersion("3.13"),
+                ],
+                VersionSource.API,
+            ),
         ):
             result = runner.invoke(app, ["versions", str(tmp_path)])
 
@@ -1497,8 +1516,10 @@ offline = true
         )
         with (
             patch(
-                "testudos.cli.get_supported_versions",
-                return_value=[SupportedVersion("3.11"), SupportedVersion("3.12")],
+                "testudos.cli.get_supported_versions_with_source",
+                return_value=VersionResolution(
+                    [SupportedVersion("3.11"), SupportedVersion("3.12")], VersionSource.API
+                ),
             ) as mock_get_supported,
             patch(
                 "testudos.runner.resolve_test_versions", return_value=["3.11", "3.12"]
@@ -1525,8 +1546,8 @@ include-prerelease = true
         )
         with (
             patch(
-                "testudos.cli.get_supported_versions",
-                return_value=[SupportedVersion("3.11")],
+                "testudos.cli.get_supported_versions_with_source",
+                return_value=VersionResolution([SupportedVersion("3.11")], VersionSource.API),
             ),
             patch("testudos.runner.resolve_test_versions", return_value=["3.11"]) as mock_resolve,
         ):
@@ -1540,7 +1561,8 @@ include-prerelease = true
         supported = [SupportedVersion("3.11"), SupportedVersion("3.12")]
         with (
             patch(
-                "testudos.cli.get_supported_versions", return_value=supported
+                "testudos.cli.get_supported_versions_with_source",
+                return_value=VersionResolution(supported, VersionSource.API),
             ) as mock_get_supported,
             patch(
                 "testudos.runner.resolve_test_versions", return_value=["3.11", "3.12"]

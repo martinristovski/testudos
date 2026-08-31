@@ -48,7 +48,7 @@ from testudos.ui import (
 )
 from testudos.versions import (
     VersionResolutionError,
-    get_supported_versions,
+    get_supported_versions_with_source,
 )
 from testudos.workspace import WorkspaceConfig
 
@@ -793,7 +793,9 @@ def run(
     # Handle dry-run mode
     if dry_run:
         if json_mode:
-            _write_json_or_exit(build_dry_run_json(plan), output)
+            _write_json_or_exit(
+                build_dry_run_json(plan, version_source=runner.version_source), output
+            )
         else:
             _display_dry_run(plan)
         return
@@ -876,6 +878,7 @@ def run(
                 wall_clock_time=wall_clock_time,
                 coverage=coverage_result,
                 coverage_fail_under=coverage_settings.fail_under,
+                version_source=runner.version_source,
             ),
             output,
         )
@@ -949,15 +952,15 @@ def versions(
     # runner keeps this to a single resolution, so the API is consulted once
     # and any fallback warning is emitted once.
     try:
-        supported_versions = get_supported_versions(offline=effective_offline)
+        resolution = get_supported_versions_with_source(offline=effective_offline)
     except Exception as e:
         print_error(f"Fetching supported versions: {e}")
         raise typer.Exit(1) from None
 
-    runner.use_supported_versions(supported_versions)
+    runner.use_supported_versions(resolution.versions, resolution.source)
 
-    supported = [v.cycle for v in supported_versions]
-    prereleases = {v.cycle for v in supported_versions if v.prerelease}
+    supported = [v.cycle for v in resolution.versions]
+    prereleases = {v.cycle for v in resolution.versions if v.prerelease}
 
     # Get versions that would be tested
     try:
