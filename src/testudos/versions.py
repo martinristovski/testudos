@@ -257,15 +257,37 @@ def _load_cache(ignore_ttl: bool = False) -> dict[str, Any] | None:
     if not _valid_cache(data):
         return None
 
-    if not ignore_ttl:
-        try:
-            cached_time = datetime.fromisoformat(data["timestamp"])
-        except ValueError:
-            return None
-        if datetime.now() - cached_time > _cache_config.ttl:
-            return None
+    if not ignore_ttl and _expired(data["timestamp"]):
+        return None
 
     return dict(data)
+
+
+def _expired(timestamp: str) -> bool:
+    """Whether a cache written at ``timestamp`` is too old to use.
+
+    A timestamp that cannot be read, or cannot be compared, counts as
+    expired: nothing about the cache may fail a run, and an offset-bearing
+    ISO timestamp is valid JSON of the right shape that
+    ``datetime.now() - cached_time`` raises TypeError on -- a traceback out
+    of ``testudos run`` for a file the chain is supposed to treat as a miss.
+
+    A future timestamp counts as expired too. Clock skew, or a machine whose
+    clock was later corrected, made the age negative, and a negative age is
+    never greater than the TTL: the cache would then never expire.
+
+    Args:
+        timestamp: The ``timestamp`` field, as read from the cache
+
+    Returns:
+        True when the cache should not be used
+    """
+    try:
+        cached_time = datetime.fromisoformat(timestamp)
+        age = datetime.now() - cached_time
+    except (TypeError, ValueError):
+        return True
+    return not timedelta(0) <= age <= _cache_config.ttl
 
 
 def _save_cache(versions: list[SupportedVersion]) -> None:
