@@ -336,6 +336,13 @@ value types
 (`PackageSpec`, `PackageResult`, `WorkspaceResult`, `WorkspaceConfig`) and the
 `--discover` search.
 
+The workspace table and summary account for every version too, the same way
+the single-package ones do: a Skipped column and a `, N skipped` note, both
+read from `WorkspaceResult.get_summary()`. Elapsed time is the run's wall
+clock, not the sum of every version's duration -- that sum is not elapsed
+time once anything runs concurrently, and it overstates by more the higher
+the ceiling is.
+
 A package's failure stays that package's. One whose configuration will not
 load, or whose `requires-python` leaves no testable version, is recorded as a
 `PackageResult` carrying an `error` and no versions — the same way a

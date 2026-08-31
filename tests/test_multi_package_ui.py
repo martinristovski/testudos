@@ -385,3 +385,88 @@ class TestDisplayMultiPackageResults:
         output = strip_ansi(output_file.getvalue())
         assert "FAILED" in output
         assert "1/2 packages passed" in output
+
+
+class TestSkippedVersionsReachTheWorkspaceOutput:
+    """A package row has to add up.
+
+    Regression: `get_summary()` computed `skipped_versions` and no text
+    renderer read it, so a package that fail-fast stopped on its first
+    version rendered "4 versions, 0 passed, 1 failed" with nothing saying
+    where the other three went -- the exact sentence the decision log calls
+    a lie, and the live display had already shown "1 failed, 3 skipped".
+    """
+
+    @staticmethod
+    def _fail_fast_result(tmp_path: Path) -> WorkspaceResult:
+        pkg = PackageSpec(path=tmp_path / "failpkg", name="failpkg")
+        results = {
+            "3.11": TestResult(version="3.11", success=False, return_code=1, duration=1.0),
+        }
+        for version in ("3.12", "3.13", "3.14"):
+            results[version] = TestResult(
+                version=version, success=False, return_code=-2, skipped=True
+            )
+        return WorkspaceResult(
+            package_results={"failpkg": PackageResult(package=pkg, results=results)}
+        )
+
+    @staticmethod
+    def _render(result: WorkspaceResult, **kwargs) -> str:
+        output_file = StringIO()
+        test_console = Console(file=output_file, force_terminal=True, width=200)
+
+        import testudos.ui
+
+        original_console = testudos.ui.console
+        testudos.ui.console = test_console
+        try:
+            display_multi_package_results(result, **kwargs)
+        finally:
+            testudos.ui.console = original_console
+        return strip_ansi(output_file.getvalue())
+
+    def test_the_table_has_a_skipped_column(self, tmp_path: Path) -> None:
+        output = self._render(self._fail_fast_result(tmp_path))
+
+        assert "Skipped" in output
+
+    def test_the_summary_names_the_skipped_versions(self, tmp_path: Path) -> None:
+        output = self._render(self._fail_fast_result(tmp_path))
+
+        assert "0/4 version tests passed, 3 skipped" in output
+
+    def test_nothing_skipped_says_nothing(self, tmp_path: Path) -> None:
+        pkg = PackageSpec(path=tmp_path / "pkg", name="pkg")
+        result = WorkspaceResult(
+            package_results={
+                "pkg": PackageResult(
+                    package=pkg,
+                    results={"3.11": TestResult(version="3.11", success=True, return_code=0)},
+                )
+            }
+        )
+
+        assert "skipped" not in self._render(result)
+
+    def test_the_summary_reports_elapsed_time_not_the_sum(self, tmp_path: Path) -> None:
+        """Packages run concurrently, so the sum is not elapsed time."""
+        pkg = PackageSpec(path=tmp_path / "pkg", name="pkg")
+        result = WorkspaceResult(
+            package_results={
+                "pkg": PackageResult(
+                    package=pkg,
+                    results={
+                        "3.11": TestResult(
+                            version="3.11", success=True, return_code=0, duration=2.5
+                        ),
+                        "3.12": TestResult(
+                            version="3.12", success=True, return_code=0, duration=2.5
+                        ),
+                    },
+                )
+            }
+        )
+
+        assert "in 5.0s" in self._render(result)
+        assert "in 1.7s" in self._render(result, wall_clock_time=1.7)
