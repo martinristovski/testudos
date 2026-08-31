@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.8] - 2026-08-31
+
+### Changed
+- `--offline` and `--include-prerelease` are tri-state, like `--parallel`,
+  `--coverage` and `--no-index` already were. They merged with `or` against
+  the configuration, so a project with `offline = true` in `[tool.testudos]`
+  had no CLI value that meant "no". Both now accept `--no-offline` /
+  `--no-include-prerelease` and route through `_resolve_flag()`: the flag
+  wins where it was given, the configuration decides where it was not.
+  `TESTUDOS_OFFLINE` gained the same third answer -- unset says nothing and
+  defers to the configuration, while a falsey value is a refusal that
+  overrides a configured `true`.
+
+### Fixed
+- `_offline_from_env()`'s docstring said a bare `TESTUDOS_OFFLINE=` means
+  yes; the empty string is in `_FALSEY_ENV_VALUES`, so it means no. Rewritten
+  to describe what the code does. `README.md` also listed the falsey values
+  incompletely -- it omitted `""`, `n` and `f` -- and did not mention that
+  case and surrounding whitespace are ignored.
+
 ## [0.33.7] - 2026-08-31
 
 ### Fixed

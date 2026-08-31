@@ -278,8 +278,8 @@ class TestRunner:
         project_path: Path,
         config: TestudosConfig | None = None,
         explicit_versions: list[str] | None = None,
-        include_prerelease: bool = False,
-        offline: bool = False,
+        include_prerelease: bool | None = None,
+        offline: bool | None = None,
         supported_versions: list[SupportedVersion] | None = None,
         version_source: VersionSource | None = None,
     ) -> None:
@@ -290,10 +290,12 @@ class TestRunner:
             config: Optional pre-loaded configuration (loads from pyproject.toml if None)
             explicit_versions: Optional list of specific versions to test
             include_prerelease: Whether to include pre-release versions during
-                auto-detection (combined with the config value; either being
-                True enables it)
-            offline: Whether to skip the endoflife.date API call and use cached/bundled
-                versions only (combined with the config value; either being True enables it)
+                auto-detection, or None to take whatever the configuration
+                says. False is a refusal and overrides a configured true.
+            offline: Whether to skip the endoflife.date API call and use
+                cached/bundled versions only, or None to take whatever the
+                configuration says. False is a refusal and overrides a
+                configured true.
             supported_versions: Pre-fetched supported versions to resolve
                 against instead of calling the endoflife.date API/cache. A
                 caller resolving several packages (the multi-package runner)
@@ -328,17 +330,23 @@ class TestRunner:
     def offline(self) -> bool:
         """Whether this run avoids the endoflife.date API.
 
-        The caller's request and the project's ``offline`` setting are
-        combined: either one being true is enough. Callers that need to
-        report or reuse the effective setting (``testudos versions`` fetches
+        The caller's request wins where it was given; the project's
+        ``offline`` setting decides when it was not. They merged with ``or``
+        once, which made a configured ``true`` unturnoffable -- there was no
+        value the CLI could pass that meant no. Callers that need to report
+        or reuse the effective setting (``testudos versions`` fetches
         supported versions itself) read it here rather than recomputing it.
         """
-        return self._offline or self._config.offline
+        return _resolve_flag(self._offline, self._config.offline)
 
     @property
     def include_prerelease(self) -> bool:
-        """Whether pre-release cycles are included during auto-detection."""
-        return self._include_prerelease or self._config.include_prerelease
+        """Whether pre-release cycles are included during auto-detection.
+
+        Resolved the same way as ``offline``: the request if it was given,
+        the configuration otherwise.
+        """
+        return _resolve_flag(self._include_prerelease, self._config.include_prerelease)
 
     def use_supported_versions(
         self, supported: list[SupportedVersion], source: VersionSource | None = None

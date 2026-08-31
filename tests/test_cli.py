@@ -1078,6 +1078,76 @@ python-versions = ["3.11"]
         assert options.timeout is None
 
 
+class TestOfflineAndPrereleaseCanBeRefused:
+    """A configured `true` has to be refusable from the CLI.
+
+    Regression: these two merged with `or` while `parallel`, `coverage` and
+    `no_index` went through the tri-state `_resolve_flag()`, so a project
+    with `offline = true` in `[tool.testudos]` had no value the CLI could
+    pass that meant "no" -- there was no `--no-offline` at all.
+    """
+
+    @staticmethod
+    def _project(tmp_path, section):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "probe"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n'
+            f"\n[tool.testudos]\n{section}\n"
+        )
+        return tmp_path
+
+    def test_no_offline_overrides_a_configured_offline(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("TESTUDOS_OFFLINE", raising=False)
+        project = self._project(tmp_path, "offline = true")
+
+        assert TestRunner(project_path=project, offline=False).offline is False
+
+    def test_a_configured_offline_still_applies_when_nothing_is_asked(self, tmp_path):
+        project = self._project(tmp_path, "offline = true")
+
+        assert TestRunner(project_path=project).offline is True
+
+    def test_no_include_prerelease_overrides_the_config(self, tmp_path):
+        project = self._project(tmp_path, "include-prerelease = true")
+        refused = TestRunner(project_path=project, include_prerelease=False)
+
+        assert refused.include_prerelease is False
+        assert TestRunner(project_path=project).include_prerelease is True
+
+    def test_the_cli_offers_both_directions(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("TESTUDOS_OFFLINE", raising=False)
+        project = self._project(tmp_path, 'python-versions = ["3.11"]\noffline = true')
+
+        result = runner.invoke(app, ["versions", str(project), "--no-offline"])
+
+        assert result.exit_code == 0
+        assert "Offline mode" not in strip_ansi(result.stdout)
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [(None, None), ("", False), ("0", False), ("no", False), ("1", True), ("yes", True)],
+    )
+    def test_the_environment_variable_has_three_answers(self, monkeypatch, value, expected):
+        """Unset means "said nothing", so the config still decides."""
+        from testudos.cli import _offline_from_env
+
+        if value is None:
+            monkeypatch.delenv("TESTUDOS_OFFLINE", raising=False)
+        else:
+            monkeypatch.setenv("TESTUDOS_OFFLINE", value)
+
+        assert _offline_from_env() is expected
+
+    def test_an_explicit_falsey_environment_value_refuses(self, tmp_path, monkeypatch):
+        """`TESTUDOS_OFFLINE=0` is a refusal, like `--no-offline`."""
+        monkeypatch.setenv("TESTUDOS_OFFLINE", "0")
+        project = self._project(tmp_path, 'python-versions = ["3.11"]\noffline = true')
+
+        result = runner.invoke(app, ["versions", str(project)])
+
+        assert result.exit_code == 0
+        assert "Offline mode" not in strip_ansi(result.stdout)
+
+
 class TestConfigEnabledFlagsCanBeTurnedOff:
     """A configured true has to be refusable from the CLI.
 
