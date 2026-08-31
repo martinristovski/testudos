@@ -26,6 +26,7 @@ from typing import Any
 
 import httpx
 from packaging.specifiers import SpecifierSet
+from packaging.version import InvalidVersion, Version
 
 from testudos.python_version import (
     InvalidPythonVersionError,
@@ -52,10 +53,14 @@ class SupportedVersion:
         cycle: The version string, e.g. "3.13"
         prerelease: True when the cycle has no stable release yet (it is
             still in alpha, beta or rc)
+        latest: The newest release in the cycle, e.g. "3.13.7" -- the release
+            ``uv run --python=3.13`` will actually install. None when the
+            source did not say (an old cache, or the bundled fallback).
     """
 
     cycle: str
     prerelease: bool = False
+    latest: str | None = None
 
 
 @dataclass
@@ -165,7 +170,11 @@ def _cached_versions(data: dict[str, Any]) -> list[SupportedVersion]:
     this cannot fail on a malformed file.
     """
     prereleases = set(data.get("prereleases", []))
-    return [SupportedVersion(cycle=v, prerelease=v in prereleases) for v in data["versions"]]
+    latest = data.get("latest", {})
+    return [
+        SupportedVersion(cycle=v, prerelease=v in prereleases, latest=latest.get(v))
+        for v in data["versions"]
+    ]
 
 
 def _valid_cache(data: Any) -> bool:
@@ -184,7 +193,12 @@ def _valid_cache(data: Any) -> bool:
     if not isinstance(versions, list) or not all(isinstance(v, str) for v in versions):
         return False
     prereleases = data.get("prereleases", [])
-    return isinstance(prereleases, list) and all(isinstance(v, str) for v in prereleases)
+    if not isinstance(prereleases, list) or not all(isinstance(v, str) for v in prereleases):
+        return False
+    latest = data.get("latest", {})
+    return isinstance(latest, dict) and all(
+        isinstance(k, str) and isinstance(v, str) for k, v in latest.items()
+    )
 
 
 def _load_cache(ignore_ttl: bool = False) -> dict[str, Any] | None:
@@ -242,6 +256,7 @@ def _save_cache(versions: list[SupportedVersion]) -> None:
         "timestamp": datetime.now().isoformat(),
         "versions": [v.cycle for v in versions],
         "prereleases": [v.cycle for v in versions if v.prerelease],
+        "latest": {v.cycle: v.latest for v in versions if v.latest},
     }
 
     cache_file = _cache_config.cache_file
@@ -335,10 +350,12 @@ def _fetch_from_api_once() -> list[SupportedVersion]:
         else:
             continue
 
+        latest = release.get("latest")
         supported.append(
             SupportedVersion(
                 cycle=release["cycle"],
                 prerelease=_is_prerelease_cycle(release),
+                latest=latest if isinstance(latest, str) and latest else None,
             )
         )
 
@@ -479,6 +496,44 @@ def parse_requires_python(pyproject_path: Path | str) -> SpecifierSet:
     return SpecifierSet(requires_python)
 
 
+def _resolvable_release(version: SupportedVersion) -> str | None:
+    """The release ``uv run --python=X.Y`` will actually install, as a string.
+
+    A cycle used to be admitted or rejected on whether its ``.0`` release
+    satisfied ``requires-python``, which answers a different question from
+    the one that matters: uv installs the *newest* release in the cycle. The
+    two disagree for every patch-level bound, and in both directions --
+    ``>=3.12.4`` dropped 3.12 although uv installs 3.12.11, and
+    ``<3.12.5`` tested 3.12 although uv installs a release the project
+    declares unsupported.
+
+    endoflife.date's ``latest`` is that newest release. ``X.Y.0`` remains the
+    fallback for a cycle whose ``latest`` is unknown (a cache written before
+    this was recorded, or the bundled fallback list) or unparseable.
+
+    Args:
+        version: The supported cycle to place
+
+    Returns:
+        A version string to match the specifier against, or None if the
+        cycle itself is not a version at all
+    """
+    try:
+        parsed = PythonVersion.parse(version.cycle)
+    except InvalidPythonVersionError:
+        return None
+
+    if version.latest:
+        try:
+            Version(version.latest)
+        except InvalidVersion:
+            pass
+        else:
+            return version.latest
+
+    return parsed.with_patch()
+
+
 def resolve_test_versions(
     pyproject_path: Path | str = "pyproject.toml",
     explicit_versions: list[str] | None = None,
@@ -539,11 +594,10 @@ def resolve_test_versions(
     for version in supported:
         if version.prerelease and not include_prerelease:
             continue
-        try:
-            version_with_patch = PythonVersion.parse(version.cycle).with_patch()
-        except InvalidPythonVersionError:
+        candidate = _resolvable_release(version)
+        if candidate is None:
             continue
-        if specifier.contains(version_with_patch, prereleases=include_prerelease):
+        if specifier.contains(candidate, prereleases=include_prerelease):
             compatible.append(version.cycle)
 
     if not compatible:

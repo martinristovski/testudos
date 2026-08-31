@@ -78,8 +78,12 @@ flowchart TB
 
 1. **Cycles endoflife.date still supports.** A cycle is supported when `eol`
    is `false` or a future date.
-2. **Cycles `requires-python` admits.** Each cycle is expanded to `X.Y.0` and
-   matched against the `SpecifierSet`.
+2. **Cycles `requires-python` admits.** Each cycle is matched against the
+   `SpecifierSet` as the release `uv run --python=X.Y` would install — the
+   cycle's `latest` from endoflife.date (`3.12` → `3.12.11`), falling back to
+   `X.Y.0` when the source did not record one. Expanding to `X.Y.0`
+   unconditionally answered a different question from the one that matters,
+   and got patch-level bounds wrong in both directions.
 
 Cycles with no stable release yet are then dropped unless
 `--include-prerelease` is passed. This matters because endoflife.date lists a
