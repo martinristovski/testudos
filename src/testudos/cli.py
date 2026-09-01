@@ -7,6 +7,7 @@ built using typer with rich output formatting.
 import asyncio
 import os
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated
 
@@ -260,59 +261,55 @@ def _run_sequential_with_display(
 
 def _workspace_request(
     paths: list[Path],
+    options: RunOptions,
     *,
     python: list[str] | None,
     include_prerelease: bool | None,
     offline: bool | None,
-    parallel: bool | None,
-    jobs: int | None,
     parallel_packages: bool,
     package_jobs: int | None,
-    max_concurrency: int | None,
-    fail_fast: bool,
-    verbose: bool,
-    quiet: bool,
-    dry_run: bool,
-    timeout: float | None,
-    no_timeout: bool,
-    coverage: bool | None,
     coverage_report: list[str] | None,
     coverage_fail_under: float | None,
-    coverage_source: list[str] | None,
-    test_dependencies: list[str] | None,
-    default_index: str | None,
-    index: list[str] | None,
-    find_links: list[str] | None,
-    no_index: bool | None,
-    index_strategy: str | None,
+    verbose: bool,
+    quiet: bool,
     format: str,
     output: Path | None,
 ) -> WorkspaceRequest:
-    """Pack the run command's options into one workspace request.
+    """Wrap already-built run options in the workspace-scoped ones.
 
-    Everything here is what the user asked for; each package's own
-    configuration is merged in later, by ``RunPlan.from_options``.
+    ``RunOptions`` exists so that a new option is added in one place. This
+    function used to take 28 parameters and re-pack the very fields that
+    object already groups, with ``run()`` forwarding every one of them by
+    hand at two call sites and building a third ``RunOptions`` inline for
+    single-package mode. Adding ``--index-strategy`` touched six places in
+    this file alone, and the two paths had already drifted apart:
+    ``capture_output`` was set in the inline construction only.
+
+    What is left here is what is genuinely workspace-scoped -- the packages,
+    how they are scheduled against each other, and how the run reports
+    itself. Everything about a single package's run travels in ``options``.
+
+    Args:
+        paths: The packages to test
+        options: What the user asked for, built once by ``run()``
+        python: Explicit versions from ``--python``
+        include_prerelease: Whether to include pre-release cycles
+        offline: Whether to skip the endoflife.date call
+        parallel_packages: Whether packages run concurrently
+        package_jobs: Ceiling on concurrent packages
+        coverage_report: Report formats from ``--coverage-report``
+        coverage_fail_under: Threshold from ``--coverage-fail-under``
+        verbose: Whether to show verbose output
+        quiet: Whether to suppress captured output
+        format: ``text`` or ``json``
+        output: Where a JSON document is written, if not stdout
+
+    Returns:
+        The request ``run_workspace()`` takes
     """
     return WorkspaceRequest(
         paths=paths,
-        options=RunOptions(
-            parallel=parallel,
-            max_jobs=jobs,
-            max_concurrency=max_concurrency,
-            fail_fast=fail_fast,
-            verbose=verbose,
-            dry_run=dry_run,
-            timeout=timeout,
-            no_timeout=no_timeout,
-            coverage=coverage,
-            coverage_source=coverage_source,
-            test_dependencies=test_dependencies,
-            default_index=default_index,
-            index=index,
-            find_links=find_links,
-            no_index=no_index,
-            index_strategy=index_strategy,
-        ),
+        options=options,
         explicit_versions=python,
         include_prerelease=include_prerelease,
         offline=offline,
@@ -625,6 +622,33 @@ def run(
     # only the runner knows, so the announcement waits until it exists.
     requested_offline = offline if offline is not None else _offline_from_env()
 
+    # One RunOptions, built once from what the user asked for and handed to
+    # whichever branch runs. Forwarding these by hand gave run() 29
+    # parameters, a 28-parameter packer that re-packed the fields this object
+    # already groups, and a third construction inline for single-package
+    # mode -- and the paths had drifted: capture_output was set in the inline
+    # one only. A new flag now touches the typer signature and the RunOptions
+    # field, which is what the design promised.
+    options = RunOptions(
+        parallel=parallel,
+        max_jobs=jobs,
+        max_concurrency=max_concurrency,
+        fail_fast=fail_fast,
+        verbose=verbose,
+        dry_run=dry_run,
+        timeout=timeout,
+        no_timeout=no_timeout,
+        coverage=coverage,
+        coverage_source=coverage_source,
+        test_dependencies=test_dependency,
+        default_index=default_index,
+        index=index,
+        find_links=find_links,
+        no_index=no_index,
+        index_strategy=index_strategy,
+        capture_output=json_mode,
+    )
+
     # Handle auto-discovery mode
     if discover:
         discovered_config = WorkspaceConfig.auto_discover(path)
@@ -643,30 +667,16 @@ def run(
         run_workspace(
             _workspace_request(
                 discovered_paths,
+                options,
                 python=python,
                 include_prerelease=include_prerelease,
                 offline=requested_offline,
-                parallel=parallel,
-                jobs=jobs,
                 parallel_packages=parallel_packages,
                 package_jobs=package_jobs,
-                max_concurrency=max_concurrency,
-                fail_fast=fail_fast,
-                verbose=verbose,
-                quiet=quiet,
-                dry_run=dry_run,
-                timeout=timeout,
-                no_timeout=no_timeout,
-                coverage=coverage,
                 coverage_report=coverage_report,
                 coverage_fail_under=coverage_fail_under,
-                coverage_source=coverage_source,
-                test_dependencies=test_dependency,
-                default_index=default_index,
-                index=index,
-                find_links=find_links,
-                no_index=no_index,
-                index_strategy=index_strategy,
+                verbose=verbose,
+                quiet=quiet,
                 format=format,
                 output=output,
             )
@@ -700,30 +710,16 @@ def run(
         run_workspace(
             _workspace_request(
                 all_paths,
+                options,
                 python=python,
                 include_prerelease=include_prerelease,
                 offline=requested_offline,
-                parallel=parallel,
-                jobs=jobs,
                 parallel_packages=parallel_packages,
                 package_jobs=package_jobs,
-                max_concurrency=max_concurrency,
-                fail_fast=fail_fast,
-                verbose=verbose,
-                quiet=quiet,
-                dry_run=dry_run,
-                timeout=timeout,
-                no_timeout=no_timeout,
-                coverage=coverage,
                 coverage_report=coverage_report,
                 coverage_fail_under=coverage_fail_under,
-                coverage_source=coverage_source,
-                test_dependencies=test_dependency,
-                default_index=default_index,
-                index=index,
-                find_links=find_links,
-                no_index=no_index,
-                index_strategy=index_strategy,
+                verbose=verbose,
+                quiet=quiet,
                 format=format,
                 output=output,
             )
@@ -790,27 +786,14 @@ def run(
             output=output,
         )
 
-    # Create run options
-    # Options carry what the user asked for; RunPlan.from_options is the one
-    # place that merges them with the project's configuration.
-    options = RunOptions(
-        parallel=parallel,
-        max_jobs=jobs,
-        max_concurrency=max_concurrency,
-        fail_fast=fail_fast,
-        verbose=verbose,
-        dry_run=dry_run,
-        timeout=timeout,
-        no_timeout=no_timeout,
+    # Coverage is the one thing this path knows better than the CLI did: it
+    # has been resolved against this project's configuration just above, and
+    # the resolved default is what will actually be measured. Everything else
+    # is the options built once at the top.
+    options = replace(
+        options,
         coverage=enable_coverage,
         coverage_source=effective_coverage_source,
-        test_dependencies=test_dependency,
-        default_index=default_index,
-        index=index,
-        find_links=find_links,
-        no_index=no_index,
-        index_strategy=index_strategy,
-        capture_output=json_mode,
     )
 
     # Get the execution plan

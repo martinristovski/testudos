@@ -1019,3 +1019,43 @@ class TestAnUnplannablePackageGetsNoCoverageReport:
 
     def test_only_the_package_that_ran_is_reported_on(self, packages, capsys):
         assert self._reported_packages(packages, capsys) == ["pkg-a"]
+
+
+class TestBothBranchesGetTheSameOptions:
+    """One RunOptions, built once, handed to whichever branch runs.
+
+    Regression: `run()` forwarded its options by hand to a 28-parameter
+    packer at two call sites and built a third `RunOptions` inline for
+    single-package mode. The paths had already drifted -- `capture_output`
+    was set in the inline construction only, so it was silently False for
+    every workspace run.
+    """
+
+    @staticmethod
+    def _workspace_options(packages, *args):
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.run_workspace") as mock_run,
+        ):
+            runner.invoke(
+                app,
+                ["run", str(packages[0]), "--package", str(packages[1]), *args],
+            )
+        return mock_run.call_args.args[0].options
+
+    def test_json_mode_captures_output_in_a_workspace_too(self, packages):
+        options = self._workspace_options(packages, "--format", "json", "--dry-run")
+
+        assert options.capture_output is True
+
+    def test_text_mode_does_not(self, packages):
+        assert self._workspace_options(packages, "--dry-run").capture_output is False
+
+    def test_an_option_reaches_the_workspace_without_being_re_listed(self, packages):
+        """The point of the change: one field, not six forwarding sites."""
+        options = self._workspace_options(
+            packages, "--index-strategy", "unsafe-best-match", "--jobs", "3", "--dry-run"
+        )
+
+        assert options.index_strategy == "unsafe-best-match"
+        assert options.max_jobs == 3
