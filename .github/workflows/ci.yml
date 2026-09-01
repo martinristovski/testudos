@@ -102,27 +102,28 @@ jobs:
       - name: Install dependencies
         run: uv sync --extra dev
 
-      # Two things keep this job inside one billed minute, and it needs both:
-      # the first run of this workflow landed three of the four versions at
-      # 61-72s, just over the line.
-      #
       # -n 24 on a 4-core runner is deliberate over-subscription. The suite is
       # sleep-bound, not CPU-bound (60s of wall time for 13s of CPU -- the
       # timeout and process-tree tests wait on real clocks), so workers past
       # the core count overlap the waiting instead of competing for it. Past
-      # ~24 the gain flattens and worker startup starts costing more than it
-      # saves.
+      # ~24 the gain flattens as worker startup and per-worker collection
+      # start costing more than they save.
       #
-      # And only 3.13's report is uploaded, so instrumenting the other three
-      # bought a file nobody reads -- about 12s each on a runner, which is
-      # most of what put them over.
+      # Only 3.13's report is uploaded, so instrumenting the other three
+      # bought a file nobody reads -- about 12s each on a runner, and most of
+      # what had them spilling over the billed minute.
       - name: Run tests
         if: matrix.python-version != '3.13'
         run: uv run pytest -n 24
 
+      # Fewer workers *because* of coverage, not despite it: pytest-cov writes
+      # one data file per worker and combines them at the end, so 24 of them
+      # cost more to merge than they save in test time. Measured on the
+      # runner, this step was 64s at -n 24 against 49s at -n 16; the machine
+      # this was tuned on does not show the difference, the runner does.
       - name: Run tests with coverage
         if: matrix.python-version == '3.13'
-        run: uv run pytest -n 24 --cov=src/testudos --cov-report=xml --cov-report=term-missing --cov-fail-under=80
+        run: uv run pytest -n 8 --cov=src/testudos --cov-report=xml --cov-report=term-missing --cov-fail-under=80
 
       - name: Upload coverage to Codecov
         if: matrix.python-version == '3.13'
