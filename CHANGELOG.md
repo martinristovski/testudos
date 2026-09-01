@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.14] - 2026-09-01
+
+### Changed
+- CI runs the test suite under `pytest-xdist`. The suite is sleep-bound
+  rather than CPU-bound -- 60s of wall time for 13s of CPU, because the
+  timeout and process-tree tests wait on real clocks -- so over-subscribing
+  workers past the core count overlaps the waiting instead of competing for
+  it. `-n 16` takes a matrix job's pytest step from ~68s to ~23s; the
+  dogfood run gets `-n 8` per version in `[tool.testudos] test-args`, since
+  its versions already run concurrently.
+- Lint, type-check and the network tests are one `Checks` job rather than
+  three. Each was paying ~12s of checkout and `uv sync` to do a few seconds
+  of work, and Actions bills every job rounded up to a whole minute. They
+  remain separate steps, so a failure still names its own cause.
+
+### Fixed
+- The dogfood job installs 3.14 alongside 3.10-3.13. The run resolves five
+  cycles, not four, so every CI run was downloading an interpreter in the
+  middle of the timed step -- the thing the job's own comment warned about.
+
 ## [0.33.13] - 2026-08-31
 
 ### Fixed
