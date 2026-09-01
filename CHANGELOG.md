@@ -23,8 +23,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reported by dogfood, which names the version in its own results table,
   instead of by four jobs each paying a billed minute to repeat the others.
   3.10 is the one kept because it is the floor `requires-python` admits.
-  Coverage and the Codecov upload move onto it, with no version condition
-  left to go stale.
+  Coverage moves onto it, with no version condition left to go stale.
+
+### Removed
+- The Codecov upload, and the `--cov-report=xml` that existed only to feed
+  it. It had been failing on every run with `Token required - not valid
+  tokenless upload`, and `fail_ci_if_error: false` reported that failure as
+  success -- so the step looked like it worked while posting nowhere. There
+  is no token, no `codecov.yml`, no badge and no status check consuming the
+  data. The `--cov-fail-under=80` gate is untouched and still runs; only the
+  upload is gone. Restoring it needs `CODECOV_TOKEN` in the repo secrets,
+  the xml report back, and `fail_ci_if_error: true`.
 - Lint, type-check, the version check and the network tests are one `Checks`
   job rather than four. Each was paying ~12s of checkout and `uv sync` to do
   a few seconds of work, and Actions bills every job rounded up to a whole

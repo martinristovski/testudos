@@ -119,17 +119,18 @@ jobs:
       # Over-subscribed at all because the suite is sleep-bound, not
       # CPU-bound: 60s of wall time for 13s of CPU, since the timeout and
       # process-tree tests wait on real clocks.
+      # --cov-fail-under is the gate; term-missing is what a human reads in
+      # the log. There is no --cov-report=xml because nothing consumes it any
+      # more: the Codecov upload that used to run here had been
+      # failing on every run with "Token required - not valid tokenless
+      # upload", and `fail_ci_if_error: false` reported that as success. No
+      # token, no codecov.yml, no badge, no status check -- so it was a step
+      # that looked like it worked and posted nowhere. If Codecov is ever
+      # wanted back, it needs CODECOV_TOKEN in the repo secrets, the xml
+      # report restored here, and fail_ci_if_error: true so it cannot rot
+      # silently a second time.
       - name: Run tests with coverage
-        run: uv run pytest -n 8 --cov=src/testudos --cov-report=xml --cov-report=term-missing --cov-fail-under=80
-
-      # No version condition left to get wrong: this is the only test job, so
-      # it is the one that uploads.
-      - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5
-        with:
-          files: ./coverage.xml
-          fail_ci_if_error: false
-          verbose: true
+        run: uv run pytest -n 8 --cov=src/testudos --cov-report=term-missing --cov-fail-under=80
 
   dogfood:
     name: Self-Test (Dogfooding)
