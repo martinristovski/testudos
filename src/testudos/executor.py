@@ -457,6 +457,23 @@ class TestResult:
         return any(ELISION_PREFIX in text for text in (self.output, self.error) if text)
 
 
+async def _terminate_pending_creation(
+    creation: asyncio.Future[asyncio.subprocess.Process],
+) -> None:
+    """Kill a child whose creation outlived the cancellation that stopped us.
+
+    Reached only when a cancellation lands between the fork and asyncio
+    handing back the transport. The child is already running, so letting the
+    creation finish is the only way to get a handle to kill it.
+
+    Bounded like every other wait on this path: if the creation cannot be
+    collected in time, returning beats hanging the cancellation forever.
+    """
+    with contextlib.suppress(Exception):
+        proc = await asyncio.wait_for(asyncio.shield(creation), timeout=TERMINATE_GRACE_PERIOD)
+        await _terminate_process_group_async(proc, interrupted=True)
+
+
 async def _terminate_process_group_async(
     proc: asyncio.subprocess.Process, *, interrupted: bool = False
 ) -> None:
@@ -1116,13 +1133,26 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
     start_time = time.monotonic()
     stdout_buf, stderr_buf = CappedBuffer(), CappedBuffer()
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=plan.working_dir,
-            start_new_session=START_NEW_SESSION,
+        # Kept as a future rather than awaited directly: asyncio forks the
+        # child well before it hands the transport back, so a cancellation
+        # landing in that window left `proc` unbound -- the handler below
+        # could not reach the child, and nothing killed it. Shielding keeps
+        # the creation alive so the cancellation path can still find what it
+        # made. Ctrl-C during startup used to leak the whole tree here.
+        creation = asyncio.ensure_future(
+            asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=plan.working_dir,
+                start_new_session=START_NEW_SESSION,
+            )
         )
+        try:
+            proc = await asyncio.shield(creation)
+        except asyncio.CancelledError:
+            await _terminate_pending_creation(creation)
+            raise
         try:
             await asyncio.wait_for(
                 _communicate_into(proc, stdout_buf, stderr_buf),

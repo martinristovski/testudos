@@ -21,6 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   remain separate steps, so a failure still names its own cause.
 
 ### Fixed
+- Cancelling a run no longer leaks the process tree when the cancellation
+  lands during subprocess creation. asyncio forks the child well before it
+  hands the transport back, and a cancellation arriving in that window left
+  `run_single_test_async` without a handle to the child -- so the handler
+  that kills the tree was unreachable and Ctrl-C during startup orphaned the
+  whole `uv` tree. The creation is now shielded, so the cancellation path can
+  still collect what it made and kill it. Rare on an idle machine, reliable
+  on a loaded one, which is how running the suite under xdist surfaced it.
 - The dogfood job installs 3.14 alongside 3.10-3.13. The run resolves five
   cycles, not four, so every CI run was downloading an interpreter in the
   middle of the timed step -- the thing the job's own comment warned about.

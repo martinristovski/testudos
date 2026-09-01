@@ -411,6 +411,43 @@ class TestCancellationKillsTheTree:
 
         assert_tree_is_dead(marker)
 
+    async def test_cancelling_during_subprocess_creation_kills_the_tree(
+        self, tmp_path: Path, stub_uv: StubFactory, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The window between the fork and the transport is still covered.
+
+        asyncio forks the child well before it hands the transport back. A
+        cancellation arriving in between never reached the code that kills the
+        tree, so Ctrl-C during startup leaked the whole `uv` tree -- rarely on
+        an idle machine, readily on a loaded one. Holding the transport back
+        puts the cancellation in that window every time.
+        """
+        marker = stub_uv(UV_WAITS)
+
+        real_exec = asyncio.create_subprocess_exec
+
+        async def slow_handback(*args: object, **kwargs: object):
+            proc = await real_exec(*args, **kwargs)  # type: ignore[arg-type]
+            await asyncio.sleep(2)  # the fork has happened; the caller waits
+            return proc
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", slow_handback)
+
+        task = asyncio.create_task(run_single_test_async(plan_for(tmp_path, timeout=None), "3.12"))
+
+        # The marker means the grandchild is running, so we are inside the
+        # window: the child exists but `run_single_test_async` has no handle.
+        deadline = time.monotonic() + 30
+        while not marker.exists():
+            assert time.monotonic() < deadline, "the stub never ran; is it on PATH?"
+            await asyncio.sleep(0.05)
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=30)
+
+        assert_tree_is_dead(marker)
+
 
 class TestTimeoutIsStillOptional:
     """A run without a timeout is unaffected by any of the above."""
