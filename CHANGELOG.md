@@ -15,9 +15,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it. `-n 24` takes a matrix job's pytest step from ~68s to ~20s; the
   dogfood run gets `-n 8` per version in `[tool.testudos] test-args`, since
   its versions already run concurrently.
-- Only the version whose coverage report is uploaded collects coverage. The
-  other three instrumented every line to produce a file nobody reads, which
-  was most of what kept their jobs over the billed minute.
+- The test matrix runs one version, 3.10, rather than four. Testing only the
+  oldest was tried once before and reverted because version-specific
+  regressions reached main unseen; what makes it safe now is that the dogfood
+  job runs the same suite on 3.10 through 3.14 on every pull request, a
+  superset of the matrix it replaces. A version-specific failure is now
+  reported by dogfood, which names the version in its own results table,
+  instead of by four jobs each paying a billed minute to repeat the others.
+  3.10 is the one kept because it is the floor `requires-python` admits.
+  Coverage and the Codecov upload move onto it, with no version condition
+  left to go stale.
 - Lint, type-check, the version check and the network tests are one `Checks`
   job rather than four. Each was paying ~12s of checkout and `uv sync` to do
   a few seconds of work, and Actions bills every job rounded up to a whole
