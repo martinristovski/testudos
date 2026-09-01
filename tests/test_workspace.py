@@ -1,6 +1,8 @@
 """Tests for workspace module."""
 
+import os
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -516,3 +518,56 @@ class TestDuplicatePackageNames:
 
         assert config.validate() == []
         assert len({pkg.display_name for pkg in config.packages}) == 2
+
+
+class TestDiscoveryDoesNotDescendIntoExcludedTrees:
+    """Pruning, not filtering after the fact.
+
+    Regression: `root.rglob("pyproject.toml")` walked every `.git`, `.venv`
+    and `node_modules` in full and dropped the results afterwards. On a
+    monorepo with a few populated virtualenvs that was the slowest part of
+    `--discover`, and it bought nothing: the same packages were found either
+    way.
+    """
+
+    @staticmethod
+    def _package(path: Path, name: str) -> Path:
+        path.mkdir(parents=True, exist_ok=True)
+        (path / "pyproject.toml").write_text(
+            f'[project]\nname = "{name}"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n'
+        )
+        return path
+
+    def _layout(self, root: Path) -> None:
+        self._package(root / "libs" / "a", "a")
+        # A populated virtualenv: excluded, and deep.
+        self._package(root / ".venv" / "lib" / "site-packages" / "dep", "dep")
+        (root / ".git" / "objects" / "ab").mkdir(parents=True)
+        (root / "node_modules" / "pkg").mkdir(parents=True)
+
+    def test_an_excluded_tree_is_never_walked(self, tmp_path: Path) -> None:
+        self._layout(tmp_path)
+        walked: list[str] = []
+        real_walk = os.walk
+
+        def recording_walk(top, *args, **kwargs):
+            for dirpath, dirnames, filenames in real_walk(top, *args, **kwargs):
+                walked.append(dirpath)
+                yield dirpath, dirnames, filenames
+
+        with patch("testudos.workspace.os.walk", recording_walk):
+            WorkspaceConfig.auto_discover(tmp_path)
+
+        assert walked, "nothing was walked at all"
+        for excluded in (".venv", ".git", "node_modules"):
+            assert not any(excluded in Path(d).parts for d in walked), (
+                f"descended into {excluded}: {walked}"
+            )
+
+    def test_the_same_packages_are_still_found(self, tmp_path: Path) -> None:
+        """Pruning must not change the answer, only how it is reached."""
+        self._layout(tmp_path)
+
+        config = WorkspaceConfig.auto_discover(tmp_path)
+
+        assert [pkg.display_name for pkg in config.packages] == ["a"]

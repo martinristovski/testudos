@@ -383,21 +383,25 @@ class WorkspaceConfig:
             exclude.update(exclude_patterns)
 
         packages: list[PackageSpec] = []
-        for pyproject in root.rglob("pyproject.toml"):
-            pkg_dir = pyproject.parent
-
-            # Skip if any parent directory is excluded
-            if any(
-                part.startswith(".") or part in exclude for part in pkg_dir.relative_to(root).parts
-            ):
+        # os.walk rather than rglob so an excluded directory is never
+        # descended into. rglob traversed every .git, .venv and node_modules
+        # in full and filtered the results afterwards, which on a monorepo
+        # with a few populated virtualenvs was the slowest part of
+        # --discover and bought nothing.
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [
+                name for name in dirnames if not name.startswith(".") and name not in exclude
+            ]
+            if "pyproject.toml" not in filenames:
                 continue
 
+            pkg_dir = Path(dirpath)
             # The root counts when it is itself a package. Skipping it
             # unconditionally meant `--discover` failed with "No packages
             # found" on a single-package repository -- testudos does this to
             # its own -- and, in a monorepo whose root is also distributable,
             # silently left that package untested behind a plausible count.
-            if pkg_dir == root and not _declares_a_package(pyproject):
+            if pkg_dir == root and not _declares_a_package(pkg_dir / "pyproject.toml"):
                 continue
 
             packages.append(PackageSpec(path=pkg_dir))

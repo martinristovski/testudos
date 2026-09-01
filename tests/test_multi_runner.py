@@ -9,7 +9,7 @@ import pytest
 
 from testudos.config import TestudosConfig
 from testudos.executor import TestResult, TestStatus
-from testudos.multi_runner import MultiPackageRunner
+from testudos.multi_runner import MultiPackageRunner, _describe
 from testudos.runner import RunOptions
 from testudos.versions import SupportedVersion, VersionResolution, VersionSource
 from testudos.workspace import PackageResult, WorkspaceConfig
@@ -556,3 +556,36 @@ class TestPackageLevelConcurrency:
         config = WorkspaceConfig.from_paths(sample_packages[:2], parallel=False)
         elapsed = await self._elapsed_for(config, versions_parallel=False)
         assert elapsed >= 0.55
+
+
+class TestAnErrorAlwaysHasAReason:
+    """A package rendered NOT PLANNED has to say why.
+
+    Regression: the gather backstop stored `str(outcome)`, which is `""` for
+    an exception raised with no message. The package was counted as errored
+    and rendered NOT PLANNED, and then `if pkg_result.error:` was falsy
+    everywhere it is read -- so no reason appeared in the table, the summary
+    or the JSON.
+    """
+
+    def test_an_exception_with_no_message_names_its_type(self) -> None:
+        assert _describe(RuntimeError()) == "RuntimeError"
+
+    def test_a_message_is_preferred(self) -> None:
+        assert _describe(RuntimeError("the reason")) == "the reason"
+
+    async def test_the_gather_backstop_records_a_reason(
+        self, workspace_config: WorkspaceConfig
+    ) -> None:
+        runner = MultiPackageRunner(config=workspace_config, explicit_versions=["3.11"])
+
+        async def blow_up(*_args, **_kwargs):
+            raise RuntimeError
+
+        with patch.object(MultiPackageRunner, "_run_package", blow_up):
+            result = await runner.run_all_async(RunOptions())
+
+        assert result.package_results
+        for pkg_result in result.package_results.values():
+            assert pkg_result.errored
+            assert pkg_result.error == "RuntimeError"

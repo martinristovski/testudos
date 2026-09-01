@@ -367,8 +367,11 @@ be planned and names them. Such a run exits non-zero, dry runs included.
 The CLI routes to this path whenever more than one package is named, or
 `--discover` is passed.
 
-`--discover` walks for `pyproject.toml` files, skipping the usual noise
-directories. The root is included when its own `pyproject.toml` declares a
+`--discover` walks with `os.walk` and prunes the noise directories out of
+`dirnames` in place, so an excluded tree is never descended into rather than
+walked in full and filtered afterwards.
+
+The root is included when its own `pyproject.toml` declares a
 package -- a `[project]` or `[tool.poetry]` table -- and skipped when it
 holds only tool configuration with the real packages underneath. Skipping it
 unconditionally made `--discover` fail with "No packages found" on a

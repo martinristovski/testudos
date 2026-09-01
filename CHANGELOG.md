@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.16] - 2026-08-31
+
+### Fixed
+- A package that could not be planned no longer gets a coverage report. With
+  `--coverage` it still went through `handle_coverage_reporting()` with an
+  empty version list, which printed "No coverage data files found" and set
+  `coverage_failed` -- a second, misleading failure for a package that never
+  ran and whose real reason was already recorded.
+- An exception with no message no longer renders as an unexplained NOT
+  PLANNED. The gather backstop stored `str(outcome)`, which is `""` for
+  `raise RuntimeError`, and an empty error is falsy everywhere it is read --
+  so the package was counted as errored and no reason appeared in the table,
+  the summary or the JSON. It falls back to the exception's type name.
+
+### Changed
+- `--discover` prunes excluded directories instead of filtering them out
+  afterwards. `root.rglob("pyproject.toml")` traversed every `.git`, `.venv`
+  and `node_modules` in full and dropped the results at the end; on a
+  monorepo with several populated virtualenvs that was the slowest part of
+  discovery and found exactly the same packages.
+
 ## [0.33.15] - 2026-08-31
 
 ### Fixed
