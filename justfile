@@ -16,9 +16,9 @@ type-check:
 # sleep-bound, not CPU-bound (60s wall for 13s of CPU -- the timeout and
 # process-tree tests wait on real clocks), so workers past the core count
 # overlap the waiting rather than compete for it. Takes the suite from ~68s
-# to ~23s, which is what drops each CI matrix job under the billed minute.
+# to ~20s, which is what drops each CI matrix job under the billed minute.
 test:
-    uv run pytest -n 16 --cov=src/testudos --cov-report=xml --cov-report=term-missing --cov-fail-under=80
+    uv run pytest -n 24 --cov=src/testudos --cov-report=xml --cov-report=term-missing --cov-fail-under=80
 
 # Run the tests that really invoke uv, and so resolve packages from PyPI.
 # Deselected from `just test` so their cost is opted into, not paid silently.

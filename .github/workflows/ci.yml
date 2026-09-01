@@ -106,14 +106,27 @@ jobs:
       - name: Install dependencies
         run: uv sync --extra dev
 
-      # -n 16 on a 4-core runner is deliberate over-subscription: the suite
-      # is sleep-bound, not CPU-bound (60s of wall time for 13s of CPU -- the
+      # Two things keep this job inside one billed minute, and it needs both:
+      # the first run of this workflow landed three of the four versions at
+      # 61-72s, just over the line.
+      #
+      # -n 24 on a 4-core runner is deliberate over-subscription. The suite is
+      # sleep-bound, not CPU-bound (60s of wall time for 13s of CPU -- the
       # timeout and process-tree tests wait on real clocks), so workers past
-      # the core count overlap the waiting instead of competing for it. ~68s
-      # of pytest becomes ~23s, which puts the whole job under the billed
-      # minute it used to spill over.
+      # the core count overlap the waiting instead of competing for it. Past
+      # ~24 the gain flattens and worker startup starts costing more than it
+      # saves.
+      #
+      # And only 3.13's report is uploaded, so instrumenting the other three
+      # bought a file nobody reads -- about 12s each on a runner, which is
+      # most of what put them over.
+      - name: Run tests
+        if: matrix.python-version != '3.13'
+        run: uv run pytest -n 24
+
       - name: Run tests with coverage
-        run: uv run pytest -n 16 --cov=src/testudos --cov-report=xml --cov-report=term-missing --cov-fail-under=80
+        if: matrix.python-version == '3.13'
+        run: uv run pytest -n 24 --cov=src/testudos --cov-report=xml --cov-report=term-missing --cov-fail-under=80
 
       - name: Upload coverage to Codecov
         if: matrix.python-version == '3.13'

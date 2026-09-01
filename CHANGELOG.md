@@ -12,9 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rather than CPU-bound -- 60s of wall time for 13s of CPU, because the
   timeout and process-tree tests wait on real clocks -- so over-subscribing
   workers past the core count overlaps the waiting instead of competing for
-  it. `-n 16` takes a matrix job's pytest step from ~68s to ~23s; the
+  it. `-n 24` takes a matrix job's pytest step from ~68s to ~20s; the
   dogfood run gets `-n 8` per version in `[tool.testudos] test-args`, since
   its versions already run concurrently.
+- Only the version whose coverage report is uploaded collects coverage. The
+  other three instrumented every line to produce a file nobody reads, which
+  was most of what kept their jobs over the billed minute.
 - Lint, type-check and the network tests are one `Checks` job rather than
   three. Each was paying ~12s of checkout and `uv sync` to do a few seconds
   of work, and Actions bills every job rounded up to a whole minute. They
