@@ -333,7 +333,9 @@ an affinity mask is invisible to the quota.
 A ceiling protects one machine, so it belongs to the run: a package's own
 `max-concurrency` applies when that package is tested on its own, and in a
 workspace only `--max-concurrency` moves the limit
-(`MultiPackageRunner.max_concurrency()`).
+(`MultiPackageRunner.max_concurrency()`). The workspace dry-run reports that
+one ceiling once, at the top of the payload, rather than each package's own
+value, which is not the number that will be enforced.
 
 Each package keeps its own configuration, its own results and its own
 `.testudos/coverage/`, and is warned about a coverage source that does not

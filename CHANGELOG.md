@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.15] - 2026-08-31
+
+### Fixed
+- The workspace dry-run JSON reports the ceiling that will actually be
+  enforced. Each package's plan carries the `max_concurrency` that package
+  would get on its own, which is right for a standalone run and wrong once a
+  workspace shares one limiter -- a package configuring
+  `max-concurrency = 64` was reported as 64 while the run enforced 4. The
+  text dry-run had this right all along; only the JSON disagreed. The
+  workspace payload now reports the resolved ceiling once, at the top, and
+  omits the per-package key. Single-package payloads are unchanged, key
+  order included.
+
 ## [0.33.14] - 2026-08-31
 
 ### Fixed

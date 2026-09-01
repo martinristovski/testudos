@@ -27,8 +27,8 @@ from testudos.multi_cli import (
     run_workspace,
 )
 from testudos.multi_runner import MultiPackageRunner
-from testudos.output import SCHEMA_VERSION
-from testudos.runner import RunOptions
+from testudos.output import SCHEMA_VERSION, build_dry_run_json
+from testudos.runner import RunOptions, RunPlan
 from testudos.workspace import PackageResult, PackageSpec, WorkspaceConfig, WorkspaceResult
 
 runner = CliRunner()
@@ -917,3 +917,49 @@ class TestWorkspaceAnnouncesWhatItResolved:
         ]
 
         assert "Timeout: disabled" in self._run(paths, capsys, no_timeout=True)
+
+
+class TestWorkspaceDryRunReportsTheRealCeiling:
+    """The one output whose job is to predict the run has to be right.
+
+    Regression: each package's plan carries the `max_concurrency` that
+    package would get on its own, which is correct for a standalone run and
+    wrong once a shared limiter is passed. The workspace enforces one
+    ceiling -- the text dry-run printed it correctly and only the JSON
+    disagreed.
+    """
+
+    @staticmethod
+    def _package(root, name, section=""):
+        pkg = root / name
+        pkg.mkdir(parents=True, exist_ok=True)
+        (pkg / "pyproject.toml").write_text(
+            f'[project]\nname = "{name}"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n'
+            f'\n[tool.testudos]\npython-versions = ["3.11"]\n{section}\n'
+        )
+        return pkg
+
+    def _payload(self, paths, capsys, **options):
+        request = WorkspaceRequest(
+            paths=paths, options=RunOptions(dry_run=True, **options), format="json"
+        )
+        run_workspace(request)
+        return json.loads(capsys.readouterr().out)
+
+    def test_a_packages_own_ceiling_is_not_reported(self, tmp_path, capsys):
+        paths = [
+            self._package(tmp_path, "p1", "max-concurrency = 64"),
+            self._package(tmp_path, "p2"),
+        ]
+
+        payload = self._payload(paths, capsys, max_concurrency=4)
+
+        assert payload["max_concurrency"] == 4
+        for package in payload["packages"].values():
+            assert "max_concurrency" not in package
+
+    def test_the_single_package_payload_still_carries_it(self, tmp_path):
+        """It is that plan's own ceiling there, and it is enforced."""
+        plan = RunPlan(versions=["3.11"], test_command="pytest", test_args=[], max_concurrency=7)
+
+        assert build_dry_run_json(plan)["max_concurrency"] == 7
