@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.33.14] - 2026-09-01
+## [0.33.24] - 2026-09-01
 
 ### Changed
 - CI runs the test suite under `pytest-xdist`. The suite is sleep-bound
@@ -24,6 +24,150 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The dogfood job installs 3.14 alongside 3.10-3.13. The run resolves five
   cycles, not four, so every CI run was downloading an interpreter in the
   middle of the timed step -- the thing the job's own comment warned about.
+
+## [0.33.23] - 2026-08-31
+
+### Changed
+- `RunOptions` and `RunPlan` are defined in `executor.py`, with the code that
+  consumes them, and re-exported from `runner.py`. Every executor entry point
+  takes a `RunPlan`, but the plan lived in `runner.py`, which imports
+  `executor` -- so `executor` imported it back under `if TYPE_CHECKING:`. That
+  was correct and there was never a runtime cycle, but the guard was
+  load-bearing rather than incidental, and the executor's input contract sat
+  one layer above it. Importing either name from `testudos.runner` keeps
+  working.
+- `resolve_flag()` is public. It crosses a module boundary now that
+  `TestRunner` resolves `offline` and `include_prerelease` with the same
+  merge rule the plan builder uses.
+
+### Added
+- `tests/test_import_graph.py` asserts the properties the architecture
+  claims: the runtime import graph is acyclic, the leaf modules import
+  nothing internal, and no core module imports the presentation layer except
+  the two edges that do, named explicitly. A new edge fails the test rather
+  than passing unnoticed.
+
+## [0.33.22] - 2026-08-31
+
+### Added
+- The workspace types are part of the public API: `MultiPackageRunner`,
+  `WorkspaceConfig`, `WorkspaceResult`, `PackageSpec` and `PackageResult`.
+  Multi-package testing is a documented, flag-supported feature, and
+  `MultiPackageRunner(...).run_all(RunOptions(...))` was already treated as a
+  supported call -- but driving one in code meant importing private module
+  paths covered by no stability promise.
+- `run_single_test_async` is exported, so all three async entry points are.
+  Two of them were, which was an arbitrary line.
+
+### Documentation
+- `testudos/__init__.py` says what the public API is and what is
+  deliberately outside it -- `ui` and `output` (which would tie a caller to
+  Rich and to a moving JSON schema), `tools`, and the CLI entry points -- so
+  the omissions read as decisions rather than oversights.
+
+## [0.33.21] - 2026-08-31
+
+### Documentation
+- `docs/ARCHITECTURE.md`'s module diagram says what it is. It drew 14 edges
+  of a 51-edge runtime graph and read as complete, understating coupling in
+  the one place a reader checks it. It is now labelled as orchestration flow,
+  the `executor -> runner` `TYPE_CHECKING` edge is drawn explicitly (the one
+  mutual dependency in the codebase, and the one a reader would most want to
+  see), and a layer table records the acyclic structure -- including the two
+  edges that run against it, `versions -> ui` and `workspace -> ui`.
+
+## [0.33.20] - 2026-08-31
+
+### Changed
+- A workspace dry run builds each package's plan once. The dry-run branch
+  rendered the workspace -- which plans every package -- and then called
+  `_package_plans()` a second time purely to compute the exit code, so the
+  whole workspace was planned twice. `RunPlan.__post_init__` renders and
+  validates the argv for every version, so that validation ran twice too,
+  and any future side effect in plan construction would have as well.
+
+## [0.33.19] - 2026-08-31
+
+### Changed
+- `_write_json_or_exit()` lives in `cli_common.py` as `write_json_or_exit()`
+  instead of being defined identically in both `cli.py` and `multi_cli.py` --
+  same body, same docstring, same handling. `output.py` keeps owning the
+  writing and stays free of typer; the CLI's reaction to a write that failed
+  sits next to `fail()`, which it uses.
+
+## [0.33.18] - 2026-08-31
+
+### Changed
+- `capture_output` is an argument to the sequential executor path rather
+  than a `RunPlan` field. `run_single_test()` read it; both async paths
+  ignored it entirely and always piped, since concurrent runs would
+  interleave -- so the same field meant "maybe" on one path and nothing on
+  the other two, in an object `--dry-run` renders and that is exported
+  publicly. `RunOptions.capture_output` still carries what the user asked
+  for, and `TestRunner.run()` passes it to the one path with a choice to
+  make. Library callers of `run_single_test()` or `run_tests_sequential()`
+  that set it on the plan should pass `capture_output=` instead.
+
+## [0.33.17] - 2026-08-31
+
+### Changed
+- The CLI builds `RunOptions` once and hands the same object to both
+  branches. It was forwarded by hand to a 28-parameter `_workspace_request()`
+  at two call sites, and single-package mode built a third `RunOptions`
+  inline -- so adding one flag touched six places in `cli.py`, which is the
+  drift `RunOptions` exists to prevent. `_workspace_request()` now takes 13
+  parameters, all of them genuinely workspace-scoped.
+
+### Fixed
+- `capture_output` is set for workspace runs. It was set only in the inline
+  single-package construction, so it was silently `False` for every
+  workspace run. No behaviour changes today -- the async executor paths
+  capture unconditionally -- but the two paths no longer disagree about what
+  was asked for.
+
+## [0.33.16] - 2026-08-31
+
+### Fixed
+- A package that could not be planned no longer gets a coverage report. With
+  `--coverage` it still went through `handle_coverage_reporting()` with an
+  empty version list, which printed "No coverage data files found" and set
+  `coverage_failed` -- a second, misleading failure for a package that never
+  ran and whose real reason was already recorded.
+- An exception with no message no longer renders as an unexplained NOT
+  PLANNED. The gather backstop stored `str(outcome)`, which is `""` for
+  `raise RuntimeError`, and an empty error is falsy everywhere it is read --
+  so the package was counted as errored and no reason appeared in the table,
+  the summary or the JSON. It falls back to the exception's type name.
+
+### Changed
+- `--discover` prunes excluded directories instead of filtering them out
+  afterwards. `root.rglob("pyproject.toml")` traversed every `.git`, `.venv`
+  and `node_modules` in full and dropped the results at the end; on a
+  monorepo with several populated virtualenvs that was the slowest part of
+  discovery and found exactly the same packages.
+
+## [0.33.15] - 2026-08-31
+
+### Fixed
+- The workspace dry-run JSON reports the ceiling that will actually be
+  enforced. Each package's plan carries the `max_concurrency` that package
+  would get on its own, which is right for a standalone run and wrong once a
+  workspace shares one limiter -- a package configuring
+  `max-concurrency = 64` was reported as 64 while the run enforced 4. The
+  text dry-run had this right all along; only the JSON disagreed. The
+  workspace payload now reports the resolved ceiling once, at the top, and
+  omits the per-package key. Single-package payloads are unchanged, key
+  order included.
+
+## [0.33.14] - 2026-08-31
+
+### Fixed
+- Test durations are measured with `time.monotonic()` rather than
+  `time.time()`. A wall-clock step during a long matrix run -- an NTP
+  correction is the ordinary case -- produced a negative or wildly inflated
+  duration in the results table and in the JSON payload. Nothing reads these
+  as absolute timestamps, and `cli.py` already measured its wall clock this
+  way; both executor paths now match it.
 
 ## [0.33.13] - 2026-08-31
 

@@ -90,6 +90,24 @@ _SOURCE_TRUST = {
 }
 
 
+def _describe(error: BaseException) -> str:
+    """A reason a reader can act on, even from an exception with no message.
+
+    ``str(outcome)`` is ``""`` for an exception raised with no arguments --
+    ``raise RuntimeError`` -- and an empty error is falsy everywhere it is
+    read: the package was counted as errored and rendered NOT PLANNED, and
+    then no reason appeared in the table, the summary or the JSON. The type
+    name is the least a reader needs to start looking.
+
+    Args:
+        error: The exception that escaped a package's own handling
+
+    Returns:
+        The exception's message, or its type name when it has none
+    """
+    return str(error) or type(error).__name__
+
+
 class MultiPackageRunner:
     """Orchestrates test execution across multiple packages.
 
@@ -388,7 +406,7 @@ class MultiPackageRunner:
         for name, outcome in zip(names, gathered, strict=True):
             if isinstance(outcome, BaseException):
                 package_results[name] = PackageResult(
-                    package=self._contexts[name].package, error=str(outcome)
+                    package=self._contexts[name].package, error=_describe(outcome)
                 )
             else:
                 package_results[name] = outcome[1]

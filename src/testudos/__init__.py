@@ -2,6 +2,23 @@
 
 Testudos simplifies running your Python package's test suite across
 multiple Python versions using uv's isolated environments.
+
+What this module exports is the public API: the types and functions a
+caller can build against, and the only names covered by any stability
+promise. Everything else is an implementation detail, importable but liable
+to move.
+
+Multi-package runs are part of it. They are a documented, flag-supported
+feature with their own architecture section, and driving one in code --
+``MultiPackageRunner(config=...).run_all(RunOptions(...))`` -- is a
+supported call, so its types are exported rather than reachable only
+through private module paths.
+
+Deliberately not exported: ``ui`` and ``output``, which render for the CLI
+and would tie a caller to Rich and to a JSON schema that moves with the
+tool; ``tools``, whose helpers exist for the executor; and ``cli``,
+``multi_cli`` and ``coverage_cli``, which are entry points rather than a
+library. The CLI is the interface to those.
 """
 
 from testudos.config import ConfigValidationError, TestudosConfig, validate_config
@@ -24,12 +41,14 @@ from testudos.executor import (
     check_uv_available,
     executed_versions,
     run_single_test,
+    run_single_test_async,
     run_tests_parallel_async,
     run_tests_sequential,
     run_tests_sequential_async,
     validate_test_command,
     validate_version,
 )
+from testudos.multi_runner import MultiPackageRunner
 from testudos.python_version import (
     InvalidPythonVersionError,
     PythonVersion,
@@ -55,6 +74,12 @@ from testudos.versions import (
     resolve_test_versions,
     set_cache_config,
 )
+from testudos.workspace import (
+    PackageResult,
+    PackageSpec,
+    WorkspaceConfig,
+    WorkspaceResult,
+)
 
 __all__ = [
     # Config
@@ -79,6 +104,7 @@ __all__ = [
     "check_uv_available",
     "executed_versions",
     "run_single_test",
+    "run_single_test_async",
     "run_tests_parallel_async",
     "run_tests_sequential",
     "run_tests_sequential_async",
@@ -106,4 +132,10 @@ __all__ = [
     "parse_requires_python",
     "resolve_test_versions",
     "set_cache_config",
+    # Workspace / multi-package
+    "MultiPackageRunner",
+    "PackageResult",
+    "PackageSpec",
+    "WorkspaceConfig",
+    "WorkspaceResult",
 ]

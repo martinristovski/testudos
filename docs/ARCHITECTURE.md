@@ -84,6 +84,45 @@ flowchart TB
     Exec --> UV["uv run --isolated"]
 ```
 
+The diagram is orchestration flow, not the import graph: it shows how a run
+travels through the modules, and leaves out the leaf utilities almost
+everything depends on (`python_version`, `tools`) and the edges into
+`ui`/`output`. The real graph has 51 runtime edges against the 14 drawn here,
+so read the source for coupling and this for shape.
+
+`RunOptions` and `RunPlan` live in `executor.py`, with the code that
+consumes them, and `runner.py` re-exports both. They used to sit in
+`runner.py`: every executor entry point takes a plan, so `executor` imported
+it back under `if TYPE_CHECKING:` -- correct, and there was never a runtime
+cycle, but the guard was load-bearing rather than incidental, and the
+executor's own input contract sat one layer above it. `runner.py` is left
+owning what it is for: resolving versions and orchestrating a run.
+
+### Layers
+
+The runtime import graph is acyclic. Ordered by what depends on what:
+
+| Layer | Modules |
+|---|---|
+| L0 | `python_version`, `tools` — stdlib only |
+| L1 | `config`, `versions`, `coverage`, `workspace` |
+| L2 | `executor` |
+| L3 | `runner`, `ui` |
+| L4 | `multi_runner`, `output`, `coverage_cli` |
+| L5 | `cli_common` |
+| L6 | `multi_cli` |
+| L7 | `cli` |
+
+Two edges run the other way, and both are the same thing: `versions.py` and
+`workspace.py` each import one function from `ui` to report something at the
+moment it happens — a version matrix that had to fall back, a package name
+that would not parse. Nothing else below L3 depends on presentation.
+
+`tests/test_import_graph.py` holds all of this to it: no runtime cycles, and
+no core module importing the presentation layer except those two, named
+explicitly. A new edge fails the test, so widening the set is a decision
+rather than a drift.
+
 ---
 
 ## Version resolution
@@ -272,6 +311,14 @@ executor reads the two pipes into buffers it owns rather than calling
 `proc.communicate()`, because cancelling `communicate()` discards everything
 it had accumulated and leaves nothing in the reader to recover afterwards.
 
+Whether output is captured is the sequential path's argument, not a field of
+the plan. The async paths always pipe -- concurrent runs would interleave --
+so only `run_single_test()` has a choice to make, and only it takes the
+argument. As a `RunPlan` field it read as a property of the run while two of
+the three paths ignored it, in an object `--dry-run` renders and that is
+exported publicly. `RunOptions.capture_output` still carries what the user
+asked for; `TestRunner.run()` hands it to the path that can act on it.
+
 The async sequential variant exists so several `TestRunner`s can make
 progress at once. A blocking `subprocess.run()` inside a coroutine would stall
 the event loop, serialising the packages the multi-package runner is trying to
@@ -333,7 +380,9 @@ an affinity mask is invisible to the quota.
 A ceiling protects one machine, so it belongs to the run: a package's own
 `max-concurrency` applies when that package is tested on its own, and in a
 workspace only `--max-concurrency` moves the limit
-(`MultiPackageRunner.max_concurrency()`).
+(`MultiPackageRunner.max_concurrency()`). The workspace dry-run reports that
+one ceiling once, at the top of the payload, rather than each package's own
+value, which is not the number that will be enforced.
 
 Each package keeps its own configuration, its own results and its own
 `.testudos/coverage/`, and is warned about a coverage source that does not
@@ -363,10 +412,17 @@ as a backstop, and the workspace summary counts the packages that could not
 be planned and names them. Such a run exits non-zero, dry runs included.
 
 The CLI routes to this path whenever more than one package is named, or
-`--discover` is passed.
+`--discover` is passed. Both branches take the same `RunOptions`, built once
+in `run()` straight from the parsed arguments; `_workspace_request()` adds
+only what is workspace-scoped. Hand-forwarding them instead gave that packer
+28 parameters and produced a third `RunOptions` inline, and the paths drifted
+apart -- `capture_output` reached one of them only.
 
-`--discover` walks for `pyproject.toml` files, skipping the usual noise
-directories. The root is included when its own `pyproject.toml` declares a
+`--discover` walks with `os.walk` and prunes the noise directories out of
+`dirnames` in place, so an excluded tree is never descended into rather than
+walked in full and filtered afterwards.
+
+The root is included when its own `pyproject.toml` declares a
 package -- a `[project]` or `[tool.poetry]` table -- and skipped when it
 holds only tool configuration with the real packages underneath. Skipping it
 unconditionally made `--discover` fail with "No packages found" on a

@@ -25,14 +25,15 @@ import signal
 import subprocess
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TypeAlias
 
 # Import coverage utilities
 from packaging.requirements import InvalidRequirement, Requirement
 
+from testudos.config import TestudosConfig
 from testudos.coverage import (
     clear_coverage_data,
     detect_coverage_source,
@@ -52,9 +53,6 @@ from testudos.tools import (
 from testudos.tools import (
     terminate_process_group as _terminate_process_group,
 )
-
-if TYPE_CHECKING:
-    from testudos.runner import RunPlan
 
 # Called with (version, status, result); result is None until the run finishes.
 StatusCallback: TypeAlias = Callable[[str, "TestStatus", "TestResult | None"], None]
@@ -494,6 +492,234 @@ def check_uv_available() -> bool:
     return tool_available("uv")
 
 
+@dataclass
+class RunOptions:
+    """Options for a test run.
+
+    Attributes:
+        parallel: Whether to run tests in parallel, or None to take whatever
+            the configuration says. As with ``timeout``, an absence and a
+            refusal are different pieces of intent: None means "the user said
+            nothing" and defers to config, False means "--no-parallel" and
+            overrides it.
+        max_jobs: Maximum number of parallel jobs (None = number of versions)
+        max_concurrency: Ceiling on uv processes in flight at once across the
+            whole run, packages included (None = one per CPU)
+        fail_fast: Stop on first failure (sequential mode only)
+        verbose: Show verbose output
+        dry_run: Only show what would be executed, don't run tests
+        timeout: Timeout in seconds per Python version, or None to take
+            whatever the configuration says
+        no_timeout: Run without any timeout, overriding a configured one.
+            This is why ``timeout=None`` cannot mean "disabled": the merge
+            has to tell "the user asked for no timeout" apart from "the user
+            said nothing", and only the second may fall back to config.
+        coverage: Whether to collect coverage data, or None to take whatever
+            the configuration says
+        coverage_source: Source directories for coverage measurement
+        test_dependencies: Extra packages to install in each isolated
+            environment, added to any configured in pyproject.toml
+        default_index: URL of the default package index (replaces PyPI)
+        index: List of additional package index URLs
+        find_links: List of local/remote directories for packages
+        no_index: Whether to disable registry indexes, or None to take
+            whatever the configuration says
+        index_strategy: Strategy for resolving across multiple indexes
+        capture_output: Capture stdout/stderr instead of streaming to the
+            terminal (sequential mode only; parallel mode always captures)
+    """
+
+    parallel: bool | None = None
+    max_jobs: int | None = None
+    max_concurrency: int | None = None
+    fail_fast: bool = True
+    verbose: bool = False
+    dry_run: bool = False
+    timeout: float | None = None
+    no_timeout: bool = False
+    coverage: bool | None = None
+    coverage_source: list[str] | None = None
+    test_dependencies: list[str] | None = None
+    default_index: str | None = None
+    index: list[str] | None = None
+    find_links: list[str] | None = None
+    no_index: bool | None = None
+    index_strategy: str | None = None
+    capture_output: bool = False
+
+
+def _copy_list(values: list[str] | None) -> list[str] | None:
+    """Copy a list into the plan, treating empty as absent.
+
+    The plan must not alias a list the configuration still owns, and an
+    empty list means "nothing configured" everywhere these are read.
+    """
+    return list(values) if values else None
+
+
+def resolve_flag(requested: bool | None, configured: bool) -> bool:
+    """Decide a boolean setting from the request and the configuration.
+
+    Public because ``TestRunner`` resolves ``offline`` and
+    ``include_prerelease`` the same way, and one merge rule beats two.
+
+    ``None`` means the user said nothing, so the configuration decides;
+    ``True`` and ``False`` are both explicit and both win. Merging with
+    ``or`` instead made a configured ``true`` unturnoffable: there was no
+    value the CLI could pass that meant "no".
+    """
+    return configured if requested is None else requested
+
+
+def _resolve_timeout(options: RunOptions, config: TestudosConfig) -> float | None:
+    """Decide the per-version timeout from the options and the config.
+
+    ``--no-timeout`` has to win over a configured timeout, and it arrives as
+    the absence of a value, so it needs its own flag to be distinguishable
+    from a user who simply did not ask for one.
+
+    Regression: this merge used to run twice — once in ``cli.py``, which
+    resolved ``--no-timeout`` to None correctly, and again here, which read
+    that None as "unset" and substituted ``config.timeout``. A project with
+    ``timeout = 300`` configured therefore ignored ``--no-timeout``
+    completely.
+    """
+    if options.no_timeout:
+        return None
+    if options.timeout is not None:
+        return options.timeout
+    return config.timeout
+
+
+@dataclass
+class RunPlan:
+    """A fully resolved test run: everything the executor needs.
+
+    A plan is what :class:`RunOptions` becomes once it has been merged with
+    the project's configuration. The executor takes a plan and nothing else,
+    so there is exactly one description of a run rather than one per layer.
+    It also drives dry-run output, since the commands it holds are the ones
+    that would actually be executed.
+
+    Attributes:
+        versions: Python versions that will be tested
+        test_command: The test command to run
+        test_args: Additional arguments for the test command
+        test_dependencies: Extra packages to install in each isolated
+            environment, for test suites that need more than the project's
+            own runtime dependencies (pytest plugins, for instance)
+        working_dir: Working directory for test execution
+        parallel: Whether tests will run in parallel
+        max_jobs: Maximum parallel jobs (None = one per version)
+        max_concurrency: Ceiling on uv processes in flight at once. Unlike
+            ``max_jobs`` this is a property of the run rather than of this
+            package: in a workspace one limiter is shared by every package,
+            so the guarantee holds however many packages there are.
+        timeout: Timeout in seconds per Python version (None = no timeout)
+        fail_fast: Stop after the first failing version (sequential modes only)
+        coverage: Whether coverage collection is enabled
+        coverage_source: Source directories for coverage
+        default_index: URL of the default package index (replaces PyPI)
+        index: List of additional package index URLs
+        find_links: List of local/remote directories for packages
+        no_index: Whether to disable registry indexes
+        index_strategy: Strategy for resolving across multiple indexes
+        command_args: The argv list that will be executed, per version
+        commands: Shell-quoted rendering of ``command_args``, for display
+    """
+
+    versions: list[str] = field(default_factory=list)
+    test_command: str = "pytest"
+    test_args: list[str] = field(default_factory=list)
+    test_dependencies: list[str] = field(default_factory=list)
+    working_dir: Path = Path(".")
+    parallel: bool = False
+    max_jobs: int | None = None
+    max_concurrency: int = field(default_factory=default_max_concurrency)
+    timeout: float | None = None
+    fail_fast: bool = True
+    coverage: bool = False
+    coverage_source: list[str] | None = None
+    default_index: str | None = None
+    index: list[str] | None = None
+    find_links: list[str] | None = None
+    no_index: bool = False
+    index_strategy: str | None = None
+    command_args: list[list[str]] = field(init=False, default_factory=list)
+    commands: list[str] = field(init=False, default_factory=list)
+
+    def __post_init__(self) -> None:
+        """Build the commands that will be executed.
+
+        These come from the same builder the executor uses, so a dry-run
+        previews the real command rather than a re-implementation of it, and
+        an invalid command or argument is rejected here instead of only once
+        tests start.
+        """
+        # uv resolves --directory relative to the process's cwd, and the
+        # executor also runs the subprocess with cwd=working_dir. A relative
+        # path would therefore be applied twice ("pkg" -> "pkg/pkg"), so pin
+        # it to an absolute path once, here.
+        self.working_dir = self.working_dir.resolve()
+        self.command_args = [build_test_command(self, version) for version in self.versions]
+        self.commands = [shlex.join(args) for args in self.command_args]
+
+    def command_for(self, version: str) -> list[str]:
+        """Return the argv to execute for one Python version.
+
+        Falls back to building it on demand for a version that was not part
+        of the plan when it was created.
+        """
+        try:
+            return self.command_args[self.versions.index(version)]
+        except ValueError:
+            return build_test_command(self, version)
+
+    @classmethod
+    def from_options(
+        cls,
+        versions: list[str],
+        working_dir: Path,
+        config: TestudosConfig,
+        options: RunOptions,
+    ) -> RunPlan:
+        """Resolve CLI options against project configuration into a plan.
+
+        CLI options win where they were given; the config supplies the rest.
+
+        Every list is copied on the way in. Storing the config's own list
+        object would leave the plan and the ``TestudosConfig`` it came from
+        sharing mutable state -- and in a workspace that config is held for
+        the whole run and re-read afterwards for coverage settings, so one
+        ``plan.test_args.append(...)`` would quietly rewrite the package's
+        configuration for every later reader. ``test_dependencies`` already
+        copied; the rest now match it.
+        """
+        return cls(
+            versions=list(versions),
+            test_command=config.test_command,
+            test_args=list(config.test_args),
+            test_dependencies=(
+                list(config.test_dependencies) + list(options.test_dependencies or [])
+            ),
+            working_dir=working_dir,
+            parallel=resolve_flag(options.parallel, config.parallel),
+            max_jobs=options.max_jobs if options.max_jobs is not None else config.max_jobs,
+            max_concurrency=resolve_max_concurrency(
+                options.max_concurrency, config.max_concurrency
+            ),
+            timeout=_resolve_timeout(options, config),
+            fail_fast=options.fail_fast,
+            coverage=resolve_flag(options.coverage, config.coverage),
+            coverage_source=_copy_list(options.coverage_source or config.coverage_source),
+            default_index=options.default_index or config.default_index,
+            index=_copy_list(options.index or config.index),
+            find_links=_copy_list(options.find_links or config.find_links),
+            no_index=resolve_flag(options.no_index, config.no_index),
+            index_strategy=options.index_strategy or config.index_strategy,
+        )
+
+
 def build_test_command(plan: RunPlan, version: str) -> list[str]:
     """Build the uv run command for one Python version of a plan.
 
@@ -625,22 +851,33 @@ def _coverage_target(command_parts: list[str]) -> list[str]:
     return ["-m", *command_parts]
 
 
-def run_single_test(plan: RunPlan, version: str) -> TestResult:
+def run_single_test(plan: RunPlan, version: str, *, capture_output: bool = False) -> TestResult:
     """Run tests for a single Python version.
 
     Args:
         plan: The execution plan
         version: Python version to test (e.g., "3.11")
+        capture_output: Capture stdout/stderr rather than streaming it to
+            the terminal. This is the only executor path with a choice to
+            make, so it is the only one that takes the argument. It used to
+            be a ``RunPlan`` field, which read as a property of the plan
+            while the async paths ignored it entirely and always piped --
+            a field that meant "maybe" on one path and nothing on the other
+            two, in an object that `--dry-run` renders and that is exported
+            publicly.
 
     Returns:
         TestResult with the outcome
     """
     cmd = plan.command_for(version)
-    capture_output = plan.capture_output
     if plan.coverage:
         ensure_coverage_dir(plan.working_dir or Path("."))
 
-    start_time = time.time()
+    # monotonic, not wall clock: an NTP step during a long matrix run turns
+    # a duration negative or wildly inflated, in the results table and in the
+    # JSON payload. Nothing reads these as absolute timestamps, and cli.py
+    # already measures its wall clock this way.
+    start_time = time.monotonic()
     pipe = subprocess.PIPE if capture_output else None
 
     # Popen rather than subprocess.run: run() kills only the direct child on
@@ -669,7 +906,7 @@ def run_single_test(plan: RunPlan, version: str) -> TestResult:
             success=False,
             return_code=-1,
             error="uv not found. Install from https://docs.astral.sh/uv/",
-            duration=time.time() - start_time,
+            duration=time.monotonic() - start_time,
         )
 
     try:
@@ -678,7 +915,7 @@ def run_single_test(plan: RunPlan, version: str) -> TestResult:
         # Measured before termination: the grace period is time spent stopping
         # the run, not running it, and reporting 310s against a 300s timeout
         # reads as a contradiction in the results table.
-        duration = time.time() - start_time
+        duration = time.monotonic() - start_time
         _terminate_process_group(proc)
         # With the tree gone the pipes are usually closed, so this drains
         # whatever the suite managed to print before it was stopped -- usually
@@ -719,7 +956,7 @@ def run_single_test(plan: RunPlan, version: str) -> TestResult:
         return_code=proc.returncode,
         output=_decoded(out_bytes),
         error=_decoded(err_bytes),
-        duration=time.time() - start_time,
+        duration=time.monotonic() - start_time,
     )
 
 
@@ -872,7 +1109,11 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
     if plan.coverage:
         ensure_coverage_dir(plan.working_dir or Path("."))
 
-    start_time = time.time()
+    # monotonic, not wall clock: an NTP step during a long matrix run turns
+    # a duration negative or wildly inflated, in the results table and in the
+    # JSON payload. Nothing reads these as absolute timestamps, and cli.py
+    # already measures its wall clock this way.
+    start_time = time.monotonic()
     stdout_buf, stderr_buf = CappedBuffer(), CappedBuffer()
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -891,7 +1132,7 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
             # Take down the whole tree, not just `uv`: a surviving grandchild
             # holds the pipes open, and waiting on the transport then never
             # returns -- which is how a timeout used to hang the run.
-            duration = time.time() - start_time
+            duration = time.monotonic() - start_time
             await _terminate_process_group_async(proc)
             # The buffers are ours, so cancelling the read above did not take
             # what the suite had already printed with it: a cancelled
@@ -927,7 +1168,7 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
             await _terminate_process_group_async(proc, interrupted=True)
             raise
 
-        duration = time.time() - start_time
+        duration = time.monotonic() - start_time
 
         return TestResult(
             version=version,
@@ -938,7 +1179,7 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
             duration=duration,
         )
     except FileNotFoundError:
-        duration = time.time() - start_time
+        duration = time.monotonic() - start_time
         return TestResult(
             version=version,
             success=False,
@@ -993,17 +1234,22 @@ def _completion_status(result: TestResult) -> TestStatus:
 def run_tests_sequential(
     plan: RunPlan,
     on_status_change: StatusCallback | None = None,
+    *,
+    capture_output: bool = False,
 ) -> dict[str, TestResult]:
     """Run tests one Python version at a time.
 
     Unlike the async variants, this streams test output straight to the
-    terminal unless the plan asks for it to be captured.
+    terminal unless the caller asks for it to be captured. The async paths
+    have no such choice -- concurrent runs would interleave -- so they always
+    capture, and the decision belongs to this path rather than to the plan.
 
     Args:
         plan: The execution plan
         on_status_change: Optional callback for progress updates.
             Called with (version, status, result) where result is None for
             RUNNING status and TestResult for PASSED/FAILED.
+        capture_output: Capture stdout/stderr rather than streaming it
 
     Returns:
         Dictionary mapping version to TestResult. Versions skipped by
@@ -1015,7 +1261,7 @@ def run_tests_sequential(
     for index, version in enumerate(plan.versions):
         _notify(on_status_change, version, TestStatus.RUNNING)
 
-        result = run_single_test(plan, version)
+        result = run_single_test(plan, version, capture_output=capture_output)
         results[version] = result
 
         _notify(on_status_change, version, _completion_status(result), result)

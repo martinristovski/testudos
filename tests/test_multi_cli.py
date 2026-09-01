@@ -17,8 +17,9 @@ import typer
 from rich.console import Console
 from typer.testing import CliRunner
 
-from testudos import ui
+from testudos import multi_cli, ui
 from testudos.cli import app
+from testudos.coverage import CoverageResult
 from testudos.executor import CommandValidationError, TestResult, TestStatus
 from testudos.multi_cli import (
     WorkspaceRequest,
@@ -27,8 +28,8 @@ from testudos.multi_cli import (
     run_workspace,
 )
 from testudos.multi_runner import MultiPackageRunner
-from testudos.output import SCHEMA_VERSION
-from testudos.runner import RunOptions
+from testudos.output import SCHEMA_VERSION, build_dry_run_json
+from testudos.runner import RunOptions, RunPlan
 from testudos.workspace import PackageResult, PackageSpec, WorkspaceConfig, WorkspaceResult
 
 runner = CliRunner()
@@ -917,3 +918,179 @@ class TestWorkspaceAnnouncesWhatItResolved:
         ]
 
         assert "Timeout: disabled" in self._run(paths, capsys, no_timeout=True)
+
+
+class TestWorkspaceDryRunReportsTheRealCeiling:
+    """The one output whose job is to predict the run has to be right.
+
+    Regression: each package's plan carries the `max_concurrency` that
+    package would get on its own, which is correct for a standalone run and
+    wrong once a shared limiter is passed. The workspace enforces one
+    ceiling -- the text dry-run printed it correctly and only the JSON
+    disagreed.
+    """
+
+    @staticmethod
+    def _package(root, name, section=""):
+        pkg = root / name
+        pkg.mkdir(parents=True, exist_ok=True)
+        (pkg / "pyproject.toml").write_text(
+            f'[project]\nname = "{name}"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n'
+            f'\n[tool.testudos]\npython-versions = ["3.11"]\n{section}\n'
+        )
+        return pkg
+
+    def _payload(self, paths, capsys, **options):
+        request = WorkspaceRequest(
+            paths=paths, options=RunOptions(dry_run=True, **options), format="json"
+        )
+        run_workspace(request)
+        return json.loads(capsys.readouterr().out)
+
+    def test_a_packages_own_ceiling_is_not_reported(self, tmp_path, capsys):
+        paths = [
+            self._package(tmp_path, "p1", "max-concurrency = 64"),
+            self._package(tmp_path, "p2"),
+        ]
+
+        payload = self._payload(paths, capsys, max_concurrency=4)
+
+        assert payload["max_concurrency"] == 4
+        for package in payload["packages"].values():
+            assert "max_concurrency" not in package
+
+    def test_the_single_package_payload_still_carries_it(self, tmp_path):
+        """It is that plan's own ceiling there, and it is enforced."""
+        plan = RunPlan(versions=["3.11"], test_command="pytest", test_args=[], max_concurrency=7)
+
+        assert build_dry_run_json(plan)["max_concurrency"] == 7
+
+
+class TestAnUnplannablePackageGetsNoCoverageReport:
+    """One failure per package, not two.
+
+    Regression: with --coverage, a package recorded as unplannable still
+    went through `handle_coverage_reporting(pkg_path, [], ...)` with an
+    empty version list. That printed "No coverage data files found" and set
+    `coverage_failed`, producing a second, misleading failure for a package
+    that never ran and whose real reason is already recorded.
+    """
+
+    @staticmethod
+    def _mixed_result(packages):
+        """One package that ran and passed, one that could not be planned."""
+        ran, unplannable = packages
+        return WorkspaceResult(
+            package_results={
+                ran.name: PackageResult(
+                    package=PackageSpec(path=ran),
+                    results={"3.11": TestResult(version="3.11", success=True, return_code=0)},
+                ),
+                unplannable.name: PackageResult(
+                    package=PackageSpec(path=unplannable),
+                    error="No compatible Python versions",
+                ),
+            }
+        )
+
+    def _reported_packages(self, packages, capsys):
+        reported = []
+
+        def record(pkg_path, versions, *_args, **_kwargs):
+            reported.append(Path(pkg_path).name)
+            return CoverageResult(success=True, report_paths={})
+
+        with (
+            patch("testudos.multi_cli.check_coverage_available", return_value=True),
+            patch("testudos.multi_cli.check_coverage_source", return_value=True),
+            patch("testudos.multi_cli.handle_coverage_reporting", side_effect=record),
+            patch(
+                "testudos.multi_cli.MultiPackageRunner.run_all_async",
+                AsyncMock(return_value=self._mixed_result(packages)),
+            ),
+        ):
+            request = WorkspaceRequest(
+                paths=packages, options=RunOptions(coverage=True), quiet=True
+            )
+            with pytest.raises(typer.Exit):
+                run_workspace(request)
+        capsys.readouterr()
+        return reported
+
+    def test_only_the_package_that_ran_is_reported_on(self, packages, capsys):
+        assert self._reported_packages(packages, capsys) == ["pkg-a"]
+
+
+class TestBothBranchesGetTheSameOptions:
+    """One RunOptions, built once, handed to whichever branch runs.
+
+    Regression: `run()` forwarded its options by hand to a 28-parameter
+    packer at two call sites and built a third `RunOptions` inline for
+    single-package mode. The paths had already drifted -- `capture_output`
+    was set in the inline construction only, so it was silently False for
+    every workspace run.
+    """
+
+    @staticmethod
+    def _workspace_options(packages, *args):
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.run_workspace") as mock_run,
+        ):
+            runner.invoke(
+                app,
+                ["run", str(packages[0]), "--package", str(packages[1]), *args],
+            )
+        return mock_run.call_args.args[0].options
+
+    def test_json_mode_captures_output_in_a_workspace_too(self, packages):
+        options = self._workspace_options(packages, "--format", "json", "--dry-run")
+
+        assert options.capture_output is True
+
+    def test_text_mode_does_not(self, packages):
+        assert self._workspace_options(packages, "--dry-run").capture_output is False
+
+    def test_an_option_reaches_the_workspace_without_being_re_listed(self, packages):
+        """The point of the change: one field, not six forwarding sites."""
+        options = self._workspace_options(
+            packages, "--index-strategy", "unsafe-best-match", "--jobs", "3", "--dry-run"
+        )
+
+        assert options.index_strategy == "unsafe-best-match"
+        assert options.max_jobs == 3
+
+
+class TestAWorkspaceDryRunPlansOnce:
+    """Building a plan is not free, and it must not happen twice.
+
+    Regression: the dry-run branch rendered the workspace -- which builds
+    every package's plan -- and then called `_package_plans()` a second time
+    purely to compute the exit code. `RunPlan.__post_init__` renders and
+    validates the argv for every version, so the whole workspace was planned
+    twice, and any future side effect in plan construction would have run
+    twice with it.
+    """
+
+    @staticmethod
+    def _dry_run(packages, capsys, **request_kwargs):
+        real = multi_cli._package_plans
+        calls = []
+
+        def counting(*args, **kwargs):
+            calls.append(1)
+            return real(*args, **kwargs)
+
+        with patch("testudos.multi_cli._package_plans", counting):
+            request = WorkspaceRequest(
+                paths=packages, options=RunOptions(dry_run=True), **request_kwargs
+            )
+            run_workspace(request)
+        capsys.readouterr()
+        return len(calls)
+
+    def test_the_text_dry_run_builds_each_plan_once(self, packages, capsys):
+        assert self._dry_run(packages, capsys) == 1
+
+    def test_the_json_dry_run_builds_each_plan_once(self, packages, capsys):
+        assert self._dry_run(packages, capsys, format="json") == 1

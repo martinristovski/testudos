@@ -123,7 +123,6 @@ def plan_for(
         working_dir=tmp_path,
         timeout=timeout,
         parallel=parallel,
-        capture_output=True,
     )
 
 
@@ -152,7 +151,7 @@ class TestTimeoutEndsTheRun:
         marker = stub_uv(UV_WAITS)
 
         started = time.monotonic()
-        result = run_single_test(plan_for(tmp_path), "3.12")
+        result = run_single_test(plan_for(tmp_path), "3.12", capture_output=True)
         elapsed = time.monotonic() - started
 
         assert_timed_out(result)
@@ -203,7 +202,7 @@ class TestMultiVersionOrchestratorsTimeOut:
         plan.fail_fast = False
 
         started = time.monotonic()
-        results = run_tests_sequential(plan)
+        results = run_tests_sequential(plan, capture_output=True)
         elapsed = time.monotonic() - started
 
         assert set(results) == {"3.11", "3.12"}
@@ -218,7 +217,7 @@ class TestMultiVersionOrchestratorsTimeOut:
         plan = plan_for(tmp_path, versions=["3.11", "3.12"])
         plan.fail_fast = True
 
-        results = run_tests_sequential(plan)
+        results = run_tests_sequential(plan, capture_output=True)
 
         assert_timed_out(results["3.11"])
         assert results["3.12"].skipped is True
@@ -279,7 +278,7 @@ class TestLeaderExitsBeforeTheTimeout:
     ):
         marker = stub_uv(UV_EXITS)
 
-        result = run_single_test(plan_for(tmp_path), "3.12")
+        result = run_single_test(plan_for(tmp_path), "3.12", capture_output=True)
 
         assert_timed_out(result)
         assert_tree_is_dead(marker)
@@ -309,7 +308,7 @@ class TestTimeoutKeepsWhatWasPrinted:
     ):
         stub_uv(self.PRINTS_THEN_HANGS)
 
-        result = run_single_test(plan_for(tmp_path), "3.12")
+        result = run_single_test(plan_for(tmp_path), "3.12", capture_output=True)
 
         assert_timed_out(result)
         assert "collected 3 items" in (result.output or "")
@@ -351,7 +350,7 @@ class TestTimeoutKeepsWhatWasPrinted:
         """The pipes outlive the kill, so the second communicate() times out."""
         stub_uv(self.PRINTS_THEN_LEAVES_A_PIPE_HOLDER)
 
-        result = run_single_test(plan_for(tmp_path), "3.12")
+        result = run_single_test(plan_for(tmp_path), "3.12", capture_output=True)
 
         assert_timed_out(result)
         assert "collected 3 items" in (result.output or "")
@@ -379,7 +378,7 @@ class TestTimeoutDuration:
     def test_duration_excludes_the_time_spent_killing(self, tmp_path: Path, stub_uv: StubFactory):
         stub_uv(self.IGNORES_SIGTERM)
 
-        result = run_single_test(plan_for(tmp_path), "3.12")
+        result = run_single_test(plan_for(tmp_path), "3.12", capture_output=True)
 
         assert_timed_out(result)
         # The stub ignores SIGTERM, so termination burns the whole grace
@@ -419,7 +418,7 @@ class TestTimeoutIsStillOptional:
     def test_no_timeout_runs_to_completion(self, tmp_path: Path, stub_uv: StubFactory):
         stub_uv("#!/bin/sh\necho ran\nexit 0\n")
 
-        result = run_single_test(plan_for(tmp_path, timeout=None), "3.12")
+        result = run_single_test(plan_for(tmp_path, timeout=None), "3.12", capture_output=True)
 
         assert result.success is True
         assert result.return_code == 0

@@ -50,8 +50,8 @@ uv run testudos run               # Run testudos
 ```
 src/testudos/
 ├── cli.py            # Typer CLI entry point
-├── runner.py         # High-level TestRunner orchestration
-├── executor.py       # Test execution engine (sequential/parallel)
+├── runner.py         # High-level TestRunner orchestration (re-exports RunOptions/RunPlan)
+├── executor.py       # RunOptions/RunPlan, and the execution engine (sequential/parallel)
 ├── versions.py       # Version resolution with API caching
 ├── config.py         # Configuration loading from pyproject.toml
 ├── coverage.py       # Coverage collection and aggregation
@@ -60,7 +60,7 @@ src/testudos/
 ├── multi_runner.py   # Multi-package orchestration
 ├── workspace.py      # Workspace/monorepo data structures
 ├── output.py         # --format json payload
-├── cli_common.py     # Shared CLI exit path: error message + JSON error document
+├── cli_common.py     # Shared CLI exit paths: error message, JSON error document, JSON writer
 └── tools.py          # Pre-flight checks for uv/coverage, and process-tree termination
 
 tests/                # mirrors src/, plus conftest.py and test_timeout.py
@@ -104,8 +104,9 @@ docs/ARCHITECTURE.md  # Single design reference, with a decision log
    at any moment, whatever the workspace looks like.
 
 8. **One plan, one builder:** `RunOptions` (user intent) is merged with config
-   into a `RunPlan` (what will happen) by `RunPlan.from_options()`. The
-   executor takes only a plan. Every `uv run` command comes from
+   into a `RunPlan` (what will happen) by `RunPlan.from_options()`. Both live
+   in `executor.py`, with the code that consumes them, and are re-exported
+   from `runner.py`. The executor takes only a plan. Every `uv run` command comes from
    `executor.build_test_command()` — never construct one anywhere else, or
    dry-run and execution will drift apart.
 

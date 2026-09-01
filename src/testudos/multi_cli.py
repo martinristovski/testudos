@@ -11,12 +11,13 @@ import asyncio
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeAlias
 
 import typer
 from rich.live import Live
 
 from testudos import ui
-from testudos.cli_common import fail
+from testudos.cli_common import fail, write_json_or_exit
 from testudos.coverage import CoverageResult, check_coverage_available
 from testudos.coverage_cli import (
     check_coverage_source,
@@ -27,10 +28,8 @@ from testudos.executor import TestResult, TestStatus, executed_versions
 from testudos.multi_runner import MultiPackageRunner
 from testudos.output import (
     SCHEMA_VERSION,
-    OutputWriteError,
     build_dry_run_json,
     build_workspace_result_json,
-    write_json_output,
 )
 from testudos.runner import RunOptions, RunPlan
 from testudos.ui import (
@@ -42,6 +41,11 @@ from testudos.ui import (
     print_warning,
 )
 from testudos.workspace import WorkspaceConfig, WorkspaceResult
+
+# Package display name -> (plan, error); exactly one of the two is not None.
+# Built once per dry run and passed to whichever renderer runs, so the text
+# and JSON outputs describe the same plans and nothing is planned twice.
+PackagePlans: TypeAlias = dict[str, "tuple[RunPlan | None, str | None]"]
 
 
 @dataclass
@@ -226,16 +230,24 @@ def run_workspace(request: WorkspaceRequest) -> None:
 
     # Handle dry-run mode
     if options.dry_run:
+        # Built once and handed to both the renderer and the exit-code
+        # check. Calling _package_plans() again for the check rebuilt every
+        # package's plan, and RunPlan.__post_init__ renders and validates the
+        # argv for every version -- so the whole workspace was planned twice,
+        # and any future side effect in plan construction would have run
+        # twice with it.
+        plans = _package_plans(multi_runner, options)
         if json_mode:
-            dry_run_json = _build_multi_package_dry_run_json(multi_runner, options)
-            _write_json_or_exit(dry_run_json, request.output)
+            write_json_or_exit(
+                _build_multi_package_dry_run_json(multi_runner, options, plans), request.output
+            )
         else:
-            _display_multi_package_dry_run(multi_runner, options)
+            _display_multi_package_dry_run(multi_runner, options, plans)
         # A plan that could not be built for every package is not a plan.
         # This used to leave the command through an unhandled exception,
         # which also exited non-zero; now the whole workspace is shown
         # first and every unplannable package is named.
-        if any(plan is None for plan, _ in _package_plans(multi_runner, options).values()):
+        if any(plan is None for plan, _ in plans.values()):
             raise typer.Exit(1) from None
         return
 
@@ -302,6 +314,12 @@ def run_workspace(request: WorkspaceRequest) -> None:
             settings = package_coverage[pkg_name]
             if not settings.enabled:
                 continue
+            # A package that could not be planned never ran, so it has no
+            # coverage data and reporting on it produced "No coverage data
+            # files found" plus a second, misleading failure for a package
+            # whose real failure is already recorded.
+            if pkg_result.errored:
+                continue
             pkg_path = pkg_result.package.path
             # Only the versions this package actually ran: a fail-fast
             # skipped version has no coverage data of its own.
@@ -322,7 +340,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
                 coverage_failed = True
 
     if json_mode:
-        _write_json_or_exit(
+        write_json_or_exit(
             build_workspace_result_json(
                 workspace_result,
                 wall_clock_time=wall_clock_time,
@@ -340,22 +358,10 @@ def run_workspace(request: WorkspaceRequest) -> None:
         raise typer.Exit(1) from None
 
 
-def _write_json_or_exit(payload: dict[str, object], output: Path | None) -> None:
-    """Write the payload, reporting a bad --output path rather than raising.
-
-    The run has already finished by the time this is reached, so a traceback
-    here loses its results to a message about a directory.
-    """
-    try:
-        write_json_output(payload, output)
-    except OutputWriteError as e:
-        fail(str(e))
-
-
 def _package_plans(
     multi_runner: MultiPackageRunner,
     options: RunOptions,
-) -> dict[str, tuple[RunPlan | None, str | None]]:
+) -> PackagePlans:
     """Build every package's plan, or record why there isn't one.
 
     Both dry-run renderings go through here, so the text output cannot show
@@ -389,29 +395,36 @@ def _package_plans(
 def _build_multi_package_dry_run_json(
     multi_runner: MultiPackageRunner,
     options: RunOptions,
+    plans: PackagePlans,
 ) -> dict[str, object]:
     """Build the JSON-serializable payload for a multi-package dry run.
 
     Args:
         multi_runner: The multi-package runner
-        options: Run options
+        options: Run options, for the workspace's resolved ceiling
+        plans: Every package's plan, built once by the caller
 
     Returns:
         A dict with each package's plan, shaped like the single-package
         ``--dry-run --format json`` payload.
     """
     packages: dict[str, object] = {}
-    for name, (plan, error) in _package_plans(multi_runner, options).items():
+    for name, (plan, error) in plans.items():
         if plan is None:
             # An empty version list would read as "nothing to do" rather
             # than "this package could not be planned".
             packages[name] = {"dry_run": True, "error": error}
         else:
-            packages[name] = build_dry_run_json(plan)
+            # Without the per-package ceiling: each plan carries what that
+            # package would get on its own, and a workspace enforces one
+            # shared limiter instead. Reported once below, as the text
+            # rendering has always done.
+            packages[name] = build_dry_run_json(plan, include_max_concurrency=False)
 
     payload: dict[str, object] = {
         "schema": SCHEMA_VERSION,
         "dry_run": True,
+        "max_concurrency": multi_runner.max_concurrency(options),
         "packages": packages,
     }
     # Workspace-wide: the supported-version list is fetched once for the
@@ -424,6 +437,7 @@ def _build_multi_package_dry_run_json(
 def _display_multi_package_dry_run(
     multi_runner: MultiPackageRunner,
     options: RunOptions,
+    plans: PackagePlans,
 ) -> None:
     """Display what would be executed in multi-package dry-run mode.
 
@@ -434,6 +448,7 @@ def _display_multi_package_dry_run(
     Args:
         multi_runner: The multi-package runner
         options: Run options
+        plans: Every package's plan, built once by the caller
     """
     ui.console.print("[bold]Dry run mode - no tests will be executed[/bold]\n")
 
@@ -464,7 +479,6 @@ def _display_multi_package_dry_run(
     # setting -- is exactly what a workspace dry-run is for, and it is
     # invisible in the settings above. The JSON rendering carried them all
     # along; only this one did not show them.
-    plans = _package_plans(multi_runner, options)
     for pkg in packages:
         plan, error = plans[pkg.display_name]
         ui.console.print(f"[bold cyan]{pkg.display_name}[/bold cyan]")

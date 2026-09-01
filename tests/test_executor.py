@@ -220,13 +220,9 @@ class TestRunSingleTest:
             self._popen(mock_popen, returncode=0, stdout=b"test output", stderr=b"")
 
             result = run_single_test(
-                RunPlan(
-                    test_command="pytest",
-                    test_args=[],
-                    working_dir=tmp_path,
-                    capture_output=True,
-                ),
+                RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path),
                 "3.11",
+                capture_output=True,
             )
 
             assert result.success is True
@@ -241,13 +237,9 @@ class TestRunSingleTest:
             self._popen(mock_popen, returncode=1, stdout=b"", stderr=b"test failed")
 
             result = run_single_test(
-                RunPlan(
-                    test_command="pytest",
-                    test_args=[],
-                    working_dir=tmp_path,
-                    capture_output=True,
-                ),
+                RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path),
                 "3.11",
+                capture_output=True,
             )
 
             assert result.success is False
@@ -271,13 +263,9 @@ class TestRunSingleTest:
             self._popen(mock_popen, returncode=0, stdout=None, stderr=None)
 
             result = run_single_test(
-                RunPlan(
-                    test_command="pytest",
-                    test_args=[],
-                    working_dir=tmp_path,
-                    capture_output=False,
-                ),
+                RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path),
                 "3.11",
+                capture_output=False,
             )
 
             assert result.output is None
@@ -426,7 +414,7 @@ class TestRunTestsSequential:
 
             run_tests_sequential(plan)
 
-            mock_run.assert_called_once_with(plan, "3.11")
+            mock_run.assert_called_once_with(plan, "3.11", capture_output=False)
 
 
 class TestTestStatus:
@@ -1188,7 +1176,7 @@ class TestStaleCoverageDataIsCleared:
         self._stale(tmp_path)
         seen = {}
 
-        def record(plan, version):
+        def record(plan, version, **_kwargs):
             seen[version] = get_coverage_data_path(tmp_path, "3.12").exists()
             return TestResult(version=version, success=False, return_code=1)
 
@@ -1263,13 +1251,9 @@ class TestUndecodableOutputIsReported:
 
         with patch("subprocess.Popen", return_value=proc):
             result = run_single_test(
-                RunPlan(
-                    test_command="pytest",
-                    test_args=[],
-                    working_dir=tmp_path,
-                    capture_output=True,
-                ),
+                RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path),
                 "3.11",
+                capture_output=True,
             )
 
         assert result.success is True
@@ -1293,10 +1277,10 @@ class TestUndecodableOutputIsReported:
                     test_command="pytest",
                     test_args=[],
                     working_dir=tmp_path,
-                    capture_output=True,
                     timeout=1,
                 ),
                 "3.11",
+                capture_output=True,
             )
 
         assert result.success is False
@@ -1312,13 +1296,9 @@ class TestUndecodableOutputIsReported:
 
         with patch("subprocess.Popen", return_value=proc):
             result = run_single_test(
-                RunPlan(
-                    test_command="pytest",
-                    test_args=[],
-                    working_dir=tmp_path,
-                    capture_output=True,
-                ),
+                RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path),
                 "3.11",
+                capture_output=True,
             )
 
         assert result.output == "25%\r50%\r100%\n"
@@ -1382,13 +1362,9 @@ class TestCapturedOutputIsCapped:
 
         with patch("subprocess.Popen", return_value=proc):
             result = run_single_test(
-                RunPlan(
-                    test_command="pytest",
-                    test_args=[],
-                    working_dir=tmp_path,
-                    capture_output=True,
-                ),
+                RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path),
                 "3.11",
+                capture_output=True,
             )
 
         assert result.output is not None
@@ -1487,6 +1463,49 @@ class TestConcurrencyHasAFloor:
         assert sorted(results) == ["3.11", "3.12"]
 
 
+class TestDurationsAreMonotonic:
+    """A wall-clock step must not turn a duration negative.
+
+    Regression: both executor paths measured with `time.time()`, so an NTP
+    step or any clock adjustment during a long matrix run produced a
+    negative or wildly inflated duration in the results table and in the
+    JSON payload -- while `cli.py` had always measured its wall clock with
+    `time.monotonic()`, so the two disagreed about what elapsed time is.
+    """
+
+    def test_the_sync_path_is_immune_to_a_clock_step(self, tmp_path):
+        proc = MagicMock()
+        proc.communicate.return_value = (b"", b"")
+        proc.returncode = 0
+
+        # A clock that jumps an hour backwards between the two readings.
+        with (
+            patch("subprocess.Popen", return_value=proc),
+            patch("time.time", side_effect=[10_000.0, 6_400.0]),
+        ):
+            result = run_single_test(
+                RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path), "3.11"
+            )
+
+        assert result.duration is not None
+        assert result.duration >= 0
+
+    async def test_the_async_path_is_immune_too(self, tmp_path):
+        with (
+            patch(
+                "asyncio.create_subprocess_exec",
+                new=AsyncMock(return_value=fake_proc()),
+            ),
+            patch("time.time", side_effect=[10_000.0, 6_400.0]),
+        ):
+            result = await run_single_test_async(
+                RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path), "3.11"
+            )
+
+        assert result.duration is not None
+        assert result.duration >= 0
+
+
 class TestExecutedVersions:
     """Which versions a results dict says actually ran."""
 
@@ -1501,3 +1520,50 @@ class TestExecutedVersions:
 
     def test_no_results_is_no_versions(self):
         assert executed_versions({}) == []
+
+
+class TestOnlyTheSyncPathChoosesToCapture:
+    """A plan field that meant "maybe" on one path and nothing on two.
+
+    Regression: `capture_output` was a `RunPlan` field, read by
+    `run_single_test` and ignored entirely by both async paths, which always
+    pipe -- concurrent runs would otherwise interleave. `--dry-run` renders a
+    plan and `RunPlan` is exported publicly, so a reader had no way to tell
+    the field was advisory. The choice now belongs to the one path that has
+    one.
+    """
+
+    def test_the_plan_no_longer_carries_it(self):
+        assert not hasattr(RunPlan(), "capture_output")
+
+    def test_the_option_still_does(self):
+        """It is what the user asked for; the plan is what will happen."""
+        from testudos.runner import RunOptions
+
+        assert RunOptions(capture_output=True).capture_output is True
+
+    def test_the_sequential_path_passes_it_through(self, tmp_path):
+        seen = {}
+
+        def record(plan, version, *, capture_output):
+            seen[version] = capture_output
+            return TestResult(version=version, success=True, return_code=0)
+
+        plan = RunPlan(versions=["3.11"], test_command="pytest", working_dir=tmp_path)
+        with patch("testudos.executor.run_single_test", record):
+            run_tests_sequential(plan, capture_output=True)
+
+        assert seen == {"3.11": True}
+
+    def test_streaming_is_the_default(self, tmp_path):
+        """Nothing is piped unless a caller asks for it."""
+        with patch("subprocess.Popen") as mock_popen:
+            proc = mock_popen.return_value
+            proc.communicate.return_value = (None, None)
+            proc.returncode = 0
+
+            run_single_test(
+                RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path), "3.11"
+            )
+
+        assert mock_popen.call_args.kwargs["stdout"] is None

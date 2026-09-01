@@ -246,13 +246,21 @@ def build_error_json(message: str) -> dict[str, object]:
 
 
 def build_dry_run_json(
-    plan: RunPlan, *, version_source: VersionSource | None = None
+    plan: RunPlan,
+    *,
+    version_source: VersionSource | None = None,
+    include_max_concurrency: bool = True,
 ) -> dict[str, object]:
     """Build the JSON-serializable payload for a dry-run test plan.
 
     Args:
         plan: The run plan that would be executed
         version_source: Which step of the fallback chain resolved the matrix
+        include_max_concurrency: Whether the plan's own ceiling is this run's.
+            False in a workspace, where one shared limiter covers every
+            package: the plan carries the value that package would get on
+            its own, which is not the number that will be enforced. The
+            workspace payload reports the real ceiling once, at the top.
 
     Returns:
         A dict describing the plan, for ``--dry-run --format json``, carrying
@@ -269,7 +277,9 @@ def build_dry_run_json(
         "working_dir": str(plan.working_dir),
         "parallel": plan.parallel,
         "max_jobs": plan.max_jobs,
-        "max_concurrency": plan.max_concurrency,
+        # Kept in place rather than appended, so the single-package payload's
+        # key order is unchanged by the workspace case.
+        **({"max_concurrency": plan.max_concurrency} if include_max_concurrency else {}),
         "timeout": plan.timeout,
         "coverage": plan.coverage,
         "commands": plan.commands,

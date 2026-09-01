@@ -3,6 +3,9 @@
 ``cli.py`` and ``multi_cli.py`` both need to end a run the same way: say what
 went wrong where a person will see it, and -- under ``--format json`` -- still
 leave one parseable document on stdout for whatever is consuming it.
+
+``output.py`` owns the writing itself and stays free of typer; what lives
+here is the CLI's reaction to a write that failed.
 """
 
 import sys
@@ -47,3 +50,26 @@ def fail(message: str, *, json_mode: bool = False, output: Path | None = None) -
             # worth saying, but it must not replace the reason.
             print_error(str(e))
     raise typer.Exit(1) from None
+
+
+def write_json_or_exit(payload: dict[str, object], output: Path | None) -> None:
+    """Write the payload, reporting a bad --output path rather than raising.
+
+    The run has already finished by the time this is reached, so a traceback
+    here loses its results to a message about a directory.
+
+    This was defined identically in ``cli.py`` and ``multi_cli.py`` -- same
+    body, same docstring, same handling -- which is one copy too many for
+    something both paths end every JSON run with.
+
+    Args:
+        payload: The document to write
+        output: The ``--output`` path, or None for stdout
+
+    Raises:
+        typer.Exit: With code 1, when the path cannot be written
+    """
+    try:
+        write_json_output(payload, output)
+    except OutputWriteError as e:
+        fail(str(e))

@@ -236,9 +236,9 @@ class TestExecutorIntegration:
                 test_command="pytest",
                 test_args=["-v"],
                 working_dir=sample_package,
-                capture_output=True,
             ),
             "3.11",
+            capture_output=True,
         )
 
         # Tests should pass
@@ -260,9 +260,9 @@ class TestExecutorIntegration:
                 test_command="pytest",
                 test_args=["-v"],
                 working_dir=failing_package,
-                capture_output=True,
             ),
             "3.11",
+            capture_output=True,
         )
 
         # Tests should fail
@@ -287,8 +287,8 @@ class TestExecutorIntegration:
                 test_args=["-v"],
                 working_dir=sample_package,
                 fail_fast=True,
-                capture_output=True,
-            )
+            ),
+            capture_output=True,
         )
 
         # All should pass
