@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.14] - 2026-08-31
+
+### Fixed
+- Test durations are measured with `time.monotonic()` rather than
+  `time.time()`. A wall-clock step during a long matrix run -- an NTP
+  correction is the ordinary case -- produced a negative or wildly inflated
+  duration in the results table and in the JSON payload. Nothing reads these
+  as absolute timestamps, and `cli.py` already measured its wall clock this
+  way; both executor paths now match it.
+
 ## [0.33.13] - 2026-08-31
 
 ### Fixed
