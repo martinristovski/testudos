@@ -18,10 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Only the version whose coverage report is uploaded collects coverage. The
   other three instrumented every line to produce a file nobody reads, which
   was most of what kept their jobs over the billed minute.
-- Lint, type-check and the network tests are one `Checks` job rather than
-  three. Each was paying ~12s of checkout and `uv sync` to do a few seconds
-  of work, and Actions bills every job rounded up to a whole minute. They
-  remain separate steps, so a failure still names its own cause.
+- Lint, type-check, the version check and the network tests are one `Checks`
+  job rather than four. Each was paying ~12s of checkout and `uv sync` to do
+  a few seconds of work, and Actions bills every job rounded up to a whole
+  minute. They remain separate steps, so a failure still names its own cause.
+  The job checks out full history, which only the version check needs, since
+  a second of fetching costs less than the job it replaces.
 
 ### Fixed
 - Cancelling a run no longer leaks the process tree when the cancellation

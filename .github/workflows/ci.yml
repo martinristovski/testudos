@@ -26,31 +26,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  version-check:
-    name: Version Check
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0  # Need full history to compare with main
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
-
-      - name: Check version bump
-        run: uv run scripts/check_version_bump.py
-
-  # Lint, type-check and the network tests were three jobs. Each spent about
-  # 12s on checkout, uv and `uv sync` to do a handful of seconds of work, and
-  # Actions bills every job rounded up to a whole minute -- so 43s of work
-  # cost 3 minutes. One job pays that setup once. They stay separate *steps*,
-  # which is what makes a failure name its own cause.
+  # Lint, type-check, the version check and the network tests were four jobs.
+  # Each spent about 12s on checkout, uv and `uv sync` to do a handful of
+  # seconds of work, and Actions bills every job rounded up to a whole minute
+  # -- so under a minute of work cost 4. One job pays that setup once. They
+  # stay separate *steps*, which is what makes a failure name its own cause.
   checks:
     name: Checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # The version check diffs against origin/main, so this job needs the
+          # history the other jobs do not. It costs a second on a repo this
+          # size -- far less than the separate job it replaces.
+          fetch-depth: 0
 
       - name: Install uv
         uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
@@ -78,6 +68,12 @@ jobs:
       # like a test regression. Not run under xdist -- five tests, ~5s.
       - name: Run tests that reach the network
         run: uv run pytest -m network -v
+
+      # Last, and only on PRs: a missing changelog entry is a policy gate, and
+      # seeing it before the lint and type errors above would bury them.
+      - name: Check version bump
+        if: github.event_name == 'pull_request'
+        run: uv run scripts/check_version_bump.py
 
   test:
     name: Test (Python ${{ matrix.python-version }})
@@ -164,13 +160,12 @@ jobs:
   status-check:
     name: Status Check
     if: always()
-    needs: [version-check, checks, test, dogfood]
+    needs: [checks, test, dogfood]
     runs-on: ubuntu-latest
     steps:
       - name: Check all jobs passed
         run: |
-          if [[ "${{ needs.version-check.result }}" != "success" && "${{ needs.version-check.result }}" != "skipped" ]] || \
-             [[ "${{ needs.checks.result }}" != "success" ]] || \
+          if [[ "${{ needs.checks.result }}" != "success" ]] || \
              [[ "${{ needs.test.result }}" != "success" ]] || \
              [[ "${{ needs.dogfood.result }}" != "success" ]]; then
             echo "One or more jobs failed"
