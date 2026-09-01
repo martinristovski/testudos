@@ -1082,7 +1082,7 @@ class TestOfflineAndPrereleaseCanBeRefused:
     """A configured `true` has to be refusable from the CLI.
 
     Regression: these two merged with `or` while `parallel`, `coverage` and
-    `no_index` went through the tri-state `_resolve_flag()`, so a project
+    `no_index` went through the tri-state `resolve_flag()`, so a project
     with `offline = true` in `[tool.testudos]` had no value the CLI could
     pass that meant "no" -- there was no `--no-offline` at all.
     """

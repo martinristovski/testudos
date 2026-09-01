@@ -78,7 +78,6 @@ flowchart TB
     Runner --> Versions
     Runner --> Exec
     Exec --> Cov
-    Exec -.->|TYPE_CHECKING| Runner
     Versions --> EOL["endoflife.date"]
     Config --> PyProject["pyproject.toml"]
     Versions --> PyProject
@@ -91,11 +90,13 @@ everything depends on (`python_version`, `tools`) and the edges into
 `ui`/`output`. The real graph has 51 runtime edges against the 14 drawn here,
 so read the source for coupling and this for shape.
 
-The one edge worth drawing anyway is the dotted one. Every `executor.py`
-entry point takes a `RunPlan`, but `RunPlan` lives in `runner.py`, which
-imports `executor` -- so the dependency is mutual at the type level and is
-broken with `if TYPE_CHECKING:`. There is no runtime cycle; this is the only
-place the graph is not a plain tree.
+`RunOptions` and `RunPlan` live in `executor.py`, with the code that
+consumes them, and `runner.py` re-exports both. They used to sit in
+`runner.py`: every executor entry point takes a plan, so `executor` imported
+it back under `if TYPE_CHECKING:` -- correct, and there was never a runtime
+cycle, but the guard was load-bearing rather than incidental, and the
+executor's own input contract sat one layer above it. `runner.py` is left
+owning what it is for: resolving versions and orchestrating a run.
 
 ### Layers
 
@@ -115,10 +116,12 @@ The runtime import graph is acyclic. Ordered by what depends on what:
 Two edges run the other way, and both are the same thing: `versions.py` and
 `workspace.py` each import one function from `ui` to report something at the
 moment it happens — a version matrix that had to fall back, a package name
-that would not parse. Nothing else below L3 depends on presentation, and
-these two are worth knowing about rather than glossing: they are why the
-layering is a description of the code rather than an invariant the code
-enforces.
+that would not parse. Nothing else below L3 depends on presentation.
+
+`tests/test_import_graph.py` holds all of this to it: no runtime cycles, and
+no core module importing the presentation layer except those two, named
+explicitly. A new edge fails the test, so widening the set is a decision
+rather than a drift.
 
 ---
 
