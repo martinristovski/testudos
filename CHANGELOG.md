@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.13] - 2026-08-31
+
+### Fixed
+- Explicit Python versions are de-duplicated after patch truncation.
+  `--python 3.11 --python 3.11.9` names one cycle twice and both truncate to
+  `3.11`, and neither was dropped: the dry run reported two identical
+  `uv run` commands, the suite ran twice, and it was counted once -- results
+  are keyed by version, so the second run overwrote the first. The same
+  applied to `python-versions = ["3.11", "3.11.9"]` in `[tool.testudos]`.
+
 ## [0.33.12] - 2026-08-31
 
 ### Fixed
