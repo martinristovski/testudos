@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.18] - 2026-08-31
+
+### Changed
+- `capture_output` is an argument to the sequential executor path rather
+  than a `RunPlan` field. `run_single_test()` read it; both async paths
+  ignored it entirely and always piped, since concurrent runs would
+  interleave -- so the same field meant "maybe" on one path and nothing on
+  the other two, in an object `--dry-run` renders and that is exported
+  publicly. `RunOptions.capture_output` still carries what the user asked
+  for, and `TestRunner.run()` passes it to the one path with a choice to
+  make. Library callers of `run_single_test()` or `run_tests_sequential()`
+  that set it on the plan should pass `capture_output=` instead.
+
 ## [0.33.17] - 2026-08-31
 
 ### Changed

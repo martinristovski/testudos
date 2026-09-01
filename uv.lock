@@ -507,7 +507,7 @@ wheels = [
 
 [[package]]
 name = "testudos"
-version = "0.33.17"
+version = "0.33.18"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },
