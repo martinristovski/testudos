@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.12] - 2026-08-31
+
+### Fixed
+- A timezone-aware cache timestamp is a cache miss rather than a crash. An
+  offset-bearing ISO timestamp is valid JSON of the right shape and parses
+  fine, and then `datetime.now() - cached_time` raised `TypeError: can't
+  subtract offset-naive and offset-aware datetimes` out of `testudos run` --
+  contradicting the rule that nothing about the cache may fail a run.
+- A future-dated cache timestamp expires instead of never expiring. Clock
+  skew, or a machine whose clock was later corrected, made the age negative,
+  and a negative age is never greater than the TTL, so a stale cache was
+  pinned indefinitely. The age must now fall between zero and the TTL.
+
 ## [0.33.11] - 2026-08-31
 
 ### Fixed

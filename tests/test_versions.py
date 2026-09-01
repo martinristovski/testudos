@@ -2,7 +2,7 @@
 
 import json
 import warnings
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 import httpx
@@ -704,6 +704,13 @@ class TestUnusableCacheFallsThrough:
                 id="prereleases-not-a-list",
             ),
             pytest.param("{not json", id="truncated"),
+            # Valid JSON of the right shape that the *age* computation used
+            # to raise TypeError on: "can't subtract offset-naive and
+            # offset-aware datetimes", straight out of `testudos run`.
+            pytest.param(
+                '{"timestamp": "2026-01-01T00:00:00+00:00", "versions": ["3.12"]}',
+                id="timestamp-timezone-aware",
+            ),
         ],
     )
     @pytest.mark.parametrize("offline", [False, True])
@@ -942,3 +949,61 @@ class TestEndoflifeApiContract:
         """The autouse stub fails loudly on any other host."""
         with pytest.raises(AssertionError, match="real HTTP request"):
             httpx.get("https://example.com/whatever")
+
+
+class TestCacheAgeIsNeverFatalAndNeverNegative:
+    """Nothing about the cache may fail a run, or pin it forever.
+
+    Regression: an offset-bearing ISO timestamp is valid JSON of the right
+    shape and parses fine, and then `datetime.now() - cached_time` raised
+    TypeError out of `testudos run`. A future-dated one made the age
+    negative, and a negative age is never greater than the TTL, so the cache
+    never expired.
+    """
+
+    @staticmethod
+    def _cache(config, timestamp, versions=("3.12",)):
+        config.cache_dir.mkdir(parents=True, exist_ok=True)
+        config.cache_file.write_text(
+            json.dumps({"timestamp": timestamp, "versions": list(versions), "prereleases": []})
+        )
+
+    def test_an_aware_timestamp_is_a_miss_not_a_crash(self, temp_cache_config):
+        self._cache(temp_cache_config, datetime.now(timezone.utc).isoformat())
+
+        with patch(
+            "testudos.versions._fetch_from_api", return_value=[SupportedVersion("3.13")]
+        ) as mock_fetch:
+            versions = get_supported_versions()
+
+        mock_fetch.assert_called_once()
+        assert [v.cycle for v in versions] == ["3.13"]
+
+    def test_offline_still_accepts_an_aware_timestamp(self, temp_cache_config):
+        """--offline ignores the TTL, so the age is never computed at all."""
+        self._cache(temp_cache_config, datetime.now(timezone.utc).isoformat())
+
+        versions = get_supported_versions(offline=True)
+
+        assert [v.cycle for v in versions] == ["3.12"]
+
+    def test_a_future_timestamp_expires(self, temp_cache_config):
+        """Clock skew must not pin a stale cache indefinitely."""
+        self._cache(temp_cache_config, (datetime.now() + timedelta(days=30)).isoformat())
+
+        with patch(
+            "testudos.versions._fetch_from_api", return_value=[SupportedVersion("3.13")]
+        ) as mock_fetch:
+            versions = get_supported_versions()
+
+        mock_fetch.assert_called_once()
+        assert [v.cycle for v in versions] == ["3.13"]
+
+    def test_a_fresh_timestamp_is_still_used(self, temp_cache_config):
+        self._cache(temp_cache_config, datetime.now().isoformat())
+
+        with patch("testudos.versions._fetch_from_api") as mock_fetch:
+            versions = get_supported_versions()
+
+        mock_fetch.assert_not_called()
+        assert [v.cycle for v in versions] == ["3.12"]
