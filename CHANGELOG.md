@@ -5,6 +5,55 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.24] - 2026-09-01
+
+### Changed
+- CI runs the test suite under `pytest-xdist`. The suite is sleep-bound
+  rather than CPU-bound -- 60s of wall time for 13s of CPU, because the
+  timeout and process-tree tests wait on real clocks -- so over-subscribing
+  workers past the core count overlaps the waiting instead of competing for
+  it. `-n 24` takes a matrix job's pytest step from ~68s to ~20s; the
+  dogfood run gets `-n 8` per version in `[tool.testudos] test-args`, since
+  its versions already run concurrently.
+- The test matrix runs one version, 3.10, rather than four. Testing only the
+  oldest was tried once before and reverted because version-specific
+  regressions reached main unseen; what makes it safe now is that the dogfood
+  job runs the same suite on 3.10 through 3.14 on every pull request, a
+  superset of the matrix it replaces. A version-specific failure is now
+  reported by dogfood, which names the version in its own results table,
+  instead of by four jobs each paying a billed minute to repeat the others.
+  3.10 is the one kept because it is the floor `requires-python` admits.
+  Coverage moves onto it, with no version condition left to go stale.
+
+### Removed
+- The Codecov upload, and the `--cov-report=xml` that existed only to feed
+  it. It had been failing on every run with `Token required - not valid
+  tokenless upload`, and `fail_ci_if_error: false` reported that failure as
+  success -- so the step looked like it worked while posting nowhere. There
+  is no token, no `codecov.yml`, no badge and no status check consuming the
+  data. The `--cov-fail-under=80` gate is untouched and still runs; only the
+  upload is gone. Restoring it needs `CODECOV_TOKEN` in the repo secrets,
+  the xml report back, and `fail_ci_if_error: true`.
+- Lint, type-check, the version check and the network tests are one `Checks`
+  job rather than four. Each was paying ~12s of checkout and `uv sync` to do
+  a few seconds of work, and Actions bills every job rounded up to a whole
+  minute. They remain separate steps, so a failure still names its own cause.
+  The job checks out full history, which only the version check needs, since
+  a second of fetching costs less than the job it replaces.
+
+### Fixed
+- Cancelling a run no longer leaks the process tree when the cancellation
+  lands during subprocess creation. asyncio forks the child well before it
+  hands the transport back, and a cancellation arriving in that window left
+  `run_single_test_async` without a handle to the child -- so the handler
+  that kills the tree was unreachable and Ctrl-C during startup orphaned the
+  whole `uv` tree. The creation is now shielded, so the cancellation path can
+  still collect what it made and kill it. Rare on an idle machine, reliable
+  on a loaded one, which is how running the suite under xdist surfaced it.
+- The dogfood job installs 3.14 alongside 3.10-3.13. The run resolves five
+  cycles, not four, so every CI run was downloading an interpreter in the
+  middle of the timed step -- the thing the job's own comment warned about.
+
 ## [0.33.23] - 2026-08-31
 
 ### Changed
