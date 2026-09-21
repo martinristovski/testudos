@@ -1,6 +1,6 @@
 [project]
 name = "testudos"
-version = "0.33.24"
+version = "0.33.25"
 description = "A testing harness for Python packages using uv's isolated environments"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -26,6 +26,9 @@ dependencies = [
     "httpx>=0.28.0",
     "packaging>=25.0",
     "tomli>=2.0.0; python_version < '3.11'",
+    # Transitive via httpx; pinned directly to pull in the fix for
+    # GHSA-82r6-8w77-94w6 and GHSA-5p39-cfhj-2xmp.
+    "anyio>=4.14.2",
 ]
 
 [project.optional-dependencies]
