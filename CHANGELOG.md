@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.25] - 2026-09-21
+
+### Security
+- Pinned `anyio` to `>=4.14.2` directly in `[project.dependencies]`, and
+  regenerated `uv.lock` (now at 4.15.1). It was previously pulled in
+  transitively via `httpx` at 4.12.0, which an OSV scan flagged for
+  [GHSA-82r6-8w77-94w6](https://osv.dev/vulnerability/GHSA-82r6-8w77-94w6)
+  (CVE-2026-63374, TLS certificate validation for internationalized domain
+  names could accept a cert issued for the wrong IDNA encoding of the host)
+  and [GHSA-5p39-cfhj-2xmp](https://osv.dev/vulnerability/GHSA-5p39-cfhj-2xmp)
+  (CVE-2026-64847, an undrained stderr pipe on process-pool workers that lets
+  attacker-influenced output wedge the pool). Both are fixed upstream in
+  anyio 4.14.2.
+
 ## [0.33.24] - 2026-09-01
 
 ### Changed
