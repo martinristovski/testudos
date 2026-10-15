@@ -257,6 +257,55 @@ class TestRunCommand:
             # Should show failed output in verbose mode
             assert "Failed test output:" in result.stdout
 
+    def test_failed_output_is_printed_as_text_not_markup(self, temp_project, mock_runner):
+        """Regression: captured output went through Rich markup.
+
+        pytest's parametrize ids are bracketed, so `[param1]` vanished as an
+        unknown style tag and `[/tmp/x]` raised a MarkupError after the run.
+        """
+        mock_runner.versions = ["3.11"]
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+            patch("testudos.cli._run_parallel_with_display") as mock_run,
+        ):
+            mock_run.return_value = {
+                "3.11": TestResult(
+                    version="3.11",
+                    success=False,
+                    return_code=1,
+                    output="FAILED test_a[param1] - assert",
+                    error="FAILED test_b[/tmp/x] - assert",
+                ),
+            }
+
+            result = runner.invoke(app, ["run", str(temp_project), "-P"])
+
+        assert result.exit_code == 1
+        assert result.exception is None or isinstance(result.exception, SystemExit)
+        output = strip_ansi(result.stdout)
+        assert "test_a[param1]" in output
+        assert "test_b[/tmp/x]" in output
+
+    def test_dry_run_shows_a_bracketed_extra(self, temp_project):
+        """Regression: `--with 'pkg[extra]'` was printed as `--with 'pkg'`."""
+        result = runner.invoke(
+            app,
+            [
+                "run",
+                str(temp_project),
+                "--dry-run",
+                "--python",
+                "3.12",
+                "--with",
+                "pytest-foo[bar]",
+            ],
+        )
+
+        assert result.exit_code == 0
+        assert "--with 'pytest-foo[bar]'" in strip_ansi(result.stdout)
+
     def test_run_specific_python_version(self, temp_project):
         """Test running with specific Python version."""
         mock_runner = MagicMock(spec=TestRunner)

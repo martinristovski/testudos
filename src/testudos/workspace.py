@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from testudos.python_version import version_sort_key
 from testudos.ui import print_debug
 
 if TYPE_CHECKING:
@@ -165,7 +166,8 @@ class PackageResult:
             Formatted string with failure details for each failed version
         """
         lines: list[str] = []
-        for version, result in sorted(self.results.items()):
+        for version in sorted(self.results, key=version_sort_key):
+            result = self.results[version]
             if not result.success and not result.skipped:
                 lines.append(f"\n{'=' * 60}")
                 lines.append(f"Package: {self.package.display_name}")

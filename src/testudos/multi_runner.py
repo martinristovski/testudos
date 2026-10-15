@@ -16,6 +16,7 @@ from testudos.executor import (
     TestResult,
     TestStatus,
     make_limiter,
+    resolve_flag,
     resolve_max_concurrency,
 )
 from testudos.runner import RunOptions, TestRunner
@@ -70,7 +71,7 @@ class PackageRunContext:
                 try:
                     self._versions = self.runner.versions
                 except Exception as e:  # noqa: BLE001 - recorded, not swallowed
-                    self.error = str(e)
+                    self.error = _describe(e)
                     self._versions = []
         return self._versions
 
@@ -163,7 +164,7 @@ class MultiPackageRunner:
             try:
                 configs[pkg.display_name] = TestudosConfig.from_pyproject(pkg.pyproject_path)
             except Exception as e:  # noqa: BLE001 - recorded, not swallowed
-                config_errors[pkg.display_name] = str(e)
+                config_errors[pkg.display_name] = _describe(e)
 
         # get_supported_versions() is workspace-independent: it depends only
         # on the offline flag, not on any package's requires-python. Left to
@@ -176,11 +177,16 @@ class MultiPackageRunner:
         # specifier match instead of blocking I/O.
         supported_by_offline: dict[bool, list[SupportedVersion]] = {}
         source_by_offline: dict[bool, VersionSource] = {}
+        # The effective setting is the one TestRunner.offline will report, so
+        # it is merged the same way. Merged with ``or``, a configured
+        # ``offline = true`` could not be turned off: --no-offline (or
+        # TESTUDOS_OFFLINE=0) left the runner saying it was online while the
+        # list it was handed had been fetched offline.
         if self._explicit_versions is None:
             for pkg in self.config.packages:
                 if pkg.display_name in config_errors:
                     continue
-                effective_offline = self._offline or configs[pkg.display_name].offline
+                effective_offline = resolve_flag(self._offline, configs[pkg.display_name].offline)
                 if effective_offline not in supported_by_offline:
                     resolution = get_supported_versions_with_source(offline=effective_offline)
                     supported_by_offline[effective_offline] = resolution.versions
@@ -194,7 +200,7 @@ class MultiPackageRunner:
                 )
                 continue
             config = configs[pkg.display_name]
-            effective_offline = self._offline or config.offline
+            effective_offline = resolve_flag(self._offline, config.offline)
             runner = TestRunner(
                 project_path=pkg.path,
                 config=config,
@@ -475,7 +481,7 @@ class MultiPackageRunner:
                 limiter=limiter,
             )
         except Exception as e:  # noqa: BLE001 - recorded as this package's failure
-            return name, PackageResult(package=ctx.package, error=str(e))
+            return name, PackageResult(package=ctx.package, error=_describe(e))
 
         return name, PackageResult(package=ctx.package, results=results)
 

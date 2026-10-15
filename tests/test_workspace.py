@@ -165,6 +165,22 @@ class TestPackageResult:
         assert "3.11" in output
         assert "Test failed!" in output
 
+    def test_get_failed_output_is_in_version_order(self, tmp_path: Path) -> None:
+        """Regression: a plain sort on the keys put "3.10" before "3.9"."""
+        pkg = PackageSpec(path=tmp_path, name="pkg")
+        result = PackageResult(
+            package=pkg,
+            results={
+                v: TestResult(version=v, success=False, return_code=1, output=f"out-{v}")
+                for v in ("3.10", "3.9", "3.14rc1", "3.11")
+            },
+        )
+
+        output = result.get_failed_output()
+
+        positions = [output.index(f"out-{v}") for v in ("3.9", "3.10", "3.11", "3.14rc1")]
+        assert positions == sorted(positions)
+
 
 class TestWorkspaceResult:
     """Tests for WorkspaceResult dataclass."""

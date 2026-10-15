@@ -301,6 +301,17 @@ python-versions = ["3.11"]
         run_workspace(request)
         return strip_ansi(capsys.readouterr().out).replace("\n", "")
 
+    def test_a_bracketed_extra_survives_the_rendering(self, packages, capsys):
+        """Regression: `pkg[extra]` was printed as `pkg`, a markup tag eaten."""
+        request = WorkspaceRequest(
+            paths=packages,
+            options=RunOptions(dry_run=True, test_dependencies=["pytest-foo[bar]"]),
+        )
+
+        run_workspace(request)
+
+        assert "'pytest-foo[bar]'" in strip_ansi(capsys.readouterr().out)
+
     def test_each_package_shows_its_own_command(self, differing_packages, capsys):
         output = self._dry_run(differing_packages, capsys)
 
@@ -739,6 +750,35 @@ class TestWorkspaceFailures:
 
         assert "assert 1 == 2" in strip_ansi(capsys.readouterr().out)
 
+    def test_failed_output_is_printed_as_text_not_markup(self, packages, capsys):
+        """Regression: test output went through Rich markup.
+
+        pytest's parametrize ids are bracketed, so `[param1]` vanished as an
+        unknown style tag and `[/tmp/x]` raised a MarkupError out of the run.
+        """
+        output = "FAILED test_a[param1] - assert\nFAILED test_b[/tmp/x] - assert"
+        result = WorkspaceResult(
+            package_results={
+                pkg.name: PackageResult(
+                    package=PackageSpec(path=pkg),
+                    results={
+                        "3.11": TestResult("3.11", success=False, return_code=1, output=output)
+                    },
+                )
+                for pkg in packages
+            }
+        )
+        request = WorkspaceRequest(paths=packages, options=RunOptions())
+
+        with patch("testudos.multi_cli._run_multi_package_with_display", return_value=result):
+            with pytest.raises(typer.Exit) as exc:
+                run_workspace(request)
+
+        assert exc.value.exit_code == 1
+        out = strip_ansi(capsys.readouterr().out)
+        assert "test_a[param1]" in out
+        assert "test_b[/tmp/x]" in out
+
     def test_quiet_suppresses_failed_output(self, packages, capsys):
         request = WorkspaceRequest(paths=packages, options=RunOptions(), quiet=True)
 
@@ -918,6 +958,31 @@ class TestWorkspaceAnnouncesWhatItResolved:
         ]
 
         assert "Timeout: disabled" in self._run(paths, capsys, no_timeout=True)
+
+    def test_configured_parallel_versions_are_reported(self, tmp_path, capsys):
+        """Regression: read from the flag, this said "sequential"."""
+        paths = [
+            self._package(tmp_path, "a", "parallel = true"),
+            self._package(tmp_path, "b", "parallel = true"),
+        ]
+
+        assert "Version parallelism: parallel" in self._run(paths, capsys)
+
+    def test_disagreeing_parallel_settings_are_not_reported_as_one(self, tmp_path, capsys):
+        paths = [
+            self._package(tmp_path, "a", "parallel = true"),
+            self._package(tmp_path, "b"),
+        ]
+
+        assert "Version parallelism: per-package configuration" in self._run(paths, capsys)
+
+    def test_no_parallel_still_wins(self, tmp_path, capsys):
+        paths = [
+            self._package(tmp_path, "a", "parallel = true"),
+            self._package(tmp_path, "b", "parallel = true"),
+        ]
+
+        assert "Version parallelism: sequential" in self._run(paths, capsys, parallel=False)
 
 
 class TestWorkspaceDryRunReportsTheRealCeiling:
