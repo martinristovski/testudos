@@ -15,6 +15,8 @@ from typing import TypeAlias
 
 import typer
 from rich.live import Live
+from rich.markup import escape
+from rich.text import Text
 
 from testudos import ui
 from testudos.cli_common import fail, write_json_or_exit
@@ -116,6 +118,35 @@ def _timeout_label(multi_runner: MultiPackageRunner, options: RunOptions) -> str
     if len(configured) == 1:
         return f"{next(iter(configured))}s per version, from package configuration"
     return "per-package configuration"
+
+
+def _version_mode_label(multi_runner: MultiPackageRunner, options: RunOptions) -> str:
+    """How a workspace run will schedule each package's versions.
+
+    ``--parallel``/``--no-parallel`` decides for every package. Without
+    either, each package's own ``parallel`` setting does -- reading only the
+    flag reported "sequential" for a workspace whose packages all configure
+    ``parallel = true``, which is the mistake the single-package path fixed
+    by reading its plan.
+
+    Args:
+        multi_runner: The workspace runner, asked what its packages configure
+        options: The run options the workspace will be run with
+
+    Returns:
+        "parallel", "sequential", or "per-package configuration" when the
+        packages disagree
+    """
+    if options.parallel is not None:
+        return "parallel" if options.parallel else "sequential"
+    configured = {
+        multi_runner.get_package_config(pkg.display_name).parallel for pkg in multi_runner.packages
+    }
+    if configured == {True}:
+        return "parallel"
+    if True in configured:
+        return "per-package configuration"
+    return "sequential"
 
 
 def run_workspace(request: WorkspaceRequest) -> None:
@@ -255,7 +286,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
         # Display packages being tested
         pkg_names = [pkg.display_name for pkg in workspace_config.packages]
         pkg_mode = "parallel" if request.parallel_packages else "sequential"
-        version_mode = "parallel" if options.parallel else "sequential"
+        version_mode = _version_mode_label(multi_runner, options)
 
         print_info(f"[bold]Testing {len(pkg_names)} packages:[/bold] {', '.join(pkg_names)}")
         print_info(f"[bold]Mode:[/bold] packages={pkg_mode}, versions={version_mode}")
@@ -300,7 +331,8 @@ def run_workspace(request: WorkspaceRequest) -> None:
                     failed_output = pkg_result.get_failed_output()
                     if failed_output:
                         ui.console.print(f"\n[bold red]Failed output for {pkg_name}:[/bold red]")
-                        ui.console.print(failed_output)
+                        # As Text: test output is not markup. See cli.run().
+                        ui.console.print(Text(failed_output))
 
     # Handle per-package coverage reporting. Reported whether or not every
     # package passed, so --coverage-fail-under is not silently skipped by an
@@ -464,7 +496,7 @@ def _display_multi_package_dry_run(
             f"[bold]Max parallel packages:[/bold] {multi_runner.config.max_package_workers}"
         )
     ui.console.print(
-        f"[bold]Version parallelism:[/bold] {'parallel' if options.parallel else 'sequential'}"
+        f"[bold]Version parallelism:[/bold] {_version_mode_label(multi_runner, options)}"
     )
     if options.max_jobs:
         ui.console.print(f"[bold]Max parallel versions:[/bold] {options.max_jobs}")
@@ -484,13 +516,13 @@ def _display_multi_package_dry_run(
         ui.console.print(f"[bold cyan]{pkg.display_name}[/bold cyan]")
         ui.console.print(f"  Path: {pkg.path}")
         if plan is None:
-            ui.console.print(f"  [red]Cannot be planned: {error}[/red]")
+            ui.console.print(Text(f"  Cannot be planned: {error}", style="red"))
         else:
             ui.console.print(f"  Versions: {', '.join(plan.versions)}")
             ui.console.print("  Commands that would be executed:")
             for cmd in plan.commands:
                 # soft_wrap: a command is data. See _display_dry_run().
-                ui.console.print(f"    [dim]$[/dim] {cmd}", soft_wrap=True)
+                ui.console.print(f"    [dim]$[/dim] {escape(cmd)}", soft_wrap=True)
         ui.console.print("")
 
 

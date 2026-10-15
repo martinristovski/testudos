@@ -589,3 +589,65 @@ class TestAnErrorAlwaysHasAReason:
         for pkg_result in result.package_results.values():
             assert pkg_result.errored
             assert pkg_result.error == "RuntimeError"
+
+
+class TestOfflineIsMergedLikeTheRunnerMergesIt:
+    """Regression: the workspace merged offline with `or`.
+
+    A package configuring `offline = true` therefore could not be turned
+    online: --no-offline (or TESTUDOS_OFFLINE=0) fetched the supported list
+    offline anyway, while the package's runner reported itself online.
+    """
+
+    @staticmethod
+    def _offline_package(tmp_path: Path) -> WorkspaceConfig:
+        pkg = tmp_path / "pkg"
+        pkg.mkdir()
+        (pkg / "pyproject.toml").write_text(
+            '[project]\nname = "pkg"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n'
+            "\n[tool.testudos]\noffline = true\n"
+        )
+        return WorkspaceConfig.from_paths([pkg])
+
+    def _initialize(self, runner: MultiPackageRunner) -> MagicMock:
+        resolution = VersionResolution([SupportedVersion("3.12")], VersionSource.API)
+        with patch(
+            "testudos.multi_runner.get_supported_versions_with_source",
+            return_value=resolution,
+        ) as mock_get_supported:
+            runner._ensure_initialized()
+        return mock_get_supported
+
+    def test_no_offline_overrides_a_configured_offline(self, tmp_path: Path) -> None:
+        runner = MultiPackageRunner(config=self._offline_package(tmp_path), offline=False)
+
+        mock_get_supported = self._initialize(runner)
+
+        mock_get_supported.assert_called_once_with(offline=False)
+        assert runner.offline is False
+        ctx = next(iter(runner._contexts.values()))
+        assert ctx.runner is not None
+        assert ctx.runner._supported_versions == [SupportedVersion("3.12")]
+
+    def test_a_configured_offline_applies_when_nothing_was_asked(self, tmp_path: Path) -> None:
+        runner = MultiPackageRunner(config=self._offline_package(tmp_path))
+
+        mock_get_supported = self._initialize(runner)
+
+        mock_get_supported.assert_called_once_with(offline=True)
+        assert runner.offline is True
+
+
+class TestAMessagelessFailureIsStillDescribed:
+    """`raise RuntimeError` has an empty str(); the type name stands in."""
+
+    @pytest.mark.asyncio
+    async def test_a_run_that_raises_without_a_message(self, workspace_config) -> None:
+        workspace_config.parallel_packages = False
+        runner = MultiPackageRunner(config=workspace_config, explicit_versions=["3.11"])
+
+        with patch("testudos.runner.TestRunner.run_async", side_effect=RuntimeError()):
+            result = await runner.run_all_async(RunOptions())
+
+        for pkg_result in result.package_results.values():
+            assert pkg_result.error == "RuntimeError"

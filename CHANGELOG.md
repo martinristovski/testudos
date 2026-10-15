@@ -5,6 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.26] - 2026-10-15
+
+### Fixed
+- Captured test output is printed as plain text rather than Rich markup.
+  pytest's parametrize ids are bracketed, so a failing `test_a[param1]` was
+  shown as `test_a` (Rich took `[param1]` for a style tag), and one like
+  `test_b[/tmp/x]` raised a `MarkupError` after the run, ending it in a
+  traceback. Applies to the single-package and workspace "failed output"
+  sections and to coverage's own `term`/`term-missing` table.
+- `--dry-run` prints the commands verbatim. A requirement with extras,
+  `--with 'pkg[extra]'`, was shown as `--with 'pkg'` -- the one thing a dry
+  run exists to show was not the command that would run.
+- In a workspace, `--no-offline` (or `TESTUDOS_OFFLINE=0`) now overrides a
+  package's configured `offline = true`. The workspace merged the two with
+  `or`, the merge `TestRunner` had already dropped, so the supported-version
+  list was still resolved offline while the package reported itself online.
+- A malformed endoflife.date response -- a JSON object such as a proxy's
+  error body served with a 200, entries that are not objects, a non-string
+  `cycle` -- falls back to the cache or bundled versions with a warning.
+  It used to escape the fallback chain as an `AttributeError` traceback.
+- The workspace header and dry run report each package's configured
+  `parallel` setting when `--parallel`/`--no-parallel` is not given, instead
+  of always saying "sequential".
+- Workspace failed output lists versions in version order: a plain sort put
+  3.10 before 3.9.
+- A package whose run raises an exception with no message is reported with
+  the exception's type name rather than an empty error, on every path rather
+  than only the parallel-packages one.
+- A test of the endoflife.date parser hardcoded 3.10's EOL as 2026-10-04 and
+  began failing once that date passed. Its dates are now relative to today.
+
 ## [0.33.25] - 2026-09-21
 
 ### Security

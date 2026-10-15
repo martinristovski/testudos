@@ -387,13 +387,23 @@ def _fetch_from_api_once() -> list[SupportedVersion]:
 
     Raises:
         httpx.HTTPError: If the API request fails
+        ValueError: If the response is not the array of cycle objects the API
+            documents. A JSON object -- a proxy's or CDN's error body served
+            with a 200 -- used to be iterated as its keys, and ``str.get``
+            raised an AttributeError that escaped the fallback chain as a
+            traceback out of ``testudos run``.
     """
     response = httpx.get(ENDOFLIFE_API, timeout=API_TIMEOUT)
     response.raise_for_status()
     data = response.json()
 
+    if not isinstance(data, list):
+        raise ValueError(f"Expected a JSON array of cycles, got {type(data).__name__}")
+
     supported = []
     for release in data:
+        if not isinstance(release, dict) or not isinstance(release.get("cycle"), str):
+            raise ValueError(f"Unrecognised cycle entry: {release!r}")
         # Include versions that are not EOL (either in bugfix or security support)
         # eol can be a date string or boolean False
         eol = release.get("eol")

@@ -29,14 +29,22 @@ from testudos.versions import (
 
 @pytest.fixture
 def mock_api_response():
-    """Mock response from endoflife.date API."""
+    """Mock response from endoflife.date API.
+
+    EOL dates are relative to today. Fixed dates made this a time bomb:
+    3.10's "2026-10-04" passed, and the test asserting it was still
+    supported started failing on every branch with no code change.
+    """
+    today = datetime.now().date()
+    future = (today + timedelta(days=365)).isoformat()
+    past = (today - timedelta(days=365)).isoformat()
     return [
         {"cycle": "3.13", "eol": False},
         {"cycle": "3.12", "eol": False},
-        {"cycle": "3.11", "eol": "2027-10-01"},
-        {"cycle": "3.10", "eol": "2026-10-04"},
-        {"cycle": "3.9", "eol": "2025-10-05"},
-        {"cycle": "3.8", "eol": "2024-10-07"},  # Already EOL
+        {"cycle": "3.11", "eol": future},
+        {"cycle": "3.10", "eol": future},
+        {"cycle": "3.9", "eol": past},  # Already EOL
+        {"cycle": "3.8", "eol": past},  # Already EOL
     ]
 
 
@@ -84,12 +92,8 @@ class TestGetSupportedPythonVersions:
 
             versions = get_supported_python_versions(use_cache=False)
 
-            # Should include 3.9, 3.10, 3.11, 3.12, 3.13 (all non-EOL)
-            # 3.8 is EOL (date in the past)
-            assert "3.13" in versions
-            assert "3.12" in versions
-            assert "3.11" in versions
-            assert "3.10" in versions
+            # 3.10 through 3.13 are not EOL; 3.9 and 3.8 are (dates in the past)
+            assert versions == ["3.10", "3.11", "3.12", "3.13"]
 
     def test_fallback_on_api_failure(self, temp_cache_config, capsys):
         """Test fallback to bundled versions when API fails."""
@@ -853,6 +857,31 @@ class TestDegenerateApiResponse:
     def test_saving_no_versions_writes_nothing(self, temp_cache_config):
         _save_cache([])
 
+        assert not temp_cache_config.cache_file.exists()
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            pytest.param({"message": "blocked by proxy"}, id="json-object"),
+            pytest.param(["3.12", "3.13"], id="entries-not-objects"),
+            pytest.param([{"cycle": 3.12, "eol": False}], id="cycle-not-a-string"),
+            pytest.param([{"eol": False}], id="cycle-missing"),
+        ],
+    )
+    def test_a_malformed_response_falls_back_instead_of_raising(
+        self, temp_cache_config, capsys, payload
+    ):
+        """Regression: a JSON object was iterated as its keys, and `str.get`
+        raised an AttributeError that escaped the fallback chain."""
+        response = Mock()
+        response.json.return_value = payload
+        response.raise_for_status = Mock()
+
+        with patch("httpx.get", return_value=response):
+            versions = get_supported_versions()
+
+        assert [v.cycle for v in versions] == FALLBACK_VERSIONS
+        assert "bundled fallback versions" in capsys.readouterr().err.replace("\n", "")
         assert not temp_cache_config.cache_file.exists()
 
 

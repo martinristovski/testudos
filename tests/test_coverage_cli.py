@@ -300,6 +300,24 @@ class TestTerminalReportReachesTheTerminal:
 
         assert result.terminal_report == table
 
+    def test_a_bracketed_path_in_the_report_is_printed_verbatim(self, tmp_path):
+        """The report is coverage's text, not Rich markup."""
+        make_data_files(tmp_path, "3.11")
+        table = "Name              Stmts   Miss  Cover\nsrc/[slug]/m.py       4      1    75%\n"
+
+        with (
+            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
+            patch(
+                "testudos.coverage_cli.generate_coverage_report",
+                new_callable=AsyncMock,
+                return_value=CoverageResult(success=True, terminal_report=table),
+            ),
+        ):
+            result = runner.invoke(app, ["coverage", "report", str(tmp_path), "-f", "term"])
+
+        assert result.exit_code == 0
+        assert "src/[slug]/m.py" in strip_ansi(result.stdout)
+
     def test_no_terminal_report_prints_nothing_extra(self, tmp_path, capsys):
         """A file-only format must not print an empty block."""
         make_data_files(tmp_path, "3.11")

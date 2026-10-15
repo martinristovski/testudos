@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from rich.text import Text
 
 from testudos import ui
 from testudos.config import TestudosConfig
@@ -269,7 +270,7 @@ async def handle_coverage_reporting_async(
         # carries the totals it checks --coverage-fail-under against.
         if report_result.terminal_report:
             print_info("")
-            ui.console.print(report_result.terminal_report.rstrip())
+            ui.console.print(Text(report_result.terminal_report.rstrip()))
 
         if report_result.summary:
             print_info("")
@@ -444,7 +445,7 @@ def coverage_report_cmd(
     # to stdout rather than to a file, and so have nothing in report_paths.
     if result.terminal_report:
         print_info("")
-        ui.console.print(result.terminal_report.rstrip())
+        ui.console.print(Text(result.terminal_report.rstrip()))
 
     if result.summary:
         print_info("")

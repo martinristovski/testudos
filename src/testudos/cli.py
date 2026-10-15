@@ -13,7 +13,9 @@ from typing import Annotated
 
 import typer
 from rich.live import Live
+from rich.markup import escape
 from rich.table import Table
+from rich.text import Text
 
 from testudos import ui
 from testudos.cli_common import fail, write_json_or_exit
@@ -128,9 +130,12 @@ def _display_dry_run(plan: RunPlan) -> None:
     # long project path came back broken mid-token -- `--dry-run > plan.txt`
     # produced a command that will not run, which is the one thing --dry-run
     # exists to show.
+    #
+    # Escaped, because a command is not markup: `--with 'pkg[extra]'` was
+    # printed as `--with 'pkg'`, Rich having taken `[extra]` for a style tag.
     ui.console.print("\n[bold]Commands that would be executed:[/bold]")
     for cmd in plan.commands:
-        ui.console.print(f"  [dim]$[/dim] {cmd}", soft_wrap=True)
+        ui.console.print(f"  [dim]$[/dim] {escape(cmd)}", soft_wrap=True)
 
 
 async def _run_parallel_with_display_async(
@@ -849,10 +854,15 @@ def run(
             ui.console.print("\n[bold red]Failed test output:[/bold red]")
             for result in failed_results:
                 ui.console.print(f"\n[bold]Python {result.version}:[/bold]")
+                # As Text, never as markup. The suite's output is arbitrary,
+                # and pytest's own parametrize ids are bracketed: `[param1]`
+                # vanished as an unknown style tag, and `[/tmp/x]` raised a
+                # MarkupError that ended the run in a traceback before its
+                # coverage was reported.
                 if result.output:
-                    ui.console.print(result.output)
+                    ui.console.print(Text(result.output))
                 if result.error:
-                    ui.console.print(f"[red]{result.error}[/red]")
+                    ui.console.print(Text(result.error, style="red"))
 
     # Handle coverage reporting. This used to be gated on every version
     # passing, which meant --coverage-fail-under never ran on a build that
