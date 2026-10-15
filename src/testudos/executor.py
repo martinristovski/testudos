@@ -193,6 +193,20 @@ class CommandValidationError(ValueError):
 # run a module or a script rather than being one.
 PYTHON_COMMANDS = frozenset({"python", "python3"})
 
+
+def _names_a_file(program: str) -> bool:
+    """Whether a test command's program is a path rather than a command name.
+
+    The rule ``execvp`` itself applies: a name containing a slash is run as
+    the file it names, not looked up on ``PATH``. Such a program is part of
+    the project, not a package, so there is nothing to install for it --
+    ``--with ./run-tests`` made uv try to parse the script as a wheel or
+    sdist path and fail every run, for a ``test-command`` the README
+    documents. A backslash counts too, for a Windows path.
+    """
+    return "/" in program or "\\" in program
+
+
 # Values that become part of a `uv` flag rather than being passed through to
 # the test command: index URLs and --find-links paths. A malformed one produces
 # a confusing uv failure, so they are still checked. Test arguments are not —
@@ -788,8 +802,9 @@ def build_test_command(plan: RunPlan, version: str) -> list[str]:
     # Without --with, uv may use a globally installed tool (e.g., pytest from uv tool)
     # which runs in a separate environment and cannot access the project's dependencies.
     # Only the program is a package to install; the words after it are its
-    # arguments. An interpreter is always present, so it is never installed.
-    if program not in PYTHON_COMMANDS:
+    # arguments. An interpreter is always present, and a script in the
+    # project is already there, so neither is installed.
+    if program not in PYTHON_COMMANDS and not _names_a_file(program):
         cmd.extend(["--with", program])
 
     if plan.coverage:
@@ -850,6 +865,8 @@ def _coverage_target(command_parts: list[str]) -> list[str]:
       this through unchanged would ask coverage to run a module named
       ``python``.
     * ``python script.py`` -> ``script.py``.
+    * ``./run-tests`` -> ``./run-tests``: a program named by path is a script,
+      and coverage runs it as one. ``-m ./run-tests`` names no module.
     * ``pytest -x`` -> ``-m pytest -x``, since a console script is reached as
       a module under coverage.
 
@@ -864,6 +881,9 @@ def _coverage_target(command_parts: list[str]) -> list[str]:
     if program in PYTHON_COMMANDS:
         # Drop the interpreter; coverage is the interpreter now.
         return rest
+
+    if _names_a_file(program):
+        return command_parts
 
     return ["-m", *command_parts]
 

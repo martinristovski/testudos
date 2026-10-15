@@ -5,6 +5,52 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.27] - 2026-10-15
+
+### Fixed
+- A `test-command` naming a script by path, such as the README's own
+  `test-command = "./run-tests"`, works. Its program was passed to
+  `uv run --with`, which parses a value containing a slash as a wheel or
+  sdist and failed every run. A program containing a `/` is now a file in
+  the project, as `execvp` treats it: nothing is installed for it, and under
+  `--coverage` it is run as a script rather than as `-m ./run-tests`.
+- An unknown `--coverage-report` format fails before any test runs. It was
+  only read once reporting began, after the whole suite, and then ended the
+  report before the summary and the `--coverage-fail-under` check. The
+  configuration already rejected one at load time; both now check the same
+  set.
+- A version that fail-fast skipped is printed as `- Skipped` in sequential
+  progress, not as a second `✗ Failed`.
+- With `coverage-combine = false` and data for several versions, the run
+  says it is reporting on one of them, as `testudos coverage report` already
+  did. It used to report the oldest version alone, with no indication.
+- The dry-run plan table and the `--verbose` command line show test
+  arguments and paths verbatim: `test_a[param1]` lost its brackets to Rich
+  markup there too.
+- `--discover` keeps packages named with `--package`, which it used to drop
+  without a word.
+- A directory named twice (`testudos run . --package .`) is one package. The
+  two copies shared a name disambiguation could not separate, and the run
+  aborted with "Duplicate package name: pkg (.)".
+- An endoflife.date date carrying a UTC offset falls back with a warning
+  instead of raising `TypeError` out of the run.
+- `[tool.testudos]` that is not a table -- `testudos = "pytest"` under
+  `[tool]` -- is reported as such rather than as
+  "'str' object has no attribute 'get'".
+
+### Documentation
+- README: `--format json` does cover `--coverage` and multi-package runs; the
+  coverage source is detected from the layout rather than defaulting to
+  `src`; and a path-named `test-command` installs nothing. The
+  `--coverage-source` help text said `default: src` as well.
+- ARCHITECTURE: `RunOptions`/`RunPlan` live in `executor.py`;
+  `resolve_flag()` and `check_coverage_source()` are named correctly, the
+  latter stopping the run rather than warning; CI's matrix is described as it
+  is (3.10 for the suite, 3.10 and up for dogfood); and the stale import-edge
+  counts are gone.
+- CLAUDE.md: the same CI matrix correction, and `multi_cli.py` and
+  `coverage_cli.py` in the project structure.
+
 ## [0.33.26] - 2026-10-15
 
 ### Fixed

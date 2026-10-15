@@ -859,6 +859,23 @@ class TestDegenerateApiResponse:
 
         assert not temp_cache_config.cache_file.exists()
 
+    @pytest.mark.parametrize("field", ["eol", "releaseDate"])
+    def test_an_offset_bearing_date_falls_back_instead_of_raising(
+        self, temp_cache_config, capsys, field
+    ):
+        """An aware datetime cannot be compared with naive `now()`: TypeError,
+        which the fallback chain did not catch."""
+        entry = {"cycle": "3.13", "eol": False, "latest": "", field: "2090-01-01T00:00:00+00:00"}
+        response = Mock()
+        response.json.return_value = [entry]
+        response.raise_for_status = Mock()
+
+        with patch("httpx.get", return_value=response):
+            versions = get_supported_versions()
+
+        assert [v.cycle for v in versions] == FALLBACK_VERSIONS
+        assert "bundled fallback versions" in capsys.readouterr().err.replace("\n", "")
+
     @pytest.mark.parametrize(
         "payload",
         [

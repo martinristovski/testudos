@@ -512,10 +512,14 @@ def get_supported_versions_with_source(
     # answer: returned without a warning, and written to the cache, where it
     # then poisoned every run for the full TTL. It is a failure, and it takes
     # the same path as one.
+    #
+    # TypeError belongs here too: an offset-bearing `eol` or `releaseDate`
+    # parses to an aware datetime, and comparing it with naive `now()` raises
+    # -- the same trap _expired() guards the cache against.
     versions: list[SupportedVersion] = []
     try:
         versions = _fetch_from_api()
-    except (httpx.HTTPError, OSError, KeyError, ValueError):
+    except (httpx.HTTPError, OSError, KeyError, TypeError, ValueError):
         pass
 
     if versions:

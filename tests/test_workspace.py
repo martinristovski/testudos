@@ -587,3 +587,15 @@ class TestDiscoveryDoesNotDescendIntoExcludedTrees:
         config = WorkspaceConfig.auto_discover(tmp_path)
 
         assert [pkg.display_name for pkg in config.packages] == ["a"]
+
+
+class TestADirectoryNamedTwiceIsOnePackage:
+    """Regression: `run . --package .` aborted on "Duplicate package name"."""
+
+    def test_from_paths_deduplicates(self, tmp_path: Path) -> None:
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "pkg"\n')
+
+        config = WorkspaceConfig.from_paths([tmp_path, tmp_path / ".", tmp_path])
+
+        assert [pkg.path for pkg in config.packages] == [tmp_path.resolve()]
+        assert config.validate() == []

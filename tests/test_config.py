@@ -191,3 +191,21 @@ class TestBooleansAreNotIntegers:
 
         assert config.max_jobs == 4
         assert config.timeout == 30.5
+
+
+class TestTheSectionMustBeATable:
+    """`testudos = "x"` under [tool] is valid TOML, and was an AttributeError."""
+
+    @pytest.mark.parametrize("value", ['"pytest"', '["pytest"]', "1"])
+    def test_a_non_table_section_is_named(self, tmp_path, value):
+        pyproject = tmp_path / "pyproject.toml"
+        pyproject.write_text(f"[project]\nname = 'test'\n\n[tool]\ntestudos = {value}\n")
+
+        with pytest.raises(ConfigValidationError, match=r"\[tool.testudos\] must be a table"):
+            TestudosConfig.from_pyproject(pyproject)
+
+    def test_a_non_table_tool_is_no_configuration(self, tmp_path):
+        pyproject = tmp_path / "pyproject.toml"
+        pyproject.write_text("tool = 1\n[project]\nname = 'test'\n")
+
+        assert TestudosConfig.from_pyproject(pyproject) == TestudosConfig()

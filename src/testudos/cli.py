@@ -19,6 +19,7 @@ from rich.text import Text
 
 from testudos import ui
 from testudos.cli_common import fail, write_json_or_exit
+from testudos.config import COVERAGE_REPORT_FORMATS
 from testudos.coverage import CoverageResult, check_coverage_available
 from testudos.coverage_cli import (
     check_coverage_source,
@@ -109,10 +110,12 @@ def _display_dry_run(plan: RunPlan) -> None:
     table.add_column("Setting", style="cyan")
     table.add_column("Value")
 
+    # Escaped: a table cell given a str is rendered as markup, so a test
+    # argument like `test_a[param1]` lost its brackets here too.
     table.add_row("Python versions", ", ".join(plan.versions))
-    table.add_row("Test command", plan.test_command)
-    table.add_row("Test args", " ".join(plan.test_args) if plan.test_args else "(none)")
-    table.add_row("Working directory", str(plan.working_dir))
+    table.add_row("Test command", escape(plan.test_command))
+    table.add_row("Test args", escape(" ".join(plan.test_args)) if plan.test_args else "(none)")
+    table.add_row("Working directory", escape(str(plan.working_dir)))
     table.add_row("Execution mode", "parallel" if plan.parallel else "sequential")
     if plan.parallel and plan.max_jobs:
         table.add_row("Max parallel jobs", str(plan.max_jobs))
@@ -241,13 +244,26 @@ def _run_sequential_with_display(
         elif result is not None:
             completed += 1
             duration = f" ({result.duration:.1f}s)" if result.duration else ""
-            if result.success:
+            if result.skipped:
+                # A fail-fast skip is not a success, so it fell through to
+                # "Failed" -- one failure was announced as several.
+                marker = "[dim]- Skipped[/dim]"
+            elif result.success:
                 marker = f"[green]✓ Passed{duration}[/green]"
             else:
                 marker = f"[red]✗ Failed{duration}[/red]"
             ui.console.print(f"{marker}  [dim]({completed}/{total} completed)[/dim]")
 
     return runner.run(options, on_status_change=on_status_change)
+
+
+def _unique_paths(paths: list[Path]) -> list[Path]:
+    """The packages named, each once, in the order first named.
+
+    Compared resolved, so `.` and the absolute path of the current
+    directory are the same package.
+    """
+    return list(dict.fromkeys(p.resolve() for p in paths))
 
 
 def _workspace_request(
@@ -488,7 +504,8 @@ def run(
         list[str] | None,
         typer.Option(
             "--coverage-source",
-            help="Source directories for coverage measurement (can be repeated, default: src)",
+            help="Source directories for coverage measurement (can be repeated; "
+            "default: detected from the project layout)",
         ),
     ] = None,
     timeout: Annotated[
@@ -608,6 +625,19 @@ def run(
     if output is not None and not json_mode:
         fail("--output is only supported with --format json")
 
+    # Checked before anything runs. The config schema rejects an unknown
+    # format at load time, but the flag was only read once reporting began --
+    # after the whole suite had run -- and an unknown format then ended the
+    # report before the summary and the --coverage-fail-under check.
+    unknown_formats = [f for f in coverage_report or [] if f not in COVERAGE_REPORT_FORMATS]
+    if unknown_formats:
+        fail(
+            f"Invalid --coverage-report format: {', '.join(unknown_formats)}. "
+            f"Valid formats are: {', '.join(sorted(COVERAGE_REPORT_FORMATS))}",
+            json_mode=json_mode,
+            output=output,
+        )
+
     # Tri-state, all the way down: the flag if it was given, else the
     # environment if it said anything, else the project's own setting -- which
     # only the runner knows, so the announcement waits until it exists.
@@ -654,7 +684,11 @@ def run(
                 output=output,
             )
 
-        discovered_paths = [pkg.path for pkg in discovered_config.packages]
+        # --package is "additional package path(s)", and it is additional
+        # here too: it used to be dropped without a word under --discover.
+        discovered_paths = _unique_paths(
+            [pkg.path for pkg in discovered_config.packages] + list(package or [])
+        )
         run_workspace(
             _workspace_request(
                 discovered_paths,
@@ -678,8 +712,13 @@ def run(
     # positional path joins them only when it was actually given, which is
     # what `testudos run . --package ./other` means and `--discover`
     # already does.
+    #
+    # The same directory named twice is one package. `run . --package .`
+    # otherwise gave two packages one name, and the workspace aborted with
+    # "Duplicate package name: pkg (.)" -- a disambiguation that could not
+    # disambiguate, for a run that only ever named one directory.
     if package:
-        all_paths = [path, *package] if path_given else list(package)
+        all_paths = _unique_paths([path, *package] if path_given else list(package))
     else:
         all_paths = [path]
 
@@ -820,8 +859,9 @@ def run(
             print_info(f"[bold]Timeout:[/bold] {plan.timeout}s per version")
         if verbose:
             test_args = " ".join(runner.config.test_args)
-            print_info(f"[dim]Test command:[/dim] {runner.config.test_command} {test_args}")
-            print_info(f"[dim]Working directory:[/dim] {path}")
+            command_line = escape(f"{runner.config.test_command} {test_args}")
+            print_info(f"[dim]Test command:[/dim] {command_line}")
+            print_info(f"[dim]Working directory:[/dim] {escape(str(path))}")
             if plan.parallel and plan.max_jobs:
                 print_info(f"[dim]Max parallel jobs:[/dim] {plan.max_jobs}")
             if plan.parallel:

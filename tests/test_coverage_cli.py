@@ -403,3 +403,34 @@ class TestResolveCoverageSettings:
         config = TestudosConfig(coverage_fail_under=90)
 
         assert resolve_coverage_settings(config, True, None, 0, None).fail_under == 0
+
+
+class TestAnUncombinedReportSaysWhatItCovers:
+    """Regression: coverage-combine = false reported the first version alone,
+    silently, while presenting the result as the run's coverage."""
+
+    def test_reporting_on_one_of_several_versions_warns(self, tmp_path, capsys):
+        make_data_files(tmp_path, "3.11", "3.12")
+
+        with patch(
+            "testudos.coverage_cli.generate_coverage_report",
+            new_callable=AsyncMock,
+            return_value=CoverageResult(success=True),
+        ) as mock_report:
+            handle_coverage_reporting(tmp_path, ["3.11", "3.12"], ["term"], None, combine=False)
+
+        assert mock_report.call_args.args[1].name == ".coverage.3.11"
+        err = strip_ansi(capsys.readouterr().err).replace("\n", "")
+        assert "reporting on Python 3.11 only; data for 3.12 is also present" in err
+
+    def test_one_version_does_not_warn(self, tmp_path, capsys):
+        make_data_files(tmp_path, "3.11")
+
+        with patch(
+            "testudos.coverage_cli.generate_coverage_report",
+            new_callable=AsyncMock,
+            return_value=CoverageResult(success=True),
+        ):
+            handle_coverage_reporting(tmp_path, ["3.11"], ["term"], None, combine=False)
+
+        assert "reporting on Python" not in capsys.readouterr().err

@@ -50,6 +50,8 @@ uv run testudos run               # Run testudos
 ```
 src/testudos/
 ├── cli.py            # Typer CLI entry point
+├── multi_cli.py      # The workspace half of the CLI (WorkspaceRequest, display)
+├── coverage_cli.py   # Coverage settings, report rendering, `coverage` subcommands
 ├── runner.py         # High-level TestRunner orchestration (re-exports RunOptions/RunPlan)
 ├── executor.py       # RunOptions/RunPlan, and the execution engine (sequential/parallel)
 ├── versions.py       # Version resolution with API caching
@@ -169,7 +171,8 @@ with `--with`. This project uses it for `pytest-asyncio` and `pytest-cov`.
 ## CI/CD
 
 - **Version Check:** PRs must bump version in pyproject.toml and update CHANGELOG.md
-- **Test Matrix:** Python 3.10-3.13, on PRs as well as main
+- **Test Matrix:** the suite runs on 3.10 with an 80% coverage gate; dogfood
+  covers 3.10 and up. Both run on PRs as well as main
 - **Dogfood:** Every run of CI runs testudos on itself
 - **Publishing:** Automated PyPI release on version tags
 

@@ -514,7 +514,7 @@ def _display_multi_package_dry_run(
     for pkg in packages:
         plan, error = plans[pkg.display_name]
         ui.console.print(f"[bold cyan]{pkg.display_name}[/bold cyan]")
-        ui.console.print(f"  Path: {pkg.path}")
+        ui.console.print(f"  Path: {escape(str(pkg.path))}")
         if plan is None:
             ui.console.print(Text(f"  Cannot be planned: {error}", style="red"))
         else:

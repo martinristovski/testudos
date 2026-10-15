@@ -331,6 +331,10 @@ class WorkspaceConfig:
     ) -> WorkspaceConfig:
         """Create configuration from explicit paths.
 
+        A directory named more than once is one package. Kept twice, the two
+        shared a name that disambiguation could not separate -- both became
+        ``pkg (.)`` -- and ``validate()`` rejected the workspace.
+
         Args:
             paths: List of paths to package directories
             parallel: Whether to run packages in parallel
@@ -343,12 +347,16 @@ class WorkspaceConfig:
             ValueError: If any path doesn't exist or isn't a directory
         """
         packages: list[PackageSpec] = []
+        seen: set[Path] = set()
         for path in paths:
             resolved = path.resolve()
             if not resolved.exists():
                 raise ValueError(f"Package path does not exist: {path}")
             if not resolved.is_dir():
                 raise ValueError(f"Package path is not a directory: {path}")
+            if resolved in seen:
+                continue
+            seen.add(resolved)
             packages.append(PackageSpec(path=resolved))
 
         return cls(

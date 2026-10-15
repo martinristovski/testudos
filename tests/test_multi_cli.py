@@ -180,6 +180,54 @@ class TestMultiPackageRouting:
         request = mock_run.call_args.args[0]
         assert sorted(p.name for p in request.paths) == ["pkg-a", "pkg-b"]
 
+    def test_discover_keeps_an_additional_package(self, packages, tmp_path):
+        """Regression: --package ("additional package path(s)") was dropped."""
+        other = tmp_path / "elsewhere" / "pkg-c"
+        other.mkdir(parents=True)
+        (other / "pyproject.toml").write_text('[project]\nname = "pkg-c"\n')
+        discover_root = packages[0].parent / "root"
+        discover_root.mkdir()
+        packages[0].rename(discover_root / "pkg-a")
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.run_workspace") as mock_run,
+        ):
+            result = runner.invoke(
+                app, ["run", str(discover_root), "--discover", "--package", str(other)]
+            )
+
+        assert result.exit_code == 0
+        request = mock_run.call_args.args[0]
+        assert [p.name for p in request.paths] == ["pkg-a", "pkg-c"]
+
+    def test_discover_does_not_test_a_named_package_twice(self, packages, tmp_path):
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.run_workspace") as mock_run,
+        ):
+            result = runner.invoke(
+                app, ["run", str(tmp_path), "--discover", "--package", str(packages[0])]
+            )
+
+        assert result.exit_code == 0
+        request = mock_run.call_args.args[0]
+        assert sorted(p.name for p in request.paths) == ["pkg-a", "pkg-b"]
+
+    def test_the_same_directory_twice_is_one_package(self, packages, monkeypatch):
+        """Regression: `run . --package .` aborted on "Duplicate package name"."""
+        monkeypatch.chdir(packages[0])
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.run_workspace") as mock_run,
+        ):
+            result = runner.invoke(app, ["run", ".", "--package", ".", "--dry-run"])
+
+        assert result.exit_code == 0
+        mock_run.assert_not_called()
+        assert str(packages[0]) in strip_ansi(result.stdout).replace("\n", "")
+
     def test_discover_with_no_packages_is_an_error(self, tmp_path):
         result = runner.invoke(app, ["run", str(tmp_path), "--discover"])
 
