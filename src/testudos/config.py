@@ -81,6 +81,10 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
 # Known valid keys
 VALID_KEYS = set(CONFIG_SCHEMA.keys())
 
+# What coverage-report and --coverage-report accept. One set for both, so the
+# flag cannot accept a format the configuration rejects.
+COVERAGE_REPORT_FORMATS = frozenset({"term", "term-missing", "html", "xml", "json", "lcov"})
+
 
 def _type_names(expected_type: type | tuple[type, ...]) -> str:
     """Render a schema entry's types the way a person would read them."""
@@ -188,12 +192,11 @@ def validate_config(config: dict[str, Any]) -> list[str]:
                 raise ConfigValidationError(
                     f"Configuration 'coverage-report' must be a list of strings, got {value}"
                 )
-            valid_formats = {"term", "term-missing", "html", "xml", "json", "lcov"}
             for fmt in value:
-                if fmt not in valid_formats:
+                if fmt not in COVERAGE_REPORT_FORMATS:
                     raise ConfigValidationError(
                         f"Invalid coverage report format: '{fmt}'. "
-                        f"Valid formats are: {', '.join(sorted(valid_formats))}"
+                        f"Valid formats are: {', '.join(sorted(COVERAGE_REPORT_FORMATS))}"
                     )
 
         if key == "coverage-fail-under" and value is not None:
@@ -364,8 +367,15 @@ class TestudosConfig:
         with open(path, "rb") as f:
             data = tomllib.load(f)
 
-        # Get [tool.testudos] section, or empty dict if not present
-        tool_config = data.get("tool", {}).get("testudos", {})
+        # Get [tool.testudos] section, or empty dict if not present. Checked
+        # for shape first: `testudos = "x"` under [tool] is valid TOML, and
+        # used to surface as "'str' object has no attribute 'get'".
+        tool = data.get("tool", {})
+        tool_config = tool.get("testudos", {}) if isinstance(tool, dict) else {}
+        if not isinstance(tool_config, dict):
+            raise ConfigValidationError(
+                f"[tool.testudos] must be a table, got {type(tool_config).__name__}"
+            )
 
         # Validate configuration if enabled
         if validate and tool_config:

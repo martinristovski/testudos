@@ -250,6 +250,15 @@ async def handle_coverage_reporting_async(
     else:
         # Use the first (or only) coverage file
         data_file = existing_files[0]
+        if len(covered) > 1 and not quiet:
+            # Reporting on one version out of several, without saying so,
+            # reads as a report -- and a fail-under verdict -- on the whole
+            # run. `testudos coverage report` already says this; the run
+            # path did not.
+            print_warning(
+                f"coverage-combine is off: reporting on Python {covered[0]} only; "
+                f"data for {', '.join(covered[1:])} is also present"
+            )
 
     if data_file is None:
         if not quiet:

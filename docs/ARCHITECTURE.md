@@ -28,8 +28,8 @@ The approach is drawn from:
 | `multi_cli.py` | The workspace half of the CLI: `WorkspaceRequest`, display |
 | `coverage_cli.py` | Coverage settings, report rendering, `coverage` subcommands |
 | `cli_common.py` | Ending a run: the error message, and the JSON error document |
-| `runner.py` | `RunOptions` → `RunPlan` resolution, and `TestRunner` |
-| `executor.py` | Command construction, validation, subprocess execution |
+| `runner.py` | `TestRunner`: version resolution and run orchestration |
+| `executor.py` | `RunOptions` → `RunPlan` resolution, command construction, validation, subprocess execution |
 | `versions.py` | endoflife.date fetch, caching, version resolution |
 | `python_version.py` | The validated `PythonVersion` type and sorting |
 | `config.py` | `[tool.testudos]` loading and schema validation |
@@ -58,9 +58,9 @@ flowchart TB
     CLI["cli.py"]
     MultiCLI["multi_cli.py"]
     CovCLI["coverage_cli.py"]
-    Runner["runner.py<br/><small>RunOptions → RunPlan</small>"]
+    Runner["runner.py<br/><small>TestRunner</small>"]
     Multi["multi_runner.py"]
-    Exec["executor.py"]
+    Exec["executor.py<br/><small>RunOptions → RunPlan</small>"]
     Versions["versions.py"]
     Config["config.py"]
     Cov["coverage.py"]
@@ -87,8 +87,9 @@ flowchart TB
 The diagram is orchestration flow, not the import graph: it shows how a run
 travels through the modules, and leaves out the leaf utilities almost
 everything depends on (`python_version`, `tools`) and the edges into
-`ui`/`output`. The real graph has 51 runtime edges against the 14 drawn here,
-so read the source for coupling and this for shape.
+`ui`/`output`. The real graph has several times as many runtime edges as are
+drawn here, so read the source (or `tests/test_import_graph.py`) for coupling
+and this for shape.
 
 `RunOptions` and `RunPlan` live in `executor.py`, with the code that
 consumes them, and `runner.py` re-exports both. They used to sit in
@@ -228,7 +229,7 @@ The boolean settings say the same thing with a tri-state instead of a second
 field: `parallel`, `coverage` and `no_index` are `bool | None`, `None`
 meaning "the user said nothing". They merged with `or` once, which made a
 configured `true` unturnoffable — there was no value the CLI could pass that
-meant no. `_resolve_flag()` collapses them at the merge point, and the CLI
+meant no. `resolve_flag()` collapses them at the merge point, and the CLI
 spells the refusal `--no-parallel`, `--no-coverage` and `--use-index` (the
 last because `--index` already names an extra index URL).
 
@@ -385,9 +386,9 @@ one ceiling once, at the top of the payload, rather than each package's own
 value, which is not the number that will be enforced.
 
 Each package keeps its own configuration, its own results and its own
-`.testudos/coverage/`, and is warned about a coverage source that does not
-exist exactly as it would be on its own (`warn_about_missing_coverage_source()`
-is shared, so the two paths cannot drift apart again). That includes the coverage settings: report formats,
+`.testudos/coverage/`, and a coverage source that does not exist stops the
+run exactly as it would on its own (`check_coverage_source()` is shared, so the
+two paths cannot drift apart again). That includes the coverage settings: report formats,
 `coverage-fail-under` and `coverage-combine` are read from the package being
 reported on (`MultiPackageRunner.get_package_config()`), with CLI options
 overriding, exactly as in single-package mode. Output is captured per package
@@ -474,10 +475,12 @@ catch.
 single setting rather than a command plus hand-split `test-args`. Only the
 first word is a package name for `--with`; an interpreter is never installed,
 and a suite run as `python -m pytest` names pytest in `test-dependencies`.
-Under `--coverage` the command is rewritten for `coverage run`, which is
-itself the interpreter: `python -m unittest` becomes `-m unittest`,
-`python script.py` becomes `script.py`, and a console script becomes
-`-m <script>`.
+Nor is a program named by path (`./run-tests`): by `execvp`'s own rule a name
+containing a slash is a file, and handing it to `--with` made uv try to parse
+the script as a wheel. Under `--coverage` the command is rewritten for
+`coverage run`, which is itself the interpreter: `python -m unittest` becomes
+`-m unittest`, `python script.py` becomes `script.py`, a script named by path
+is run as that script, and a console script becomes `-m <script>`.
 
 ---
 
@@ -553,8 +556,11 @@ name the timeout, and does the tree actually die. Both stub shapes are covered
 (`uv` waiting on the interpreter, and `uv` exiting straight after forking,
 which is what the real one does).
 
-CI runs lint, strict mypy, the full 3.10–3.13 matrix, and a dogfood run of
-testudos against itself — all of them on pull requests, not just on `main`.
+CI runs lint, strict mypy, the suite on 3.10 (the floor `requires-python`
+admits) with an 80% coverage gate, and a dogfood run of testudos against
+itself on every supported version from 3.10 up — all of them on pull
+requests, not just on `main`. The dogfood run is what covers the rest of the
+matrix.
 
 ---
 

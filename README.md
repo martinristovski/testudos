@@ -180,12 +180,16 @@ testudos run --coverage                                  # collect (-c)
 testudos run --coverage --coverage-report html
 testudos run --coverage --coverage-report html --coverage-report xml
 testudos run --coverage --coverage-fail-under 80
-testudos run --coverage --coverage-source mypackage      # default: src
+testudos run --coverage --coverage-source mypackage      # default: detected
 testudos run --no-coverage                               # override a configured coverage
 ```
 
 Formats: `term`, `term-missing`, `html`, `xml`, `json`, `lcov`. Data lands in
-`.testudos/coverage/`. The `--coverage-fail-under` threshold is checked
+`.testudos/coverage/`. Without `--coverage-source` (or `coverage-source` in
+config), what to measure is read from the project: the packages your build
+backend declares, else `src/`, else the importable packages at the project
+root. A source that does not exist stops the run before any test starts, since
+coverage would measure nothing. The `--coverage-fail-under` threshold is checked
 against exact totals, so it gives the same verdict whichever report formats
 you asked for.
 
@@ -217,9 +221,14 @@ testudos run --format json --output results.json    # (-o)
 testudos run --format json --dry-run
 ```
 
-JSON output covers single-package runs, and reports per-version results plus a
-summary of passed, failed and skipped counts. It is not available with
-`--coverage` or in multi-package mode.
+JSON output reports per-version results plus a summary of passed, failed and
+skipped counts, and `version_source` says whether the version matrix came from
+endoflife.date, the cache or the bundled fallback. With `--coverage` it carries
+a `coverage` block (totals, threshold, report paths); in multi-package mode it
+has one entry per package under `packages`, each shaped like the
+single-package payload. Errors and warnings go to stderr, so stdout is always
+one JSON document -- including on failure, when it carries `"success": false`
+and an `error`.
 
 ### Private indexes
 
@@ -298,7 +307,9 @@ It is split the way a shell would split it (quoted words stay together), but
 no shell runs it: the pieces become an argv list. Only the first word is a
 package name, so it is what gets installed into each isolated environment —
 a suite run as `python -m pytest` should name `pytest` in `test-dependencies`,
-since the interpreter is what testudos sees.
+since the interpreter is what testudos sees. A first word containing a `/`,
+like `./run-tests`, is a file in your project rather than a package, so
+nothing is installed for it.
 
 `test-args` are passed to that command exactly as written, with no filtering,
 so metacharacters need no escaping and no workaround:

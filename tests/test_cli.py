@@ -151,6 +151,33 @@ class TestRunCommand:
         assert "1/2 completed" in output
         assert "2/2 completed" in output
 
+    def test_a_fail_fast_skip_is_not_announced_as_a_failure(self, temp_project, mock_runner):
+        """Regression: a skipped result is not a success, so it printed "Failed"."""
+        from testudos.executor import TestStatus
+
+        failed = TestResult(version="3.11", success=False, return_code=1, duration=1.0)
+        skipped = TestResult(
+            version="3.12", success=False, return_code=-2, skipped=True, error="Skipped"
+        )
+
+        def fake_run(options, on_status_change=None):
+            on_status_change("3.11", TestStatus.RUNNING, None)
+            on_status_change("3.11", TestStatus.FAILED, failed)
+            on_status_change("3.12", TestStatus.SKIPPED, skipped)
+            return {"3.11": failed, "3.12": skipped}
+
+        mock_runner.run.side_effect = fake_run
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project)])
+
+        output = strip_ansi(result.stdout)
+        assert output.count("✗ Failed") == 1
+        assert "- Skipped  (2/2 completed)" in output
+
     def test_run_sequential_quiet_hides_header(self, temp_project, mock_runner):
         """Test that --quiet suppresses the "Testing Python X..." header lines."""
         results = {
@@ -305,6 +332,44 @@ class TestRunCommand:
 
         assert result.exit_code == 0
         assert "--with 'pytest-foo[bar]'" in strip_ansi(result.stdout)
+
+    def test_an_unknown_coverage_report_format_fails_before_anything_runs(
+        self, temp_project, mock_runner
+    ):
+        """Regression: it was only read once reporting began, after the suite."""
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(
+                app, ["run", str(temp_project), "--coverage", "--coverage-report", "htlm"]
+            )
+
+        assert result.exit_code == 1
+        assert "Invalid --coverage-report format: htlm" in strip_ansi(result.stderr)
+        mock_runner.run.assert_not_called()
+
+    def test_an_unknown_coverage_report_format_is_a_json_error_too(self, temp_project):
+        result = runner.invoke(
+            app, ["run", str(temp_project), "--format", "json", "--coverage-report", "htlm"]
+        )
+
+        assert result.exit_code == 1
+        payload = json.loads(result.stdout)
+        assert payload["success"] is False
+        assert "htlm" in payload["error"]
+
+    def test_dry_run_table_shows_bracketed_test_args(self, temp_project):
+        """A table cell is markup too: `[param1]` vanished from Test args."""
+        pyproject = temp_project / "pyproject.toml"
+        pyproject.write_text(
+            pyproject.read_text() + 'test-args = ["tests/test_x.py::test_a[param1]"]\n'
+        )
+
+        result = runner.invoke(app, ["run", str(temp_project), "--dry-run", "--python", "3.12"])
+
+        assert result.exit_code == 0
+        assert strip_ansi(result.stdout).count("test_a[param1]") == 2  # table and command
 
     def test_run_specific_python_version(self, temp_project):
         """Test running with specific Python version."""

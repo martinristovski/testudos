@@ -1051,6 +1051,37 @@ class TestCoverageTarget:
         assert cmd[-3:] == ["-m", "pytest", "-x"]
 
 
+class TestAProgramNamedByPathIsNotInstalled:
+    """Regression: `test-command = "./run-tests"` became `--with ./run-tests`.
+
+    uv parses a `--with` value containing a slash as a wheel or sdist path,
+    so the documented command failed every run with "Expected path ... to
+    end in a supported file extension".
+    """
+
+    @pytest.mark.parametrize("program", ["./run-tests", "scripts/test.sh", "/opt/ci/run"])
+    def test_no_with_for_a_path(self, tmp_path, program):
+        cmd = build_test_command(RunPlan(test_command=program, working_dir=tmp_path), "3.11")
+
+        assert program not in cmd[: cmd.index("--directory")]
+        assert cmd[-1] == program
+
+    def test_a_command_name_is_still_installed(self, tmp_path):
+        cmd = build_test_command(RunPlan(test_command="pytest", working_dir=tmp_path), "3.11")
+
+        assert cmd[cmd.index("--with") + 1] == "pytest"
+
+    def test_under_coverage_it_is_run_as_a_script(self, tmp_path):
+        """`-m ./run-tests` names no module."""
+        cmd = build_test_command(
+            RunPlan(test_command="./run-tests --fast", working_dir=tmp_path, coverage=True),
+            "3.11",
+        )
+
+        assert cmd[-2:] == ["./run-tests", "--fast"]
+        assert cmd[-3] == "--branch"
+
+
 class TestTestDependencies:
     """Extra packages for the isolated environment.
 
