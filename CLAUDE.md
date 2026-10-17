@@ -80,7 +80,7 @@ docs/ARCHITECTURE.md  # Single design reference, with a decision log
 
 1. **Version Resolution:**
    ```
-   supported_versions (endoflife.date API) ∩ requires_python (pyproject.toml) = test_versions
+   supported_versions (endoflife.date API v1) ∩ requires_python (pyproject.toml) = test_versions
    ```
 
 2. **Type Safety:** All code uses type hints; dataclasses for data structures; enums for states
@@ -121,9 +121,11 @@ docs/ARCHITECTURE.md  # Single design reference, with a decision log
   and nowhere else — the stub only covers this process, so anything that
   really runs `uv` resolves from a package index where it cannot see.
 - `pytest -m network` runs that suite (five tests exercising the real `uv`
-  boundary); `addopts = -m 'not network'` deselects it by default, and CI runs
-  it as its own step. Every run in it needs an explicit `timeout`: without
-  one, an unreachable index hangs the job instead of failing it.
+  boundary, and one checking the canned endoflife.date response against the
+  live API, which the stub steps aside for); `addopts = -m 'not network'`
+  deselects it by default, and CI runs it as its own step. Every run in it
+  needs an explicit `timeout`: without one, an unreachable index hangs the
+  job instead of failing it.
 - Use `strip_ansi()` helper when testing Rich output
 - Use `CliRunner` from typer.testing for CLI tests
 - Async tests work automatically (asyncio_mode="auto")
@@ -172,7 +174,8 @@ with `--with`. This project uses it for `pytest-asyncio` and `pytest-cov`.
 
 - **Version Check:** PRs must bump version in pyproject.toml and update CHANGELOG.md
 - **Test Matrix:** the suite runs on 3.10 with an 80% coverage gate; dogfood
-  covers 3.10 and up. Both run on PRs as well as main
+  covers every version endoflife.date supports that `requires-python` admits.
+  Both run on PRs as well as main
 - **Dogfood:** Every run of CI runs testudos on itself
 - **Publishing:** Automated PyPI release on version tags
 
@@ -185,5 +188,7 @@ with `--with`. This project uses it for `pytest-asyncio` and `pytest-cov`.
 - Fail-fast records skipped versions (`TestStatus.SKIPPED`) rather than
   dropping them from the results
 - Coverage data stored in `.testudos/coverage/` directory
-- Fallback versions `["3.11", "3.12", "3.13", "3.14"]` used when API/cache unavailable
+- Fallback versions `["3.11", "3.12", "3.13", "3.14", "3.15"]` used when API/cache unavailable
+- The API is endoflife.date **v1** (`/api/v1/products/python`). v0
+  (`/api/python.json`) is deprecated; do not go back to it
 - Respects `NO_COLOR` and `FORCE_COLOR` environment variables

@@ -5,6 +5,40 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.28] - 2026-10-17
+
+### Changed
+- Supported Python versions come from endoflife.date API **v1**
+  (`/api/v1/products/python`) instead of API v0 (`/api/python.json`).
+  endoflife.date has deprecated v0 and will decommission it, and a failing
+  fetch never fails a run: it falls back to the cache, then to the bundled
+  list, with a warning. The day v0 went away, every run would have tested a
+  guess. For today's data both APIs resolve the same matrix -- 3.11 through
+  3.15, with the same latest releases -- checked by running endoflife.date's
+  own v0 generator and a reproduction of its v1 generator over its current
+  `products/python.md`.
+- A cycle is supported until its `eolFrom` date. v1's `isEol` decides only
+  when there is no date: endoflife.date computes it when it builds the site,
+  so it lags the date in between. A cycle with neither is not tested.
+- The request follows redirects. httpx does not by default and
+  `raise_for_status()` treats a 3xx as an error, so a redirect on the API's
+  side would have sent every run to the fallback.
+- The bundled fallback list gains 3.15, which shipped on 2026-10-09.
+- CI's dogfood job pre-installs 3.11 through 3.15, what the run now
+  resolves. It was installing 3.10, EOL since 2026-10-01 and no longer
+  tested, and downloading 3.15 mid-run.
+- `librt`, which mypy depends on in the `dev` extra, is locked at 0.16.0
+  rather than 0.7.5. uv builds the dogfood job's dev environment on the
+  newest interpreter installed, now 3.15, and 0.7.5 has no 3.15 wheel: its
+  source build failed `uv sync` before testudos ran. 0.16.0 ships one, and
+  mypy 1.19.1 accepts it (`librt>=0.6.2`).
+
+### Added
+- A `network` test that calls the live endoflife.date API and checks the
+  response still parses, so a change in its shape fails a CI step instead of
+  quietly falling back. The autouse API stub now steps aside for `network`
+  tests.
+
 ## [0.33.27] - 2026-10-15
 
 ### Fixed
