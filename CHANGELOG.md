@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.34.0] - 2026-10-17
+
+### Removed
+- Python 3.10 support for testudos itself: `requires-python` is now
+  `>=3.11`. 3.10 reached end of life on 2026-10-01, and testudos tests only
+  supported cycles -- its dogfood run had already stopped testing it. This
+  is about the interpreter testudos runs on, not the ones it tests: a
+  project can still be tested on 3.10 with `--python 3.10` or
+  `python-versions`, since uv supplies that interpreter.
+- The `tomli` dependency, and the `tomllib` import shims in `config`,
+  `versions`, `coverage` and `workspace` (and in
+  `scripts/check_version_bump.py`) that existed only for 3.10.
+
+### Changed
+- `pyupgrade --py311-plus` over the codebase, with ruff's `UP` rules now
+  targeting 3.11 as well: `asyncio.TimeoutError` is the builtin
+  `TimeoutError` and `timezone.utc` is `datetime.UTC`.
+- ruff and mypy target Python 3.11. The classifiers list 3.11 through 3.15;
+  they had stopped at 3.13.
+- CI's test job runs on 3.11, the new floor.
+- `uv.lock` drops the 3.10-only `exceptiongroup` and
+  `backports-asyncio-runner`, and the cp310 wheels. No other package moved.
+
+### Added
+- `.github/workflows/update-fallback-versions.yml`, which runs every
+  1 October (and on demand) and opens a PR when the stable cycles
+  endoflife.date supports no longer match `FALLBACK_VERSIONS`. The edit is
+  made by `scripts/update_fallback_versions.py`, which resolves the list
+  through testudos, refuses a list that did not come from the API, and
+  writes the version bump and changelog entry CI's version check requires.
+  CI is dispatched on the PR's branch, because a PR opened with the default
+  `GITHUB_TOKEN` starts no workflow run; `ci.yml` gains `workflow_dispatch`
+  for it, and its version check runs on a dispatched branch too.
+- Tests that rehearse every edit the yearly run makes against this
+  checkout's real files, so a change that would break it fails CI the day
+  it is made.
+
 ## [0.33.28] - 2026-10-17
 
 ### Changed

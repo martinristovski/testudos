@@ -1,0 +1,98 @@
+# Refreshes FALLBACK_VERSIONS in src/testudos/versions.py once a year.
+#
+# The bundled list is what a run tests when neither endoflife.date nor the
+# cache can answer, so it must track the supported stable cycles, and it goes
+# stale on CPython's yearly schedule: the oldest cycle reaches end of life in
+# October (3.10's was 2026-10-01), and the new one ships in October too.
+# scripts/update_fallback_versions.py works out the list through testudos
+# itself, writes it and the release bookkeeping, and fails rather than write a
+# list that did not come from the API. This job turns its edit into a PR.
+#
+# Runs on 1 October and on demand. A cycle released after the 1st joins the
+# list the following year unless this is run again by hand.
+#
+# The PR is opened with the default GITHUB_TOKEN, which starts no workflow
+# runs, so CI is dispatched on the branch instead (see release.yml for the same
+# workaround). That needs "Allow GitHub Actions to create and approve pull
+# requests" enabled under Settings > Actions > General.
+
+name: Update Fallback Versions
+
+on:
+  schedule:
+    # 1 October, 06:17 UTC. Off the hour: scheduled runs at :00 are the ones
+    # GitHub delays most under load.
+    - cron: "17 6 1 10 *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  # Needed to dispatch ci.yml on the PR's branch.
+  actions: write
+
+concurrency:
+  group: update-fallback-versions
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Update fallback versions
+    runs-on: ubuntu-latest
+    env:
+      BRANCH: automation/update-fallback-versions
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.13
+
+      - name: Install testudos
+        run: uv sync
+
+      - name: Update the fallback list
+        id: update
+        run: uv run python scripts/update_fallback_versions.py
+
+      - name: Open a pull request
+        if: steps.update.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSIONS: ${{ steps.update.outputs.versions }}
+          ADDED: ${{ steps.update.outputs.added }}
+          REMOVED: ${{ steps.update.outputs.removed }}
+          VERSION: ${{ steps.update.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$BRANCH"
+          git commit -am "Update bundled fallback Python versions to $VERSIONS"
+          # The branch belongs to this job: a rerun replaces what an earlier
+          # run left there, and an open PR picks the new commit up.
+          git push --force origin "$BRANCH"
+
+          state=$(gh pr view "$BRANCH" --json state --jq .state 2>/dev/null || true)
+          if [ "$state" != "OPEN" ]; then
+            body=$(printf '%s\n' \
+              "The stable Python cycles endoflife.date supports have changed, so the" \
+              "bundled fallback list follows them." \
+              "" \
+              "- **Fallback versions:** $VERSIONS" \
+              "- **Added:** $ADDED" \
+              "- **Removed:** $REMOVED" \
+              "- **Version:** $VERSION" \
+              "" \
+              "Opened by the \`update-fallback-versions\` workflow, which runs every" \
+              "1 October. CI is dispatched on this branch rather than triggered by the" \
+              "PR, so its results appear as checks on the head commit.")
+            gh pr create --base main --head "$BRANCH" \
+              --title "Update bundled fallback Python versions to $VERSIONS" \
+              --body "$body"
+          fi
+
+          gh workflow run ci.yml --ref "$BRANCH"

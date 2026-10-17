@@ -2,7 +2,7 @@
 
 import json
 import warnings
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock, patch
 
 import httpx
@@ -1191,7 +1191,7 @@ class TestCacheAgeIsNeverFatalAndNeverNegative:
         )
 
     def test_an_aware_timestamp_is_a_miss_not_a_crash(self, temp_cache_config):
-        self._cache(temp_cache_config, datetime.now(timezone.utc).isoformat())
+        self._cache(temp_cache_config, datetime.now(UTC).isoformat())
 
         with patch(
             "testudos.versions._fetch_from_api", return_value=[SupportedVersion("3.13")]
@@ -1203,7 +1203,7 @@ class TestCacheAgeIsNeverFatalAndNeverNegative:
 
     def test_offline_still_accepts_an_aware_timestamp(self, temp_cache_config):
         """--offline ignores the TTL, so the age is never computed at all."""
-        self._cache(temp_cache_config, datetime.now(timezone.utc).isoformat())
+        self._cache(temp_cache_config, datetime.now(UTC).isoformat())
 
         versions = get_supported_versions(offline=True)
 

@@ -507,7 +507,7 @@ async def _terminate_process_group_async(
     try:
         # CancelledError is suppressed too: this runs while the task is being
         # cancelled, and a second cancellation must not skip the SIGKILL.
-        with contextlib.suppress(asyncio.TimeoutError, asyncio.CancelledError):
+        with contextlib.suppress(TimeoutError, asyncio.CancelledError):
             await asyncio.wait_for(proc.wait(), timeout=TERMINATE_GRACE_PERIOD)
     finally:
         if pgid is not None:
@@ -1178,7 +1178,7 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
                 _communicate_into(proc, stdout_buf, stderr_buf),
                 timeout=plan.timeout,
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             # Take down the whole tree, not just `uv`: a surviving grandchild
             # holds the pipes open, and waiting on the transport then never
             # returns -- which is how a timeout used to hang the run.
@@ -1195,7 +1195,7 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
             # CancelledError is not suppressed: the tree is already dead, so a
             # Ctrl-C landing here should end the run rather than be swallowed
             # into a timeout result.
-            with contextlib.suppress(asyncio.TimeoutError):
+            with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(
                     asyncio.gather(
                         _drain(proc.stdout, stdout_buf), _drain(proc.stderr, stderr_buf)

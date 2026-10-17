@@ -15,7 +15,7 @@ import json
 import re
 import shutil
 import subprocess
-import sys
+import tomllib
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -24,11 +24,6 @@ from typing import Any
 
 from testudos.python_version import version_sort_key
 from testudos.tools import TOOL_CHECK_TIMEOUT, tool_available
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib  # type: ignore[import-not-found]
 
 # Default directory for coverage data storage
 COVERAGE_DIR = ".testudos/coverage"

@@ -14,7 +14,7 @@
 
 ## Tech Stack
 
-- **Python 3.10+** (src-layout in `src/testudos/`)
+- **Python 3.11+** (src-layout in `src/testudos/`)
 - **typer** - CLI framework
 - **rich** - Terminal formatting and progress displays
 - **httpx** - HTTP client for API requests
@@ -173,11 +173,13 @@ with `--with`. This project uses it for `pytest-asyncio` and `pytest-cov`.
 ## CI/CD
 
 - **Version Check:** PRs must bump version in pyproject.toml and update CHANGELOG.md
-- **Test Matrix:** the suite runs on 3.10 with an 80% coverage gate; dogfood
+- **Test Matrix:** the suite runs on 3.11 with an 80% coverage gate; dogfood
   covers every version endoflife.date supports that `requires-python` admits.
   Both run on PRs as well as main
 - **Dogfood:** Every run of CI runs testudos on itself
 - **Publishing:** Automated PyPI release on version tags
+- **Fallback list:** a yearly workflow (1 October) opens a PR updating
+  `FALLBACK_VERSIONS`, and dispatches CI on it
 
 ## Important Notes
 
@@ -189,6 +191,10 @@ with `--with`. This project uses it for `pytest-asyncio` and `pytest-cov`.
   dropping them from the results
 - Coverage data stored in `.testudos/coverage/` directory
 - Fallback versions `["3.11", "3.12", "3.13", "3.14", "3.15"]` used when API/cache unavailable
+- `.github/workflows/update-fallback-versions.yml` refreshes that list every
+  1 October through `scripts/update_fallback_versions.py`, which rewrites the
+  line above too: keep its shape, or `tests/test_update_fallback_versions.py`
+  fails
 - The API is endoflife.date **v1** (`/api/v1/products/python`). v0
   (`/api/python.json`) is deprecated; do not go back to it
 - Respects `NO_COLOR` and `FORCE_COLOR` environment variables

@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.11"
 # dependencies = [
 #     "packaging>=24.0",
-#     "tomli>=2.0.0; python_version < '3.11'",
 # ]
 # ///
 """Check that version and changelog have been updated before merging to main.
@@ -22,11 +21,7 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
-
-try:
-    import tomllib
-except ImportError:
-    import tomli as tomllib  # type: ignore[import-not-found,no-redef]
+import tomllib
 
 from packaging.version import Version
 

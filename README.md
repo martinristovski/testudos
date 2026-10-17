@@ -59,7 +59,7 @@ isolated environment gets its own copy of coverage.
 
 ### Requirements
 
-- Python 3.10 or newer
+- Python 3.11 or newer
 - [uv](https://docs.astral.sh/uv/)
 
 ## How it works

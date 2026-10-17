@@ -172,7 +172,13 @@ and their release status separately, so it stays readable by versions of
 testudos that predate pre-release tracking.
 
 The fallback chain, in order: fresh cache → API → stale cache → the bundled
-`FALLBACK_VERSIONS` list. Each fallback warns — through the project's own
+`FALLBACK_VERSIONS` list. That list is kept current by
+`update-fallback-versions.yml`, which runs every 1 October -- the month the
+oldest cycle reaches end of life -- and opens a PR when the stable cycles
+endoflife.date supports have moved. The script behind it resolves the list
+through testudos itself and refuses to write one that did not come from the
+API; its assumptions about the files it edits are tested on every CI run,
+since the job itself runs once a year. Each fallback warns — through the project's own
 `print_warning`, on **stderr**, not through `warnings.warn`, which a
 `PYTHONWARNINGS=ignore` in the environment switches off and which would
 otherwise be the whole safety story for a network failure. The step that
@@ -533,6 +539,8 @@ worse than no exception type.
 | 2026-08 | Test processes get their own process group | `uv run` forks the interpreter, so killing the direct child orphaned the suite and left it holding the pipes. Signalling the group is what makes a timeout able to stop a run at all. |
 | 2026-08 | The async executor owns its read buffers | `communicate()` accumulates into a list local to the call, so the cancellation a timeout performs threw away everything the suite had printed — on the path `--parallel` and every workspace run take. |
 | 2026-08 | Coverage is reported even when a version fails | Gating on a clean run meant `--coverage-fail-under` never fired on a build that had any other failure, so a coverage regression could hide behind one. The report names the versions it covers instead. |
+| 2026-10 | Python 3.11+ | 3.10 reached end of life on 2026-10-01, the reason for supporting it was that it had not, and testudos tests only supported cycles. Dropping it removed `tomli` and its import shims. Testing a project on 3.10 still works: uv supplies the interpreter. |
+| 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---
 
@@ -568,7 +576,7 @@ name the timeout, and does the tree actually die. Both stub shapes are covered
 (`uv` waiting on the interpreter, and `uv` exiting straight after forking,
 which is what the real one does).
 
-CI runs lint, strict mypy, the suite on 3.10 (the floor `requires-python`
+CI runs lint, strict mypy, the suite on 3.11 (the floor `requires-python`
 admits) with an 80% coverage gate, and a dogfood run of testudos against
 itself on every version endoflife.date supports that `requires-python` admits
 — all of them on pull requests, not just on `main`. The dogfood run is what covers the rest of the
