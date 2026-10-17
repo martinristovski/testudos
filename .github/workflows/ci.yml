@@ -154,14 +154,8 @@ jobs:
         # matrix moves with endoflife.date; this list has to follow it.
         run: uv python install 3.11 3.12 3.13 3.14 3.15
 
-      # Pinned: with no pin, uv builds the dev environment on the newest
-      # interpreter installed above, and a Python fresh enough to have just
-      # joined the matrix can predate wheels for the dev tooling -- 3.15 has
-      # none for librt (via mypy), whose source build fails. testudos itself
-      # can run on anything; the versions under test each get their own
-      # isolated environment. 3.13 matches the checks job.
       - name: Install testudos
-        run: uv sync --extra dev --python 3.13
+        run: uv sync --extra dev
 
       - name: Run testudos on itself
         run: uv run testudos run --parallel
