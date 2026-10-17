@@ -173,9 +173,10 @@ testudos that predate pre-release tracking.
 
 The fallback chain, in order: fresh cache → API → stale cache → the bundled
 `FALLBACK_VERSIONS` list. That list is kept current by
-`update-fallback-versions.yml`, which runs every 1 October -- the month the
-oldest cycle reaches end of life -- and opens a PR when the stable cycles
-endoflife.date supports have moved. The script behind it resolves the list
+`update-fallback-versions.yml`, which runs every 31 October -- after the new
+cycle has shipped and the oldest has reached end of life, both of which
+happen in October -- and opens a PR when the stable cycles endoflife.date
+supports have moved. The script behind it resolves the list
 through testudos itself and refuses to write one that did not come from the
 API; its assumptions about the files it edits are tested on every CI run,
 since the job itself runs once a year. Each fallback warns — through the project's own

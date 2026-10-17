@@ -2,14 +2,16 @@
 #
 # The bundled list is what a run tests when neither endoflife.date nor the
 # cache can answer, so it must track the supported stable cycles, and it goes
-# stale on CPython's yearly schedule: the oldest cycle reaches end of life in
-# October (3.10's was 2026-10-01), and the new one ships in October too.
+# stale on CPython's yearly schedule: the new cycle ships in early October
+# (3.15 on 2026-10-09), and the oldest reaches end of life during October
+# (3.10 on 2026-10-01, 3.11 due 2027-10-31).
 # scripts/update_fallback_versions.py works out the list through testudos
 # itself, writes it and the release bookkeeping, and fails rather than write a
 # list that did not come from the API. This job turns its edit into a PR.
 #
-# Runs on 1 October and on demand. A cycle released after the 1st joins the
-# list the following year unless this is run again by hand.
+# Runs on 31 October, once both of those have happened, and on demand. A
+# cycle reaches end of life on its EOL date itself, so an EOL of 31 October is
+# already dropped by that day's run.
 #
 # The PR is opened with the default GITHUB_TOKEN, which starts no workflow
 # runs, so CI is dispatched on the branch instead (see release.yml for the same
@@ -20,9 +22,9 @@ name: Update Fallback Versions
 
 on:
   schedule:
-    # 1 October, 06:17 UTC. Off the hour: scheduled runs at :00 are the ones
+    # 31 October, 06:17 UTC. Off the hour: scheduled runs at :00 are the ones
     # GitHub delays most under load.
-    - cron: "17 6 1 10 *"
+    - cron: "17 6 31 10 *"
   workflow_dispatch:
 
 permissions:
@@ -88,7 +90,7 @@ jobs:
               "- **Version:** $VERSION" \
               "" \
               "Opened by the \`update-fallback-versions\` workflow, which runs every" \
-              "1 October. CI is dispatched on this branch rather than triggered by the" \
+              "31 October. CI is dispatched on this branch rather than triggered by the" \
               "PR, so its results appear as checks on the head commit.")
             gh pr create --base main --head "$BRANCH" \
               --title "Update bundled fallback Python versions to $VERSIONS" \

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Refresh the bundled fallback Python versions from endoflife.date.
 
-Run by .github/workflows/update-fallback-versions.yml every 1 October, and
+Run by .github/workflows/update-fallback-versions.yml every 31 October, and
 by hand with:
 
     uv run python scripts/update_fallback_versions.py

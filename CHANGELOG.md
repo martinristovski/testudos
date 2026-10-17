@@ -30,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `.github/workflows/update-fallback-versions.yml`, which runs every
-  1 October (and on demand) and opens a PR when the stable cycles
+  31 October (and on demand) and opens a PR when the stable cycles
   endoflife.date supports no longer match `FALLBACK_VERSIONS`. The edit is
   made by `scripts/update_fallback_versions.py`, which resolves the list
   through testudos, refuses a list that did not come from the API, and

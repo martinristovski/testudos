@@ -178,7 +178,7 @@ with `--with`. This project uses it for `pytest-asyncio` and `pytest-cov`.
   Both run on PRs as well as main
 - **Dogfood:** Every run of CI runs testudos on itself
 - **Publishing:** Automated PyPI release on version tags
-- **Fallback list:** a yearly workflow (1 October) opens a PR updating
+- **Fallback list:** a yearly workflow (31 October) opens a PR updating
   `FALLBACK_VERSIONS`, and dispatches CI on it
 
 ## Important Notes
@@ -192,7 +192,7 @@ with `--with`. This project uses it for `pytest-asyncio` and `pytest-cov`.
 - Coverage data stored in `.testudos/coverage/` directory
 - Fallback versions `["3.11", "3.12", "3.13", "3.14", "3.15"]` used when API/cache unavailable
 - `.github/workflows/update-fallback-versions.yml` refreshes that list every
-  1 October through `scripts/update_fallback_versions.py`, which rewrites the
+  31 October through `scripts/update_fallback_versions.py`, which rewrites the
   line above too: keep its shape, or `tests/test_update_fallback_versions.py`
   fails
 - The API is endoflife.date **v1** (`/api/v1/products/python`). v0
