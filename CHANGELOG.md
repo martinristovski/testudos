@@ -26,7 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The bundled fallback list gains 3.15, which shipped on 2026-10-09.
 - CI's dogfood job pre-installs 3.11 through 3.15, what the run now
   resolves. It was installing 3.10, EOL since 2026-10-01 and no longer
-  tested, and downloading 3.15 mid-run.
+  tested, and downloading 3.15 mid-run. Its own dev environment is pinned to
+  3.13: unpinned, uv builds it on the newest interpreter installed, and 3.15
+  has no wheel yet for `librt` (a mypy dependency), whose source build fails.
 
 ### Added
 - A `network` test that calls the live endoflife.date API and checks the
