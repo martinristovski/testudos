@@ -6,6 +6,7 @@ These tests verify end-to-end functionality using actual test projects.
 import subprocess
 
 import pytest
+from conftest import endoflife_release, endoflife_response
 
 from testudos.runner import RunPlan
 
@@ -369,10 +370,12 @@ class TestCachingIntegration:
         try:
             # Mock API response
             mock_response = Mock()
-            mock_response.json.return_value = [
-                {"cycle": "3.12", "eol": False},
-                {"cycle": "3.11", "eol": False},
-            ]
+            mock_response.json.return_value = endoflife_response(
+                [
+                    endoflife_release("3.12", eol=False),
+                    endoflife_release("3.11", eol=False),
+                ]
+            )
             mock_response.raise_for_status = Mock()
 
             with patch("httpx.get", return_value=mock_response) as mock_get:

@@ -7,15 +7,23 @@ from unittest.mock import Mock, patch
 
 import httpx
 import pytest
-from conftest import PRERELEASE_CYCLES, STABLE_CYCLES, SUPPORTED_CYCLES
+from conftest import (
+    PRERELEASE_CYCLES,
+    STABLE_CYCLES,
+    SUPPORTED_CYCLES,
+    endoflife_release,
+    endoflife_response,
+)
 from packaging.specifiers import SpecifierSet
 
+from testudos.python_version import PythonVersion
 from testudos.versions import (
     FALLBACK_VERSIONS,
     CacheConfig,
     SupportedVersion,
     VersionResolutionError,
     VersionSource,
+    _fetch_from_api_once,
     _is_prerelease_cycle,
     _save_cache,
     get_supported_python_versions,
@@ -38,14 +46,16 @@ def mock_api_response():
     today = datetime.now().date()
     future = (today + timedelta(days=365)).isoformat()
     past = (today - timedelta(days=365)).isoformat()
-    return [
-        {"cycle": "3.13", "eol": False},
-        {"cycle": "3.12", "eol": False},
-        {"cycle": "3.11", "eol": future},
-        {"cycle": "3.10", "eol": future},
-        {"cycle": "3.9", "eol": past},  # Already EOL
-        {"cycle": "3.8", "eol": past},  # Already EOL
-    ]
+    return endoflife_response(
+        [
+            endoflife_release("3.13", eol=False),
+            endoflife_release("3.12", eol=False),
+            endoflife_release("3.11", eol=future),
+            endoflife_release("3.10", eol=future),
+            endoflife_release("3.9", eol=past),  # Already EOL
+            endoflife_release("3.8", eol=past),  # Already EOL
+        ]
+    )
 
 
 @pytest.fixture
@@ -631,32 +641,40 @@ class TestPrereleaseCycleDetection:
     """Tests for reading release status out of an endoflife.date entry."""
 
     def test_latest_alpha_marks_cycle_prerelease(self):
-        assert _is_prerelease_cycle({"cycle": "3.15", "latest": "3.15.0a1"}) is True
+        assert _is_prerelease_cycle(endoflife_release("3.15", eol=False, latest="3.15.0a1"))
 
     def test_latest_rc_marks_cycle_prerelease(self):
-        assert _is_prerelease_cycle({"cycle": "3.15", "latest": "3.15.0rc2"}) is True
+        assert _is_prerelease_cycle(endoflife_release("3.15", eol=False, latest="3.15.0rc2"))
 
     def test_stable_latest_is_not_prerelease(self):
-        assert _is_prerelease_cycle({"cycle": "3.13", "latest": "3.13.2"}) is False
+        assert not _is_prerelease_cycle(endoflife_release("3.13", eol=False, latest="3.13.2"))
 
     def test_future_release_date_marks_cycle_prerelease(self):
         future = (datetime.now() + timedelta(days=200)).date().isoformat()
-        assert _is_prerelease_cycle({"cycle": "3.15", "releaseDate": future}) is True
+        assert _is_prerelease_cycle(endoflife_release("3.15", eol=False, release_date=future))
 
     def test_past_release_date_is_not_prerelease(self):
         past = (datetime.now() - timedelta(days=200)).date().isoformat()
-        assert _is_prerelease_cycle({"cycle": "3.13", "releaseDate": past}) is False
+        assert not _is_prerelease_cycle(endoflife_release("3.13", eol=False, release_date=past))
 
     def test_latest_wins_over_release_date(self):
         past = (datetime.now() - timedelta(days=10)).date().isoformat()
-        entry = {"cycle": "3.15", "latest": "3.15.0rc1", "releaseDate": past}
+        entry = endoflife_release("3.15", eol=False, latest="3.15.0rc1", release_date=past)
         assert _is_prerelease_cycle(entry) is True
 
     def test_missing_fields_default_to_stable(self):
-        assert _is_prerelease_cycle({"cycle": "3.13"}) is False
+        assert _is_prerelease_cycle({"name": "3.13"}) is False
 
     def test_unparseable_fields_default_to_stable(self):
-        assert _is_prerelease_cycle({"cycle": "3.13", "latest": "??", "releaseDate": "??"}) is False
+        entry = {"name": "3.13", "latest": {"name": "??"}, "releaseDate": "??"}
+        assert _is_prerelease_cycle(entry) is False
+
+    def test_a_null_latest_falls_back_to_the_release_date(self):
+        """v1 sends `latest: null` for a cycle with no documented release."""
+        future = (datetime.now() + timedelta(days=200)).date().isoformat()
+        entry = endoflife_release("3.16", eol=False, release_date=future)
+        assert entry["latest"] is None
+        assert _is_prerelease_cycle(entry) is True
 
 
 class TestSupportedVersionCache:
@@ -859,30 +877,36 @@ class TestDegenerateApiResponse:
 
         assert not temp_cache_config.cache_file.exists()
 
-    @pytest.mark.parametrize("field", ["eol", "releaseDate"])
-    def test_an_offset_bearing_date_falls_back_instead_of_raising(
-        self, temp_cache_config, capsys, field
-    ):
-        """An aware datetime cannot be compared with naive `now()`: TypeError,
-        which the fallback chain did not catch."""
-        entry = {"cycle": "3.13", "eol": False, "latest": "", field: "2090-01-01T00:00:00+00:00"}
+    @pytest.mark.parametrize("field", ["eolFrom", "releaseDate"])
+    def test_an_offset_bearing_date_is_never_a_type_error(self, temp_cache_config, field):
+        """An aware datetime cannot be compared with naive `now()`. The v1
+        fields are dates, so a value carrying a time is not one: the cycle is
+        judged by its other fields instead of raising out of the run."""
+        entry = endoflife_release("3.13", eol=False, latest="3.13.7")
+        entry[field] = "2090-01-01T00:00:00+00:00"
         response = Mock()
-        response.json.return_value = [entry]
+        response.json.return_value = endoflife_response([entry])
         response.raise_for_status = Mock()
 
         with patch("httpx.get", return_value=response):
-            versions = get_supported_versions()
+            resolution = get_supported_versions_with_source()
 
-        assert [v.cycle for v in versions] == FALLBACK_VERSIONS
-        assert "bundled fallback versions" in capsys.readouterr().err.replace("\n", "")
+        assert resolution.source is VersionSource.API
+        assert resolution.versions == [SupportedVersion("3.13", latest="3.13.7")]
 
     @pytest.mark.parametrize(
         "payload",
         [
             pytest.param({"message": "blocked by proxy"}, id="json-object"),
-            pytest.param(["3.12", "3.13"], id="entries-not-objects"),
-            pytest.param([{"cycle": 3.12, "eol": False}], id="cycle-not-a-string"),
-            pytest.param([{"eol": False}], id="cycle-missing"),
+            pytest.param({"result": {"releases": "3.12"}}, id="releases-not-a-list"),
+            pytest.param(endoflife_response(["3.12", "3.13"]), id="entries-not-objects"),
+            pytest.param(
+                endoflife_response([{"name": 3.12, "isEol": False}]), id="name-not-a-string"
+            ),
+            pytest.param(endoflife_response([{"isEol": False}]), id="name-missing"),
+            # API v0's bare array, which this used to request: if the endpoint
+            # were ever pointed back at it, that is a failure, not "no Python".
+            pytest.param([{"cycle": "3.13", "eol": False}], id="v0-array"),
         ],
     )
     def test_a_malformed_response_falls_back_instead_of_raising(
@@ -993,6 +1017,119 @@ class TestVersionSourceIsReported:
 
         assert resolution.source is VersionSource.STALE_CACHE
         assert capsys.readouterr().err == ""
+
+
+class TestEndoflifeApiV1:
+    """The v1 response is read the way endoflife.date documents it.
+
+    Regression: testudos called API v0 (/api/python.json), which
+    endoflife.date has deprecated and will decommission. A fetch that fails
+    does not fail a run -- it falls back to the bundled list -- so the day v0
+    went away every run would have tested a guess, with only a warning to say
+    so.
+    """
+
+    def _resolve(self, *releases):
+        response = Mock()
+        response.json.return_value = endoflife_response(list(releases))
+        response.raise_for_status = Mock()
+        with patch("httpx.get", return_value=response) as mock_get:
+            resolution = get_supported_versions_with_source(use_cache=False)
+        return resolution, mock_get
+
+    def test_the_v1_product_endpoint_is_requested(self, temp_cache_config):
+        _, mock_get = self._resolve(endoflife_release("3.13", eol=False))
+
+        assert mock_get.call_args.args[0] == "https://endoflife.date/api/v1/products/python"
+
+    def test_redirects_are_followed(self, temp_cache_config):
+        """httpx does not follow them by default, and raise_for_status()
+        treats a 3xx as a failure -- a redirect would have meant fallback."""
+        _, mock_get = self._resolve(endoflife_release("3.13", eol=False))
+
+        assert mock_get.call_args.kwargs["follow_redirects"] is True
+
+    def test_the_eol_date_decides_even_when_is_eol_is_stale(self, temp_cache_config):
+        """isEol is computed at site build time, so it lags the date."""
+        yesterday = (datetime.now() - timedelta(days=1)).date().isoformat()
+        stale = endoflife_release("3.10", eol=yesterday)
+        stale["isEol"] = False
+
+        resolution, _ = self._resolve(stale, endoflife_release("3.13", eol=False))
+
+        assert [v.cycle for v in resolution.versions] == ["3.13"]
+
+    def test_a_cycle_is_eol_on_its_eol_date(self, temp_cache_config):
+        today = datetime.now().date().isoformat()
+
+        resolution, _ = self._resolve(
+            endoflife_release("3.10", eol=today), endoflife_release("3.13", eol=False)
+        )
+
+        assert [v.cycle for v in resolution.versions] == ["3.13"]
+
+    @pytest.mark.parametrize("is_eol, kept", [(False, True), (True, False)])
+    def test_is_eol_decides_when_there_is_no_date(self, temp_cache_config, is_eol, kept):
+        resolution, _ = self._resolve(
+            endoflife_release("3.12", eol=is_eol), endoflife_release("3.13", eol=False)
+        )
+
+        assert ("3.12" in [v.cycle for v in resolution.versions]) is kept
+
+    def test_a_cycle_with_no_support_status_is_not_tested(self, temp_cache_config):
+        unknown = endoflife_release("3.12", eol=False)
+        del unknown["isEol"], unknown["eolFrom"]
+
+        resolution, _ = self._resolve(unknown, endoflife_release("3.13", eol=False))
+
+        assert [v.cycle for v in resolution.versions] == ["3.13"]
+
+    def test_latest_is_read_from_its_object(self, temp_cache_config):
+        resolution, _ = self._resolve(
+            endoflife_release("3.13", eol=False, latest="3.13.16"),
+            endoflife_release("3.14", eol=False),  # latest: null
+        )
+
+        assert resolution.versions == [
+            SupportedVersion("3.13", latest="3.13.16"),
+            SupportedVersion("3.14", latest=None),
+        ]
+
+    def test_the_cache_written_from_v1_is_the_cache_format_it_always_was(self, temp_cache_config):
+        """Caches are shared between testudos versions, so the format holds."""
+        self._resolve(
+            endoflife_release("3.13", eol=False, latest="3.13.16"),
+            endoflife_release("3.15", eol=False, latest="3.15.0rc1"),
+        )
+
+        cached = json.loads(temp_cache_config.cache_file.read_text())
+        assert cached["versions"] == ["3.13", "3.15"]
+        assert cached["prereleases"] == ["3.15"]
+        assert cached["latest"] == {"3.13": "3.13.16", "3.15": "3.15.0rc1"}
+
+
+@pytest.mark.network
+class TestTheLiveEndoflifeApi:
+    """The canned v1 response above, checked against the real one.
+
+    Everything else in this file trusts that the stub is shaped like the live
+    API. This is the test that would notice if it stopped being: a fetch
+    that fails, or whose shape no longer parses, raises here instead of
+    falling back to the bundled list the way a run does.
+    """
+
+    def test_the_live_response_parses_into_supported_cycles(self, temp_cache_config):
+        versions = _fetch_from_api_once()
+
+        assert versions, "endoflife.date returned no supported Python cycle"
+        for version in versions:
+            PythonVersion.parse(version.cycle)
+            if version.latest is not None:
+                assert version.latest.startswith(f"{version.cycle}.")
+        # A newly branched cycle may have no release yet; every cycle lacking
+        # one means `latest` is no longer where it is read from.
+        assert any(v.latest for v in versions), "no cycle reports a latest release"
+        assert any(not v.prerelease for v in versions), "no stable cycle is supported"
 
 
 class TestEndoflifeApiContract:

@@ -130,8 +130,14 @@ rather than a drift.
 
 `versions.py` computes the intersection of two sets:
 
-1. **Cycles endoflife.date still supports.** A cycle is supported when `eol`
-   is `false` or a future date.
+1. **Cycles endoflife.date still supports**, from API v1's
+   `/api/v1/products/python`. A cycle is supported until its `eolFrom` date;
+   `isEol` decides only when there is no date, because endoflife.date computes
+   it when it builds the site and it lags the date in between. A cycle with
+   neither is not tested. This was API v0's `/api/python.json` until v0 was
+   deprecated: a fetch that fails falls back rather than failing the run, so
+   the day v0 was decommissioned every run would have tested the bundled
+   list, with only a warning to say so.
 2. **Cycles `requires-python` admits.** Each cycle is matched against the
    `SpecifierSet` as the release `uv run --python=X.Y` would install — the
    cycle's `latest` from endoflife.date (`3.12` → `3.12.11`), falling back to
@@ -143,7 +149,7 @@ Cycles with no stable release yet are then dropped unless
 `--include-prerelease` is passed. This matters because endoflife.date lists a
 cycle from the moment it is branched and reports it as a bare `"3.15"` — the
 cycle string alone cannot tell you whether 3.15 has actually shipped.
-`_is_prerelease_cycle()` reads the response's `latest` field (an unreleased
+`_is_prerelease_cycle()` reads the response's `latest.name` (an unreleased
 cycle's newest release parses as `3.15.0a1`) and falls back to `releaseDate`
 being in the future.
 
@@ -547,6 +553,12 @@ rest. They are worth keeping (they are the only tests that exercise the real
 itself, and an explicit timeout on every run so an unreachable index fails
 rather than hangs.
 
+The same suite holds the one test that checks the stub against the API it
+stands in for (`TestTheLiveEndoflifeApi`). The stub steps aside for `network`
+tests, and the test calls the fetch directly, so a shape the parser no longer
+understands fails a CI step instead of falling back to the bundled list the
+way a run does.
+
 `tests/test_timeout.py` is the exception to "mock the subprocess": a timeout
 exists to terminate a real process tree, so a mocked one cannot test it — that
 gap is why the timeout hang survived to release. It puts a stub `uv` on PATH
@@ -558,8 +570,8 @@ which is what the real one does).
 
 CI runs lint, strict mypy, the suite on 3.10 (the floor `requires-python`
 admits) with an 80% coverage gate, and a dogfood run of testudos against
-itself on every supported version from 3.10 up — all of them on pull
-requests, not just on `main`. The dogfood run is what covers the rest of the
+itself on every version endoflife.date supports that `requires-python` admits
+— all of them on pull requests, not just on `main`. The dogfood run is what covers the rest of the
 matrix.
 
 ---

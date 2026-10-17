@@ -13,7 +13,7 @@ Testudos runs your test suite across every Python version that is both still
 supported upstream and compatible with your package. It works out which
 versions those are by intersecting two sources:
 
-1. **Currently supported Python versions** — from [endoflife.date](https://endoflife.date/python)
+1. **Currently supported Python versions** — from the [endoflife.date](https://endoflife.date/python) API (v1)
 2. **Your package's compatibility** — the `requires-python` field in your `pyproject.toml`
 
 Cycles that endoflife.date lists but that have no stable release yet (a
@@ -342,10 +342,11 @@ The default test suite is hermetic: the endoflife.date API is stubbed and the
 version cache is redirected per test, so no test touches the network or your
 real `~/.cache/testudos`.
 
-Five tests do exercise the real `uv` boundary, and so resolve packages from
-PyPI. They are marked `network` and deselected by default; run them with
-`pytest -m network`. CI runs them as their own step, so an index outage fails
-a step that names the cause.
+Six tests do reach the network: five exercise the real `uv` boundary, and so
+resolve packages from PyPI, and one checks the canned endoflife.date response
+against the live API. They are marked `network` and deselected by default; run
+them with `pytest -m network`. CI runs them as their own step, so an index or
+API outage fails a step that names the cause.
 
 ## License
 

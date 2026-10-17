@@ -529,7 +529,7 @@ wheels = [
 
 [[package]]
 name = "testudos"
-version = "0.33.27"
+version = "0.33.28"
 source = { editable = "." }
 dependencies = [
     { name = "anyio" },

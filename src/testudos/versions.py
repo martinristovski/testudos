@@ -19,7 +19,7 @@ else:
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -35,12 +35,17 @@ from testudos.python_version import (
 )
 from testudos.ui import print_warning
 
-# API endpoint for Python version data
-ENDOFLIFE_API = "https://endoflife.date/api/python.json"
+# endoflife.date API v1, "Get a product": every release cycle of Python.
+#
+# This was API v0's /api/python.json, which endoflife.date has deprecated in
+# favour of v1 and will decommission. A fetch that starts failing does not
+# fail a run -- it falls back to the bundled list with a warning -- so the
+# day v0 went away, every run would have quietly tested a guess.
+ENDOFLIFE_API = "https://endoflife.date/api/v1/products/python"
 
 # Fallback versions (updated with each release). All stable: a bundled list
 # should never push an unreleased Python into somebody's test matrix.
-FALLBACK_VERSIONS = ["3.11", "3.12", "3.13", "3.14"]
+FALLBACK_VERSIONS = ["3.11", "3.12", "3.13", "3.14", "3.15"]
 
 # How long to wait on the endoflife.date API before giving up on one attempt.
 API_TIMEOUT = 5.0
@@ -347,14 +352,53 @@ def _save_cache(versions: list[SupportedVersion]) -> None:
                 pass
 
 
+def _parse_date(value: object) -> date | None:
+    """A v1 ``format: date`` field ("2026-10-01"), or None if it is not one.
+
+    Parsed as a date, not a datetime: the fields carry no time, and a value
+    that did -- an offset-bearing one especially -- would otherwise become an
+    aware datetime that raises TypeError against a naive ``now()``.
+    """
+    if not isinstance(value, str):
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _latest_release(release: dict[str, Any]) -> str | None:
+    """The newest release in a cycle, e.g. "3.13.7", from v1's ``latest.name``."""
+    latest = release.get("latest")
+    name = latest.get("name") if isinstance(latest, dict) else None
+    return name if isinstance(name, str) and name else None
+
+
+def _is_eol(release: dict[str, Any]) -> bool:
+    """Whether a v1 release cycle has reached end of life.
+
+    ``eolFrom`` is the date, and is what decides: ``isEol`` is computed when
+    endoflife.date builds its site, so between a cycle's EOL date and the
+    next build it still says false. It is the answer only when there is no
+    date to read. A cycle that offers neither is treated as EOL -- an
+    unknown support status is not a reason to test against it -- which is
+    what an unparseable ``eol`` meant under v0 too.
+    """
+    eol_from = _parse_date(release.get("eolFrom"))
+    if eol_from is not None:
+        return eol_from <= date.today()
+    is_eol = release.get("isEol")
+    return is_eol if isinstance(is_eol, bool) else True
+
+
 def _is_prerelease_cycle(release: dict[str, Any]) -> bool:
     """Decide whether an endoflife.date cycle has no stable release yet.
 
     endoflife.date lists a Python cycle from the moment it is branched, so
     "3.15" appears while 3.15 is still in alpha and is reported as simply
-    "3.15" — the cycle string alone cannot tell you. Two fields can:
+    "3.15" — the cycle name alone cannot tell you. Two fields can:
 
-    - ``latest`` is the newest release in the cycle. While the cycle is
+    - ``latest.name`` is the newest release in the cycle. While the cycle is
       pre-release this is something like "3.15.0a1".
     - ``releaseDate`` is the cycle's *final* release date, which is still in
       the future for a cycle that has not shipped.
@@ -362,21 +406,40 @@ def _is_prerelease_cycle(release: dict[str, Any]) -> bool:
     ``latest`` is checked first because it reflects what actually exists;
     ``releaseDate`` is the fallback when it is missing or unparseable.
     """
-    latest = release.get("latest")
-    if isinstance(latest, str) and latest:
+    latest = _latest_release(release)
+    if latest is not None:
         try:
             return PythonVersion.parse(latest).is_prerelease
         except InvalidPythonVersionError:
             pass
 
-    release_date = release.get("releaseDate")
-    if isinstance(release_date, str):
-        try:
-            return datetime.fromisoformat(release_date) > datetime.now()
-        except ValueError:
-            pass
+    release_date = _parse_date(release.get("releaseDate"))
+    if release_date is not None:
+        return release_date > date.today()
 
     return False
+
+
+def _releases(data: Any) -> list[dict[str, Any]]:
+    """The release cycles in a v1 product response, shape-checked.
+
+    The response is ``{"schema_version", ..., "result": {..., "releases":
+    [...]}}``. Anything else -- a proxy's or CDN's error body served with a
+    200, or v0's bare array -- is a failed fetch, not an empty answer.
+
+    Raises:
+        ValueError: If the payload is not a v1 product response
+    """
+    result = data.get("result") if isinstance(data, dict) else None
+    releases = result.get("releases") if isinstance(result, dict) else None
+    if not isinstance(releases, list):
+        raise ValueError(
+            f"Expected an endoflife.date v1 product response, got {type(data).__name__}"
+        )
+    for release in releases:
+        if not isinstance(release, dict) or not isinstance(release.get("name"), str):
+            raise ValueError(f"Unrecognised release entry: {release!r}")
+    return releases
 
 
 def _fetch_from_api_once() -> list[SupportedVersion]:
@@ -387,50 +450,23 @@ def _fetch_from_api_once() -> list[SupportedVersion]:
 
     Raises:
         httpx.HTTPError: If the API request fails
-        ValueError: If the response is not the array of cycle objects the API
-            documents. A JSON object -- a proxy's or CDN's error body served
-            with a 200 -- used to be iterated as its keys, and ``str.get``
-            raised an AttributeError that escaped the fallback chain as a
-            traceback out of ``testudos run``.
+        ValueError: If the response is not a v1 product response
     """
-    response = httpx.get(ENDOFLIFE_API, timeout=API_TIMEOUT)
+    # Redirects are followed: httpx does not by default, and raise_for_status()
+    # treats a 3xx as an error -- so a trailing-slash or host redirect on the
+    # API's side would have sent every run to the bundled list.
+    response = httpx.get(ENDOFLIFE_API, timeout=API_TIMEOUT, follow_redirects=True)
     response.raise_for_status()
-    data = response.json()
 
-    if not isinstance(data, list):
-        raise ValueError(f"Expected a JSON array of cycles, got {type(data).__name__}")
-
-    supported = []
-    for release in data:
-        if not isinstance(release, dict) or not isinstance(release.get("cycle"), str):
-            raise ValueError(f"Unrecognised cycle entry: {release!r}")
-        # Include versions that are not EOL (either in bugfix or security support)
-        # eol can be a date string or boolean False
-        eol = release.get("eol")
-
-        if eol is False:
-            # Not EOL yet
-            pass
-        elif isinstance(eol, str):
-            # Check if EOL date is in the future
-            try:
-                if datetime.fromisoformat(eol) <= datetime.now():
-                    continue
-            except ValueError:
-                # If we can't parse the date, skip this version
-                continue
-        else:
-            continue
-
-        latest = release.get("latest")
-        supported.append(
-            SupportedVersion(
-                cycle=release["cycle"],
-                prerelease=_is_prerelease_cycle(release),
-                latest=latest if isinstance(latest, str) and latest else None,
-            )
+    supported = [
+        SupportedVersion(
+            cycle=release["name"],
+            prerelease=_is_prerelease_cycle(release),
+            latest=_latest_release(release),
         )
-
+        for release in _releases(response.json())
+        if not _is_eol(release)
+    ]
     return sorted(supported, key=lambda v: version_sort_key(v.cycle))
 
 
@@ -507,15 +543,16 @@ def get_supported_versions_with_source(
             return VersionResolution(_cached_versions(cached), VersionSource.CACHE)
 
     # Try to fetch from API. A response that yields no cycles at all -- an
-    # empty array, a CDN edge serving [], a schema change that makes every
-    # entry unparseable -- raises nothing, so it used to be taken as an
+    # empty release list, a CDN edge serving one, a schema change that makes
+    # every entry unparseable -- raises nothing, so it used to be taken as an
     # answer: returned without a warning, and written to the cache, where it
     # then poisoned every run for the full TTL. It is a failure, and it takes
     # the same path as one.
     #
-    # TypeError belongs here too: an offset-bearing `eol` or `releaseDate`
-    # parses to an aware datetime, and comparing it with naive `now()` raises
-    # -- the same trap _expired() guards the cache against.
+    # TypeError belongs here too: nothing about the response may fail a run,
+    # and comparing an aware datetime with a naive one is the classic way a
+    # well-formed date does exactly that (_expired() guards the cache
+    # against it; _parse_date() keeps this path to plain dates).
     versions: list[SupportedVersion] = []
     try:
         versions = _fetch_from_api()

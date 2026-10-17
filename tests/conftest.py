@@ -11,7 +11,7 @@ Two things are isolated for every test in the suite:
 """
 
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -20,64 +20,70 @@ import pytest
 
 from testudos.versions import CacheConfig, cache_config_context
 
-# A canned endoflife.date /api/python.json response.
+
+def endoflife_release(
+    name: str,
+    *,
+    eol: str | bool,
+    latest: str | None = None,
+    release_date: str = "2020-01-01",
+) -> dict[str, Any]:
+    """One release cycle, shaped as endoflife.date API v1 serves it.
+
+    Mirrors ``release_to_json`` in endoflife.date's ``generate-api-v1.rb``
+    for the Python product: ``eol`` is a date (``eolFrom``, with ``isEol``
+    computed from it the way their site build does) or a bare boolean
+    (``isEol`` with no date), and ``latest`` is an object, not a string.
+    """
+    if isinstance(eol, bool):
+        is_eol, eol_from = eol, None
+    else:
+        is_eol, eol_from = date.today() > date.fromisoformat(eol), eol
+    return {
+        "name": name,
+        "codename": None,
+        "label": name,
+        "releaseDate": release_date,
+        "isLts": False,
+        "ltsFrom": None,
+        "isEoas": False,
+        "eoasFrom": None,
+        "isEol": is_eol,
+        "eolFrom": eol_from,
+        "isMaintained": not is_eol,
+        "latest": None if latest is None else {"name": latest, "date": None, "link": None},
+        "custom": {"pep": None},
+    }
+
+
+def endoflife_response(releases: list[dict[str, Any]]) -> dict[str, Any]:
+    """A v1 "Get a product" response wrapping the given release cycles."""
+    return {
+        "schema_version": "1.2.1",
+        "generated_at": "2026-10-17T00:00:00+00:00",
+        "last_modified": "2026-10-17T00:00:00+00:00",
+        "result": {"name": "python", "label": "Python", "releases": releases},
+    }
+
+
+# A canned endoflife.date API v1 /products/python response.
 #
 # The eol dates are deliberately far from the present so the fixture does not
 # expire: anything meant to be supported is EOL in 2090, anything meant to be
 # dropped is already EOL. 3.15 stands in for a cycle that has been branched
 # but has no stable release yet, which is the case the pre-release filter
 # exists for.
-ENDOFLIFE_PYTHON_RESPONSE: list[dict[str, Any]] = [
-    {
-        "cycle": "3.15",
-        "eol": "2090-10-31",
-        "latest": "3.15.0a3",
-        "releaseDate": "2089-10-01",
-        "support": "2090-04-01",
-    },
-    {
-        "cycle": "3.14",
-        "eol": "2090-10-31",
-        "latest": "3.14.0",
-        "releaseDate": "2025-10-07",
-        "support": "2027-04-01",
-    },
-    {
-        "cycle": "3.13",
-        "eol": "2090-10-31",
-        "latest": "3.13.7",
-        "releaseDate": "2024-10-07",
-        "support": "2026-04-01",
-    },
-    {
-        "cycle": "3.12",
-        "eol": "2090-10-31",
-        "latest": "3.12.11",
-        "releaseDate": "2023-10-02",
-        "support": "2025-04-02",
-    },
-    {
-        "cycle": "3.11",
-        "eol": "2090-10-31",
-        "latest": "3.11.13",
-        "releaseDate": "2022-10-24",
-        "support": "2024-04-01",
-    },
-    {
-        "cycle": "3.10",
-        "eol": "2090-10-31",
-        "latest": "3.10.18",
-        "releaseDate": "2021-10-04",
-        "support": "2023-04-05",
-    },
-    {
-        "cycle": "3.9",
-        "eol": "2020-10-31",
-        "latest": "3.9.23",
-        "releaseDate": "2019-10-05",
-        "support": "2019-04-05",
-    },
-]
+ENDOFLIFE_PYTHON_RESPONSE: dict[str, Any] = endoflife_response(
+    [
+        endoflife_release("3.15", eol="2090-10-31", latest="3.15.0a3", release_date="2089-10-01"),
+        endoflife_release("3.14", eol="2090-10-31", latest="3.14.0", release_date="2025-10-07"),
+        endoflife_release("3.13", eol="2090-10-31", latest="3.13.7", release_date="2024-10-07"),
+        endoflife_release("3.12", eol="2090-10-31", latest="3.12.11", release_date="2023-10-02"),
+        endoflife_release("3.11", eol="2090-10-31", latest="3.11.13", release_date="2022-10-24"),
+        endoflife_release("3.10", eol="2090-10-31", latest="3.10.18", release_date="2021-10-04"),
+        endoflife_release("3.9", eol="2020-10-31", latest="3.9.23", release_date="2019-10-05"),
+    ]
+)
 
 # Cycles the response above should resolve to, for tests that assert on them.
 SUPPORTED_CYCLES = ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
@@ -88,10 +94,10 @@ PRERELEASE_CYCLES = ["3.15"]
 class _StubResponse:
     """Minimal stand-in for httpx.Response."""
 
-    def __init__(self, payload: list[dict[str, Any]]) -> None:
+    def __init__(self, payload: dict[str, Any]) -> None:
         self._payload = payload
 
-    def json(self) -> list[dict[str, Any]]:
+    def json(self) -> dict[str, Any]:
         return self._payload
 
     def raise_for_status(self) -> None:
@@ -99,12 +105,16 @@ class _StubResponse:
 
 
 @pytest.fixture(autouse=True)
-def stub_endoflife_api(monkeypatch: pytest.MonkeyPatch) -> None:
+def stub_endoflife_api(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """Serve a canned endoflife.date response instead of reaching the network.
 
     A test that wants a different response — or a failure — patches
-    ``httpx.get`` itself; that patch is applied later and wins.
+    ``httpx.get`` itself; that patch is applied later and wins. A test in the
+    opt-in ``network`` suite gets the real API: checking the canned shape
+    against the live one is the point of it.
     """
+    if request.node.get_closest_marker("network"):
+        return
 
     def fake_get(url: str, **kwargs: Any) -> _StubResponse:
         if "endoflife.date" in url:

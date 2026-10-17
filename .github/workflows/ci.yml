@@ -63,9 +63,10 @@ jobs:
         run: uv run mypy src
 
       # Deselected from the default suite: these really run `uv`, which
-      # resolves packages from PyPI in a subprocess. Kept as their own step so
-      # an index outage fails a step that names the cause, rather than looking
-      # like a test regression. Not run under xdist -- five tests, ~5s.
+      # resolves packages from PyPI in a subprocess, or call the live
+      # endoflife.date API. Kept as their own step so an index or API outage
+      # fails a step that names the cause, rather than looking like a test
+      # regression. Not run under xdist -- six tests, ~5s.
       - name: Run tests that reach the network
         run: uv run pytest -m network -v
 
@@ -145,11 +146,13 @@ jobs:
           enable-cache: true
 
       - name: Set up Python versions
-        # Must cover everything requires-python admits, or testudos downloads
-        # the missing interpreter mid-run -- which is exactly what was
-        # happening: the run resolves 3.10 through 3.14, so every CI run was
-        # fetching 3.14 in the middle of the timed step.
-        run: uv python install 3.10 3.11 3.12 3.13 3.14
+        # Must cover what the run resolves, or testudos downloads the missing
+        # interpreter mid-run -- which is exactly what was happening: 3.10
+        # went EOL on 2026-10-01 and 3.15 shipped on 2026-10-09, so the run
+        # resolves 3.11 through 3.15 and was fetching 3.15 in the middle of
+        # the timed step while installing a 3.10 it no longer used. The live
+        # matrix moves with endoflife.date; this list has to follow it.
+        run: uv python install 3.11 3.12 3.13 3.14 3.15
 
       - name: Install testudos
         run: uv sync --extra dev
