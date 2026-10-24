@@ -26,6 +26,7 @@ from testudos.executor import (
     check_uv_available,
     default_max_concurrency,
     executed_versions,
+    format_seconds,
     make_limiter,
     resolve_max_concurrency,
     run_single_test,
@@ -1598,3 +1599,13 @@ class TestOnlyTheSyncPathChoosesToCapture:
             )
 
         assert mock_popen.call_args.kwargs["stdout"] is None
+
+
+class TestFormatSeconds:
+    """`--timeout 300` arrives as 300.0, and was printed that way."""
+
+    @pytest.mark.parametrize(
+        ("value", "expected"), [(300.0, "300"), (300, "300"), (0.5, "0.5"), (12.25, "12.25")]
+    )
+    def test_no_redundant_fraction(self, value, expected):
+        assert format_seconds(value) == expected

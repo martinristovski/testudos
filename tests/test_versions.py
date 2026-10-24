@@ -26,6 +26,7 @@ from testudos.versions import (
     _fetch_from_api_once,
     _is_prerelease_cycle,
     _save_cache,
+    compatibility_check,
     get_supported_python_versions,
     get_supported_versions,
     get_supported_versions_with_source,
@@ -1229,3 +1230,33 @@ class TestCacheAgeIsNeverFatalAndNeverNegative:
 
         mock_fetch.assert_not_called()
         assert [v.cycle for v in versions] == ["3.12"]
+
+
+class TestCompatibilityCheck:
+    """The `testudos versions` Compatible column: requires-python alone."""
+
+    def _project(self, tmp_path, requires_python: str | None) -> object:
+        project = '[project]\nname = "p"\nversion = "0"\n'
+        if requires_python is not None:
+            project += f'requires-python = "{requires_python}"\n'
+        (tmp_path / "pyproject.toml").write_text(project)
+        return tmp_path / "pyproject.toml"
+
+    def test_admitted_and_excluded_cycles(self, tmp_path):
+        check = compatibility_check(self._project(tmp_path, ">=3.11"), [])
+
+        assert check is not None
+        assert check("3.11") is True
+        assert check("3.10") is False
+
+    def test_a_pre_release_cycle_requires_python_admits_is_compatible(self, tmp_path):
+        """Whether it is tested is the Test column's question, not this one."""
+        supported = [SupportedVersion("3.15", prerelease=True, latest="3.15.0a3")]
+
+        check = compatibility_check(self._project(tmp_path, ">=3.11"), supported)
+
+        assert check is not None
+        assert check("3.15") is True
+
+    def test_an_unreadable_requires_python_has_no_check(self, tmp_path):
+        assert compatibility_check(self._project(tmp_path, None), []) is None

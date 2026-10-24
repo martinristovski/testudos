@@ -29,7 +29,8 @@ from testudos.multi_cli import (
 )
 from testudos.multi_runner import MultiPackageRunner
 from testudos.output import SCHEMA_VERSION, build_dry_run_json
-from testudos.runner import RunOptions, RunPlan
+from testudos.runner import RunOptions, RunPlan, TestRunner
+from testudos.versions import SupportedVersion, VersionSource
 from testudos.workspace import PackageResult, PackageSpec, WorkspaceConfig, WorkspaceResult
 
 runner = CliRunner()
@@ -612,6 +613,21 @@ class TestWorkspaceJobsWithoutParallel:
     def test_no_jobs_does_not_warn(self, packages, capsys):
         assert "--jobs has no effect" not in self._dry_run(packages, capsys)
 
+    def test_no_parallel_outvotes_a_configured_parallel(self, packages, capsys):
+        """--no-parallel makes every package sequential, so --jobs does nothing.
+
+        Regression: the flag and the configuration were combined with `or`,
+        so a configured `parallel = true` silenced the warning for a run
+        that was sequential throughout.
+        """
+        for pkg in packages:
+            pyproject = pkg / "pyproject.toml"
+            pyproject.write_text(pyproject.read_text() + "parallel = true\n")
+
+        output = self._dry_run(packages, capsys, max_jobs=4, parallel=False)
+
+        assert "--jobs has no effect" in output
+
 
 class TestWorkspaceCoverageSourceWarning:
     """The check the single-package path runs, which the workspace lacked.
@@ -997,7 +1013,7 @@ class TestWorkspaceAnnouncesWhatItResolved:
             self._package(tmp_path, "b"),
         ]
 
-        assert "45.0s per version" in self._run(paths, capsys, timeout=45.0)
+        assert "45s per version" in self._run(paths, capsys, timeout=45.0)
 
     def test_no_timeout_says_disabled(self, tmp_path, capsys):
         paths = [
@@ -1207,3 +1223,74 @@ class TestAWorkspaceDryRunPlansOnce:
 
     def test_the_json_dry_run_builds_each_plan_once(self, packages, capsys):
         assert self._dry_run(packages, capsys, format="json") == 1
+
+
+class TestWorkspaceConfigWarnings:
+    """Each package's unknown keys are reported, naming its own file."""
+
+    def test_a_typo_shared_by_two_packages_is_reported_twice(self, packages, capsys):
+        for pkg in packages:
+            pyproject = pkg / "pyproject.toml"
+            pyproject.write_text(pyproject.read_text() + "parralel = true\n")
+
+        run_workspace(WorkspaceRequest(paths=packages, options=RunOptions(dry_run=True)))
+
+        err = strip_ansi(capsys.readouterr().err).replace("\n", "")
+        for pkg in packages:
+            assert f"{pkg / 'pyproject.toml'}: Unknown configuration key: 'parralel'" in err
+
+
+class TestPinnedWorkspaceDoesNotResolveTheMatrix:
+    """A workspace whose packages all pin python-versions needs no lookup.
+
+    Regression: it fetched the supported list anyway, so with no network and
+    no cache it warned about falling back to the bundled list, and reported
+    `"version_source": "fallback"` for a matrix that list played no part in.
+    """
+
+    def test_no_lookup_happens(self, packages):
+        with patch("testudos.multi_runner.get_supported_versions_with_source") as fetch:
+            multi_runner = MultiPackageRunner(WorkspaceConfig.from_paths(packages))
+            multi_runner.get_all_versions()
+
+        fetch.assert_not_called()
+        assert multi_runner.version_source is None
+
+    def test_the_dry_run_payload_has_no_version_source(self, packages):
+        result = runner.invoke(
+            app,
+            ["run", "--dry-run", "--format", "json"]
+            + [arg for pkg in packages for arg in ("--package", str(pkg))],
+        )
+
+        assert result.exit_code == 0
+        assert "version_source" not in json.loads(result.stdout)
+
+    def test_a_pinned_package_beside_an_auto_detecting_one(self, packages):
+        """The fetched list is shared, but the pinned package did not use it."""
+        auto = packages[0] / "pyproject.toml"
+        auto.write_text(auto.read_text().replace('python-versions = ["3.11"]\n', ""))
+
+        multi_runner = MultiPackageRunner(WorkspaceConfig.from_paths(packages))
+        multi_runner.get_all_versions()
+
+        pinned = multi_runner._contexts["pkg-b"].runner
+        assert pinned is not None
+        assert pinned.version_source is None
+        assert pinned._supported_versions is None  # never handed a list it would not read
+        assert multi_runner.version_source is not None
+
+    def test_a_runner_given_the_list_with_named_versions_reports_no_source(self, tmp_path):
+        """The rule lives in the runner, not only in the workspace that asks it."""
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.11"\n'
+        )
+        named = TestRunner(
+            project_path=tmp_path,
+            explicit_versions=["3.12"],
+            supported_versions=[SupportedVersion("3.12")],
+            version_source=VersionSource.FALLBACK,
+        )
+
+        assert named.auto_detects_versions is False
+        assert named.version_source is None

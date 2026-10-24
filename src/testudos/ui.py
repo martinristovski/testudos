@@ -19,6 +19,8 @@ from testudos.executor import TestResult, TestStatus
 from testudos.python_version import version_sort_key
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from testudos.workspace import PackageSpec, WorkspaceResult
 
 # Rich console for formatted output.
@@ -69,7 +71,7 @@ def print_debug(message: str) -> None:
         message: What was skipped, and why
     """
     if _debug:
-        err_console.print(f"[dim]Debug:[/dim] {message}", soft_wrap=True)
+        err_console.print(Text.assemble(("Debug:", "dim"), " ", message), soft_wrap=True)
 
 
 def configure_console(*, color: bool | None = None) -> None:
@@ -295,7 +297,7 @@ class MultiPackageProgressDisplay:
                 else:
                     status_text = Text(f"✓ All {passed} passed{skipped_note}", style="green")
 
-                table.add_row(pkg_name, progress, status_text)
+                table.add_row(Text(pkg_name), progress, status_text)
 
         return table
 
@@ -319,7 +321,7 @@ class MultiPackageProgressDisplay:
                     result = pkg_results.get(version)
 
                     # Package name only on first row for this package
-                    pkg_cell = pkg_name if i == 0 else ""
+                    pkg_cell = Text(pkg_name) if i == 0 else ""
 
                     # Status text (same format as ParallelProgressDisplay)
                     if status == TestStatus.PENDING:
@@ -396,6 +398,7 @@ def display_versions_table(
     supported: list[str],
     test_versions: list[str],
     prereleases: set[str] | None = None,
+    compatible: Callable[[str], bool] | None = None,
 ) -> None:
     """Display a table showing Python versions and their compatibility.
 
@@ -403,8 +406,16 @@ def display_versions_table(
         supported: List of all supported Python versions
         test_versions: List of versions that will be tested
         prereleases: Versions with no stable release yet, marked as such
+        compatible: Whether ``requires-python`` admits a cycle, asked of each
+            row. Distinct from ``test_versions``: with ``python-versions``
+            pinned, a cycle can be compatible and still not tested, and
+            reading the column off the test list marked every unpinned cycle
+            incompatible. None when ``requires-python`` could not be read, in
+            which case the test list is all there is to go on.
     """
     prereleases = prereleases or set()
+    if compatible is None:
+        compatible = set(test_versions).__contains__
 
     table = Table(title="Python Versions")
     table.add_column("Version", style="cyan")
@@ -419,7 +430,8 @@ def display_versions_table(
     rows = sorted(set(supported) | set(test_versions), key=version_sort_key)
 
     for version in rows:
-        is_compatible = version in test_versions
+        is_compatible = compatible(version)
+        will_test = version in test_versions
         if version not in supported:
             release = "[dim]unsupported[/dim]"
         elif version in prereleases:
@@ -430,7 +442,7 @@ def display_versions_table(
             version,
             release,
             "[green]✓[/green]" if is_compatible else "[red]✗[/red]",
-            "[green]✓[/green]" if is_compatible else "",
+            "[green]✓[/green]" if will_test else "",
         )
 
     console.print(table)
@@ -452,10 +464,16 @@ def print_error(message: str) -> None:
     gating every info print -- and every error path used to defeat that by
     emitting wrapped, styled prose where a parser expects a document.
 
+    The message is plain text, never markup. It is almost always built from
+    something testudos did not write -- an exception, a path, coverage's own
+    output -- and rendered as markup, ``[tool.testudos] must be a table``
+    came out as ``must be a table``, with the one word that said where to
+    look taken for a style tag.
+
     Args:
         message: Error message to display
     """
-    err_console.print(f"[red]Error:[/red] {message}", soft_wrap=True)
+    err_console.print(Text.assemble(("Error:", "red"), " ", message), soft_wrap=True)
 
 
 def print_info(message: str) -> None:
@@ -474,10 +492,12 @@ def print_warning(message: str) -> None:
     warning about a degraded version matrix is exactly the thing that must
     reach the user without breaking the promise.
 
+    Plain text, like :func:`print_error` and for the same reason.
+
     Args:
         message: Warning message to display
     """
-    err_console.print(f"[yellow]Warning:[/yellow] {message}", soft_wrap=True)
+    err_console.print(Text.assemble(("Warning:", "yellow"), " ", message), soft_wrap=True)
 
 
 def display_coverage_summary(summary: CoverageSummary) -> None:
@@ -527,7 +547,7 @@ def display_coverage_reports(report_paths: dict[str, Path]) -> None:
 
     console.print("\n[bold]Coverage Reports:[/bold]")
     for fmt, path in sorted(report_paths.items()):
-        console.print(f"  {fmt}: {path}")
+        console.print(Text(f"  {fmt}: {path}"))
 
 
 def display_multi_package_results(
@@ -576,7 +596,7 @@ def display_multi_package_results(
             status = "[red]FAILED[/red]"
 
         table.add_row(
-            pkg_name,
+            Text(pkg_name),
             str(total),
             f"[green]{passed}[/green]" if passed > 0 else "0",
             f"[red]{failed}[/red]" if failed > 0 else "0",
@@ -608,4 +628,4 @@ def display_multi_package_results(
     for pkg_name in sorted(workspace_result.package_results):
         pkg_result = workspace_result.package_results[pkg_name]
         if pkg_result.error:
-            console.print(f"[red]{pkg_name}:[/red] {pkg_result.error}")
+            console.print(Text.assemble((f"{pkg_name}:", "red"), " ", pkg_result.error))

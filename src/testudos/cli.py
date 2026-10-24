@@ -18,9 +18,13 @@ from rich.table import Table
 from rich.text import Text
 
 from testudos import ui
-from testudos.cli_common import fail, write_json_or_exit
+from testudos.cli_common import fail, warn_about_config, write_json_or_exit
 from testudos.config import COVERAGE_REPORT_FORMATS
-from testudos.coverage import CoverageResult, check_coverage_available
+from testudos.coverage import (
+    COVERAGE_MISSING_MESSAGE,
+    CoverageResult,
+    check_coverage_available,
+)
 from testudos.coverage_cli import (
     check_coverage_source,
     coverage_app,
@@ -28,11 +32,13 @@ from testudos.coverage_cli import (
     resolve_coverage_settings,
 )
 from testudos.executor import (
+    UV_MISSING_MESSAGE,
     CommandValidationError,
     TestResult,
     TestStatus,
     check_uv_available,
     executed_versions,
+    format_seconds,
 )
 from testudos.multi_cli import WorkspaceRequest, run_workspace
 from testudos.output import (
@@ -51,6 +57,7 @@ from testudos.ui import (
 )
 from testudos.versions import (
     VersionResolutionError,
+    compatibility_check,
     get_supported_versions_with_source,
 )
 from testudos.workspace import WorkspaceConfig
@@ -121,7 +128,9 @@ def _display_dry_run(plan: RunPlan) -> None:
         table.add_row("Max parallel jobs", str(plan.max_jobs))
     if plan.parallel:
         table.add_row("Max concurrent uv processes", str(plan.max_concurrency))
-    table.add_row("Timeout", f"{plan.timeout}s per version" if plan.timeout else "disabled")
+    table.add_row(
+        "Timeout", f"{format_seconds(plan.timeout)}s per version" if plan.timeout else "disabled"
+    )
     table.add_row("Coverage", "enabled" if plan.coverage else "disabled")
 
     ui.console.print(table)
@@ -679,7 +688,7 @@ def run(
         # Check uv is available (skip for dry-run)
         if not dry_run and not check_uv_available():
             fail(
-                "uv not found. Install from [link]https://docs.astral.sh/uv/[/link]",
+                UV_MISSING_MESSAGE,
                 json_mode=json_mode,
                 output=output,
             )
@@ -730,7 +739,7 @@ def run(
     # Check uv is available (skip for dry-run)
     if not dry_run and not check_uv_available():
         fail(
-            "uv not found. Install from [link]https://docs.astral.sh/uv/[/link]",
+            UV_MISSING_MESSAGE,
             json_mode=json_mode,
             output=output,
         )
@@ -767,6 +776,7 @@ def run(
         )
     except Exception as e:
         fail(f"Loading config: {e}", json_mode=json_mode, output=output)
+    warn_about_config(runner.config)
 
     # Announced from the runner, not from the flag: offline can come from
     # `[tool.testudos]` alone, and reading the request meant `run` stayed
@@ -810,8 +820,7 @@ def run(
     # Check coverage is available if enabled
     if enable_coverage and not dry_run and not check_coverage_available():
         fail(
-            "coverage not found. Install with: pip install coverage\n"
-            "Or add coverage to your project dependencies.",
+            COVERAGE_MISSING_MESSAGE,
             json_mode=json_mode,
             output=output,
         )
@@ -856,7 +865,7 @@ def run(
         if enable_coverage:
             print_info("[bold]Coverage:[/bold] enabled")
         if plan.timeout:
-            print_info(f"[bold]Timeout:[/bold] {plan.timeout}s per version")
+            print_info(f"[bold]Timeout:[/bold] {format_seconds(plan.timeout)}s per version")
         if verbose:
             test_args = " ".join(runner.config.test_args)
             command_line = escape(f"{runner.config.test_command} {test_args}")
@@ -998,6 +1007,7 @@ def versions(
         )
     except Exception as e:
         fail(f"Loading config: {e}")
+    warn_about_config(runner.config)
 
     requested_offline = runner.offline
     if requested_offline:
@@ -1022,7 +1032,8 @@ def versions(
     except VersionResolutionError as e:
         fail(str(e))
 
-    display_versions_table(supported, test_versions, prereleases)
+    compatible = compatibility_check(runner.pyproject_path, resolution.versions)
+    display_versions_table(supported, test_versions, prereleases, compatible)
 
 
 # Coverage subcommand group

@@ -1,5 +1,7 @@
 """Tests for configuration loading."""
 
+import warnings
+
 import pytest
 
 from testudos.config import ConfigValidationError, TestudosConfig
@@ -207,5 +209,36 @@ class TestTheSectionMustBeATable:
     def test_a_non_table_tool_is_no_configuration(self, tmp_path):
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text("tool = 1\n[project]\nname = 'test'\n")
+
+        assert TestudosConfig.from_pyproject(pyproject) == TestudosConfig()
+
+
+class TestUnknownKeysAreRecorded:
+    """An unknown key is a warning the CLI prints, naming the file.
+
+    Regression: it went through `warnings.warn`, which named runner.py
+    rather than the pyproject.toml with the typo, printed once however many
+    packages shared it, and was silenced by PYTHONWARNINGS=ignore.
+    """
+
+    def test_the_warning_names_the_file_and_the_key(self, tmp_path):
+        pyproject = tmp_path / "pyproject.toml"
+        pyproject.write_text("[project]\nname = 'x'\n\n[tool.testudos]\nparralel = true\n")
+
+        config = TestudosConfig.from_pyproject(pyproject)
+
+        assert config.warnings == [f"{pyproject}: Unknown configuration key: 'parralel'"]
+
+    def test_no_python_warning_is_emitted(self, tmp_path):
+        pyproject = tmp_path / "pyproject.toml"
+        pyproject.write_text("[project]\nname = 'x'\n\n[tool.testudos]\nparralel = true\n")
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            TestudosConfig.from_pyproject(pyproject)
+
+    def test_warnings_do_not_affect_equality(self, tmp_path):
+        pyproject = tmp_path / "pyproject.toml"
+        pyproject.write_text("[project]\nname = 'x'\n\n[tool.testudos]\nparralel = true\n")
 
         assert TestudosConfig.from_pyproject(pyproject) == TestudosConfig()

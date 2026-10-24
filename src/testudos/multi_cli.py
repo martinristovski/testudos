@@ -19,14 +19,24 @@ from rich.markup import escape
 from rich.text import Text
 
 from testudos import ui
-from testudos.cli_common import fail, write_json_or_exit
-from testudos.coverage import CoverageResult, check_coverage_available
+from testudos.cli_common import fail, warn_about_config, write_json_or_exit
+from testudos.coverage import (
+    COVERAGE_MISSING_MESSAGE,
+    CoverageResult,
+    check_coverage_available,
+)
 from testudos.coverage_cli import (
     check_coverage_source,
     handle_coverage_reporting,
     resolve_coverage_settings,
 )
-from testudos.executor import TestResult, TestStatus, executed_versions
+from testudos.executor import (
+    TestResult,
+    TestStatus,
+    executed_versions,
+    format_seconds,
+    resolve_flag,
+)
 from testudos.multi_runner import MultiPackageRunner
 from testudos.output import (
     SCHEMA_VERSION,
@@ -110,41 +120,57 @@ def _timeout_label(multi_runner: MultiPackageRunner, options: RunOptions) -> str
     if options.no_timeout:
         return "disabled"
     if options.timeout:
-        return f"{options.timeout}s per version"
+        return f"{format_seconds(options.timeout)}s per version"
 
     configured = multi_runner.configured_timeouts()
     if not configured:
         return None
     if len(configured) == 1:
-        return f"{next(iter(configured))}s per version, from package configuration"
+        return f"{format_seconds(next(iter(configured)))}s per version, from package configuration"
     return "per-package configuration"
 
 
-def _version_mode_label(multi_runner: MultiPackageRunner, options: RunOptions) -> str:
-    """How a workspace run will schedule each package's versions.
+def _version_modes(multi_runner: MultiPackageRunner, options: RunOptions) -> set[bool]:
+    """Whether each package runs its versions in parallel, as a set.
 
-    ``--parallel``/``--no-parallel`` decides for every package. Without
-    either, each package's own ``parallel`` setting does -- reading only the
-    flag reported "sequential" for a workspace whose packages all configure
-    ``parallel = true``, which is the mistake the single-package path fixed
-    by reading its plan.
+    Merged per package the way the plan builder merges it: ``--parallel`` or
+    ``--no-parallel`` decides when given, the package's own ``parallel``
+    when not. Combining the two with ``or`` let a configured ``parallel =
+    true`` outvote an explicit ``--no-parallel``, so ``--no-parallel --jobs
+    2`` ran sequentially without the warning the single-package path gives.
+    Asked once, so the warning and the labels cannot disagree about it.
 
     Args:
         multi_runner: The workspace runner, asked what its packages configure
         options: The run options the workspace will be run with
 
     Returns:
+        ``{True}``, ``{False}``, both when the packages disagree, or empty for
+        a workspace with no packages
+    """
+    return {
+        resolve_flag(options.parallel, multi_runner.get_package_config(pkg.display_name).parallel)
+        for pkg in multi_runner.packages
+    }
+
+
+def _version_mode_label(modes: set[bool]) -> str:
+    """How a workspace run will schedule each package's versions.
+
+    Reading only the flag reported "sequential" for a workspace whose
+    packages all configure ``parallel = true``, which is the mistake the
+    single-package path fixed by reading its plan.
+
+    Args:
+        modes: What :func:`_version_modes` returned
+
+    Returns:
         "parallel", "sequential", or "per-package configuration" when the
         packages disagree
     """
-    if options.parallel is not None:
-        return "parallel" if options.parallel else "sequential"
-    configured = {
-        multi_runner.get_package_config(pkg.display_name).parallel for pkg in multi_runner.packages
-    }
-    if configured == {True}:
+    if modes == {True}:
         return "parallel"
-    if True in configured:
+    if True in modes:
         return "per-package configuration"
     return "sequential"
 
@@ -189,6 +215,9 @@ def run_workspace(request: WorkspaceRequest) -> None:
         )
     except Exception as e:
         fail(f"Initializing multi-package runner: {e}", json_mode=json_mode, output=request.output)
+    for pkg in workspace_config.packages:
+        warn_about_config(multi_runner.get_package_config(pkg.display_name))
+    version_modes = _version_modes(multi_runner, options)
 
     # Resolve coverage settings per package: CLI options win, and each
     # package's own [tool.testudos] supplies the rest, exactly as the
@@ -231,8 +260,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
 
     if any_coverage and not options.dry_run and not check_coverage_available():
         fail(
-            "coverage not found. Install with: pip install coverage\n"
-            "Or add coverage to your project dependencies.",
+            COVERAGE_MISSING_MESSAGE,
             json_mode=json_mode,
             output=request.output,
         )
@@ -242,11 +270,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
     # package whose own [tool.testudos] turns parallelism on makes it
     # meaningful, so the warning asks every package rather than the flag.
     if options.max_jobs is not None and not json_mode:
-        any_parallel = options.parallel or any(
-            multi_runner.get_package_config(pkg.display_name).parallel
-            for pkg in workspace_config.packages
-        )
-        if not any_parallel:
+        if True not in version_modes:
             print_warning(
                 "--jobs has no effect without --parallel; every package runs its "
                 "versions sequentially"
@@ -273,7 +297,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
                 _build_multi_package_dry_run_json(multi_runner, options, plans), request.output
             )
         else:
-            _display_multi_package_dry_run(multi_runner, options, plans)
+            _display_multi_package_dry_run(multi_runner, options, plans, version_modes)
         # A plan that could not be built for every package is not a plan.
         # This used to leave the command through an unhandled exception,
         # which also exited non-zero; now the whole workspace is shown
@@ -286,9 +310,11 @@ def run_workspace(request: WorkspaceRequest) -> None:
         # Display packages being tested
         pkg_names = [pkg.display_name for pkg in workspace_config.packages]
         pkg_mode = "parallel" if request.parallel_packages else "sequential"
-        version_mode = _version_mode_label(multi_runner, options)
+        version_mode = _version_mode_label(version_modes)
 
-        print_info(f"[bold]Testing {len(pkg_names)} packages:[/bold] {', '.join(pkg_names)}")
+        print_info(
+            f"[bold]Testing {len(pkg_names)} packages:[/bold] {escape(', '.join(pkg_names))}"
+        )
         print_info(f"[bold]Mode:[/bold] packages={pkg_mode}, versions={version_mode}")
         if any_coverage:
             print_info("[bold]Coverage:[/bold] enabled")
@@ -301,7 +327,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
         if request.verbose:
             if request.parallel_packages and request.package_jobs:
                 print_info(f"[dim]Max parallel packages:[/dim] {request.package_jobs}")
-            if options.parallel and options.max_jobs:
+            if options.max_jobs and True in version_modes:
                 print_info(f"[dim]Max parallel versions per package:[/dim] {options.max_jobs}")
         print_info("")
 
@@ -330,7 +356,9 @@ def run_workspace(request: WorkspaceRequest) -> None:
                 if not pkg_result.success:
                     failed_output = pkg_result.get_failed_output()
                     if failed_output:
-                        ui.console.print(f"\n[bold red]Failed output for {pkg_name}:[/bold red]")
+                        ui.console.print(
+                            f"\n[bold red]Failed output for {escape(pkg_name)}:[/bold red]"
+                        )
                         # As Text: test output is not markup. See cli.run().
                         ui.console.print(Text(failed_output))
 
@@ -358,7 +386,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
             versions = executed_versions(pkg_result.results)
 
             if not json_mode:
-                print_info(f"\n[cyan]{pkg_name}:[/cyan]")
+                print_info(f"\n[cyan]{escape(pkg_name)}:[/cyan]")
             coverage_result = handle_coverage_reporting(
                 pkg_path,
                 versions,
@@ -470,6 +498,7 @@ def _display_multi_package_dry_run(
     multi_runner: MultiPackageRunner,
     options: RunOptions,
     plans: PackagePlans,
+    version_modes: set[bool],
 ) -> None:
     """Display what would be executed in multi-package dry-run mode.
 
@@ -481,6 +510,7 @@ def _display_multi_package_dry_run(
         multi_runner: The multi-package runner
         options: Run options
         plans: Every package's plan, built once by the caller
+        version_modes: What :func:`_version_modes` returned
     """
     ui.console.print("[bold]Dry run mode - no tests will be executed[/bold]\n")
 
@@ -495,9 +525,7 @@ def _display_multi_package_dry_run(
         ui.console.print(
             f"[bold]Max parallel packages:[/bold] {multi_runner.config.max_package_workers}"
         )
-    ui.console.print(
-        f"[bold]Version parallelism:[/bold] {_version_mode_label(multi_runner, options)}"
-    )
+    ui.console.print(f"[bold]Version parallelism:[/bold] {_version_mode_label(version_modes)}")
     if options.max_jobs:
         ui.console.print(f"[bold]Max parallel versions:[/bold] {options.max_jobs}")
     ui.console.print(
@@ -513,7 +541,7 @@ def _display_multi_package_dry_run(
     # along; only this one did not show them.
     for pkg in packages:
         plan, error = plans[pkg.display_name]
-        ui.console.print(f"[bold cyan]{pkg.display_name}[/bold cyan]")
+        ui.console.print(f"[bold cyan]{escape(pkg.display_name)}[/bold cyan]")
         ui.console.print(f"  Path: {escape(str(pkg.path))}")
         if plan is None:
             ui.console.print(Text(f"  Cannot be planned: {error}", style="red"))

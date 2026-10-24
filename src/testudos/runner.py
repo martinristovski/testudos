@@ -44,10 +44,18 @@ class TestRunner:
     handling version resolution, configuration loading, and execution
     strategy selection.
 
+    Loading the configuration reports nothing: an unknown ``[tool.testudos]``
+    key is recorded in ``runner.config.warnings``, for the caller to show.
+
     Example:
         runner = TestRunner(project_path=Path("."))
+        for warning in runner.config.warnings:
+            print(warning)
         results = runner.run(RunOptions(parallel=True))
     """
+
+    # Not a test class, whatever pytest makes of the name.
+    __test__ = False
 
     def __init__(
         self,
@@ -142,13 +150,36 @@ class TestRunner:
         self._version_source = source
 
     @property
+    def _named_versions(self) -> list[str] | None:
+        """The versions the caller or ``python-versions`` named, if any.
+
+        The one place that rule lives. The request wins over the
+        configuration, and an empty list names nothing.
+        """
+        return self._explicit_versions or self._config.python_versions or None
+
+    @property
+    def auto_detects_versions(self) -> bool:
+        """Whether the versions come from the supported-version list.
+
+        False when they were named -- passed in, or pinned with
+        ``python-versions`` -- in which case the list is never read. A
+        workspace asks this to decide which packages need the list fetched,
+        and ``version_source`` to decide whether there is a source to report.
+        """
+        return self._named_versions is None
+
+    @property
     def version_source(self) -> VersionSource | None:
         """Where this run's supported-version list came from.
 
         None until ``versions`` has been resolved, and for a run given
         explicit versions -- there is no chain to report on when the user
-        named the versions.
+        named the versions, even if a caller handed this runner a fetched
+        list anyway.
         """
+        if not self.auto_detects_versions:
+            return None
         return self._version_source
 
     @property
@@ -159,8 +190,7 @@ class TestRunner:
             VersionResolutionError: If version resolution fails
         """
         if self._resolved_versions is None:
-            explicit = self._explicit_versions or self._config.python_versions
-            if not explicit and self._supported_versions is None:
+            if self.auto_detects_versions and self._supported_versions is None:
                 # Fetched here rather than inside resolve_test_versions() so
                 # that the step of the fallback chain that answered is known
                 # to the run, and can reach the --format json payload.
@@ -171,7 +201,7 @@ class TestRunner:
                 self._version_source = resolution.source
             self._resolved_versions = resolve_test_versions(
                 pyproject_path=self.pyproject_path,
-                explicit_versions=explicit,
+                explicit_versions=self._named_versions,
                 include_prerelease=self.include_prerelease,
                 offline=self.offline,
                 supported=self._supported_versions,

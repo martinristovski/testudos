@@ -1,6 +1,6 @@
 """Shared test fixtures.
 
-Two things are isolated for every test in the suite:
+Three things are isolated for every test in the suite:
 
 * the endoflife.date API, which the version resolver would otherwise really
   call. Those calls used to reach the network in CI, retry three times, and
@@ -8,6 +8,8 @@ Two things are isolated for every test in the suite:
   about the API's shape could never be detected by a test.
 * the on-disk version cache, which otherwise lands in the developer's real
   ``~/.cache/testudos`` and leaks state between runs.
+* which coverage testudos found, which is cached for the life of the
+  process.
 """
 
 from collections.abc import Iterator
@@ -18,6 +20,7 @@ from typing import Any
 import httpx
 import pytest
 
+from testudos.coverage import _find_coverage
 from testudos.versions import CacheConfig, cache_config_context
 
 
@@ -138,3 +141,15 @@ def isolated_version_cache(tmp_path_factory: pytest.TempPathFactory) -> Iterator
     )
     with cache_config_context(config):
         yield config
+
+
+@pytest.fixture(autouse=True)
+def fresh_coverage_probe() -> Iterator[None]:
+    """Forget which coverage was found, before and after each test.
+
+    It is cached for the life of the process, so a test that patched the probe
+    would otherwise decide what every later test sees.
+    """
+    _find_coverage.cache_clear()
+    yield
+    _find_coverage.cache_clear()

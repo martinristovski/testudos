@@ -2195,3 +2195,66 @@ class TestAppCallback:
 
         assert result.exit_code == 0
         assert "versions" in result.stdout.lower()
+
+
+class TestErrorMessagesAreNotMarkup:
+    """Error text comes from exceptions, paths and coverage, not from testudos.
+
+    Regression: print_error() rendered its message as Rich markup, so
+    `[tool.testudos] must be a table` printed as `must be a table`, and the
+    `[link]...[/link]` in the uv-not-found message reached the JSON error
+    document as literal text.
+    """
+
+    def test_a_bracketed_config_error_is_shown_whole(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "x"\nrequires-python = ">=3.11"\n[tool]\ntestudos = "x"\n'
+        )
+
+        result = runner.invoke(app, ["run", str(tmp_path), "--dry-run"])
+
+        assert result.exit_code == 1
+        assert "[tool.testudos] must be a table" in strip_ansi(result.stderr)
+
+    def test_the_json_error_document_carries_no_markup(self, temp_project):
+        with patch("testudos.cli.check_uv_available", return_value=False):
+            result = runner.invoke(app, ["run", str(temp_project), "--format", "json"])
+
+        assert result.exit_code == 1
+        payload = json.loads(result.stdout)
+        assert payload["error"] == "uv not found. Install from https://docs.astral.sh/uv/"
+
+
+class TestVersionsTableSeparatesCompatibleFromTested:
+    """ "Compatible" is what requires-python admits; "Will Test" is the matrix.
+
+    Regression: the Compatible column was read off the test list, so with
+    `python-versions` pinned every other cycle -- all of them satisfying
+    requires-python -- was marked incompatible.
+    """
+
+    @staticmethod
+    def _row(output: str, version: str) -> str:
+        return next(line for line in output.splitlines() if f"│ {version} " in line)
+
+    def _versions(self, tmp_path, requires: str, pinned: str) -> str:
+        (tmp_path / "pyproject.toml").write_text(
+            f'[project]\nname = "x"\nrequires-python = "{requires}"\n\n'
+            f"[tool.testudos]\npython-versions = {pinned}\n"
+        )
+        result = runner.invoke(app, ["versions", str(tmp_path)])
+        assert result.exit_code == 0
+        return strip_ansi(result.stdout)
+
+    def test_an_unpinned_compatible_cycle_is_compatible(self, tmp_path):
+        output = self._versions(tmp_path, ">=3.11", '["3.12"]')
+
+        assert self._row(output, "3.11").count("✓") == 1  # compatible, not tested
+        assert self._row(output, "3.12").count("✓") == 2  # compatible and tested
+
+    def test_a_pinned_cycle_requires_python_excludes_is_not_compatible(self, tmp_path):
+        output = self._versions(tmp_path, ">=3.12", '["3.11"]')
+
+        row = self._row(output, "3.11")
+        assert "✗" in row
+        assert row.count("✓") == 1  # tested anyway, because it was pinned

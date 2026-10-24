@@ -150,3 +150,26 @@ class TestDisplayVersionsTable:
     def test_rows_are_version_sorted(self) -> None:
         text = capture_console_output(display_versions_table, ["3.9", "3.10"], ["3.10"])
         assert text.index("3.9") < text.index("3.10")
+
+
+class TestStderrMessagesArePlainText:
+    """print_error/print_warning/print_debug print what they are given."""
+
+    @staticmethod
+    def _stderr_of(func, message):
+        original = ui_module.err_console
+        buffer = StringIO()
+        ui_module.err_console = Console(file=buffer, width=200)
+        try:
+            func(message)
+        finally:
+            ui_module.err_console = original
+        return strip_ansi(buffer.getvalue())
+
+    @pytest.mark.parametrize(
+        "func", [ui_module.print_error, ui_module.print_warning, ui_module.print_debug]
+    )
+    def test_brackets_survive(self, func, monkeypatch):
+        monkeypatch.setattr(ui_module, "_debug", True)
+        text = self._stderr_of(func, "[tool.testudos] in /tmp/[x]/pyproject.toml [/bold]")
+        assert "[tool.testudos] in /tmp/[x]/pyproject.toml [/bold]" in text

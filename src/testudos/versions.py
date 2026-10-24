@@ -11,7 +11,7 @@ import os
 import tempfile
 import time
 import tomllib
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -706,6 +706,56 @@ def _resolvable_release(version: SupportedVersion) -> str | None:
     return parsed.with_patch()
 
 
+def admits(specifier: SpecifierSet, version: SupportedVersion, *, prereleases: bool) -> bool:
+    """Whether ``requires-python`` admits a cycle, as uv would install it.
+
+    The one place a cycle is matched against the specifier, so that
+    ``testudos versions`` and a run agree on what ``requires-python``
+    admits. Whether a run then tests an admitted cycle is a separate
+    question: a pre-release cycle also needs ``include_prerelease``.
+
+    Args:
+        specifier: The project's ``requires-python``
+        version: The cycle to check
+        prereleases: Whether a pre-release candidate may match
+
+    Returns:
+        True when the specifier admits the cycle's resolvable release
+    """
+    candidate = _resolvable_release(version)
+    return candidate is not None and specifier.contains(candidate, prereleases=prereleases)
+
+
+def compatibility_check(
+    pyproject_path: Path | str, supported: list[SupportedVersion]
+) -> Callable[[str], bool] | None:
+    """A per-cycle "does ``requires-python`` admit it?", for a report.
+
+    Its own question, not "is it in the test list": with ``python-versions``
+    pinned, the two differ. Pre-release cycles are matched as such, so the
+    answer is about ``requires-python`` alone -- ``testudos versions`` says
+    which cycles have not shipped, and which will be tested, in columns of
+    their own.
+
+    Args:
+        pyproject_path: Path to pyproject.toml
+        supported: The known cycles, so each is matched at its latest release
+
+    Returns:
+        The check, or None when ``requires-python`` cannot be read
+    """
+    try:
+        specifier = parse_requires_python(pyproject_path)
+    except VersionResolutionError:
+        return None
+    known = {v.cycle: v for v in supported}
+
+    def admitted(cycle: str) -> bool:
+        return admits(specifier, known.get(cycle, SupportedVersion(cycle)), prereleases=True)
+
+    return admitted
+
+
 def resolve_test_versions(
     pyproject_path: Path | str = "pyproject.toml",
     explicit_versions: list[str] | None = None,
@@ -770,10 +820,7 @@ def resolve_test_versions(
     for version in supported:
         if version.prerelease and not include_prerelease:
             continue
-        candidate = _resolvable_release(version)
-        if candidate is None:
-            continue
-        if specifier.contains(candidate, prereleases=include_prerelease):
+        if admits(specifier, version, prereleases=include_prerelease):
             compatible.append(version.cycle)
 
     if not compatible:

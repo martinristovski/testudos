@@ -1,7 +1,10 @@
 """Tests for coverage collection and aggregation."""
 
+import asyncio
 import json
 import subprocess
+import sys
+import threading
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -15,6 +18,7 @@ from testudos.coverage import (
     check_coverage_available,
     clean_coverage_data,
     clear_coverage_data,
+    coverage_command,
     coverage_data_files,
     coverage_data_version,
     ensure_coverage_dir,
@@ -303,6 +307,122 @@ class TestCheckCoverageAvailable:
         assert check_coverage_available() is False
 
 
+class TestCoverageCommand:
+    """Which coverage testudos runs.
+
+    Regression: a bare `coverage` was looked up on PATH, and `uv tool install
+    'testudos[coverage]'` -- the install the README recommends -- puts it in
+    the tool's environment, which is not on PATH. The extra did nothing:
+    `testudos run --coverage` refused to start with coverage installed.
+    """
+
+    INTERPRETER = [sys.executable, "-P", "-m", "coverage"]
+
+    def test_testudos_own_interpreter_is_preferred(self):
+        with patch("testudos.coverage.tool_version", return_value="Coverage.py") as mock_version:
+            assert coverage_command() == self.INTERPRETER
+
+        assert list(mock_version.call_args.args[0]) == self.INTERPRETER
+
+    def test_path_is_the_fallback_without_the_extra(self):
+        with patch("testudos.coverage.tool_version", side_effect=[None, "Coverage.py"]):
+            assert coverage_command() == ["coverage"]
+            assert check_coverage_available() is True
+
+    def test_neither_running_is_unavailable(self):
+        with patch("testudos.coverage.tool_version", return_value=None):
+            assert check_coverage_available() is False
+            assert coverage_command() == ["coverage"]
+
+    @patch("testudos.tools.subprocess.Popen")
+    def test_the_availability_check_asks_that_coverage(self, mock_popen):
+        proc = MagicMock(returncode=0)
+        proc.communicate.return_value = (b"", b"")
+        mock_popen.return_value = proc
+
+        assert check_coverage_available() is True
+
+        assert mock_popen.call_args.args[0] == [*self.INTERPRETER, "--version"]
+
+    async def test_combine_runs_that_coverage(self, tmp_path):
+        data_file = ensure_coverage_dir(tmp_path) / ".coverage.3.11"
+        data_file.touch()
+        proc = MagicMock(returncode=0)
+        proc.communicate = AsyncMock(return_value=(b"", b""))
+
+        with (
+            patch("testudos.coverage.tool_version", return_value="Coverage.py"),
+            patch(
+                "testudos.coverage.asyncio.create_subprocess_exec", return_value=proc
+            ) as mock_exec,
+        ):
+            await run_coverage_combine(tmp_path, [data_file])
+
+        assert mock_exec.call_args.args[:5] == (*self.INTERPRETER, "combine")
+
+    async def test_a_slow_probe_does_not_block_the_event_loop(self, tmp_path):
+        """The first coroutine to ask runs the probe, in a thread.
+
+        Regression: run in the coroutine, a coverage that hung on --version
+        stalled every report being generated alongside it.
+        """
+        data_file = ensure_coverage_dir(tmp_path) / ".coverage.3.11"
+        data_file.touch()
+        proc = MagicMock(returncode=0)
+        proc.communicate = AsyncMock(return_value=(b"", b""))
+        other_coroutine_ran = threading.Event()
+        probe_saw_it: list[bool] = []
+
+        def slow_probe(_command):
+            # A blocked loop cannot run the other coroutine, so this times out.
+            probe_saw_it.append(other_coroutine_ran.wait(timeout=2))
+            return "Coverage.py"
+
+        async def other_coroutine():
+            other_coroutine_ran.set()
+
+        with (
+            patch("testudos.coverage.tool_version", side_effect=slow_probe),
+            patch("testudos.coverage.asyncio.create_subprocess_exec", return_value=proc),
+        ):
+            combine = asyncio.create_task(run_coverage_combine(tmp_path, [data_file]))
+            await asyncio.sleep(0)  # let combine start, and reach the probe
+            await asyncio.wait_for(other_coroutine(), timeout=1)
+            await combine
+
+        assert probe_saw_it[0] is True
+
+    def test_a_project_coverage_module_does_not_shadow_it(self, tmp_path):
+        """Combine and report run in the project, and ``-m`` puts it on sys.path.
+
+        Regression: a project with its own ``coverage/`` at the root -- coverage.py's
+        own repository, for one -- had that run in place of coverage.
+        """
+        shadow = tmp_path / "coverage"
+        shadow.mkdir()
+        (shadow / "__init__.py").write_text("")
+        (shadow / "__main__.py").write_text("print('SHADOWED')\n")
+
+        result = subprocess.run(
+            [*coverage_command(), "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=tmp_path,
+        )
+
+        assert "SHADOWED" not in result.stdout
+        assert "Coverage.py" in result.stdout
+
+    def test_a_real_coverage_is_found_this_way(self):
+        """End to end: the dev environment has coverage, and this finds it."""
+        result = subprocess.run(
+            [*coverage_command(), "--version"], capture_output=True, text=True, check=False
+        )
+        assert result.returncode == 0
+        assert "Coverage.py" in result.stdout
+
+
 class TestHostCoverageVersion:
     """The version the isolated environment is pinned to.
 
@@ -311,12 +431,6 @@ class TestHostCoverageVersion:
     unpinned -- whatever was newest on PyPI at run time -- while combine and
     report shell out to the host's copy.
     """
-
-    def setup_method(self):
-        host_coverage_version.cache_clear()
-
-    def teardown_method(self):
-        host_coverage_version.cache_clear()
 
     @pytest.mark.parametrize(
         ("stdout", "expected"),
@@ -327,9 +441,9 @@ class TestHostCoverageVersion:
             ("something unexpected\n", None),
         ],
     )
-    @patch("testudos.coverage.subprocess.run")
-    def test_version_is_parsed(self, mock_run, stdout, expected):
-        mock_run.return_value = MagicMock(returncode=0, stdout=stdout)
+    @patch("testudos.coverage.tool_version")
+    def test_version_is_parsed(self, mock_version, stdout, expected):
+        mock_version.return_value = stdout
         assert host_coverage_version() == expected
 
     @pytest.mark.parametrize(
@@ -345,37 +459,27 @@ class TestHostCoverageVersion:
             ("something unexpected\n", None),
         ],
     )
-    @patch("testudos.coverage.subprocess.run")
-    def test_only_a_plain_release_is_pinnable(self, mock_run, version_line, expected):
-        mock_run.return_value = MagicMock(returncode=0, stdout=version_line)
+    @patch("testudos.coverage.tool_version")
+    def test_only_a_plain_release_is_pinnable(self, mock_version, version_line, expected):
+        mock_version.return_value = version_line
         assert host_coverage_pin() == expected
 
-    @patch("testudos.coverage.subprocess.run")
-    def test_a_missing_coverage_has_no_version(self, mock_run):
-        mock_run.side_effect = FileNotFoundError()
+    @patch("testudos.coverage.tool_version", return_value=None)
+    def test_a_coverage_that_does_not_run_has_no_version(self, _mock_version):
         assert host_coverage_version() is None
 
-    @patch("testudos.coverage.subprocess.run")
-    def test_a_failing_coverage_has_no_version(self, mock_run):
-        mock_run.return_value = MagicMock(returncode=1, stdout="")
-        assert host_coverage_version() is None
-
-    @patch("testudos.coverage.subprocess.run")
-    def test_the_version_is_read_once(self, mock_run):
-        mock_run.return_value = MagicMock(returncode=0, stdout="Coverage.py, version 7.13.0\n")
+    @patch("testudos.coverage.tool_version")
+    def test_the_version_is_read_once(self, mock_version):
+        mock_version.return_value = "Coverage.py, version 7.13.0\n"
         host_coverage_version()
         host_coverage_version()
-        assert mock_run.call_count == 1
+        coverage_command()
+        check_coverage_available()
+        assert mock_version.call_count == 1
 
 
 class TestCombineNamesVersionSkew:
     """coverage's own message names the data file, not the skew."""
-
-    def setup_method(self):
-        host_coverage_version.cache_clear()
-
-    def teardown_method(self):
-        host_coverage_version.cache_clear()
 
     async def _combine_failing_with(self, tmp_path, stderr):
         coverage_dir = ensure_coverage_dir(tmp_path)
@@ -389,8 +493,7 @@ class TestCombineNamesVersionSkew:
             return await run_coverage_combine(tmp_path, [data_file])
 
     async def test_a_schema_error_explains_the_skew(self, tmp_path):
-        with patch("testudos.coverage.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="Coverage.py, version 7.6.0\n")
+        with patch("testudos.coverage.tool_version", return_value="Coverage.py, version 7.6.0\n"):
             result = await self._combine_failing_with(
                 tmp_path, "Couldn't use data file '.coverage.3.11': wrong schema: 8 instead of 7"
             )
@@ -417,12 +520,6 @@ class TestPartialCombineIsAFailure:
     were left, and reported green. The skew hint was unreachable in exactly
     the case it was written for.
     """
-
-    def setup_method(self):
-        host_coverage_version.cache_clear()
-
-    def teardown_method(self):
-        host_coverage_version.cache_clear()
 
     async def test_a_skipped_input_fails_the_combine(self, tmp_path):
         """The real shape: exit 0, the complaint on stdout."""
@@ -461,8 +558,7 @@ class TestPartialCombineIsAFailure:
         )
         proc.returncode = 0
 
-        with patch("testudos.coverage.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="Coverage.py, version 7.6.0\n")
+        with patch("testudos.coverage.tool_version", return_value="Coverage.py, version 7.6.0\n"):
             with patch("asyncio.create_subprocess_exec", return_value=proc):
                 result = await run_coverage_combine(tmp_path, [data_file])
 

@@ -16,11 +16,13 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from rich.markup import escape
 from rich.text import Text
 
 from testudos import ui
 from testudos.config import TestudosConfig
 from testudos.coverage import (
+    COVERAGE_MISSING_MESSAGE,
     CoverageResult,
     check_coverage_available,
     clean_coverage_data,
@@ -151,12 +153,10 @@ def check_coverage_source(
         return True
 
     where = f"{package_name}: " if package_name else ""
-    # The brackets are escaped: print_error renders Rich markup, which
-    # would otherwise swallow [tool.testudos].
     print_error(
         f"{where}Coverage source not found: {', '.join(missing)}. "
         "Nothing would be measured, so the coverage report would be empty "
-        r"(set coverage-source in \[tool.testudos] or pass --coverage-source)"
+        "(set coverage-source in [tool.testudos] or pass --coverage-source)"
     )
     return False
 
@@ -346,7 +346,7 @@ def coverage_combine(
         testudos coverage combine ./my-package
     """
     if not check_coverage_available():
-        print_error("coverage not found. Install with: pip install coverage")
+        print_error(COVERAGE_MISSING_MESSAGE)
         raise typer.Exit(1) from None
 
     data_files = list_coverage_data_files(path)
@@ -356,7 +356,7 @@ def coverage_combine(
 
     print_info(f"[bold]Found {len(data_files)} coverage data file(s)[/bold]")
     for f in data_files:
-        print_info(f"  {f.name}")
+        print_info(f"  {escape(f.name)}")
 
     async def do_combine() -> CoverageResult:
         return await run_coverage_combine(path, data_files)
@@ -364,7 +364,7 @@ def coverage_combine(
     result = asyncio.run(do_combine())
 
     if result.success:
-        print_info(f"\n[green]Combined coverage data:[/green] {result.data_file}")
+        print_info(f"\n[green]Combined coverage data:[/green] {escape(str(result.data_file))}")
     else:
         print_error(result.error or "Failed to combine coverage data")
         raise typer.Exit(1) from None
@@ -411,14 +411,14 @@ def coverage_report_cmd(
         testudos coverage report --fail-under 80
     """
     if not check_coverage_available():
-        print_error("coverage not found. Install with: pip install coverage")
+        print_error(COVERAGE_MISSING_MESSAGE)
         raise typer.Exit(1) from None
 
     # Try to find coverage data
     combined_path = get_combined_coverage_path(path)
     if combined_path.exists():
         data_file = combined_path
-        print_info(f"[bold]Using combined coverage data:[/bold] {data_file}")
+        print_info(f"[bold]Using combined coverage data:[/bold] {escape(str(data_file))}")
     else:
         data_files = list_coverage_data_files(path)
         if not data_files:
@@ -434,7 +434,7 @@ def coverage_report_cmd(
             data_files,
             key=lambda f: (f.stat().st_mtime, version_sort_key(coverage_data_version(f))),
         )
-        print_info(f"[bold]Using coverage data:[/bold] {data_file}")
+        print_info(f"[bold]Using coverage data:[/bold] {escape(str(data_file))}")
         if len(data_files) > 1:
             # Reporting on one version out of several, without saying so,
             # looks like a report on the whole run.
@@ -497,4 +497,4 @@ def coverage_clean(
         return
 
     clean_coverage_data(path)
-    print_info(f"[green]Cleaned coverage data from:[/green] {coverage_dir}")
+    print_info(f"[green]Cleaned coverage data from:[/green] {escape(str(coverage_dir))}")
