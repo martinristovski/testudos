@@ -1,10 +1,5 @@
 # testudos
 
-[![CI](https://github.com/martinristovski/testudos/actions/workflows/ci.yml/badge.svg)](https://github.com/martinristovski/testudos/actions/workflows/ci.yml)
-[![PyPI version](https://badge.fury.io/py/testudos.svg)](https://badge.fury.io/py/testudos)
-[![Python versions](https://img.shields.io/pypi/pyversions/testudos.svg)](https://pypi.org/project/testudos/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-
 A testing harness for Python packages using [uv](https://docs.astral.sh/uv/)'s isolated environments.
 
 ## Overview
