@@ -1,8 +1,10 @@
 """Tests for coverage collection and aggregation."""
 
+import asyncio
 import json
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -357,6 +359,38 @@ class TestCoverageCommand:
             await run_coverage_combine(tmp_path, [data_file])
 
         assert mock_exec.call_args.args[:5] == (*self.INTERPRETER, "combine")
+
+    async def test_a_slow_probe_does_not_block_the_event_loop(self, tmp_path):
+        """The first coroutine to ask runs the probe, in a thread.
+
+        Regression: run in the coroutine, a coverage that hung on --version
+        stalled every report being generated alongside it.
+        """
+        data_file = ensure_coverage_dir(tmp_path) / ".coverage.3.11"
+        data_file.touch()
+        proc = MagicMock(returncode=0)
+        proc.communicate = AsyncMock(return_value=(b"", b""))
+        other_coroutine_ran = threading.Event()
+        probe_saw_it: list[bool] = []
+
+        def slow_probe(_command):
+            # A blocked loop cannot run the other coroutine, so this times out.
+            probe_saw_it.append(other_coroutine_ran.wait(timeout=2))
+            return "Coverage.py"
+
+        async def other_coroutine():
+            other_coroutine_ran.set()
+
+        with (
+            patch("testudos.coverage.tool_version", side_effect=slow_probe),
+            patch("testudos.coverage.asyncio.create_subprocess_exec", return_value=proc),
+        ):
+            combine = asyncio.create_task(run_coverage_combine(tmp_path, [data_file]))
+            await asyncio.sleep(0)  # let combine start, and reach the probe
+            await asyncio.wait_for(other_coroutine(), timeout=1)
+            await combine
+
+        assert probe_saw_it[0] is True
 
     def test_a_project_coverage_module_does_not_shadow_it(self, tmp_path):
         """Combine and report run in the project, and ``-m`` puts it on sys.path.

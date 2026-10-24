@@ -150,16 +150,24 @@ class TestRunner:
         self._version_source = source
 
     @property
+    def _named_versions(self) -> list[str] | None:
+        """The versions the caller or ``python-versions`` named, if any.
+
+        The one place that rule lives. The request wins over the
+        configuration, and an empty list names nothing.
+        """
+        return self._explicit_versions or self._config.python_versions or None
+
+    @property
     def auto_detects_versions(self) -> bool:
         """Whether the versions come from the supported-version list.
 
         False when they were named -- passed in, or pinned with
-        ``python-versions`` -- in which case the list is never read. The one
-        place that rule lives: a workspace asks it to decide which packages
-        need the list fetched, and ``version_source`` to decide whether there
-        is a source to report.
+        ``python-versions`` -- in which case the list is never read. A
+        workspace asks this to decide which packages need the list fetched,
+        and ``version_source`` to decide whether there is a source to report.
         """
-        return not (self._explicit_versions or self._config.python_versions)
+        return self._named_versions is None
 
     @property
     def version_source(self) -> VersionSource | None:
@@ -182,7 +190,6 @@ class TestRunner:
             VersionResolutionError: If version resolution fails
         """
         if self._resolved_versions is None:
-            explicit = self._explicit_versions or self._config.python_versions
             if self.auto_detects_versions and self._supported_versions is None:
                 # Fetched here rather than inside resolve_test_versions() so
                 # that the step of the fallback chain that answered is known
@@ -194,7 +201,7 @@ class TestRunner:
                 self._version_source = resolution.source
             self._resolved_versions = resolve_test_versions(
                 pyproject_path=self.pyproject_path,
-                explicit_versions=explicit,
+                explicit_versions=self._named_versions,
                 include_prerelease=self.include_prerelease,
                 offline=self.offline,
                 supported=self._supported_versions,

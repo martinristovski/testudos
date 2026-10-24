@@ -359,10 +359,10 @@ class TestudosConfig:
         Note:
             If pyproject.toml doesn't exist or doesn't have [tool.testudos],
             returns a config with default values. Unknown keys do not fail
-            the load; they are recorded in ``warnings``, and nothing reports
-            them. They used to be raised as ``UserWarning``; a caller that
-            wants to know about a typo must now read ``warnings`` (the CLI
-            prints them).
+            the load; they are recorded in ``warnings``, and this method does
+            not report them. They used to be raised as ``UserWarning``; a
+            library caller that wants to know about a typo must now read
+            ``warnings``, the way the CLI does before printing them.
         """
         path = Path(path)
 

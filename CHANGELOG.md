@@ -55,8 +55,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `TestRunner.auto_detects_versions` says whether a runner's versions come
   from the supported-version list, and a workspace hands that list only to the
   packages that read it.
-- `tool_available()` accepts an argv as well as a command name, and
-  `tools.tool_version()` returns what `--version` printed.
+- `tools.tool_version()` returns what `--version` printed; it accepts an
+  argv as well as a command name, and `tool_available()` is built on it.
 - `CLAUDE.md` no longer says command validation rejects shell metacharacters
   (that filter was removed), and `just ci` is described with the network-test
   step it runs.

@@ -349,6 +349,17 @@ def coverage_command() -> list[str]:
     return list(_find_coverage()[0])
 
 
+async def _coverage_command_async() -> list[str]:
+    """``coverage_command()``, for a coroutine.
+
+    The first call runs the probe, up to two blocking ``--version`` calls of
+    up to ``TOOL_CHECK_TIMEOUT`` each. In a thread, so a coverage that hangs
+    on the first one stalls only its own caller, not every coroutine on the
+    loop -- several reports are generated at once with ``asyncio.gather``.
+    """
+    return await asyncio.to_thread(coverage_command)
+
+
 def host_coverage_version() -> str | None:
     """The version of the coverage that ``coverage_command()`` runs, if known.
 
@@ -560,7 +571,7 @@ async def run_coverage_combine(
     try:
         # Run coverage combine
         proc = await asyncio.create_subprocess_exec(
-            *coverage_command(),
+            *await _coverage_command_async(),
             "combine",
             *(["--keep"] if keep else []),
             f"--data-file={combined_path}",
@@ -704,7 +715,7 @@ async def _generate_single_report(
     coverage_dir = ensure_coverage_dir(working_dir)
     report_paths: dict[str, Path] = {}
 
-    cmd = coverage_command()
+    cmd = await _coverage_command_async()
 
     if fmt in ("term", "term-missing"):
         cmd.append("report")
@@ -799,7 +810,7 @@ async def _get_coverage_summary(working_dir: Path, data_file: Path) -> CoverageS
     """
     try:
         proc = await asyncio.create_subprocess_exec(
-            *coverage_command(),
+            *await _coverage_command_async(),
             "json",
             f"--data-file={data_file}",
             "-o",

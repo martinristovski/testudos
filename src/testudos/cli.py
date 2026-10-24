@@ -7,7 +7,6 @@ built using typer with rich output formatting.
 import asyncio
 import os
 import time
-from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Annotated
@@ -33,6 +32,7 @@ from testudos.coverage_cli import (
     resolve_coverage_settings,
 )
 from testudos.executor import (
+    UV_MISSING_MESSAGE,
     CommandValidationError,
     TestResult,
     TestStatus,
@@ -56,11 +56,9 @@ from testudos.ui import (
     print_warning,
 )
 from testudos.versions import (
-    SupportedVersion,
     VersionResolutionError,
-    admits,
+    compatibility_check,
     get_supported_versions_with_source,
-    parse_requires_python,
 )
 from testudos.workspace import WorkspaceConfig
 
@@ -72,11 +70,6 @@ app = typer.Typer(
 )
 app.add_typer(coverage_app, name="coverage")
 
-
-# Plain text: it reaches the terminal through print_error() and, under
-# --format json, the error document, so Rich markup in it ended up in the
-# JSON as a literal "[link]...[/link]".
-UV_MISSING_MESSAGE = "uv not found. Install from https://docs.astral.sh/uv/"
 
 # Values of TESTUDOS_OFFLINE that mean "no". Treating everything outside a
 # short deny-list as "yes" meant TESTUDOS_OFFLINE=no turned offline mode ON --
@@ -1039,22 +1032,7 @@ def versions(
     except VersionResolutionError as e:
         fail(str(e))
 
-    # Its own question, not "is it in the test list": with python-versions
-    # pinned, the two differ. Pre-releases are matched as such, since the
-    # Release column already says which cycles have not shipped.
-    compatible: Callable[[str], bool] | None = None
-    try:
-        specifier = parse_requires_python(runner.pyproject_path)
-    except VersionResolutionError:
-        pass
-    else:
-        known = {v.cycle: v for v in resolution.versions}
-
-        def admitted(cycle: str) -> bool:
-            return admits(specifier, known.get(cycle, SupportedVersion(cycle)), prereleases=True)
-
-        compatible = admitted
-
+    compatible = compatibility_check(runner.pyproject_path, resolution.versions)
     display_versions_table(supported, test_versions, prereleases, compatible)
 
 

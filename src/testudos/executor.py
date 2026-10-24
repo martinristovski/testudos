@@ -537,6 +537,14 @@ def format_seconds(seconds: float) -> str:
     return str(int(seconds)) if float(seconds).is_integer() else str(seconds)
 
 
+# What to tell someone whose machine has no uv: the pre-flight check and the
+# result of a run that found it missing say the same thing. Plain text: it
+# reaches the terminal through print_error() and, under --format json, the
+# error document, so Rich markup in it ended up in the JSON as a literal
+# "[link]...[/link]".
+UV_MISSING_MESSAGE = "uv not found. Install from https://docs.astral.sh/uv/"
+
+
 def check_uv_available() -> bool:
     """Check if uv is available on the system.
 
@@ -966,7 +974,7 @@ def run_single_test(plan: RunPlan, version: str, *, capture_output: bool = False
             version=version,
             success=False,
             return_code=-1,
-            error="uv not found. Install from https://docs.astral.sh/uv/",
+            error=UV_MISSING_MESSAGE,
             duration=time.monotonic() - start_time,
         )
 
@@ -1258,7 +1266,7 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
             version=version,
             success=False,
             return_code=-1,
-            error="uv not found. Install from https://docs.astral.sh/uv/",
+            error=UV_MISSING_MESSAGE,
             duration=duration,
         )
 

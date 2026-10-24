@@ -94,13 +94,13 @@ def terminate_process_group(proc: subprocess.Popen[bytes], *, interrupted: bool 
         signal_group(pgid, signal.SIGKILL)
 
 
-def tool_available(command: str | Sequence[str], *, timeout: float = TOOL_CHECK_TIMEOUT) -> bool:
+def tool_available(command: str, *, timeout: float = TOOL_CHECK_TIMEOUT) -> bool:
     """Whether ``command --version`` runs and succeeds.
 
     See :func:`tool_version`, which this asks.
 
     Args:
-        command: The executable to look for, or the argv that runs it
+        command: The executable to look for
         timeout: Seconds to wait for it to report its version
 
     Returns:

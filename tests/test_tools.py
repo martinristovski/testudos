@@ -116,15 +116,6 @@ class TestToolAvailable:
 
         assert mock_popen.call_args.args[0] == ["coverage", "--version"]
 
-    @patch("testudos.tools.subprocess.Popen")
-    def test_a_tool_can_be_an_argv(self, mock_popen):
-        """`python -m coverage` is one tool, not a program named that."""
-        mock_popen.return_value = fake_proc()
-
-        tool_available(["/usr/bin/python3", "-m", "coverage"])
-
-        assert mock_popen.call_args.args[0] == ["/usr/bin/python3", "-m", "coverage", "--version"]
-
 
 class TestToolVersion:
     """What `--version` printed, for a caller that needs more than yes or no."""
@@ -146,6 +137,21 @@ class TestToolVersion:
     @patch("testudos.tools.subprocess.Popen", side_effect=FileNotFoundError())
     def test_a_missing_tool_has_none(self, _mock_popen):
         assert tool_version("coverage") is None
+
+    @patch("testudos.tools.subprocess.Popen")
+    def test_a_tool_can_be_an_argv(self, mock_popen):
+        """`python -m coverage` is one tool, not a program named that."""
+        mock_popen.return_value = fake_proc()
+
+        tool_version(["/usr/bin/python3", "-P", "-m", "coverage"])
+
+        assert mock_popen.call_args.args[0] == [
+            "/usr/bin/python3",
+            "-P",
+            "-m",
+            "coverage",
+            "--version",
+        ]
 
 
 class TestBothChecksShareTheBehaviour:
