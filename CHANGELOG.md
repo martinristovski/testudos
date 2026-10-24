@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.34.1] - 2026-10-24
+
+### Security
+- Pinned `certifi` to `>=2026.10.19` directly in `[project.dependencies]`,
+  and regenerated `uv.lock` (now at 2026.10.23). It was previously pulled
+  in transitively via `httpx` at 2025.11.12, which an OSV scan flagged for
+  [GHSA-6q48-6c7w-9gw2](https://osv.dev/vulnerability/GHSA-6q48-6c7w-9gw2)
+  ([PYSEC-2026-4320](https://osv.dev/vulnerability/PYSEC-2026-4320)): the
+  bundle still trusted the emSign ECC Root CA - G3, under which eight
+  revoked eMudhra intermediates had compromised private keys, so anyone
+  holding one could mint a certificate for any host. testudos uses that
+  bundle for its endoflife.date requests. Fixed upstream in certifi
+  2026.10.19.
+
 ## [0.34.0] - 2026-10-17
 
 ### Removed

@@ -1,6 +1,6 @@
 [project]
 name = "testudos"
-version = "0.34.0"
+version = "0.34.1"
 description = "A testing harness for Python packages using uv's isolated environments"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -29,6 +29,9 @@ dependencies = [
     # Transitive via httpx; pinned directly to pull in the fix for
     # GHSA-82r6-8w77-94w6 and GHSA-5p39-cfhj-2xmp.
     "anyio>=4.14.2",
+    # Transitive via httpx; pinned directly to pull in the fix for
+    # GHSA-6q48-6c7w-9gw2 (PYSEC-2026-4320).
+    "certifi>=2026.10.19",
 ]
 
 [project.optional-dependencies]
