@@ -18,7 +18,7 @@ import pytest
 
 from testudos.coverage import check_coverage_available
 from testudos.executor import check_uv_available
-from testudos.tools import START_NEW_SESSION, TOOL_CHECK_TIMEOUT, tool_available
+from testudos.tools import START_NEW_SESSION, TOOL_CHECK_TIMEOUT, tool_available, tool_version
 
 CHECKS = [
     pytest.param(check_uv_available, id="uv"),
@@ -124,6 +124,28 @@ class TestToolAvailable:
         tool_available(["/usr/bin/python3", "-m", "coverage"])
 
         assert mock_popen.call_args.args[0] == ["/usr/bin/python3", "-m", "coverage", "--version"]
+
+
+class TestToolVersion:
+    """What `--version` printed, for a caller that needs more than yes or no."""
+
+    @patch("testudos.tools.subprocess.Popen")
+    def test_the_output_is_returned(self, mock_popen):
+        proc = fake_proc()
+        proc.communicate.return_value = (b"Coverage.py, version 7.13.0\n", b"")
+        mock_popen.return_value = proc
+
+        assert tool_version("coverage") == "Coverage.py, version 7.13.0\n"
+
+    @patch("testudos.tools.subprocess.Popen")
+    def test_a_failing_tool_has_none(self, mock_popen):
+        mock_popen.return_value = fake_proc(returncode=1)
+
+        assert tool_version("coverage") is None
+
+    @patch("testudos.tools.subprocess.Popen", side_effect=FileNotFoundError())
+    def test_a_missing_tool_has_none(self, _mock_popen):
+        assert tool_version("coverage") is None
 
 
 class TestBothChecksShareTheBehaviour:

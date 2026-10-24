@@ -130,53 +130,47 @@ def _timeout_label(multi_runner: MultiPackageRunner, options: RunOptions) -> str
     return "per-package configuration"
 
 
-def _any_package_parallel(multi_runner: MultiPackageRunner, options: RunOptions) -> bool:
-    """Whether any package will run its versions in parallel.
+def _version_modes(multi_runner: MultiPackageRunner, options: RunOptions) -> set[bool]:
+    """Whether each package runs its versions in parallel, as a set.
 
     Merged per package the way the plan builder merges it: ``--parallel`` or
     ``--no-parallel`` decides when given, the package's own ``parallel``
     when not. Combining the two with ``or`` let a configured ``parallel =
     true`` outvote an explicit ``--no-parallel``, so ``--no-parallel --jobs
     2`` ran sequentially without the warning the single-package path gives.
+    Asked once, so the warning and the labels cannot disagree about it.
 
     Args:
         multi_runner: The workspace runner, asked what its packages configure
         options: The run options the workspace will be run with
 
     Returns:
-        True when at least one package's versions run in parallel
+        ``{True}``, ``{False}``, both when the packages disagree, or empty for
+        a workspace with no packages
     """
-    return any(
+    return {
         resolve_flag(options.parallel, multi_runner.get_package_config(pkg.display_name).parallel)
         for pkg in multi_runner.packages
-    )
+    }
 
 
-def _version_mode_label(multi_runner: MultiPackageRunner, options: RunOptions) -> str:
+def _version_mode_label(modes: set[bool]) -> str:
     """How a workspace run will schedule each package's versions.
 
-    ``--parallel``/``--no-parallel`` decides for every package. Without
-    either, each package's own ``parallel`` setting does -- reading only the
-    flag reported "sequential" for a workspace whose packages all configure
-    ``parallel = true``, which is the mistake the single-package path fixed
-    by reading its plan.
+    Reading only the flag reported "sequential" for a workspace whose
+    packages all configure ``parallel = true``, which is the mistake the
+    single-package path fixed by reading its plan.
 
     Args:
-        multi_runner: The workspace runner, asked what its packages configure
-        options: The run options the workspace will be run with
+        modes: What :func:`_version_modes` returned
 
     Returns:
         "parallel", "sequential", or "per-package configuration" when the
         packages disagree
     """
-    if options.parallel is not None:
-        return "parallel" if options.parallel else "sequential"
-    configured = {
-        multi_runner.get_package_config(pkg.display_name).parallel for pkg in multi_runner.packages
-    }
-    if configured == {True}:
+    if modes == {True}:
         return "parallel"
-    if True in configured:
+    if True in modes:
         return "per-package configuration"
     return "sequential"
 
@@ -223,6 +217,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
         fail(f"Initializing multi-package runner: {e}", json_mode=json_mode, output=request.output)
     for pkg in workspace_config.packages:
         warn_about_config(multi_runner.get_package_config(pkg.display_name))
+    version_modes = _version_modes(multi_runner, options)
 
     # Resolve coverage settings per package: CLI options win, and each
     # package's own [tool.testudos] supplies the rest, exactly as the
@@ -275,7 +270,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
     # package whose own [tool.testudos] turns parallelism on makes it
     # meaningful, so the warning asks every package rather than the flag.
     if options.max_jobs is not None and not json_mode:
-        if not _any_package_parallel(multi_runner, options):
+        if True not in version_modes:
             print_warning(
                 "--jobs has no effect without --parallel; every package runs its "
                 "versions sequentially"
@@ -302,7 +297,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
                 _build_multi_package_dry_run_json(multi_runner, options, plans), request.output
             )
         else:
-            _display_multi_package_dry_run(multi_runner, options, plans)
+            _display_multi_package_dry_run(multi_runner, options, plans, version_modes)
         # A plan that could not be built for every package is not a plan.
         # This used to leave the command through an unhandled exception,
         # which also exited non-zero; now the whole workspace is shown
@@ -315,7 +310,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
         # Display packages being tested
         pkg_names = [pkg.display_name for pkg in workspace_config.packages]
         pkg_mode = "parallel" if request.parallel_packages else "sequential"
-        version_mode = _version_mode_label(multi_runner, options)
+        version_mode = _version_mode_label(version_modes)
 
         print_info(
             f"[bold]Testing {len(pkg_names)} packages:[/bold] {escape(', '.join(pkg_names))}"
@@ -332,7 +327,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
         if request.verbose:
             if request.parallel_packages and request.package_jobs:
                 print_info(f"[dim]Max parallel packages:[/dim] {request.package_jobs}")
-            if options.max_jobs and _any_package_parallel(multi_runner, options):
+            if options.max_jobs and True in version_modes:
                 print_info(f"[dim]Max parallel versions per package:[/dim] {options.max_jobs}")
         print_info("")
 
@@ -503,6 +498,7 @@ def _display_multi_package_dry_run(
     multi_runner: MultiPackageRunner,
     options: RunOptions,
     plans: PackagePlans,
+    version_modes: set[bool],
 ) -> None:
     """Display what would be executed in multi-package dry-run mode.
 
@@ -514,6 +510,7 @@ def _display_multi_package_dry_run(
         multi_runner: The multi-package runner
         options: Run options
         plans: Every package's plan, built once by the caller
+        version_modes: What :func:`_version_modes` returned
     """
     ui.console.print("[bold]Dry run mode - no tests will be executed[/bold]\n")
 
@@ -528,9 +525,7 @@ def _display_multi_package_dry_run(
         ui.console.print(
             f"[bold]Max parallel packages:[/bold] {multi_runner.config.max_package_workers}"
         )
-    ui.console.print(
-        f"[bold]Version parallelism:[/bold] {_version_mode_label(multi_runner, options)}"
-    )
+    ui.console.print(f"[bold]Version parallelism:[/bold] {_version_mode_label(version_modes)}")
     if options.max_jobs:
         ui.console.print(f"[bold]Max parallel versions:[/bold] {options.max_jobs}")
     ui.console.print(

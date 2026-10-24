@@ -16,12 +16,11 @@ from testudos.executor import (
     TestResult,
     TestStatus,
     make_limiter,
-    resolve_flag,
     resolve_max_concurrency,
 )
 from testudos.runner import RunOptions, TestRunner
 from testudos.versions import (
-    SupportedVersion,
+    VersionResolution,
     VersionSource,
     get_supported_versions_with_source,
 )
@@ -166,6 +165,25 @@ class MultiPackageRunner:
             except Exception as e:  # noqa: BLE001 - recorded, not swallowed
                 config_errors[pkg.display_name] = _describe(e)
 
+        for pkg in self.config.packages:
+            if pkg.display_name in config_errors:
+                self._contexts[pkg.display_name] = PackageRunContext(
+                    package=pkg,
+                    error=config_errors[pkg.display_name],
+                )
+                continue
+            runner = TestRunner(
+                project_path=pkg.path,
+                config=configs[pkg.display_name],
+                explicit_versions=self._explicit_versions,
+                include_prerelease=self._include_prerelease,
+                offline=self._offline,
+            )
+            self._contexts[pkg.display_name] = PackageRunContext(
+                package=pkg,
+                runner=runner,
+            )
+
         # get_supported_versions() is workspace-independent: it depends only
         # on the offline flag, not on any package's requires-python. Left to
         # each TestRunner it would still be called once per package, and
@@ -175,49 +193,26 @@ class MultiPackageRunner:
         # rarely more than one) and hand the result to every runner that
         # shares it, so per-package resolution becomes a pure, fast
         # specifier match instead of blocking I/O.
-        supported_by_offline: dict[bool, list[SupportedVersion]] = {}
-        source_by_offline: dict[bool, VersionSource] = {}
-        # The effective setting is the one TestRunner.offline will report, so
-        # it is merged the same way. Merged with ``or``, a configured
-        # ``offline = true`` could not be turned off: --no-offline (or
-        # TESTUDOS_OFFLINE=0) left the runner saying it was online while the
-        # list it was handed had been fetched offline.
         #
-        # Only for packages that auto-detect. One that pins python-versions
+        # The effective setting is the runner's own, so it is merged the way
+        # the runner merges it. Merged with ``or``, a configured ``offline =
+        # true`` could not be turned off: --no-offline (or TESTUDOS_OFFLINE=0)
+        # left the runner saying it was online while the list it was handed
+        # had been fetched offline.
+        #
+        # Only for runners that auto-detect. One whose versions were named
         # never reads the list, and fetching it anyway printed a fallback
         # warning about a matrix nothing used -- and reported that fallback
         # as the workspace's version_source.
-        if self._explicit_versions is None:
-            for pkg in self.config.packages:
-                if pkg.display_name in config_errors or configs[pkg.display_name].python_versions:
-                    continue
-                effective_offline = resolve_flag(self._offline, configs[pkg.display_name].offline)
-                if effective_offline not in supported_by_offline:
-                    resolution = get_supported_versions_with_source(offline=effective_offline)
-                    supported_by_offline[effective_offline] = resolution.versions
-                    source_by_offline[effective_offline] = resolution.source
-
-        for pkg in self.config.packages:
-            if pkg.display_name in config_errors:
-                self._contexts[pkg.display_name] = PackageRunContext(
-                    package=pkg,
-                    error=config_errors[pkg.display_name],
-                )
+        resolutions: dict[bool, VersionResolution] = {}
+        for ctx in self._contexts.values():
+            if ctx.runner is None or not ctx.runner.auto_detects_versions:
                 continue
-            config = configs[pkg.display_name]
-            effective_offline = resolve_flag(self._offline, config.offline)
-            runner = TestRunner(
-                project_path=pkg.path,
-                config=config,
-                explicit_versions=self._explicit_versions,
-                include_prerelease=self._include_prerelease,
-                offline=self._offline,
-                supported_versions=supported_by_offline.get(effective_offline),
-                version_source=source_by_offline.get(effective_offline),
-            )
-            self._contexts[pkg.display_name] = PackageRunContext(
-                package=pkg,
-                runner=runner,
+            offline = ctx.runner.offline
+            if offline not in resolutions:
+                resolutions[offline] = get_supported_versions_with_source(offline=offline)
+            ctx.runner.use_supported_versions(
+                resolutions[offline].versions, resolutions[offline].source
             )
 
         self._initialized = True

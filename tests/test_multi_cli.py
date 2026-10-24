@@ -29,7 +29,8 @@ from testudos.multi_cli import (
 )
 from testudos.multi_runner import MultiPackageRunner
 from testudos.output import SCHEMA_VERSION, build_dry_run_json
-from testudos.runner import RunOptions, RunPlan
+from testudos.runner import RunOptions, RunPlan, TestRunner
+from testudos.versions import SupportedVersion, VersionSource
 from testudos.workspace import PackageResult, PackageSpec, WorkspaceConfig, WorkspaceResult
 
 runner = CliRunner()
@@ -1276,4 +1277,20 @@ class TestPinnedWorkspaceDoesNotResolveTheMatrix:
         pinned = multi_runner._contexts["pkg-b"].runner
         assert pinned is not None
         assert pinned.version_source is None
+        assert pinned._supported_versions is None  # never handed a list it would not read
         assert multi_runner.version_source is not None
+
+    def test_a_runner_given_the_list_with_named_versions_reports_no_source(self, tmp_path):
+        """The rule lives in the runner, not only in the workspace that asks it."""
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.11"\n'
+        )
+        named = TestRunner(
+            project_path=tmp_path,
+            explicit_versions=["3.12"],
+            supported_versions=[SupportedVersion("3.12")],
+            version_source=VersionSource.FALLBACK,
+        )
+
+        assert named.auto_detects_versions is False
+        assert named.version_source is None

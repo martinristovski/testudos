@@ -277,10 +277,13 @@ With `--coverage`, the command becomes
 `coverage run --data-file=… --source=… --branch -m pytest`, and `coverage` is
 added to the environment too — pinned to the host's version, because that is
 the copy that will `combine` and `report` the data. The host's copy is
-`coverage_command()`: testudos' own interpreter (`python -m coverage`) when the
-`coverage` extra is installed, else `coverage` on `PATH`. A bare `PATH` lookup
-alone made the extra useless under `uv tool install`, which exposes only
-testudos' own entry point. Data files
+`coverage_command()`: testudos' own interpreter (`python -P -m coverage`) when
+that runs, else `coverage` on `PATH` -- the first of the two that answers
+`--version`, asked once per process. A bare `PATH` lookup alone made the extra
+useless under `uv tool install`, which exposes only testudos' own entry point.
+`-P` matters because `combine` and `report` run in the project: `-m` alone puts
+the working directory first on `sys.path`, and a project with its own
+`coverage/` would have had that run instead. Data files
 carry a schema version and a newer writer cannot be read by an older reader, so
 an unpinned `coverage` (whatever is newest on PyPI that day) breaks against a
 host copy that has fallen behind. When the host copy cannot be interrogated the

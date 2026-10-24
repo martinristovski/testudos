@@ -7,6 +7,7 @@ built using typer with rich output formatting.
 import asyncio
 import os
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Annotated
@@ -1041,17 +1042,18 @@ def versions(
     # Its own question, not "is it in the test list": with python-versions
     # pinned, the two differ. Pre-releases are matched as such, since the
     # Release column already says which cycles have not shipped.
+    compatible: Callable[[str], bool] | None = None
     try:
         specifier = parse_requires_python(runner.pyproject_path)
     except VersionResolutionError:
-        compatible = None
+        pass
     else:
         known = {v.cycle: v for v in resolution.versions}
-        compatible = {
-            cycle
-            for cycle in set(supported) | set(test_versions)
-            if admits(specifier, known.get(cycle, SupportedVersion(cycle)), prereleases=True)
-        }
+
+        def admitted(cycle: str) -> bool:
+            return admits(specifier, known.get(cycle, SupportedVersion(cycle)), prereleases=True)
+
+        compatible = admitted
 
     display_versions_table(supported, test_versions, prereleases, compatible)
 

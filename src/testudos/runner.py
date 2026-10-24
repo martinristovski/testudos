@@ -44,8 +44,13 @@ class TestRunner:
     handling version resolution, configuration loading, and execution
     strategy selection.
 
+    Loading the configuration reports nothing: an unknown ``[tool.testudos]``
+    key is recorded in ``runner.config.warnings``, for the caller to show.
+
     Example:
         runner = TestRunner(project_path=Path("."))
+        for warning in runner.config.warnings:
+            print(warning)
         results = runner.run(RunOptions(parallel=True))
     """
 
@@ -145,16 +150,27 @@ class TestRunner:
         self._version_source = source
 
     @property
+    def auto_detects_versions(self) -> bool:
+        """Whether the versions come from the supported-version list.
+
+        False when they were named -- passed in, or pinned with
+        ``python-versions`` -- in which case the list is never read. The one
+        place that rule lives: a workspace asks it to decide which packages
+        need the list fetched, and ``version_source`` to decide whether there
+        is a source to report.
+        """
+        return not (self._explicit_versions or self._config.python_versions)
+
+    @property
     def version_source(self) -> VersionSource | None:
         """Where this run's supported-version list came from.
 
         None until ``versions`` has been resolved, and for a run given
         explicit versions -- there is no chain to report on when the user
-        named the versions. That holds even when a caller handed this runner
-        a fetched list anyway (a workspace shares one between its packages):
-        an explicit matrix did not come from it.
+        named the versions, even if a caller handed this runner a fetched
+        list anyway.
         """
-        if self._explicit_versions or self._config.python_versions:
+        if not self.auto_detects_versions:
             return None
         return self._version_source
 
@@ -167,7 +183,7 @@ class TestRunner:
         """
         if self._resolved_versions is None:
             explicit = self._explicit_versions or self._config.python_versions
-            if not explicit and self._supported_versions is None:
+            if self.auto_detects_versions and self._supported_versions is None:
                 # Fetched here rather than inside resolve_test_versions() so
                 # that the step of the fallback chain that answered is known
                 # to the run, and can reach the --format json payload.

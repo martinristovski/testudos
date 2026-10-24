@@ -19,6 +19,8 @@ from testudos.executor import TestResult, TestStatus
 from testudos.python_version import version_sort_key
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from testudos.workspace import PackageSpec, WorkspaceResult
 
 # Rich console for formatted output.
@@ -396,7 +398,7 @@ def display_versions_table(
     supported: list[str],
     test_versions: list[str],
     prereleases: set[str] | None = None,
-    compatible: set[str] | None = None,
+    compatible: Callable[[str], bool] | None = None,
 ) -> None:
     """Display a table showing Python versions and their compatibility.
 
@@ -404,16 +406,16 @@ def display_versions_table(
         supported: List of all supported Python versions
         test_versions: List of versions that will be tested
         prereleases: Versions with no stable release yet, marked as such
-        compatible: Versions ``requires-python`` admits. Distinct from
-            ``test_versions``: with ``python-versions`` pinned, a cycle can be
-            compatible and still not tested, and reading the column off the
-            test list marked every unpinned cycle incompatible. None when
-            ``requires-python`` could not be read, in which case the test
-            list is all there is to go on.
+        compatible: Whether ``requires-python`` admits a cycle, asked of each
+            row. Distinct from ``test_versions``: with ``python-versions``
+            pinned, a cycle can be compatible and still not tested, and
+            reading the column off the test list marked every unpinned cycle
+            incompatible. None when ``requires-python`` could not be read, in
+            which case the test list is all there is to go on.
     """
     prereleases = prereleases or set()
     if compatible is None:
-        compatible = set(test_versions)
+        compatible = set(test_versions).__contains__
 
     table = Table(title="Python Versions")
     table.add_column("Version", style="cyan")
@@ -428,7 +430,7 @@ def display_versions_table(
     rows = sorted(set(supported) | set(test_versions), key=version_sort_key)
 
     for version in rows:
-        is_compatible = version in compatible
+        is_compatible = compatible(version)
         will_test = version in test_versions
         if version not in supported:
             release = "[dim]unsupported[/dim]"

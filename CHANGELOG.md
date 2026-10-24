@@ -13,8 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   looked for a bare `coverage` on `PATH`, and a uv tool exposes only its own
   entry point, so `testudos run --coverage` refused to start and
   `testudos coverage combine` reported coverage missing with it installed.
-  Coverage now runs through testudos' own interpreter (`python -m coverage`)
-  when the extra is installed, and falls back to `coverage` on `PATH`. The
+  Coverage now runs through testudos' own interpreter (`python -P -m
+  coverage`, so a project's own `coverage/` module in the working directory is
+  not run in its place) when that works, and falls back to `coverage` on
+  `PATH` when it does not -- including when the extra is installed but broken.
+  Which one runs is decided once per process. The
   "coverage not found" message names the extra instead of `pip install
   coverage`, and the README no longer says `run --coverage` works without it.
 - Error and warning messages are printed as plain text. They were rendered as
@@ -44,8 +47,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PytestCollectionWarning` for each.
 
 ### Changed
-- `TestudosConfig` has a `warnings` field holding the unknown-key messages,
-  and `tool_available()` accepts an argv as well as a command name.
+- `TestudosConfig.from_pyproject()` (and so `TestRunner` and
+  `MultiPackageRunner`) no longer raises a `UserWarning` for an unknown
+  `[tool.testudos]` key. The message is in the new `TestudosConfig.warnings`
+  field instead, and a caller using testudos as a library must read it there;
+  the CLI prints it.
+- `TestRunner.auto_detects_versions` says whether a runner's versions come
+  from the supported-version list, and a workspace hands that list only to the
+  packages that read it.
+- `tool_available()` accepts an argv as well as a command name, and
+  `tools.tool_version()` returns what `--version` printed.
 - `CLAUDE.md` no longer says command validation rejects shell metacharacters
   (that filter was removed), and `just ci` is described with the network-test
   step it runs.

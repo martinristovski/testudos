@@ -11,11 +11,9 @@ The coverage workflow:
 """
 
 import asyncio
-import importlib.util
 import json
 import re
 import shutil
-import subprocess
 import sys
 import tomllib
 from collections.abc import Iterable
@@ -25,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from testudos.python_version import version_sort_key
-from testudos.tools import TOOL_CHECK_TIMEOUT, tool_available
+from testudos.tools import tool_version
 
 # Default directory for coverage data storage
 COVERAGE_DIR = ".testudos/coverage"
@@ -305,46 +303,54 @@ def detect_coverage_source(project_path: Path) -> list[str]:
     return ["src"]
 
 
-def coverage_command() -> list[str]:
-    """The argv prefix that runs the host's coverage.
+# testudos' own interpreter running coverage. ``-P`` keeps the working
+# directory off ``sys.path``: ``-m`` puts it first, and combine and report run
+# in the project being tested, so a project with its own ``coverage.py`` or
+# ``coverage/`` at the root (coverage.py's own repository, for one) had that
+# imported instead.
+_INTERPRETER_COVERAGE = (sys.executable, "-P", "-m", "coverage")
+_PATH_COVERAGE = ("coverage",)
+
+
+@lru_cache(maxsize=1)
+def _find_coverage() -> tuple[tuple[str, ...], str | None]:
+    """The first coverage that runs, and what it said to ``--version``.
 
     testudos' own interpreter comes first. ``uv tool install
     'testudos[coverage]'`` -- the install the README recommends -- puts
     coverage in the tool's environment and exposes only testudos' own entry
     point, so a bare ``coverage`` looked up on PATH was not found and the
-    extra did nothing: ``testudos run --coverage`` refused to start and
-    ``testudos coverage combine`` reported coverage missing, with it
-    installed one directory away. ``coverage`` on PATH remains the fallback
-    for an install without the extra.
+    extra did nothing. ``coverage`` on PATH is the fallback, both for an
+    install without the extra and for one whose copy is importable but does
+    not run: asking ``find_spec()`` instead only knew the module was there,
+    and never tried PATH once it was.
+
+    Cached: every combine, report and summary asks, and the answer cannot
+    change while the process lives. Tests reset it with ``cache_clear()``.
 
     Returns:
-        ``[sys.executable, "-m", "coverage"]`` when coverage is importable
-        here, else ``["coverage"]``
+        The argv prefix, and its ``--version`` output -- None when neither
+        ran, in which case the prefix is the PATH one, for error messages
     """
-    if importlib.util.find_spec("coverage") is not None:
-        return [sys.executable, "-m", "coverage"]
-    return ["coverage"]
+    for command in (_INTERPRETER_COVERAGE, _PATH_COVERAGE):
+        output = tool_version(command)
+        if output is not None:
+            return command, output
+    return _PATH_COVERAGE, None
 
 
-def _run_coverage_version() -> str | None:
-    """Ask the host's ``coverage`` for its version string."""
-    try:
-        result = subprocess.run(
-            [*coverage_command(), "--version"],
-            capture_output=True,
-            text=True,
-            timeout=TOOL_CHECK_TIMEOUT,
-        )
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0:
-        return None
-    return result.stdout
+def coverage_command() -> list[str]:
+    """The argv prefix that runs the host's coverage.
+
+    Returns:
+        ``[sys.executable, "-P", "-m", "coverage"]`` when testudos' own
+        interpreter can run coverage, else ``["coverage"]``
+    """
+    return list(_find_coverage()[0])
 
 
-@lru_cache(maxsize=1)
 def host_coverage_version() -> str | None:
-    """The version of the ``coverage`` on the host's PATH, if it can be read.
+    """The version of the coverage that ``coverage_command()`` runs, if known.
 
     Coverage data files carry a schema version, and a newer writer and an
     older reader do not interoperate. The isolated environment used to get
@@ -354,14 +360,11 @@ def host_coverage_version() -> str | None:
     it started failing to combine -- with coverage's own message, which names
     the data file and not the skew.
 
-    Cached: this is asked once per version in a run, and the answer cannot
-    change while the process lives. Tests reset it with ``cache_clear()``.
-
     Returns:
         A version like "7.13.0", or None if coverage is missing or its output
         cannot be parsed.
     """
-    output = _run_coverage_version()
+    output = _find_coverage()[1]
     if output is None:
         return None
     # "Coverage.py, version 7.13.0 with C extension"
@@ -393,7 +396,7 @@ def check_coverage_available() -> bool:
     Returns:
         True if coverage is available, False otherwise
     """
-    return tool_available(coverage_command())
+    return _find_coverage()[1] is not None
 
 
 def ensure_coverage_dir(working_dir: Path) -> Path:

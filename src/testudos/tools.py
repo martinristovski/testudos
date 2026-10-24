@@ -97,6 +97,23 @@ def terminate_process_group(proc: subprocess.Popen[bytes], *, interrupted: bool 
 def tool_available(command: str | Sequence[str], *, timeout: float = TOOL_CHECK_TIMEOUT) -> bool:
     """Whether ``command --version`` runs and succeeds.
 
+    See :func:`tool_version`, which this asks.
+
+    Args:
+        command: The executable to look for, or the argv that runs it
+        timeout: Seconds to wait for it to report its version
+
+    Returns:
+        True if the tool ran and exited 0
+    """
+    return tool_version(command, timeout=timeout) is not None
+
+
+def tool_version(
+    command: str | Sequence[str], *, timeout: float = TOOL_CHECK_TIMEOUT
+) -> str | None:
+    """What ``command --version`` prints, if it runs and succeeds.
+
     Every failure means "not usable", never an exception: this check exists
     to turn a missing tool into a friendly message, so raising out of it
     defeats its only purpose.
@@ -112,11 +129,11 @@ def tool_available(command: str | Sequence[str], *, timeout: float = TOOL_CHECK_
 
     Args:
         command: The executable to look for, or the argv that runs it (e.g.
-            ``[sys.executable, "-m", "coverage"]``)
+            ``[sys.executable, "-P", "-m", "coverage"]``)
         timeout: Seconds to wait for it to report its version
 
     Returns:
-        True if the tool ran and exited 0
+        Its stdout if the tool ran and exited 0, else None
     """
     argv = [command] if isinstance(command, str) else list(command)
     try:
@@ -132,10 +149,10 @@ def tool_available(command: str | Sequence[str], *, timeout: float = TOOL_CHECK_
             start_new_session=START_NEW_SESSION,
         )
     except (OSError, subprocess.SubprocessError):
-        return False
+        return None
 
     try:
-        proc.communicate(timeout=timeout)
+        stdout, _ = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         # A tool that hangs on --version -- a stale network mount, a shim
         # waiting on something -- is not usable, and must not hang the run
@@ -147,7 +164,9 @@ def tool_available(command: str | Sequence[str], *, timeout: float = TOOL_CHECK_
         # something escaped the group still holding the write ends.
         with contextlib.suppress(subprocess.SubprocessError, OSError):
             proc.communicate(timeout=TERMINATE_GRACE_PERIOD)
-        return False
+        return None
     except (OSError, subprocess.SubprocessError):
-        return False
-    return proc.returncode == 0
+        return None
+    if proc.returncode != 0:
+        return None
+    return stdout.decode(errors="replace")
