@@ -19,6 +19,10 @@ on:
       - 'pyproject.toml'
       - 'uv.lock'
       - '.github/workflows/**'
+  # A pull request opened with the default GITHUB_TOKEN starts no workflow
+  # run, so update-fallback-versions.yml dispatches this on its branch
+  # instead -- the same workaround release.yml uses to start publishing.
+  workflow_dispatch:
 
 # Cancel in-progress runs for the same branch
 concurrency:
@@ -70,10 +74,12 @@ jobs:
       - name: Run tests that reach the network
         run: uv run pytest -m network -v
 
-      # Last, and only on PRs: a missing changelog entry is a policy gate, and
-      # seeing it before the lint and type errors above would bury them.
+      # Last, and only for changes headed to main -- a pull request, or a
+      # dispatched run on a branch: a missing changelog entry is a policy
+      # gate, and seeing it before the lint and type errors above would bury
+      # them.
       - name: Check version bump
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
         run: uv run scripts/check_version_bump.py
 
   test:
@@ -86,17 +92,17 @@ jobs:
         # One version here, not four. Testing only the oldest on PRs was tried
         # once before and reverted, because version-specific regressions
         # reached main unseen -- so the reason it is safe now matters: the
-        # dogfood job below runs the same suite on 3.10 through 3.14 on every
-        # pull request, a superset of the matrix this replaces. Nothing stops
+        # dogfood job below runs the same suite on every supported version on
+        # every pull request, a superset of the matrix this replaces. Nothing stops
         # being tested; a version-specific failure is reported by dogfood,
         # naming the version in its own results table, rather than by four
         # jobs that each pay a billed minute to repeat the others.
         #
-        # 3.10 is the one kept because it is the floor `requires-python`
+        # 3.11 is the one kept because it is the floor `requires-python`
         # admits, so it is where a new-syntax slip shows up first. If this
         # ever needs to be a real matrix again, add versions back here and
         # move the coverage flags onto whichever one uploads.
-        python-version: ["3.10"]
+        python-version: ["3.11"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 

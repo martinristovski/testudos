@@ -4,12 +4,7 @@ This module handles loading and validating configuration from pyproject.toml.
 Configuration can be specified in [tool.testudos] section.
 """
 
-import sys
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib  # type: ignore[import-not-found]
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
