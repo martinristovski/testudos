@@ -306,6 +306,9 @@ class TestudosConfig:
     index-strategy = "first-index"                               # Multiple index strategy
     """
 
+    # Not a test class, whatever pytest makes of the name.
+    __test__ = False
+
     python_versions: list[str] | None = None
     include_prerelease: bool = False
     offline: bool = False
@@ -328,6 +331,12 @@ class TestudosConfig:
     find_links: list[str] = field(default_factory=list)
     no_index: bool = False
     index_strategy: str | None = None
+    # What loading noticed but did not fail on (an unknown key), each naming
+    # the file it is about. Printed by the CLI through print_warning():
+    # `warnings.warn` said neither which file nor which package, appeared
+    # once however many packages shared a typo, and vanished entirely under
+    # PYTHONWARNINGS=ignore -- the same reason versions.py stopped using it.
+    warnings: list[str] = field(default_factory=list, compare=False)
 
     @classmethod
     def from_pyproject(
@@ -349,10 +358,9 @@ class TestudosConfig:
 
         Note:
             If pyproject.toml doesn't exist or doesn't have [tool.testudos],
-            returns a config with default values.
+            returns a config with default values. Unknown keys do not fail
+            the load; they are recorded in ``warnings``.
         """
-        import warnings as warn_module
-
         path = Path(path)
 
         # If file doesn't exist, return defaults
@@ -373,10 +381,9 @@ class TestudosConfig:
             )
 
         # Validate configuration if enabled
+        config_warnings: list[str] = []
         if validate and tool_config:
-            config_warnings = validate_config(tool_config)
-            for warning in config_warnings:
-                warn_module.warn(warning, UserWarning, stacklevel=2)
+            config_warnings = [f"{path}: {w}" for w in validate_config(tool_config)]
 
         # Convert kebab-case keys to snake_case for Python
         return cls(
@@ -402,4 +409,5 @@ class TestudosConfig:
             find_links=tool_config.get("find-links", []),
             no_index=tool_config.get("no-index", False),
             index_strategy=tool_config.get("index-strategy"),
+            warnings=config_warnings,
         )

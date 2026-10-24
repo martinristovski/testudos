@@ -116,6 +116,15 @@ class TestToolAvailable:
 
         assert mock_popen.call_args.args[0] == ["coverage", "--version"]
 
+    @patch("testudos.tools.subprocess.Popen")
+    def test_a_tool_can_be_an_argv(self, mock_popen):
+        """`python -m coverage` is one tool, not a program named that."""
+        mock_popen.return_value = fake_proc()
+
+        tool_available(["/usr/bin/python3", "-m", "coverage"])
+
+        assert mock_popen.call_args.args[0] == ["/usr/bin/python3", "-m", "coverage", "--version"]
+
 
 class TestBothChecksShareTheBehaviour:
     """uv and coverage are looked up the same way and fail the same ways."""

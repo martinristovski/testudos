@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -15,6 +16,7 @@ from testudos.coverage import (
     check_coverage_available,
     clean_coverage_data,
     clear_coverage_data,
+    coverage_command,
     coverage_data_files,
     coverage_data_version,
     ensure_coverage_dir,
@@ -301,6 +303,59 @@ class TestCheckCoverageAvailable:
         """Test when coverage is not available."""
         mock_popen.side_effect = FileNotFoundError()
         assert check_coverage_available() is False
+
+
+class TestCoverageCommand:
+    """Which coverage testudos runs.
+
+    Regression: a bare `coverage` was looked up on PATH, and `uv tool install
+    'testudos[coverage]'` -- the install the README recommends -- puts it in
+    the tool's environment, which is not on PATH. The extra did nothing:
+    `testudos run --coverage` refused to start with coverage installed.
+    """
+
+    def test_testudos_own_interpreter_is_preferred(self):
+        with patch("testudos.coverage.importlib.util.find_spec", return_value=MagicMock()):
+            assert coverage_command() == [sys.executable, "-m", "coverage"]
+
+    def test_path_is_the_fallback_without_the_extra(self):
+        with patch("testudos.coverage.importlib.util.find_spec", return_value=None):
+            assert coverage_command() == ["coverage"]
+
+    @patch("testudos.tools.subprocess.Popen")
+    def test_the_availability_check_asks_that_coverage(self, mock_popen):
+        proc = MagicMock(returncode=0)
+        proc.communicate.return_value = (b"", b"")
+        mock_popen.return_value = proc
+
+        with patch("testudos.coverage.importlib.util.find_spec", return_value=MagicMock()):
+            assert check_coverage_available() is True
+
+        assert mock_popen.call_args.args[0] == [sys.executable, "-m", "coverage", "--version"]
+
+    async def test_combine_runs_that_coverage(self, tmp_path):
+        data_file = ensure_coverage_dir(tmp_path) / ".coverage.3.11"
+        data_file.touch()
+        proc = MagicMock(returncode=0)
+        proc.communicate = AsyncMock(return_value=(b"", b""))
+
+        with (
+            patch("testudos.coverage.importlib.util.find_spec", return_value=MagicMock()),
+            patch(
+                "testudos.coverage.asyncio.create_subprocess_exec", return_value=proc
+            ) as mock_exec,
+        ):
+            await run_coverage_combine(tmp_path, [data_file])
+
+        assert mock_exec.call_args.args[:4] == (sys.executable, "-m", "coverage", "combine")
+
+    def test_a_real_coverage_is_found_this_way(self):
+        """End to end: the dev environment has coverage, and this finds it."""
+        result = subprocess.run(
+            [*coverage_command(), "--version"], capture_output=True, text=True, check=False
+        )
+        assert result.returncode == 0
+        assert "Coverage.py" in result.stdout
 
 
 class TestHostCoverageVersion:

@@ -19,14 +19,24 @@ from rich.markup import escape
 from rich.text import Text
 
 from testudos import ui
-from testudos.cli_common import fail, write_json_or_exit
-from testudos.coverage import CoverageResult, check_coverage_available
+from testudos.cli_common import fail, warn_about_config, write_json_or_exit
+from testudos.coverage import (
+    COVERAGE_MISSING_MESSAGE,
+    CoverageResult,
+    check_coverage_available,
+)
 from testudos.coverage_cli import (
     check_coverage_source,
     handle_coverage_reporting,
     resolve_coverage_settings,
 )
-from testudos.executor import TestResult, TestStatus, executed_versions
+from testudos.executor import (
+    TestResult,
+    TestStatus,
+    executed_versions,
+    format_seconds,
+    resolve_flag,
+)
 from testudos.multi_runner import MultiPackageRunner
 from testudos.output import (
     SCHEMA_VERSION,
@@ -110,14 +120,36 @@ def _timeout_label(multi_runner: MultiPackageRunner, options: RunOptions) -> str
     if options.no_timeout:
         return "disabled"
     if options.timeout:
-        return f"{options.timeout}s per version"
+        return f"{format_seconds(options.timeout)}s per version"
 
     configured = multi_runner.configured_timeouts()
     if not configured:
         return None
     if len(configured) == 1:
-        return f"{next(iter(configured))}s per version, from package configuration"
+        return f"{format_seconds(next(iter(configured)))}s per version, from package configuration"
     return "per-package configuration"
+
+
+def _any_package_parallel(multi_runner: MultiPackageRunner, options: RunOptions) -> bool:
+    """Whether any package will run its versions in parallel.
+
+    Merged per package the way the plan builder merges it: ``--parallel`` or
+    ``--no-parallel`` decides when given, the package's own ``parallel``
+    when not. Combining the two with ``or`` let a configured ``parallel =
+    true`` outvote an explicit ``--no-parallel``, so ``--no-parallel --jobs
+    2`` ran sequentially without the warning the single-package path gives.
+
+    Args:
+        multi_runner: The workspace runner, asked what its packages configure
+        options: The run options the workspace will be run with
+
+    Returns:
+        True when at least one package's versions run in parallel
+    """
+    return any(
+        resolve_flag(options.parallel, multi_runner.get_package_config(pkg.display_name).parallel)
+        for pkg in multi_runner.packages
+    )
 
 
 def _version_mode_label(multi_runner: MultiPackageRunner, options: RunOptions) -> str:
@@ -189,6 +221,8 @@ def run_workspace(request: WorkspaceRequest) -> None:
         )
     except Exception as e:
         fail(f"Initializing multi-package runner: {e}", json_mode=json_mode, output=request.output)
+    for pkg in workspace_config.packages:
+        warn_about_config(multi_runner.get_package_config(pkg.display_name))
 
     # Resolve coverage settings per package: CLI options win, and each
     # package's own [tool.testudos] supplies the rest, exactly as the
@@ -231,8 +265,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
 
     if any_coverage and not options.dry_run and not check_coverage_available():
         fail(
-            "coverage not found. Install with: pip install coverage\n"
-            "Or add coverage to your project dependencies.",
+            COVERAGE_MISSING_MESSAGE,
             json_mode=json_mode,
             output=request.output,
         )
@@ -242,11 +275,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
     # package whose own [tool.testudos] turns parallelism on makes it
     # meaningful, so the warning asks every package rather than the flag.
     if options.max_jobs is not None and not json_mode:
-        any_parallel = options.parallel or any(
-            multi_runner.get_package_config(pkg.display_name).parallel
-            for pkg in workspace_config.packages
-        )
-        if not any_parallel:
+        if not _any_package_parallel(multi_runner, options):
             print_warning(
                 "--jobs has no effect without --parallel; every package runs its "
                 "versions sequentially"
@@ -288,7 +317,9 @@ def run_workspace(request: WorkspaceRequest) -> None:
         pkg_mode = "parallel" if request.parallel_packages else "sequential"
         version_mode = _version_mode_label(multi_runner, options)
 
-        print_info(f"[bold]Testing {len(pkg_names)} packages:[/bold] {', '.join(pkg_names)}")
+        print_info(
+            f"[bold]Testing {len(pkg_names)} packages:[/bold] {escape(', '.join(pkg_names))}"
+        )
         print_info(f"[bold]Mode:[/bold] packages={pkg_mode}, versions={version_mode}")
         if any_coverage:
             print_info("[bold]Coverage:[/bold] enabled")
@@ -301,7 +332,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
         if request.verbose:
             if request.parallel_packages and request.package_jobs:
                 print_info(f"[dim]Max parallel packages:[/dim] {request.package_jobs}")
-            if options.parallel and options.max_jobs:
+            if options.max_jobs and _any_package_parallel(multi_runner, options):
                 print_info(f"[dim]Max parallel versions per package:[/dim] {options.max_jobs}")
         print_info("")
 
@@ -330,7 +361,9 @@ def run_workspace(request: WorkspaceRequest) -> None:
                 if not pkg_result.success:
                     failed_output = pkg_result.get_failed_output()
                     if failed_output:
-                        ui.console.print(f"\n[bold red]Failed output for {pkg_name}:[/bold red]")
+                        ui.console.print(
+                            f"\n[bold red]Failed output for {escape(pkg_name)}:[/bold red]"
+                        )
                         # As Text: test output is not markup. See cli.run().
                         ui.console.print(Text(failed_output))
 
@@ -358,7 +391,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
             versions = executed_versions(pkg_result.results)
 
             if not json_mode:
-                print_info(f"\n[cyan]{pkg_name}:[/cyan]")
+                print_info(f"\n[cyan]{escape(pkg_name)}:[/cyan]")
             coverage_result = handle_coverage_reporting(
                 pkg_path,
                 versions,
@@ -513,7 +546,7 @@ def _display_multi_package_dry_run(
     # along; only this one did not show them.
     for pkg in packages:
         plan, error = plans[pkg.display_name]
-        ui.console.print(f"[bold cyan]{pkg.display_name}[/bold cyan]")
+        ui.console.print(f"[bold cyan]{escape(pkg.display_name)}[/bold cyan]")
         ui.console.print(f"  Path: {escape(str(pkg.path))}")
         if plan is None:
             ui.console.print(Text(f"  Cannot be planned: {error}", style="red"))

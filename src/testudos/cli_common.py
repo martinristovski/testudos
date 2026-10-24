@@ -16,8 +16,9 @@ from typing import NoReturn
 import typer
 
 from testudos import ui
+from testudos.config import TestudosConfig
 from testudos.output import OutputWriteError, build_error_json, write_json_output
-from testudos.ui import print_error
+from testudos.ui import print_error, print_warning
 
 
 def fail(message: str, *, json_mode: bool = False, output: Path | None = None) -> NoReturn:
@@ -73,3 +74,15 @@ def write_json_or_exit(payload: dict[str, object], output: Path | None) -> None:
         write_json_output(payload, output)
     except OutputWriteError as e:
         fail(str(e))
+
+
+def warn_about_config(config: TestudosConfig) -> None:
+    """Print what loading a package's configuration noticed but let through.
+
+    To stderr, so ``--format json`` keeps stdout one document.
+
+    Args:
+        config: A loaded configuration
+    """
+    for warning in config.warnings:
+        print_warning(warning)

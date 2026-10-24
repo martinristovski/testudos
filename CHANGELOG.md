@@ -5,6 +5,51 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.35.0] - 2026-10-24
+
+### Fixed
+- The `coverage` extra now works when testudos is installed with
+  `uv tool install 'testudos[coverage]'`, as the README recommends. testudos
+  looked for a bare `coverage` on `PATH`, and a uv tool exposes only its own
+  entry point, so `testudos run --coverage` refused to start and
+  `testudos coverage combine` reported coverage missing with it installed.
+  Coverage now runs through testudos' own interpreter (`python -m coverage`)
+  when the extra is installed, and falls back to `coverage` on `PATH`. The
+  "coverage not found" message names the extra instead of `pip install
+  coverage`, and the README no longer says `run --coverage` works without it.
+- Error and warning messages are printed as plain text. They were rendered as
+  Rich markup, so `[tool.testudos] must be a table` printed as `must be a
+  table`; and under `--format json` the "uv not found" error document carried
+  a literal `[link]...[/link]`. Package names and paths in the workspace and
+  coverage output are escaped the same way.
+- An unknown `[tool.testudos]` key is reported through testudos' own
+  warning, naming the `pyproject.toml` it is in, once per package. It went
+  through Python's `warnings` module: it named a testudos source line,
+  appeared once however many packages shared the typo, and was silenced by
+  `PYTHONWARNINGS=ignore`.
+- A workspace whose packages all pin `python-versions` no longer looks up the
+  supported versions. It printed a fallback warning about a list nothing used
+  and reported `"version_source": "fallback"`; a runner given explicit
+  versions now never reports a version source, as in single-package mode.
+- `testudos versions` marks a cycle compatible when `requires-python` admits
+  it. The column was read off the test list, so with `python-versions` pinned
+  every other cycle was shown as incompatible.
+- `--no-parallel --jobs N` warns that `--jobs` has no effect in a workspace
+  too. A package's configured `parallel = true` silenced the warning, though
+  `--no-parallel` had made the run sequential.
+- Timeouts print as `300s`, not `300.0s`, in the plan, the run header, the
+  workspace summary and the timed-out message.
+- pytest no longer tries to collect `TestResult`, `TestStatus`, `TestRunner`
+  and `TestudosConfig` from the test modules that import them, which printed a
+  `PytestCollectionWarning` for each.
+
+### Changed
+- `TestudosConfig` has a `warnings` field holding the unknown-key messages,
+  and `tool_available()` accepts an argv as well as a command name.
+- `CLAUDE.md` no longer says command validation rejects shell metacharacters
+  (that filter was removed), and `just ci` is described with the network-test
+  step it runs.
+
 ## [0.34.1] - 2026-10-24
 
 ### Security

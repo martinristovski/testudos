@@ -706,6 +706,25 @@ def _resolvable_release(version: SupportedVersion) -> str | None:
     return parsed.with_patch()
 
 
+def admits(specifier: SpecifierSet, version: SupportedVersion, *, prereleases: bool) -> bool:
+    """Whether ``requires-python`` admits a cycle, as uv would install it.
+
+    The one place a cycle is matched against the specifier, so that
+    ``testudos versions`` says "compatible" about exactly the cycles a run
+    would accept.
+
+    Args:
+        specifier: The project's ``requires-python``
+        version: The cycle to check
+        prereleases: Whether a pre-release candidate may match
+
+    Returns:
+        True when the specifier admits the cycle's resolvable release
+    """
+    candidate = _resolvable_release(version)
+    return candidate is not None and specifier.contains(candidate, prereleases=prereleases)
+
+
 def resolve_test_versions(
     pyproject_path: Path | str = "pyproject.toml",
     explicit_versions: list[str] | None = None,
@@ -770,10 +789,7 @@ def resolve_test_versions(
     for version in supported:
         if version.prerelease and not include_prerelease:
             continue
-        candidate = _resolvable_release(version)
-        if candidate is None:
-            continue
-        if specifier.contains(candidate, prereleases=include_prerelease):
+        if admits(specifier, version, prereleases=include_prerelease):
             compatible.append(version.cycle)
 
     if not compatible:

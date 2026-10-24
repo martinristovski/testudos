@@ -46,16 +46,20 @@ uv tool install testudos    # recommended
 pip install testudos
 ```
 
-To use `testudos coverage combine` and `testudos coverage report`, which shell
-out to coverage.py on your machine, install the extra:
+Coverage needs coverage.py on your machine as well as in the test
+environments: `testudos run --coverage` combines and reports the data with it,
+and so do `testudos coverage combine` and `testudos coverage report`. Install
+the extra:
 
 ```bash
 uv tool install 'testudos[coverage]'
 pip install 'testudos[coverage]'
 ```
 
-Collecting coverage during `testudos run` does **not** need this — each
-isolated environment gets its own copy of coverage.
+testudos runs the coverage installed alongside it, so the extra works under
+`uv tool install`, which keeps it out of your `PATH`. Without the extra, a
+`coverage` on `PATH` is used instead. Each isolated environment gets its own
+copy too, pinned to the same version so the data files stay readable.
 
 ### Requirements
 
@@ -332,7 +336,7 @@ git clone https://github.com/martinristovski/testudos.git
 cd testudos
 uv sync --extra dev
 
-just ci            # lint, type-check, test, dogfood, version check
+just ci            # lint, type-check, test, network tests, dogfood, version check
 just test          # pytest with coverage
 just fix           # auto-fix lint and formatting
 just dogfood       # run testudos on itself

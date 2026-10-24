@@ -429,6 +429,10 @@ def validate_index_strategy(strategy: str) -> str:
 class TestStatus(Enum):
     """Status of a test run."""
 
+    # Named Test*, so pytest tried to collect it from every test module that
+    # imports it, with a PytestCollectionWarning each time.
+    __test__ = False
+
     PENDING = "pending"
     RUNNING = "running"
     PASSED = "passed"
@@ -451,6 +455,9 @@ class TestResult:
             was reached. Skipped versions are not successes, but they are
             not failures either, and reports distinguish the two.
     """
+
+    # Not a test class, whatever pytest makes of the name. See TestStatus.
+    __test__ = False
 
     version: str
     success: bool
@@ -512,6 +519,22 @@ async def _terminate_process_group_async(
     finally:
         if pgid is not None:
             signal_group(pgid, signal.SIGKILL)
+
+
+def format_seconds(seconds: float) -> str:
+    """A duration in seconds as a person would write it: 300, not 300.0.
+
+    ``--timeout`` is a float, so the flag's ``300`` arrived as ``300.0`` and
+    was printed that way, while the same value from ``timeout = 300`` in
+    config printed as ``300``.
+
+    Args:
+        seconds: The duration
+
+    Returns:
+        The number without a redundant ``.0``
+    """
+    return str(int(seconds)) if float(seconds).is_integer() else str(seconds)
 
 
 def check_uv_available() -> bool:
@@ -758,9 +781,10 @@ def build_test_command(plan: RunPlan, version: str) -> list[str]:
     executor and the dry-run preview go through it, so what is printed is
     always what would be run.
 
-    All inputs are validated before building the command to prevent
-    injection attacks, even though subprocess.run() without shell=True
-    is already safe against shell injection.
+    Inputs are validated before the command is built, to catch values that
+    would otherwise produce a confusing uv failure. That is not a security
+    boundary: the argv runs with ``shell=False``, so there is no shell for a
+    metacharacter to reach (see the module docstring).
 
     Args:
         plan: The execution plan supplying the command, args and uv options
@@ -971,7 +995,7 @@ def run_single_test(plan: RunPlan, version: str, *, capture_output: bool = False
             err_bytes = drain_timeout.stderr or b""
 
         stdout, stderr = _decoded(out_bytes), _decoded(err_bytes)
-        timed_out = f"Test timed out after {plan.timeout} seconds"
+        timed_out = f"Test timed out after {format_seconds(plan.timeout or 0)} seconds"
         return TestResult(
             version=version,
             success=False,
@@ -1202,7 +1226,7 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
                     ),
                     timeout=TERMINATE_GRACE_PERIOD,
                 )
-            timed_out = f"Test timed out after {plan.timeout} seconds"
+            timed_out = f"Test timed out after {format_seconds(plan.timeout or 0)} seconds"
             printed = stderr_buf.text()
             return TestResult(
                 version=version,

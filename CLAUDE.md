@@ -28,7 +28,7 @@
 Use `just` for all development tasks:
 
 ```bash
-just ci              # Full CI: lint, type-check, test, dogfood, check-version
+just ci              # Full CI: lint, type-check, test, network-test, dogfood, check-version
 just lint            # ruff check + format check
 just type-check      # mypy src/
 just test            # pytest with coverage
@@ -62,7 +62,7 @@ src/testudos/
 ├── multi_runner.py   # Multi-package orchestration
 ├── workspace.py      # Workspace/monorepo data structures
 ├── output.py         # --format json payload
-├── cli_common.py     # Shared CLI exit paths: error message, JSON error document, JSON writer
+├── cli_common.py     # Shared CLI exit paths: error message, JSON error document, JSON writer, config warnings
 └── tools.py          # Pre-flight checks for uv/coverage, and process-tree termination
 
 tests/                # mirrors src/, plus conftest.py and test_timeout.py
@@ -91,7 +91,9 @@ docs/ARCHITECTURE.md  # Single design reference, with a decision log
    (`TestResult`, `CoverageResult`) for problems that are part of the outcome.
    Do not add exception types nothing raises.
 
-4. **Security:** Subprocess calls use list-based arguments (no `shell=True`); command validation rejects shell metacharacters
+4. **Security:** Subprocess calls use list-based arguments (no `shell=True`), which is the whole
+   control. Validation is not a second boundary: it catches values uv would misread (a leading
+   `-`, a malformed version or requirement). Test arguments are passed through unfiltered
 
 5. **Caching:** File-based JSON cache at `~/.cache/testudos/` with 24-hour TTL
 

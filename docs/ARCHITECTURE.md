@@ -27,7 +27,7 @@ The approach is drawn from:
 | `cli.py` | Typer commands, option parsing, output routing |
 | `multi_cli.py` | The workspace half of the CLI: `WorkspaceRequest`, display |
 | `coverage_cli.py` | Coverage settings, report rendering, `coverage` subcommands |
-| `cli_common.py` | Ending a run: the error message, and the JSON error document |
+| `cli_common.py` | Ending a run: the error message, and the JSON error document; printing config warnings |
 | `runner.py` | `TestRunner`: version resolution and run orchestration |
 | `executor.py` | `RunOptions` → `RunPlan` resolution, command construction, validation, subprocess execution |
 | `versions.py` | endoflife.date fetch, caching, version resolution |
@@ -275,8 +275,12 @@ anything else the suite needs comes from `test-dependencies` / `--with`.
 
 With `--coverage`, the command becomes
 `coverage run --data-file=… --source=… --branch -m pytest`, and `coverage` is
-added to the environment too — pinned to the version on the host's `PATH`,
-because that is the copy that will `combine` and `report` the data. Data files
+added to the environment too — pinned to the host's version, because that is
+the copy that will `combine` and `report` the data. The host's copy is
+`coverage_command()`: testudos' own interpreter (`python -m coverage`) when the
+`coverage` extra is installed, else `coverage` on `PATH`. A bare `PATH` lookup
+alone made the extra useless under `uv tool install`, which exposes only
+testudos' own entry point. Data files
 carry a schema version and a newer writer cannot be read by an older reader, so
 an unpinned `coverage` (whatever is newest on PyPI that day) breaks against a
 host copy that has fallen behind. When the host copy cannot be interrogated the
@@ -541,6 +545,8 @@ worse than no exception type.
 | 2026-08 | The async executor owns its read buffers | `communicate()` accumulates into a list local to the call, so the cancellation a timeout performs threw away everything the suite had printed — on the path `--parallel` and every workspace run take. |
 | 2026-08 | Coverage is reported even when a version fails | Gating on a clean run meant `--coverage-fail-under` never fired on a build that had any other failure, so a coverage regression could hide behind one. The report names the versions it covers instead. |
 | 2026-10 | Python 3.11+ | 3.10 reached end of life on 2026-10-01, the reason for supporting it was that it had not, and testudos tests only supported cycles. Dropping it removed `tomli` and its import shims. Testing a project on 3.10 still works: uv supplies the interpreter. |
+| 2026-10 | Messages are plain text, never markup | `print_error`/`print_warning` are almost always handed an exception, a path or a tool's output. Rendered as markup, `[tool.testudos]` vanished as a style tag, and the markup that testudos itself wrote leaked into the JSON error document. |
+| 2026-10 | Config warnings are printed by the CLI | `warnings.warn` named a testudos source line instead of the pyproject.toml, printed once per typo however many packages shared it, and was silenced by `PYTHONWARNINGS=ignore`. `config` cannot print -- it sits below the presentation layer -- so it records them and the CLI reports them. |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---

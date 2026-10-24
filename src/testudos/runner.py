@@ -49,6 +49,9 @@ class TestRunner:
         results = runner.run(RunOptions(parallel=True))
     """
 
+    # Not a test class, whatever pytest makes of the name.
+    __test__ = False
+
     def __init__(
         self,
         project_path: Path,
@@ -147,8 +150,12 @@ class TestRunner:
 
         None until ``versions`` has been resolved, and for a run given
         explicit versions -- there is no chain to report on when the user
-        named the versions.
+        named the versions. That holds even when a caller handed this runner
+        a fetched list anyway (a workspace shares one between its packages):
+        an explicit matrix did not come from it.
         """
+        if self._explicit_versions or self._config.python_versions:
+            return None
         return self._version_source
 
     @property

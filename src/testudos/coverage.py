@@ -11,10 +11,12 @@ The coverage workflow:
 """
 
 import asyncio
+import importlib.util
 import json
 import re
 import shutil
 import subprocess
+import sys
 import tomllib
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -33,6 +35,14 @@ COVERAGE_DIR = ".testudos/coverage"
 # not a generation failure: the report exists, and testudos' own
 # --coverage-fail-under is the threshold testudos judges a run by.
 THRESHOLD_NOT_MET = 2
+
+# What to tell someone whose machine has no coverage testudos can run. The
+# extra is the documented way to get one, and it is what coverage_command()
+# finds; a bare `pip install coverage` only helps if it lands on PATH.
+COVERAGE_MISSING_MESSAGE = (
+    "coverage not found. Install testudos with the coverage extra: "
+    "uv tool install 'testudos[coverage]' (or pip install 'testudos[coverage]')"
+)
 
 # Directories that are never the code under measurement, so a layout scan
 # must not offer them as a coverage source.
@@ -295,11 +305,32 @@ def detect_coverage_source(project_path: Path) -> list[str]:
     return ["src"]
 
 
+def coverage_command() -> list[str]:
+    """The argv prefix that runs the host's coverage.
+
+    testudos' own interpreter comes first. ``uv tool install
+    'testudos[coverage]'`` -- the install the README recommends -- puts
+    coverage in the tool's environment and exposes only testudos' own entry
+    point, so a bare ``coverage`` looked up on PATH was not found and the
+    extra did nothing: ``testudos run --coverage`` refused to start and
+    ``testudos coverage combine`` reported coverage missing, with it
+    installed one directory away. ``coverage`` on PATH remains the fallback
+    for an install without the extra.
+
+    Returns:
+        ``[sys.executable, "-m", "coverage"]`` when coverage is importable
+        here, else ``["coverage"]``
+    """
+    if importlib.util.find_spec("coverage") is not None:
+        return [sys.executable, "-m", "coverage"]
+    return ["coverage"]
+
+
 def _run_coverage_version() -> str | None:
     """Ask the host's ``coverage`` for its version string."""
     try:
         result = subprocess.run(
-            ["coverage", "--version"],
+            [*coverage_command(), "--version"],
             capture_output=True,
             text=True,
             timeout=TOOL_CHECK_TIMEOUT,
@@ -362,7 +393,7 @@ def check_coverage_available() -> bool:
     Returns:
         True if coverage is available, False otherwise
     """
-    return tool_available("coverage")
+    return tool_available(coverage_command())
 
 
 def ensure_coverage_dir(working_dir: Path) -> Path:
@@ -464,7 +495,7 @@ def _with_skew_hint(error: str) -> str:
     if "schema" not in error and "Couldn't use data file" not in error:
         return error
     version = host_coverage_version()
-    named = f"coverage {version}" if version else "the coverage on PATH"
+    named = f"coverage {version}" if version else "the host's coverage"
     return (
         f"{error.rstrip()}\n"
         f"This usually means the coverage that wrote the data is a different "
@@ -526,7 +557,7 @@ async def run_coverage_combine(
     try:
         # Run coverage combine
         proc = await asyncio.create_subprocess_exec(
-            "coverage",
+            *coverage_command(),
             "combine",
             *(["--keep"] if keep else []),
             f"--data-file={combined_path}",
@@ -570,7 +601,7 @@ async def run_coverage_combine(
     except FileNotFoundError:
         return CoverageResult(
             success=False,
-            error="coverage command not found. Install with: pip install coverage",
+            error=COVERAGE_MISSING_MESSAGE,
         )
 
 
@@ -670,7 +701,7 @@ async def _generate_single_report(
     coverage_dir = ensure_coverage_dir(working_dir)
     report_paths: dict[str, Path] = {}
 
-    cmd = ["coverage"]
+    cmd = coverage_command()
 
     if fmt in ("term", "term-missing"):
         cmd.append("report")
@@ -733,7 +764,7 @@ async def _generate_single_report(
     except FileNotFoundError:
         return CoverageResult(
             success=False,
-            error="coverage command not found. Install with: pip install coverage",
+            error=COVERAGE_MISSING_MESSAGE,
         )
 
 
@@ -765,7 +796,7 @@ async def _get_coverage_summary(working_dir: Path, data_file: Path) -> CoverageS
     """
     try:
         proc = await asyncio.create_subprocess_exec(
-            "coverage",
+            *coverage_command(),
             "json",
             f"--data-file={data_file}",
             "-o",

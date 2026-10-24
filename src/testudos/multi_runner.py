@@ -182,9 +182,14 @@ class MultiPackageRunner:
         # ``offline = true`` could not be turned off: --no-offline (or
         # TESTUDOS_OFFLINE=0) left the runner saying it was online while the
         # list it was handed had been fetched offline.
+        #
+        # Only for packages that auto-detect. One that pins python-versions
+        # never reads the list, and fetching it anyway printed a fallback
+        # warning about a matrix nothing used -- and reported that fallback
+        # as the workspace's version_source.
         if self._explicit_versions is None:
             for pkg in self.config.packages:
-                if pkg.display_name in config_errors:
+                if pkg.display_name in config_errors or configs[pkg.display_name].python_versions:
                     continue
                 effective_offline = resolve_flag(self._offline, configs[pkg.display_name].offline)
                 if effective_offline not in supported_by_offline:

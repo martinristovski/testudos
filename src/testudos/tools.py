@@ -14,6 +14,7 @@ import contextlib
 import os
 import signal
 import subprocess
+from collections.abc import Sequence
 
 # Generous for a `--version` call, and short enough that a tool which hangs
 # fails the check rather than the run. Nothing has started at this point, so
@@ -93,7 +94,7 @@ def terminate_process_group(proc: subprocess.Popen[bytes], *, interrupted: bool 
         signal_group(pgid, signal.SIGKILL)
 
 
-def tool_available(command: str, *, timeout: float = TOOL_CHECK_TIMEOUT) -> bool:
+def tool_available(command: str | Sequence[str], *, timeout: float = TOOL_CHECK_TIMEOUT) -> bool:
     """Whether ``command --version`` runs and succeeds.
 
     Every failure means "not usable", never an exception: this check exists
@@ -110,15 +111,17 @@ def tool_available(command: str, *, timeout: float = TOOL_CHECK_TIMEOUT) -> bool
     ``+x`` bit.)
 
     Args:
-        command: The executable to look for
+        command: The executable to look for, or the argv that runs it (e.g.
+            ``[sys.executable, "-m", "coverage"]``)
         timeout: Seconds to wait for it to report its version
 
     Returns:
         True if the tool ran and exited 0
     """
+    argv = [command] if isinstance(command, str) else list(command)
     try:
         proc = subprocess.Popen(
-            [command, "--version"],
+            [*argv, "--version"],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             # Its own process group, for the same reason the executor spawns
