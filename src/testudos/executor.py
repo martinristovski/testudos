@@ -517,6 +517,8 @@ class TestResult:
             of ``duration``, which measures the tests
         setup_failed: True when uv could not provide the interpreter or
             install the environment, so no test ran
+        junit_xml: Where this version's JUnit XML report was written, when
+            one was asked for
     """
 
     # Not a test class, whatever pytest makes of the name. See TestStatus.
@@ -532,6 +534,7 @@ class TestResult:
     python: str | None = None
     setup_duration: float | None = None
     setup_failed: bool = False
+    junit_xml: str | None = None
 
     @property
     def output_truncated(self) -> bool:
@@ -669,6 +672,7 @@ class RunOptions:
         setup: Whether to run the setup phase before each version's tests,
             or None to take whatever the configuration says
         setup_timeout: Timeout in seconds for each version's setup phase
+        junit_xml: Directory for a JUnit XML report per version
     """
 
     parallel: bool | None = None
@@ -696,6 +700,7 @@ class RunOptions:
     capture_output: bool = False
     setup: bool | None = None
     setup_timeout: float | None = None
+    junit_xml: str | None = None
 
 
 def _copy_list(values: list[str] | None) -> list[str] | None:
@@ -705,6 +710,28 @@ def _copy_list(values: list[str] | None) -> list[str] | None:
     empty list means "nothing configured" everywhere these are read.
     """
     return list(values) if values else None
+
+
+def _junit_dir(value: str | None) -> Path | None:
+    return Path(value).expanduser() if value else None
+
+
+def junit_path(working_dir: Path, junit_dir: Path, version: str) -> Path:
+    """Where one version's JUnit XML report goes.
+
+    A relative directory is inside each package, the way coverage data is, so
+    a workspace's packages never overwrite each other. An absolute one is
+    shared, so each package gets a subdirectory named after its own.
+    """
+    if junit_dir.is_absolute():
+        return junit_dir / working_dir.name / f"{version}.xml"
+    return working_dir / junit_dir / f"{version}.xml"
+
+
+def runs_pytest(command_parts: list[str]) -> bool:
+    """Whether a test command is pytest, which writes JUnit XML itself."""
+    program, *rest = command_parts
+    return program == "pytest" or (program in PYTHON_COMMANDS and rest[:2] == ["-m", "pytest"])
 
 
 def _merged(configured: list[str], requested: list[str] | None) -> list[str]:
@@ -808,6 +835,8 @@ class RunPlan:
             interpreter and environment and reports the exact interpreter.
             Off for a plan built directly; on by default from options.
         setup_timeout: Timeout in seconds for one version's setup phase
+        junit_dir: Where each version's JUnit XML report goes, when asked
+            for (see :func:`junit_path`)
         command_args: The argv list that will be executed, per version
         commands: Shell-quoted rendering of ``command_args``, for display
         setup_commands: Shell-quoted setup commands, per version, when
@@ -839,6 +868,7 @@ class RunPlan:
     index_strategy: str | None = None
     setup: bool = False
     setup_timeout: float | None = None
+    junit_dir: Path | None = None
     command_args: list[list[str]] = field(init=False, default_factory=list)
     commands: list[str] = field(init=False, default_factory=list)
     setup_commands: list[str] = field(init=False, default_factory=list)
@@ -945,6 +975,7 @@ class RunPlan:
             index_strategy=options.index_strategy or config.index_strategy,
             setup=resolve_flag(options.setup, config.setup),
             setup_timeout=options.setup_timeout or config.setup_timeout or DEFAULT_SETUP_TIMEOUT,
+            junit_dir=_junit_dir(options.junit_xml or config.junit_xml),
         )
 
 
@@ -1127,6 +1158,13 @@ def build_test_command(plan: RunPlan, version: str) -> list[str]:
 
     cmd.extend(plan.test_args)
 
+    # After the user's own arguments, so this report path wins over one they
+    # pass themselves. A suite that is not pytest gets a report written by
+    # testudos instead, after the run (testudos.junit).
+    if plan.junit_dir is not None and runs_pytest(command_parts):
+        report = junit_path(plan.working_dir, plan.junit_dir, version)
+        cmd.extend([f"--junitxml={report}", "-o", f"junit_suite_name=python-{version}"])
+
     return cmd
 
 
@@ -1195,6 +1233,10 @@ def run_single_test(plan: RunPlan, version: str, *, capture_output: bool = False
     """
     if plan.coverage:
         prepare_coverage_run(plan.working_dir or Path("."))
+    if plan.junit_dir is not None:
+        # Gone before the run, so a report that exists afterwards is this
+        # run's: a version whose suite never wrote one gets testudos' own.
+        junit_path(plan.working_dir, plan.junit_dir, version).unlink(missing_ok=True)
 
     python: str | None = None
     setup_duration: float | None = None
@@ -1533,6 +1575,10 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
     """
     if plan.coverage:
         prepare_coverage_run(plan.working_dir or Path("."))
+    if plan.junit_dir is not None:
+        # Gone before the run, so a report that exists afterwards is this
+        # run's: a version whose suite never wrote one gets testudos' own.
+        junit_path(plan.working_dir, plan.junit_dir, version).unlink(missing_ok=True)
 
     python: str | None = None
     setup_duration: float | None = None

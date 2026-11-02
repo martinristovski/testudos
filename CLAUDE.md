@@ -61,6 +61,8 @@ src/testudos/
 ├── multi_runner.py   # Multi-package orchestration
 ├── workspace.py      # Workspace/monorepo data structures
 ├── output.py         # --format json payload
+├── github.py         # GitHub Actions groups, annotations, job summary
+├── junit.py          # JUnit XML for versions pytest wrote none for
 ├── cli_common.py     # Shared CLI exit paths: error message, JSON error document, JSON writer, config warnings
 └── tools.py          # Pre-flight checks for uv/coverage, and process-tree termination
 

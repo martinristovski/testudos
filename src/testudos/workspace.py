@@ -6,11 +6,16 @@ packages in a workspace or monorepo setup.
 
 from __future__ import annotations
 
+import contextlib
 import os
+import subprocess
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from packaging.requirements import InvalidRequirement, Requirement
+from packaging.utils import canonicalize_name
 
 from testudos.python_version import version_sort_key
 from testudos.ui import print_debug
@@ -452,3 +457,140 @@ class WorkspaceConfig:
             errors.append("max_package_workers must be at least 1")
 
         return errors
+
+
+# How long one git query may take. Generous for `git diff` on a large
+# repository, short enough that a hung git fails the run rather than stalls it.
+_GIT_TIMEOUT = 60.0
+
+
+class ChangeDetectionError(ValueError):
+    """``--changed-since`` could not work out what changed."""
+
+
+def _git(root: Path, *args: str) -> str:
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True,
+            text=True,
+            timeout=_GIT_TIMEOUT,
+            check=True,
+        )
+    except FileNotFoundError as e:
+        raise ChangeDetectionError("--changed-since needs git, which was not found") from e
+    except subprocess.CalledProcessError as e:
+        raise ChangeDetectionError(
+            f"git {' '.join(args)} failed: {(e.stderr or '').strip() or e}"
+        ) from e
+    except subprocess.TimeoutExpired as e:
+        raise ChangeDetectionError(f"git {' '.join(args)} timed out") from e
+    return completed.stdout
+
+
+def _changed_files(start: Path, ref: str) -> list[Path]:
+    """Files that differ from where the current branch left ``ref``.
+
+    Against the merge base, as a pull request's diff is, so commits that
+    landed on ``ref`` since the branch was cut do not count as this branch's
+    changes. Uncommitted and untracked files count: locally they are the
+    change being tested.
+    """
+    root = Path(_git(start, "rev-parse", "--show-toplevel").strip())
+    base = _git(root, "merge-base", ref, "HEAD").strip()
+    names = _git(root, "diff", "--name-only", base).splitlines()
+    names += _git(root, "ls-files", "--others", "--exclude-standard").splitlines()
+    return [(root / name).resolve() for name in names if name]
+
+
+def _dependency_names(pyproject: dict[str, object]) -> set[str]:
+    """Every package a pyproject.toml depends on, by canonical name."""
+    project = pyproject.get("project")
+    project = project if isinstance(project, dict) else {}
+    requirements: list[object] = list(project.get("dependencies") or [])
+    for extra in (project.get("optional-dependencies") or {}).values():
+        requirements += list(extra or [])
+    groups = pyproject.get("dependency-groups")
+    for group in (groups if isinstance(groups, dict) else {}).values():
+        requirements += list(group or [])
+
+    names: set[str] = set()
+    for requirement in requirements:
+        if not isinstance(requirement, str):
+            continue  # an {include-group = ...} entry
+        with contextlib.suppress(InvalidRequirement):
+            names.add(canonicalize_name(Requirement(requirement).name))
+    tool = pyproject.get("tool")
+    uv = tool.get("uv") if isinstance(tool, dict) else None
+    sources = uv.get("sources") if isinstance(uv, dict) else None
+    if isinstance(sources, dict):
+        names.update(canonicalize_name(name) for name in sources)
+    return names
+
+
+def _read_pyproject(path: Path) -> dict[str, object]:
+    try:
+        with open(path / "pyproject.toml", "rb") as f:
+            return tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+
+
+def changed_packages(paths: list[Path], ref: str) -> tuple[list[Path], list[Path]]:
+    """Split packages into those a change since ``ref`` affects, and the rest.
+
+    A package is affected when a file inside it changed, or when it depends
+    -- directly or through other packages here -- on one that is: a change to
+    a shared library tests its consumers too. A change outside every package
+    (a root lockfile, shared configuration, CI itself) affects all of them,
+    since nothing here can tell what it reaches.
+
+    Args:
+        paths: The packages, as resolved directories
+        ref: The git ref the change is measured from, e.g. ``origin/main``
+
+    Returns:
+        The affected packages and the unaffected ones, each in input order
+
+    Raises:
+        ChangeDetectionError: If git is missing, this is not a repository, or
+            ``ref`` does not exist
+    """
+    if not paths:
+        return [], []
+    packages = sorted((p.resolve() for p in paths), key=lambda p: len(p.parts), reverse=True)
+
+    touched: set[Path] = set()
+    for changed in _changed_files(paths[0], ref):
+        owner = next((p for p in packages if changed.is_relative_to(p)), None)
+        if owner is None:
+            return list(paths), []
+        touched.add(owner)
+
+    # Package name -> path, and what each package depends on, for the
+    # packages being tested; a dependency on anything else is not followed.
+    data = {p: _read_pyproject(p) for p in packages}
+    by_name: dict[str, Path] = {}
+    for path, pyproject in data.items():
+        project = pyproject.get("project")
+        name = project.get("name") if isinstance(project, dict) else None
+        if isinstance(name, str):
+            by_name[canonicalize_name(name)] = path
+    depends_on = {
+        path: {by_name[n] for n in _dependency_names(pyproject) if n in by_name}
+        for path, pyproject in data.items()
+    }
+
+    affected = set(touched)
+    grew = True
+    while grew:
+        grew = False
+        for path, dependencies in depends_on.items():
+            if path not in affected and dependencies & affected:
+                affected.add(path)
+                grew = True
+
+    return (
+        [p for p in paths if p.resolve() in affected],
+        [p for p in paths if p.resolve() not in affected],
+    )

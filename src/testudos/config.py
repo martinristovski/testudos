@@ -77,6 +77,11 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
         False,
         "timeout in seconds for each version's setup (default 900)",
     ),
+    "junit-xml": (
+        (str, type(None)),
+        False,
+        "directory for a JUnit XML report per Python version (relative to the package)",
+    ),
     "parallel": (bool, False, "whether to run tests in parallel"),
     "max-jobs": ((int, type(None)), False, "maximum number of parallel jobs"),
     "max-concurrency": (
@@ -414,6 +419,7 @@ class TestudosConfig:
     exclude_newer: str | None = None
     setup: bool = True
     setup_timeout: float | None = None
+    junit_xml: str | None = None
     parallel: bool = False
     max_jobs: int | None = None
     max_concurrency: int | None = None
@@ -504,6 +510,7 @@ class TestudosConfig:
             exclude_newer=tool_config.get("exclude-newer"),
             setup=tool_config.get("setup", True),
             setup_timeout=tool_config.get("setup-timeout"),
+            junit_xml=tool_config.get("junit-xml"),
             parallel=tool_config.get("parallel", False),
             max_jobs=tool_config.get("max-jobs"),
             max_concurrency=tool_config.get("max-concurrency"),

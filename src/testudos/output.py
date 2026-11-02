@@ -50,6 +50,8 @@ def _version_results_json(results: dict[str, TestResult]) -> dict[str, object]:
             entry["setup_duration"] = result.setup_duration
         if result.setup_failed:
             entry["setup_failed"] = True
+        if result.junit_xml is not None:
+            entry["junit_xml"] = result.junit_xml
         if result.output_truncated:
             # The captured streams are capped, so a consumer is told when it
             # is not seeing everything the suite printed.

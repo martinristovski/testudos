@@ -14,7 +14,7 @@ from typing import Annotated, ParamSpec
 import click
 import typer
 
-from testudos import ui
+from testudos import github, ui
 from testudos.cli_common import (
     EXIT_INTERRUPTED,
     EXIT_USAGE,
@@ -33,6 +33,7 @@ from testudos.executor import (
 )
 from testudos.multi_cli import WorkspaceRequest, run_workspace
 from testudos.output import (
+    SCHEMA_VERSION,
     build_versions_json,
 )
 from testudos.runner import RunOptions, TestRunner
@@ -48,7 +49,7 @@ from testudos.versions import (
     compatibility_check,
     get_supported_versions_with_source,
 )
-from testudos.workspace import WorkspaceConfig
+from testudos.workspace import ChangeDetectionError, WorkspaceConfig, changed_packages
 
 # Create the typer app
 app = typer.Typer(
@@ -149,6 +150,8 @@ def _workspace_request(
     format: str,
     output: Path | None,
     single: bool,
+    changed_since: str | None = None,
+    not_affected: list[Path] | None = None,
 ) -> WorkspaceRequest:
     """Wrap already-built run options in the workspace-scoped ones.
 
@@ -200,6 +203,8 @@ def _workspace_request(
         format=format,
         output=output,
         single=single,
+        changed_since=changed_since,
+        not_affected=not_affected or [],
     )
 
 
@@ -534,6 +539,33 @@ def run(
             help="Index resolution strategy (first-index/unsafe-first-match/unsafe-best-match)",
         ),
     ] = None,
+    changed_since: Annotated[
+        str | None,
+        typer.Option(
+            "--changed-since",
+            envvar="TESTUDOS_CHANGED_SINCE",
+            help="Test only the packages affected by changes since this git ref "
+            "(e.g. origin/main), and the packages that depend on them",
+        ),
+    ] = None,
+    junit_xml: Annotated[
+        str | None,
+        typer.Option(
+            "--junit-xml",
+            envvar="TESTUDOS_JUNIT_XML",
+            help="Write a JUnit XML report per Python version into this directory "
+            "(relative paths are inside each package)",
+        ),
+    ] = None,
+    ci_format: Annotated[
+        str,
+        typer.Option(
+            "--ci-format",
+            envvar="TESTUDOS_CI_FORMAT",
+            help="CI integration: 'github' writes log groups, annotations and a job "
+            "summary; 'auto' does so when GITHUB_ACTIONS=true; 'none' never",
+        ),
+    ] = "auto",
     format: Annotated[
         str,
         typer.Option(
@@ -596,6 +628,13 @@ def run(
 
     if output is not None and not json_mode:
         fail("--output is only supported with --format json", code=EXIT_USAGE)
+
+    if ci_format not in github.CI_FORMATS:
+        fail(
+            f"Invalid --ci-format '{ci_format}'. Must be one of: {', '.join(github.CI_FORMATS)}",
+            code=EXIT_USAGE,
+        )
+    github.configure(ci_format)
 
     # testudos is supported on Linux and macOS. Elsewhere the tree under `uv`
     # cannot be signalled as a group, so a timeout or an interrupt stops `uv`
@@ -663,6 +702,7 @@ def run(
         capture_output=json_mode,
         setup=setup,
         setup_timeout=setup_timeout,
+        junit_xml=junit_xml,
     )
 
     # Every run takes the same path from here: --discover finds the
@@ -688,6 +728,36 @@ def run(
     else:
         paths = [path]
 
+    # Only what a change since the ref reaches, when asked: in a monorepo,
+    # re-testing every package on every Python for every pull request is most
+    # of what CI spends.
+    not_affected: list[Path] = []
+    if changed_since:
+        try:
+            paths, not_affected = changed_packages(paths, changed_since)
+        except ChangeDetectionError as e:
+            fail(
+                f"{e}. A shallow clone may not have {changed_since}: fetch it first "
+                "(actions/checkout with fetch-depth: 0)",
+                json_mode=json_mode,
+                output=output,
+                code=EXIT_USAGE,
+            )
+        if not paths:
+            names = ", ".join(p.name for p in not_affected)
+            if json_mode:
+                write_json_or_exit(
+                    {
+                        "schema": SCHEMA_VERSION,
+                        "success": True,
+                        "not_affected": [str(p) for p in not_affected],
+                    },
+                    output,
+                )
+            if not (json_mode and output is None):
+                print_info(f"Nothing affected by changes since {changed_since} ({names}).")
+            return
+
     # Check uv is available (skip for dry-run)
     if not dry_run and not check_uv_available():
         fail(UV_MISSING_MESSAGE, json_mode=json_mode, output=output)
@@ -711,7 +781,9 @@ def run(
             # One package named, and not found by --discover: shown and run
             # as a single package, with its output streamed and its own
             # results table and JSON shape.
-            single=len(paths) == 1 and not discover,
+            single=len(paths) == 1 and not discover and not not_affected,
+            changed_since=changed_since,
+            not_affected=not_affected,
         )
     )
 
