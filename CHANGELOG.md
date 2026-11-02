@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.56.1] - 2026-11-02
+
+### Added
+- README: a recommended GitHub Actions setup for organisations -- one
+  copy-pasteable baseline of settings, and what each buys: a central matrix,
+  pinning, time limits, early warning without blocked merges, monorepos, and
+  exit codes outside GitHub (#268).
+- `docs/workflow-templates/`: a starter workflow and its metadata for an
+  organisation's `.github` repository, calling the reusable workflow (#268).
+
 ## [0.56.0] - 2026-11-02
 
 ### Added

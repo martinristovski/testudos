@@ -590,6 +590,56 @@ test:
 `--format json` adds the packages, their versions and what `--changed-since`
 left out.
 
+#### For an organisation
+
+A baseline for testing many repositories the same way. With the reusable
+workflow, the matrix, the pins and the credentials are inputs; in a job of your
+own, the same settings are environment variables:
+
+```yaml
+concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+env:
+  TESTUDOS_PYTHON_VERSIONS: ${{ vars.PYTHON_MATRIX }}   # one org-level variable decides the matrix
+  TESTUDOS_STRICT_VERSIONS: "1"                          # never test the bundled guess
+  TESTUDOS_PYTHON_PREFERENCE: only-managed               # the same interpreter on every runner
+  TESTUDOS_LOCKED: "1"                                   # a stale uv.lock fails
+  TESTUDOS_PARALLEL: "1"
+  TESTUDOS_FAIL_FAST: "0"                                # one run reports every failing version
+  TESTUDOS_JUNIT_XML: .testudos/junit                    # per-test annotations, and the reports
+  TESTUDOS_DEADLINE: 55m                                 # inside timeout-minutes: 60
+  UV_INDEX_INTERNAL_USERNAME: ${{ secrets.INDEX_USER }}  # credentials via env, never in URLs
+  UV_INDEX_INTERNAL_PASSWORD: ${{ secrets.INDEX_TOKEN }}
+```
+
+What each line buys, and the rest of the baseline:
+
+- **One matrix.** `PYTHON_MATRIX` as an organisation variable, read by every
+  repository; each project's `requires-python` still narrows it. Bump it once a
+  year, when a cycle ships and one reaches end of life.
+- **Reproducible runs.** Pin the reusable workflow and actions by commit SHA,
+  `testudos-version` (its dependencies come pinned with it), and uv's version.
+  Keep test dependencies in a locked group or extra (`--group test`) rather
+  than `--with`; a project without a `uv.lock` resolves fresh every run, so
+  give it `exclude-newer`.
+- **Time limits.** `timeout-minutes` above the worst case, and a deadline a
+  few minutes inside it, so a run that would overrun stops itself and reports.
+  The reusable workflow sets the deadline for you.
+- **Early warning, not blocked merges.** `--include-prerelease --allow-failure
+  prerelease` tests the next Python; `include-variants = ["freethreaded"]` with
+  `--allow-failure freethreaded` the free-threaded builds.
+- **Monorepos.** `discover: true`, `fan-out: package` and `changed-since`: one
+  job per package, only for what a change reaches. Declare the workspace
+  (`[tool.uv.workspace]`, or `[tool.testudos.workspace]`), and put shared
+  settings in the root's `[tool.testudos]`, which members inherit.
+- **Routing failures.** Elsewhere than GitHub, use the exit code: 1 is the
+  answer (tests, setup or coverage failed), 3 is worth a retry, 4 goes to
+  whoever owns the configuration.
+- **One template.** `docs/workflow-templates/` holds a starter workflow and its
+  metadata: copy both into your organisation's `.github` repository's
+  `workflow-templates/` directory, set the release SHA, and every repository
+  can add it from *Actions -> New workflow*.
+
 Whatever the CI system:
 
 - **Pin testudos** (`uvx testudos@0.49.0`): every change merged here is
@@ -817,6 +867,7 @@ arrives as the literal string `$PWD`, not as your working directory.
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md) — how the pieces fit together, and the decisions behind them
+- [Workflow template](docs/workflow-templates/) — a starter GitHub Actions workflow to publish for an organisation
 
 ## Development
 
