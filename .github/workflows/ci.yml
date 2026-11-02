@@ -10,6 +10,7 @@ on:
       - 'pyproject.toml'
       - 'uv.lock'
       - '.github/workflows/**'
+      - '.github/smoke-project/**'
   pull_request:
     branches: [main]
     paths:
@@ -19,6 +20,7 @@ on:
       - 'pyproject.toml'
       - 'uv.lock'
       - '.github/workflows/**'
+      - '.github/smoke-project/**'
   # A pull request opened with the default GITHUB_TOKEN starts no workflow
   # run, so update-fallback-versions.yml dispatches this on its branch
   # instead -- the same workaround release.yml uses to start publishing.
@@ -177,17 +179,35 @@ jobs:
           if-no-files-found: ignore
           include-hidden-files: true
 
+  # The reusable workflow other repositories call, run against this commit's
+  # testudos and the smoke project, so a change to either is exercised before
+  # anyone else's CI depends on it. One job, not a per-version fan-out: the
+  # fan-out is the same step once per version, and the minutes are billed.
+  reusable-workflow:
+    name: Reusable workflow
+    needs: checks
+    uses: ./.github/workflows/testudos.yml
+    with:
+      testudos-from: "."
+      working-directory: .github/smoke-project
+      args: |
+        --no-fail-fast
+        --coverage
+        --coverage-fail-under
+        100
+
   status-check:
     name: Status Check
     if: always()
-    needs: [checks, test, dogfood]
+    needs: [checks, test, dogfood, reusable-workflow]
     runs-on: ubuntu-latest
     steps:
       - name: Check all jobs passed
         run: |
           if [[ "${{ needs.checks.result }}" != "success" ]] || \
              [[ "${{ needs.test.result }}" != "success" ]] || \
-             [[ "${{ needs.dogfood.result }}" != "success" ]]; then
+             [[ "${{ needs.dogfood.result }}" != "success" ]] || \
+             [[ "${{ needs.reusable-workflow.result }}" != "success" ]]; then
             echo "One or more jobs failed"
             exit 1
           fi

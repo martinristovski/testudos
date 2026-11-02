@@ -385,17 +385,46 @@ The shortest setup is the reusable workflow this repository publishes:
 ```yaml
 jobs:
   test:
-    uses: martinristovski/testudos/.github/workflows/testudos.yml@v0.44.2
+    uses: martinristovski/testudos/.github/workflows/testudos.yml@v0.44.3
     with:
-      testudos-version: "0.44.2"
+      testudos-version: "0.44.3"
       args: --no-fail-fast --coverage --coverage-fail-under 80
       # per-version-jobs: true    # one job, and one check, per Python version
 ```
 
 It resolves the matrix with `--strict-versions`, uses uv-managed interpreters,
-enforces `uv.lock` when the repository has one, writes JUnit XML and keeps it
-as an artifact. For a monorepo, pass `args: --discover --changed-since
-origin/${{ github.base_ref }} --no-fail-fast`.
+enforces `uv.lock` when the repository has one, and installs testudos with the
+`coverage` extra. Each job keeps an artifact named `<artifact-prefix>-<python>`
+(`all` without per-version jobs) holding `.testudos/results.json` (the
+`--format json` document), the JUnit XML and any coverage reports; the
+`artifact-prefix` output names it. Inputs worth knowing:
+
+- `args`: split on whitespace. For an argument with spaces or quotes, put one
+  argument per line:
+
+  ```yaml
+  args: |
+    --no-fail-fast
+    --with
+    pytest-timeout >= 2.3
+  ```
+
+- `changed-since`: a git ref; only the packages a change since it reaches are
+  tested. The checkout fetches history only when this is set (or `args`
+  mentions `--changed-since`); otherwise it is shallow.
+- `name`: tells this call's artifacts apart when a workflow calls the reusable
+  workflow more than once, say once per directory. Defaults to a form of
+  `working-directory`.
+
+For a monorepo:
+
+```yaml
+    with:
+      working-directory: .
+      args: --discover --no-fail-fast
+      # The PR's base on pull requests; the previous tip on a push.
+      changed-since: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+```
 
 The same in a job of your own:
 
@@ -411,7 +440,7 @@ test:
     - uses: actions/checkout@<sha>
     - uses: astral-sh/setup-uv@<sha>
       with: { enable-cache: true }
-    - run: uvx testudos@0.44.2 run --parallel --no-fail-fast --junit-xml .testudos/junit
+    - run: uvx testudos@0.44.3 run --parallel --no-fail-fast --junit-xml .testudos/junit
 ```
 
 Or one job per Python version, so each is its own check and can be re-run on
@@ -425,7 +454,7 @@ plan:
     - uses: actions/checkout@<sha>
     - uses: astral-sh/setup-uv@<sha>
     - id: p
-      run: echo "versions=$(uvx testudos@0.44.2 versions --format json --strict-versions | jq -c .versions)" >> "$GITHUB_OUTPUT"
+      run: echo "versions=$(uvx testudos@0.44.3 versions --format json --strict-versions | jq -c .versions)" >> "$GITHUB_OUTPUT"
 test:
   needs: plan
   runs-on: ubuntu-latest
@@ -436,13 +465,16 @@ test:
     - uses: actions/checkout@<sha>
     - uses: astral-sh/setup-uv@<sha>
       with: { enable-cache: true }
-    - run: uvx testudos@0.44.2 run --python ${{ matrix.python }} --locked
+    - run: uvx testudos@0.44.3 run --python ${{ matrix.python }} --locked
 ```
 
 Whatever the CI system:
 
-- **Pin testudos** (`uvx testudos@0.44.2`): every change merged here is
-  published, so an unpinned install changes under you.
+- **Pin testudos** (`uvx testudos@0.44.3`): every change merged here is
+  published, so an unpinned install changes under you. With `--coverage`,
+  install the extra too: `uvx --from 'testudos[coverage]==0.44.3' testudos run
+  --coverage`, or the run stops before it starts because nothing can combine
+  the data.
 - `--no-fail-fast`, so one run reports every failing version.
 - `--locked` when `uv.lock` is committed, and test dependencies in a
   dependency group or extra (`--group test`) rather than `--with`, so they come
@@ -494,7 +526,9 @@ groups or `[tool.uv.sources]` -- directly or through other packages. A change
 outside every package (a root lockfile, CI configuration) tests all of them.
 The rest are listed as not affected, and as `"not_affected"` in JSON; with
 nothing affected the run exits 0. It needs the ref's history:
-`actions/checkout` with `fetch-depth: 0`.
+`actions/checkout` with `fetch-depth: 0`. `github.base_ref` is empty on a
+`push`, so a workflow that runs on both compares a push against
+`github.event.before`, the commit the branch pointed at before it.
 
 ### Exit codes
 

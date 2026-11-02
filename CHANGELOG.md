@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.44.3] - 2026-11-02
+
+### Fixed
+- The reusable workflow installed testudos without the `coverage` extra, so
+  `--coverage` -- the README's own example -- stopped at the pre-flight check
+  with exit 3. It installs `testudos[coverage]` now (#245).
+- Reusable-workflow artifacts were named `junit-<python>`, so a workflow
+  calling it twice failed the second upload. They are
+  `<artifact-prefix>-<python>`, the prefix derived from a new `name` input or
+  from `working-directory`, and exposed as the `artifact-prefix` output (#262).
+- Every test job cloned the full history, which only `--changed-since` needs.
+  The checkout is shallow unless the new `changed-since` input is set or `args`
+  mentions the flag, and blobless when it is not (#262).
+- Matrix jobs shared one uv cache key and raced to save it; each job has its
+  own suffix (#262).
+- `args` was split on whitespace with no way to pass an argument containing a
+  space or a quote. A multi-line `args` is read as one argument per line
+  (#262).
+
+### Added
+- The reusable workflow writes `--format json --output .testudos/results.json`
+  and uploads it with the JUnit XML and any coverage reports (#262).
+- README: a `--changed-since` setup that works on pushes as well as pull
+  requests, where `github.base_ref` is empty (#262).
+
 ## [0.44.2] - 2026-11-02
 
 ### Fixed
