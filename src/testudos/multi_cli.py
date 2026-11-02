@@ -50,6 +50,7 @@ from testudos.executor import (
     format_seconds,
     interrupted_result,
     junit_path,
+    redact_credentials,
     resolve_flag,
 )
 from testudos.junit import write_fallback_report
@@ -658,7 +659,9 @@ def _announce_single(plan: RunPlan, coverage: bool, verbose: bool, config: Testu
     if plan.timeout:
         print_info(f"[bold]Timeout:[/bold] {format_seconds(plan.timeout)}s per version")
     if verbose:
-        command_line = escape(f"{config.test_command} {' '.join(config.test_args)}")
+        command_line = escape(
+            redact_credentials(f"{config.test_command} {' '.join(config.test_args)}")
+        )
         print_info(f"[dim]Test command:[/dim] {command_line}")
         print_info(f"[dim]Working directory:[/dim] {escape(str(plan.working_dir))}")
         if plan.parallel and plan.max_jobs:
@@ -977,8 +980,11 @@ def _display_dry_run(plan: RunPlan) -> None:
     # Escaped: a table cell given a str is rendered as markup, so a test
     # argument like `test_a[param1]` lost its brackets here too.
     table.add_row("Python versions", ", ".join(plan.versions))
-    table.add_row("Test command", escape(plan.test_command))
-    table.add_row("Test args", escape(" ".join(plan.test_args)) if plan.test_args else "(none)")
+    table.add_row("Test command", escape(redact_credentials(plan.test_command)))
+    table.add_row(
+        "Test args",
+        escape(redact_credentials(" ".join(plan.test_args))) if plan.test_args else "(none)",
+    )
     table.add_row("Working directory", escape(str(plan.working_dir)))
     table.add_row("Execution mode", "parallel" if plan.parallel else "sequential")
     if plan.parallel and plan.max_jobs:

@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.47.2] - 2026-11-02
+
+### Security
+- Credentials in a URL -- an index URL like `https://__token__:...@host`, a
+  `git+https://<token>@...` test dependency, a test argument carrying a
+  database URL -- were printed verbatim by `--dry-run`, in the JSON document's
+  `commands`, `setup_commands`, `test_args` and `unpinned_dependencies`, and in
+  validation errors. Every rendering now writes the userinfo as `****`; the
+  command that runs is unchanged. The README recommends uv's
+  `UV_INDEX_<NAME>_USERNAME` / `_PASSWORD`, `.netrc` or a keyring instead (#252).
+
 ## [0.47.1] - 2026-11-02
 
 ### Fixed
