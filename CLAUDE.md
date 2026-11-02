@@ -162,15 +162,20 @@ offline = false                              # Never call endoflife.date
 test-command = "pytest"
 test-args = ["-v", "--tb=short"]
 test-dependencies = ["pytest-asyncio"]       # Extra packages per isolated env
+test-groups = ["test"]                       # [dependency-groups] to install
+test-extras = ["test"]                       # Extras to install
+locked = true                                # Fail if uv.lock is stale
+exclude-newer = "2026-10-01"                 # Ignore newer releases
 parallel = true
 max-jobs = 4
 coverage = true
 timeout = 300
 ```
 
-`uv run --isolated` installs only runtime dependencies, so anything the suite
-needs on top (pytest plugins) must be listed in `test-dependencies` or passed
-with `--with`. This project uses it for `pytest-asyncio` and `pytest-cov`.
+`uv run --isolated` installs runtime dependencies plus the `dev` dependency
+group (uv's default). Anything else the suite needs comes from `test-groups` /
+`test-extras` (installed from `uv.lock`, pinned) or `test-dependencies` /
+`--with` (resolved fresh, unpinned). This project uses `test-extras = ["dev"]`.
 
 ## CI/CD
 

@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.39.0] - 2026-11-02
+
+### Added
+- `--group NAME` and `--extra NAME` (repeatable), and `test-groups` /
+  `test-extras` in `[tool.testudos]`, install a dependency group or an extra in
+  each isolated environment, at the versions in `uv.lock`. Test dependencies a
+  project already declares no longer have to be copied into
+  `test-dependencies`, where they were installed unpinned (#209).
+- `--locked` / `--frozen` (and `locked` / `frozen` in config, with
+  `--no-locked` / `--no-frozen` to override) pass through to `uv run`. Without
+  them a `uv.lock` older than `pyproject.toml` is re-resolved in memory, without
+  a word, so the run tests something other than what is committed (#211).
+- `--exclude-newer DATE` (config `exclude-newer`) makes uv ignore packages
+  released after that date, so unpinned dependencies resolve the same way every
+  run (#210).
+- The dry-run names the `--with` requirements that resolve to the newest
+  release on every run ("Unpinned --with" in text, `unpinned_dependencies` in
+  JSON) (#210).
+
+### Fixed
+- The README, CLAUDE.md and ARCHITECTURE.md said `uv run --isolated` installs
+  only a project's runtime dependencies. It also installs the `dev` dependency
+  group, which uv includes by default; other groups and extras are not
+  installed unless named (#208).
+
+### Changed
+- testudos' own dogfood run installs its test runners from the `dev` extra,
+  pinned by `uv.lock`, instead of `test-dependencies`.
+
 ## [0.38.0] - 2026-11-02
 
 ### Fixed

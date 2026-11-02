@@ -1,6 +1,6 @@
 [project]
 name = "testudos"
-version = "0.38.0"
+version = "0.39.0"
 description = "A testing harness for Python packages using uv's isolated environments"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -92,13 +92,10 @@ ignore = []
 
 [tool.testudos]
 # `uv run --isolated` installs testudos and its runtime dependencies; the test
-# suite needs these on top. Without them the dogfood run fails on every async
-# test, which is what kept the test runners in [project.dependencies].
-test-dependencies = [
-    "pytest-asyncio>=1.3.0",
-    "pytest-cov>=7.0.0",
-    "pytest-xdist>=3.8.0",
-]
+# suite needs its runners on top. They come from the `dev` extra, so each
+# environment gets the versions uv.lock pins rather than whatever is newest on
+# PyPI that day.
+test-extras = ["dev"]
 # The suite spends most of its wall time asleep -- the timeout and
 # process-tree tests wait on real clocks -- so it parallelises far past the
 # core count. Eight workers per version, with versions already running

@@ -33,7 +33,7 @@ from typing import TypeAlias
 # Import coverage utilities
 from packaging.requirements import InvalidRequirement, Requirement
 
-from testudos.config import TestudosConfig
+from testudos.config import TestudosConfig, is_valid_dependency_name
 from testudos.coverage import (
     clear_coverage_data,
     detect_coverage_source,
@@ -355,6 +355,23 @@ def validate_test_dependency(requirement: str) -> str:
     return value
 
 
+def _is_unpinned(requirement: str) -> bool:
+    """Whether a requirement leaves its version open.
+
+    Pinned means ``==`` (or ``===``) or a direct reference -- a URL, a path,
+    a wheel; anything else, ``>=`` included, resolves to the newest match.
+    """
+    if _looks_like_a_path_or_url(requirement):
+        return False
+    try:
+        parsed = Requirement(requirement)
+    except InvalidRequirement:
+        return False
+    if parsed.url:
+        return False
+    return not any(spec.operator in ("==", "===") for spec in parsed.specifier)
+
+
 def validate_test_dependencies(requirements: list[str]) -> list[str]:
     """Validate a list of extra dependencies.
 
@@ -368,6 +385,43 @@ def validate_test_dependencies(requirements: list[str]) -> list[str]:
         CommandValidationError: If any requirement is invalid
     """
     return [validate_test_dependency(r) for r in requirements]
+
+
+def validate_dependency_name(name: str, kind: str) -> str:
+    """Validate a dependency group or extra name.
+
+    Args:
+        name: The group or extra name, e.g. "test"
+        kind: "group" or "extra", for the message
+
+    Returns:
+        The name
+
+    Raises:
+        CommandValidationError: If it is not a valid name
+    """
+    if not is_valid_dependency_name(name):
+        raise CommandValidationError(
+            f"Invalid dependency {kind} name: '{name}'. Expected a name like 'test'."
+        )
+    return name
+
+
+def validate_exclude_newer(value: str) -> str:
+    """Validate an ``--exclude-newer`` value.
+
+    uv accepts a date or a timestamp, and parses it itself; what is caught
+    here is a value it would read as one of its own options.
+
+    Raises:
+        CommandValidationError: If the value is empty or starts with ``-``
+    """
+    value = value.strip()
+    if not value or value.startswith("-"):
+        raise CommandValidationError(
+            f"Invalid --exclude-newer value: '{value}'. Expected a date like 2026-10-01."
+        )
+    return value
 
 
 def validate_index_url(url: str) -> str:
@@ -584,6 +638,15 @@ class RunOptions:
         coverage_source: Source directories for coverage measurement
         test_dependencies: Extra packages to install in each isolated
             environment, added to any configured in pyproject.toml
+        groups: Dependency groups to install in each isolated environment,
+            added to any configured as ``test-groups``
+        extras: Extras to install in each isolated environment, added to any
+            configured as ``test-extras``
+        locked: Fail when uv.lock is out of date, or None to take whatever
+            the configuration says
+        frozen: Use uv.lock without checking it, or None to take whatever the
+            configuration says
+        exclude_newer: Ignore packages released after this date
         default_index: URL of the default package index (replaces PyPI)
         index: List of additional package index URLs
         find_links: List of local/remote directories for packages
@@ -605,6 +668,11 @@ class RunOptions:
     coverage: bool | None = None
     coverage_source: list[str] | None = None
     test_dependencies: list[str] | None = None
+    groups: list[str] | None = None
+    extras: list[str] | None = None
+    locked: bool | None = None
+    frozen: bool | None = None
+    exclude_newer: str | None = None
     default_index: str | None = None
     index: list[str] | None = None
     find_links: list[str] | None = None
@@ -620,6 +688,11 @@ def _copy_list(values: list[str] | None) -> list[str] | None:
     empty list means "nothing configured" everywhere these are read.
     """
     return list(values) if values else None
+
+
+def _merged(configured: list[str], requested: list[str] | None) -> list[str]:
+    """Configured names plus requested ones, each once, in that order."""
+    return list(dict.fromkeys([*configured, *(requested or [])]))
 
 
 def resolve_flag(requested: bool | None, configured: bool) -> bool:
@@ -672,7 +745,14 @@ class RunPlan:
         test_args: Additional arguments for the test command
         test_dependencies: Extra packages to install in each isolated
             environment, for test suites that need more than the project's
-            own runtime dependencies (pytest plugins, for instance)
+            own dependencies (pytest plugins, for instance), resolved outside
+            the lockfile
+        groups: Dependency groups (``[dependency-groups]``) to install, from
+            the project's lockfile when it has one
+        extras: Optional-dependency extras to install
+        locked: Fail when uv.lock is out of date
+        frozen: Use uv.lock without checking it
+        exclude_newer: Ignore packages released after this date
         working_dir: Working directory for test execution
         parallel: Whether tests will run in parallel
         max_jobs: Maximum parallel jobs (None = one per version)
@@ -697,6 +777,11 @@ class RunPlan:
     test_command: str = "pytest"
     test_args: list[str] = field(default_factory=list)
     test_dependencies: list[str] = field(default_factory=list)
+    groups: list[str] = field(default_factory=list)
+    extras: list[str] = field(default_factory=list)
+    locked: bool = False
+    frozen: bool = False
+    exclude_newer: str | None = None
     working_dir: Path = Path(".")
     parallel: bool = False
     max_jobs: int | None = None
@@ -728,6 +813,23 @@ class RunPlan:
         self.working_dir = self.working_dir.resolve()
         self.command_args = [build_test_command(self, version) for version in self.versions]
         self.commands = [shlex.join(args) for args in self.command_args]
+
+    @property
+    def unpinned_dependencies(self) -> list[str]:
+        """The ``--with`` requirements resolved fresh, to the newest release.
+
+        uv installs these into each environment outside the lockfile, so
+        without a version they take whatever the index offers on the day: a
+        run can change with no change to the project, and a freshly published
+        release reaches every pipeline at once. The test command itself is
+        included when it is installed this way; a package the lockfile already
+        provides stays at its locked version, which this cannot see.
+        """
+        requirements = list(self.test_dependencies)
+        program = validate_test_command(self.test_command)[0]
+        if program not in PYTHON_COMMANDS and not _names_a_file(program):
+            requirements.insert(0, program)
+        return [r for r in requirements if _is_unpinned(r)]
 
     def command_for(self, version: str) -> list[str]:
         """Return the argv to execute for one Python version.
@@ -767,6 +869,11 @@ class RunPlan:
             test_dependencies=(
                 list(config.test_dependencies) + list(options.test_dependencies or [])
             ),
+            groups=_merged(config.test_groups, options.groups),
+            extras=_merged(config.test_extras, options.extras),
+            locked=resolve_flag(options.locked, config.locked),
+            frozen=resolve_flag(options.frozen, config.frozen),
+            exclude_newer=options.exclude_newer or config.exclude_newer,
             working_dir=working_dir,
             parallel=resolve_flag(options.parallel, config.parallel),
             max_jobs=options.max_jobs if options.max_jobs is not None else config.max_jobs,
@@ -821,6 +928,24 @@ def build_test_command(plan: RunPlan, version: str) -> list[str]:
         f"--python={validated_version}",
     ]
 
+    # The lockfile and what to install from it. Groups and extras come from
+    # uv.lock, pinned; --with packages below do not.
+    if plan.locked and plan.frozen:
+        raise CommandValidationError(
+            "--locked and --frozen cannot be combined: --locked checks uv.lock is up to "
+            "date, --frozen uses it without checking"
+        )
+    if plan.locked:
+        cmd.append("--locked")
+    if plan.frozen:
+        cmd.append("--frozen")
+    for group in plan.groups:
+        cmd.extend(["--group", validate_dependency_name(group, "group")])
+    for extra in plan.extras:
+        cmd.extend(["--extra", validate_dependency_name(extra, "extra")])
+    if plan.exclude_newer:
+        cmd.extend(["--exclude-newer", validate_exclude_newer(plan.exclude_newer)])
+
     # Add package index options
     if plan.no_index:
         cmd.append("--no-index")
@@ -854,9 +979,9 @@ def build_test_command(plan: RunPlan, version: str) -> list[str]:
         coverage_version = host_coverage_pin()
         cmd.extend(["--with", f"coverage=={coverage_version}" if coverage_version else "coverage"])
 
-    # `uv run --isolated` installs the project and its *runtime* dependencies.
-    # Anything the test suite needs on top — pytest plugins, fixtures packages —
-    # has to be named explicitly or it will not be there.
+    # `uv run --isolated` installs the project, its runtime dependencies and
+    # its `dev` group. Anything else the suite needs and the project does not
+    # declare -- a pytest plugin, say -- is named here, outside the lockfile.
     for requirement in validate_test_dependencies(plan.test_dependencies):
         cmd.extend(["--with", requirement])
 

@@ -134,6 +134,12 @@ def _display_dry_run(plan: RunPlan) -> None:
         "Timeout", f"{format_seconds(plan.timeout)}s per version" if plan.timeout else "disabled"
     )
     table.add_row("Coverage", "enabled" if plan.coverage else "disabled")
+    if plan.unpinned_dependencies:
+        table.add_row(
+            "Unpinned --with",
+            escape(", ".join(plan.unpinned_dependencies))
+            + " (newest release each run, unless uv.lock provides it)",
+        )
 
     ui.console.print(table)
 
@@ -490,6 +496,47 @@ def run(
             "(repeatable, e.g. --with pytest-asyncio)",
         ),
     ] = None,
+    group: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--group",
+            help="Dependency group ([dependency-groups]) to install in each isolated "
+            "environment, from uv.lock when there is one (repeatable)",
+        ),
+    ] = None,
+    extra: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--extra",
+            help="Optional-dependency extra to install in each isolated environment (repeatable)",
+        ),
+    ] = None,
+    locked: Annotated[
+        bool | None,
+        typer.Option(
+            "--locked/--no-locked",
+            help="Fail when uv.lock is out of date instead of re-resolving "
+            "(default: from [tool.testudos])",
+            show_default=False,
+        ),
+    ] = None,
+    frozen: Annotated[
+        bool | None,
+        typer.Option(
+            "--frozen/--no-frozen",
+            help="Use uv.lock as it is, without checking it against pyproject.toml "
+            "(default: from [tool.testudos])",
+            show_default=False,
+        ),
+    ] = None,
+    exclude_newer: Annotated[
+        str | None,
+        typer.Option(
+            "--exclude-newer",
+            help="Ignore packages released after this date (e.g. 2026-10-01), so "
+            "unpinned dependencies resolve the same way every run",
+        ),
+    ] = None,
     coverage_source: Annotated[
         list[str] | None,
         typer.Option(
@@ -667,6 +714,11 @@ def run(
         coverage=coverage,
         coverage_source=coverage_source,
         test_dependencies=test_dependency,
+        groups=group,
+        extras=extra,
+        locked=locked,
+        frozen=frozen,
+        exclude_newer=exclude_newer,
         default_index=default_index,
         index=index,
         find_links=find_links,

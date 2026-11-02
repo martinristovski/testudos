@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from testudos import executor as testudos_executor
+from testudos.config import TestudosConfig
 from testudos.coverage import (
     ensure_coverage_dir,
     get_combined_coverage_path,
@@ -37,7 +38,7 @@ from testudos.executor import (
     validate_test_command,
     validate_test_dependency,
 )
-from testudos.runner import RunPlan
+from testudos.runner import RunOptions, RunPlan
 
 
 def fake_stream(data: bytes) -> asyncio.StreamReader:
@@ -1609,3 +1610,100 @@ class TestFormatSeconds:
     )
     def test_no_redundant_fraction(self, value, expected):
         assert format_seconds(value) == expected
+
+
+class TestDependencySelection:
+    """Groups, extras and the lockfile reach `uv run` (#209-#211)."""
+
+    def test_flags_follow_the_python_selector(self, tmp_path):
+        plan = RunPlan(
+            versions=["3.12"],
+            working_dir=tmp_path,
+            groups=["test"],
+            extras=["fast", "speedups"],
+            locked=True,
+            exclude_newer="2026-10-01",
+        )
+
+        assert plan.command_args[0][:12] == [
+            "uv",
+            "run",
+            "--isolated",
+            "--python=3.12",
+            "--locked",
+            "--group",
+            "test",
+            "--extra",
+            "fast",
+            "--extra",
+            "speedups",
+            "--exclude-newer",
+        ]
+        assert plan.command_args[0][12] == "2026-10-01"
+
+    def test_frozen(self, tmp_path):
+        plan = RunPlan(versions=["3.12"], working_dir=tmp_path, frozen=True)
+
+        assert "--frozen" in plan.command_args[0]
+        assert "--locked" not in plan.command_args[0]
+
+    def test_locked_and_frozen_conflict(self, tmp_path):
+        with pytest.raises(CommandValidationError, match="cannot be combined"):
+            RunPlan(versions=["3.12"], working_dir=tmp_path, locked=True, frozen=True)
+
+    @pytest.mark.parametrize("name", ["-x", "a b", ""])
+    def test_bad_group_names_are_rejected(self, tmp_path, name):
+        with pytest.raises(CommandValidationError, match="group"):
+            RunPlan(versions=["3.12"], working_dir=tmp_path, groups=[name])
+
+    def test_exclude_newer_cannot_look_like_an_option(self, tmp_path):
+        with pytest.raises(CommandValidationError, match="exclude-newer"):
+            RunPlan(versions=["3.12"], working_dir=tmp_path, exclude_newer="--help")
+
+    def test_options_add_to_the_configuration(self, tmp_path):
+        config = TestudosConfig(test_groups=["test"], test_extras=["fast"], locked=True)
+
+        plan = RunPlan.from_options(
+            ["3.12"],
+            tmp_path,
+            config,
+            RunOptions(groups=["lint", "test"], extras=None, locked=False),
+        )
+
+        assert plan.groups == ["test", "lint"]
+        assert plan.extras == ["fast"]
+        assert plan.locked is False  # --no-locked refuses a configured true
+
+    def test_exclude_newer_option_wins(self, tmp_path):
+        config = TestudosConfig(exclude_newer="2026-01-01")
+
+        plan = RunPlan.from_options(
+            ["3.12"], tmp_path, config, RunOptions(exclude_newer="2026-10-01")
+        )
+
+        assert plan.exclude_newer == "2026-10-01"
+
+
+class TestUnpinnedDependencies:
+    """--with requirements resolved fresh are named (#210)."""
+
+    def test_open_ranges_and_the_runner_are_unpinned(self, tmp_path):
+        plan = RunPlan(
+            working_dir=tmp_path,
+            test_dependencies=[
+                "pytest-asyncio>=1.3",
+                "pytest-mock==3.14.0",
+                "pkg @ git+https://example.com/pkg.git@v1",
+                "./wheels/local-1.0-py3-none-any.whl",
+                "plain",
+            ],
+        )
+
+        assert plan.unpinned_dependencies == ["pytest", "pytest-asyncio>=1.3", "plain"]
+
+    def test_an_interpreter_or_script_is_not_a_dependency(self, tmp_path):
+        assert (
+            RunPlan(working_dir=tmp_path, test_command="python -m unittest").unpinned_dependencies
+            == []
+        )
+        assert RunPlan(working_dir=tmp_path, test_command="./run-tests").unpinned_dependencies == []
