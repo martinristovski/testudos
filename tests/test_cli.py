@@ -2903,3 +2903,75 @@ class TestPlan:
 
     def test_an_unknown_granularity_is_a_usage_error(self, workspace):
         assert runner.invoke(app, ["plan", "--matrix", "nope"]).exit_code == 4
+
+
+class TestExtraTestArguments:
+    """Test arguments from the command line, added to the configured ones (#265)."""
+
+    @staticmethod
+    def _dry_run(monkeypatch, capsys, *args):
+        from testudos import cli_common
+        from testudos.cli import entrypoint
+
+        monkeypatch.setattr(cli_common, "_json_target", (False, None))
+        monkeypatch.setattr(sys, "argv", ["testudos", *args])
+        with pytest.raises(SystemExit) as exited:
+            entrypoint()
+        assert exited.value.code == 0
+        return json.loads(capsys.readouterr().out)
+
+    def test_everything_after_a_double_dash(self, monkeypatch, capsys, temp_project):
+        payload = self._dry_run(
+            monkeypatch,
+            capsys,
+            *("run", str(temp_project), "-p", "3.12", "--dry-run", "--format", "json"),
+            *("--", "-m", "not slow", "-x"),
+        )
+
+        assert payload["test_args"] == ["-m", "not slow", "-x"]
+        assert payload["commands"][0].endswith("pytest -m 'not slow' -x")
+
+    def test_they_follow_the_configured_ones(self, monkeypatch, capsys, temp_project):
+        pyproject = temp_project / "pyproject.toml"
+        pyproject.write_text(pyproject.read_text() + 'test-args = ["-v"]\n')
+
+        payload = self._dry_run(
+            monkeypatch,
+            capsys,
+            *("run", str(temp_project), "-p", "3.12", "--dry-run", "--format", "json"),
+            *("--test-arg", "-x"),
+        )
+
+        assert payload["test_args"] == ["-v", "-x"]
+
+    def test_the_environment_is_split_as_a_shell_would(self, monkeypatch, capsys, temp_project):
+        monkeypatch.setenv("TESTUDOS_TEST_ARGS", '-k "a or b"')
+
+        payload = self._dry_run(
+            monkeypatch,
+            capsys,
+            *("run", str(temp_project), "-p", "3.12", "--dry-run", "--format", "json"),
+        )
+
+        assert payload["test_args"] == ["-k", "a or b"]
+
+    def test_the_command_line_wins_over_the_environment(self, monkeypatch, capsys, temp_project):
+        monkeypatch.setenv("TESTUDOS_TEST_ARGS", "-k env")
+
+        payload = self._dry_run(
+            monkeypatch,
+            capsys,
+            *("run", str(temp_project), "-p", "3.12", "--dry-run", "--format", "json"),
+            *("--", "-x"),
+        )
+
+        assert payload["test_args"] == ["-x"]
+
+    def test_a_double_dash_elsewhere_is_a_usage_error(self, monkeypatch):
+        from testudos.cli import entrypoint
+
+        monkeypatch.setattr(sys, "argv", ["testudos", "versions", "--", "-x"])
+        with pytest.raises(SystemExit) as exited:
+            entrypoint()
+
+        assert exited.value.code == 4

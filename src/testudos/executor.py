@@ -667,6 +667,8 @@ class RunOptions:
         coverage_source: Source directories for coverage measurement
         test_dependencies: Extra packages to install in each isolated
             environment, added to any configured in pyproject.toml
+        test_args: Arguments for the test command, added after any configured
+            as ``test-args``
         groups: Dependency groups to install in each isolated environment,
             added to any configured as ``test-groups``
         extras: Extras to install in each isolated environment, added to any
@@ -703,6 +705,7 @@ class RunOptions:
     coverage: bool | None = None
     coverage_source: list[str] | None = None
     test_dependencies: list[str] | None = None
+    test_args: list[str] | None = None
     groups: list[str] | None = None
     extras: list[str] | None = None
     locked: bool | None = None
@@ -982,7 +985,7 @@ class RunPlan:
         return cls(
             versions=list(versions),
             test_command=config.test_command,
-            test_args=list(config.test_args),
+            test_args=list(config.test_args) + list(options.test_args or []),
             test_dependencies=(
                 list(config.test_dependencies) + list(options.test_dependencies or [])
             ),

@@ -8,6 +8,7 @@ import functools
 import json
 import os
 import re
+import shlex
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -143,6 +144,45 @@ def _offline_from_env() -> bool | None:
     is True.
     """
     return _flag_from_env("TESTUDOS_OFFLINE")
+
+
+# What `testudos run -- ARGS` becomes before click parses it: the optional
+# positional PATH would otherwise take the first word after `--`.
+TEST_ARG_OPTION = "--test-arg"
+
+
+def _test_args(given: list[str] | None) -> list[str] | None:
+    """The test arguments asked for: --test-arg (or `--`), else TESTUDOS_TEST_ARGS.
+
+    The variable is split as a shell would split it, since a template's
+    arguments are a command line (`-m "not slow"`), which typer's own
+    whitespace split for list variables would break.
+    """
+    if given:
+        return list(given)
+    value = os.environ.get("TESTUDOS_TEST_ARGS", "")
+    if not value.strip():
+        return None
+    try:
+        return shlex.split(value)
+    except ValueError as e:
+        fail(f"TESTUDOS_TEST_ARGS could not be split: {e}", code=EXIT_USAGE)
+
+
+def _passthrough(argv: list[str]) -> list[str]:
+    """Turn ``run ... -- ARGS`` into ``run ... --test-arg=A ...`` for click.
+
+    Raises:
+        SystemExit: With EXIT_USAGE, when `--` follows a command other than run
+    """
+    if "--" not in argv:
+        return argv
+    split = argv.index("--")
+    head, tail = argv[:split], argv[split + 1 :]
+    if "run" not in head:
+        ui.print_error("Arguments after -- are only for testudos run")
+        sys.exit(EXIT_USAGE)
+    return [*head, *(f"{TEST_ARG_OPTION}={arg}" for arg in tail)]
 
 
 def _unique_paths(paths: list[Path]) -> list[Path]:
@@ -476,6 +516,15 @@ def run(
             max=100,
         ),
     ] = None,
+    test_arg: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--test-arg",
+            help="An argument for the test command, after the configured test-args "
+            "(repeatable; everything after `--` is the same: testudos run -- -m 'not slow'). "
+            "TESTUDOS_TEST_ARGS sets them for a shared CI template, split as a shell would",
+        ),
+    ] = None,
     test_dependency: Annotated[
         list[str] | None,
         typer.Option(
@@ -764,6 +813,7 @@ def run(
         coverage=coverage,
         coverage_source=coverage_source,
         test_dependencies=test_dependency,
+        test_args=_test_args(test_arg),
         groups=group,
         extras=extra,
         locked=locked,
@@ -1234,7 +1284,7 @@ def entrypoint() -> None:
     that Python would exit with and CI would read as failing tests.
     """
     try:
-        code = app(standalone_mode=False)
+        code = app(args=_passthrough(sys.argv[1:]), standalone_mode=False)
     except _UsageError as e:
         e.show()  # type: ignore[attr-defined]
         sys.exit(EXIT_USAGE)
