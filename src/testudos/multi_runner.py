@@ -21,6 +21,7 @@ from testudos.executor import (
 from testudos.runner import RunOptions, TestRunner
 from testudos.versions import (
     VersionResolution,
+    VersionResolutionError,
     VersionSource,
     get_supported_versions_with_source,
 )
@@ -83,6 +84,7 @@ class PackageRunContext:
 # How degraded each resolution is, worst last: the workspace reports the
 # least trustworthy source any of its packages resolved through.
 _SOURCE_TRUST = {
+    VersionSource.ENV: -1,
     VersionSource.API: 0,
     VersionSource.CACHE: 1,
     VersionSource.STALE_CACHE: 2,
@@ -127,6 +129,7 @@ class MultiPackageRunner:
         explicit_versions: list[str] | None = None,
         include_prerelease: bool | None = None,
         offline: bool | None = None,
+        strict_versions: bool | None = None,
     ) -> None:
         """Initialize the multi-package runner.
 
@@ -137,11 +140,14 @@ class MultiPackageRunner:
                 auto-detection for all packages
             offline: Whether to skip the endoflife.date API call and use cached/bundled
                 versions only for all packages
+            strict_versions: Whether a matrix from the bundled fallback list is
+                each package's error, or None to take each package's setting
         """
         self.config = config
         self._explicit_versions = explicit_versions
         self._include_prerelease = include_prerelease
         self._offline = offline
+        self._strict_versions = strict_versions
         self._contexts: dict[str, PackageRunContext] = {}
         self._initialized = False
 
@@ -178,6 +184,7 @@ class MultiPackageRunner:
                 explicit_versions=self._explicit_versions,
                 include_prerelease=self._include_prerelease,
                 offline=self._offline,
+                strict_versions=self._strict_versions,
             )
             self._contexts[pkg.display_name] = PackageRunContext(
                 package=pkg,
@@ -210,7 +217,14 @@ class MultiPackageRunner:
                 continue
             offline = ctx.runner.offline
             if offline not in resolutions:
-                resolutions[offline] = get_supported_versions_with_source(offline=offline)
+                try:
+                    resolutions[offline] = get_supported_versions_with_source(offline=offline)
+                except VersionResolutionError:
+                    # A malformed TESTUDOS_PYTHON_VERSIONS. Left unset, each
+                    # runner meets the same error resolving its own versions
+                    # and records it as that package's failure, as it would
+                    # any other resolution error; no network is involved.
+                    continue
             ctx.runner.use_supported_versions(
                 resolutions[offline].versions, resolutions[offline].source
             )

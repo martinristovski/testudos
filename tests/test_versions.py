@@ -1260,3 +1260,132 @@ class TestCompatibilityCheck:
 
     def test_an_unreadable_requires_python_has_no_check(self, tmp_path):
         assert compatibility_check(self._project(tmp_path, None), []) is None
+
+
+class TestOrganisationVersionList:
+    """TESTUDOS_PYTHON_VERSIONS stands in for endoflife.date (#213)."""
+
+    def test_named_cycles_are_the_supported_list(self, monkeypatch):
+        from testudos.versions import VersionSource, get_supported_versions_with_source
+
+        monkeypatch.setenv("TESTUDOS_PYTHON_VERSIONS", "3.13, 3.11 3.12.4")
+        monkeypatch.setattr(httpx, "get", Mock(side_effect=AssertionError("no network")))
+
+        resolution = get_supported_versions_with_source()
+
+        assert [v.cycle for v in resolution.versions] == ["3.11", "3.12", "3.13"]
+        assert resolution.source is VersionSource.ENV
+
+    def test_it_wins_offline_too(self, monkeypatch):
+        from testudos.versions import VersionSource, get_supported_versions_with_source
+
+        monkeypatch.setenv("TESTUDOS_PYTHON_VERSIONS", "3.12")
+
+        assert get_supported_versions_with_source(offline=True).source is VersionSource.ENV
+
+    def test_blank_says_nothing(self, monkeypatch):
+        from testudos.versions import versions_from_env
+
+        monkeypatch.setenv("TESTUDOS_PYTHON_VERSIONS", "  ")
+
+        assert versions_from_env() is None
+
+    def test_a_bad_value_is_an_error(self, monkeypatch):
+        from testudos.versions import VersionResolutionError, versions_from_env
+
+        monkeypatch.setenv("TESTUDOS_PYTHON_VERSIONS", "3.12 three")
+
+        with pytest.raises(VersionResolutionError, match="TESTUDOS_PYTHON_VERSIONS"):
+            versions_from_env()
+
+    def test_still_intersected_with_requires_python(self, monkeypatch, tmp_path):
+        from testudos.runner import TestRunner
+
+        monkeypatch.setenv("TESTUDOS_PYTHON_VERSIONS", "3.11 3.12 3.13")
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.12"\n'
+        )
+
+        assert TestRunner(project_path=tmp_path).versions == ["3.12", "3.13"]
+
+    def test_a_pinned_project_still_wins(self, monkeypatch, tmp_path):
+        from testudos.runner import TestRunner
+
+        monkeypatch.setenv("TESTUDOS_PYTHON_VERSIONS", "3.11 3.12 3.13")
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.11"\n'
+            '[tool.testudos]\npython-versions = ["3.14"]\n'
+        )
+
+        assert TestRunner(project_path=tmp_path).versions == ["3.14"]
+
+
+class TestEndoflifeMirror:
+    """TESTUDOS_ENDOFLIFE_URL points the fetch at an internal mirror (#213)."""
+
+    def test_the_mirror_is_asked(self, monkeypatch):
+        from testudos.versions import get_supported_versions_with_source
+
+        asked: list[str] = []
+        real_get = httpx.get
+
+        def recording_get(url, **kwargs):
+            asked.append(url)
+            return real_get("https://endoflife.date/api/v1/products/python", **kwargs)
+
+        monkeypatch.setenv("TESTUDOS_ENDOFLIFE_URL", "https://mirror.internal/python.json")
+        monkeypatch.setattr(httpx, "get", recording_get)
+
+        get_supported_versions_with_source(use_cache=False)
+
+        assert asked == ["https://mirror.internal/python.json"]
+
+
+class TestStrictVersions:
+    """A matrix guessed from the bundled list can be refused (#214)."""
+
+    @staticmethod
+    def _project(tmp_path, extra=""):
+        (tmp_path / "pyproject.toml").write_text(
+            f'[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.11"\n{extra}'
+        )
+        return tmp_path
+
+    def test_fallback_is_refused(self, monkeypatch, tmp_path):
+        from testudos.runner import TestRunner
+        from testudos.versions import VersionResolutionError
+
+        monkeypatch.setattr(httpx, "get", Mock(side_effect=httpx.ConnectError("blocked")))
+        monkeypatch.setattr("testudos.versions.time.sleep", lambda _s: None)
+
+        runner = TestRunner(project_path=self._project(tmp_path), strict_versions=True)
+
+        with pytest.raises(VersionResolutionError, match="strict-versions"):
+            _ = runner.versions
+
+    def test_the_config_turns_it_on(self, monkeypatch, tmp_path):
+        from testudos.runner import TestRunner
+        from testudos.versions import VersionResolutionError
+
+        monkeypatch.setattr(httpx, "get", Mock(side_effect=httpx.ConnectError("blocked")))
+        monkeypatch.setattr("testudos.versions.time.sleep", lambda _s: None)
+
+        runner = TestRunner(
+            project_path=self._project(tmp_path, "[tool.testudos]\nstrict-versions = true\n")
+        )
+
+        with pytest.raises(VersionResolutionError):
+            _ = runner.versions
+
+    def test_off_by_default(self, monkeypatch, tmp_path):
+        from testudos.runner import TestRunner
+
+        monkeypatch.setattr(httpx, "get", Mock(side_effect=httpx.ConnectError("blocked")))
+        monkeypatch.setattr("testudos.versions.time.sleep", lambda _s: None)
+
+        assert TestRunner(project_path=self._project(tmp_path)).versions
+
+    def test_live_data_passes(self, tmp_path):
+        from testudos.runner import TestRunner
+
+        assert TestRunner(project_path=self._project(tmp_path), strict_versions=True).versions

@@ -177,6 +177,18 @@ flowchart LR
 Explicit versions (`--python`, or `python-versions` in config) bypass all of
 this: they are validated and used as given, pre-releases included.
 
+`TESTUDOS_PYTHON_VERSIONS` replaces step 1 instead: the named cycles are the
+supported list (`VersionSource.ENV`), checked before the cache or the network,
+and still intersected with `requires-python`. It is an organisation's decision
+rather than a guess, so it wins over every step of the fallback chain, and the
+per-project `python-versions` still wins over it. `TESTUDOS_ENDOFLIFE_URL`
+keeps step 1 but fetches it from a mirror.
+
+`strict-versions` turns a `fallback` source into a `VersionResolutionError`,
+raised in `TestRunner.versions` so that a workspace records it as each
+auto-detecting package's error, the way it records any other resolution
+failure.
+
 ### Caching and offline behaviour
 
 Responses are cached at `~/.cache/testudos/endoflife.json`
@@ -602,6 +614,8 @@ worse than no exception type.
 | 2026-10 | Python 3.11+ | 3.10 reached end of life on 2026-10-01, the reason for supporting it was that it had not, and testudos tests only supported cycles. Dropping it removed `tomli` and its import shims. Testing a project on 3.10 still works: uv supplies the interpreter. |
 | 2026-10 | Messages are plain text, never markup | `print_error`/`print_warning` are almost always handed an exception, a path or a tool's output. Rendered as markup, `[tool.testudos]` vanished as a style tag, and the markup that testudos itself wrote leaked into the JSON error document. |
 | 2026-10 | Config warnings are printed by the CLI | `warnings.warn` named a testudos source line instead of the pyproject.toml, printed once per typo however many packages shared it, and was silenced by `PYTHONWARNINGS=ignore`. `config` cannot print -- it sits below the presentation layer -- so it records them and the CLI reports them. |
+| 2026-11 | An environment variable can stand in for endoflife.date | Organisations decide their own matrix and need the same commit to test the same versions every day; one variable in a shared CI template sets it for every project without editing each `pyproject.toml`. |
+| 2026-11 | `strict-versions` refuses the bundled list | On ephemeral runners every network failure lands on the fallback, and a warning in a long log does not stop a green job testing a guess. |
 | 2026-11 | Test dependencies come from the lockfile where they can | `--with` resolves outside `uv.lock`, to the newest release; `--group` / `--extra` install the project's own declared, locked test dependencies. Unpinned `--with` requirements are named in the dry-run, and `--locked` makes a stale lock fail instead of being re-resolved in silence. |
 | 2026-11 | Subprocesses are measured through a generated rcfile | `patch = ["subprocess"]` has no command-line form, and `--rcfile` replaces the project's config; reading that config with coverage's own reader and writing it back with the patch keeps every project setting while measuring pytest-xdist workers. |
 | 2026-11 | Live progress only on a real TTY | Colour and animation are separate. A colour-forced pipe got every redraw written into it, and a plain pipe got nothing until the run ended; a line per event serves logs. |

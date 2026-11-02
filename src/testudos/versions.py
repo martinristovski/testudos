@@ -42,6 +42,17 @@ ENDOFLIFE_API = "https://endoflife.date/api/v1/products/python"
 # should never push an unreleased Python into somebody's test matrix.
 FALLBACK_VERSIONS = ["3.11", "3.12", "3.13", "3.14", "3.15"]
 
+# An organisation's list of supported cycles, standing in for endoflife.date:
+# space- or comma-separated, e.g. "3.11 3.12 3.13". Still intersected with each
+# project's requires-python; a project's own python-versions, and --python,
+# still win over it.
+PYTHON_VERSIONS_ENV = "TESTUDOS_PYTHON_VERSIONS"
+
+# Where to fetch the supported-cycle list from instead of endoflife.date: an
+# internal mirror serving the same API v1 response, for networks that cannot
+# reach the public site.
+ENDOFLIFE_URL_ENV = "TESTUDOS_ENDOFLIFE_URL"
+
 # How long to wait on the endoflife.date API before giving up on one attempt.
 API_TIMEOUT = 5.0
 
@@ -73,6 +84,7 @@ class VersionSource(str, Enum):
     from the bundled fallback.
     """
 
+    ENV = "env"
     API = "api"
     CACHE = "cache"
     STALE_CACHE = "stale-cache"
@@ -450,7 +462,8 @@ def _fetch_from_api_once() -> list[SupportedVersion]:
     # Redirects are followed: httpx does not by default, and raise_for_status()
     # treats a 3xx as an error -- so a trailing-slash or host redirect on the
     # API's side would have sent every run to the bundled list.
-    response = httpx.get(ENDOFLIFE_API, timeout=API_TIMEOUT, follow_redirects=True)
+    url = os.environ.get(ENDOFLIFE_URL_ENV) or ENDOFLIFE_API
+    response = httpx.get(url, timeout=API_TIMEOUT, follow_redirects=True)
     response.raise_for_status()
 
     supported = [
@@ -493,6 +506,31 @@ def _fetch_from_api() -> list[SupportedVersion]:
     raise last_exception  # type: ignore[misc]
 
 
+def versions_from_env() -> list[SupportedVersion] | None:
+    """The supported cycles named by ``TESTUDOS_PYTHON_VERSIONS``, if any.
+
+    For an organisation that decides its own matrix rather than following
+    endoflife.date: one variable set in a shared CI template changes every
+    project's matrix, and the same commit tests the same versions every day.
+
+    Returns:
+        The named cycles, oldest first, or None when the variable is unset or
+        blank
+
+    Raises:
+        VersionResolutionError: If a value is not a Python version
+    """
+    value = os.environ.get(PYTHON_VERSIONS_ENV, "")
+    words = value.replace(",", " ").split()
+    if not words:
+        return None
+    try:
+        parsed = sorted({PythonVersion.parse(word) for word in words})
+    except InvalidPythonVersionError as e:
+        raise VersionResolutionError(f"{PYTHON_VERSIONS_ENV}: {e}") from e
+    return [SupportedVersion(cycle=str(v), prerelease=v.is_prerelease) for v in parsed]
+
+
 def get_supported_versions_with_source(
     use_cache: bool = True, offline: bool = False
 ) -> VersionResolution:
@@ -515,6 +553,12 @@ def get_supported_versions_with_source(
         The cycles, oldest first, and the step of the chain that answered
     """
     fallback = [SupportedVersion(cycle=v) for v in FALLBACK_VERSIONS]
+
+    # The organisation's own list wins over every step of the chain, offline
+    # or not: it is a decision, not a guess, and needs no network.
+    from_env = versions_from_env()
+    if from_env is not None:
+        return VersionResolution(from_env, VersionSource.ENV)
 
     if offline:
         # An expired cache is what --offline asks for, so it is not a

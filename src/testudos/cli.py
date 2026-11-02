@@ -43,6 +43,7 @@ from testudos.multi_cli import WorkspaceRequest, run_workspace
 from testudos.output import (
     build_dry_run_json,
     build_run_result_json,
+    build_versions_json,
 )
 from testudos.runner import RunOptions, RunPlan, TestRunner
 from testudos.tools import HAVE_PROCESS_GROUPS, interrupt_on_termination_signals
@@ -89,6 +90,19 @@ def _debug_from_env() -> bool:
     return value.strip().lower() not in _FALSEY_ENV_VALUES
 
 
+def _flag_from_env(name: str) -> bool | None:
+    """What a tri-state boolean environment variable says, if anything.
+
+    Unset is None -- the variable said nothing, so the configuration decides.
+    Anything in the falsey set is False, including the bare ``NAME=`` CI
+    systems produce for a set-but-empty variable; anything else is True.
+    """
+    value = os.environ.get(name)
+    if value is None:
+        return None
+    return value.strip().lower() not in _FALSEY_ENV_VALUES
+
+
 def _offline_from_env() -> bool | None:
     """What TESTUDOS_OFFLINE says about offline mode, if anything.
 
@@ -100,10 +114,7 @@ def _offline_from_env() -> bool | None:
     way ``--no-offline`` does. Anything else -- ``1``, ``true``, ``yes`` --
     is True.
     """
-    value = os.environ.get("TESTUDOS_OFFLINE")
-    if value is None:
-        return None
-    return value.strip().lower() not in _FALSEY_ENV_VALUES
+    return _flag_from_env("TESTUDOS_OFFLINE")
 
 
 def _display_dry_run(plan: RunPlan) -> None:
@@ -269,6 +280,7 @@ def _workspace_request(
     python: list[str] | None,
     include_prerelease: bool | None,
     offline: bool | None,
+    strict_versions: bool | None,
     parallel_packages: bool,
     package_jobs: int | None,
     coverage_report: list[str] | None,
@@ -298,6 +310,7 @@ def _workspace_request(
         python: Explicit versions from ``--python``
         include_prerelease: Whether to include pre-release cycles
         offline: Whether to skip the endoflife.date call
+        strict_versions: Whether a fallback matrix fails the run
         parallel_packages: Whether packages run concurrently
         package_jobs: Ceiling on concurrent packages
         coverage_report: Report formats from ``--coverage-report``
@@ -316,6 +329,7 @@ def _workspace_request(
         explicit_versions=python,
         include_prerelease=include_prerelease,
         offline=offline,
+        strict_versions=strict_versions,
         parallel_packages=parallel_packages,
         package_jobs=package_jobs,
         coverage_report=coverage_report,
@@ -382,6 +396,24 @@ def run(
             "--offline/--no-offline",
             help="Skip the endoflife.date API call; use cached/bundled Python versions only "
             "(also set by TESTUDOS_OFFLINE; default: from [tool.testudos])",
+        ),
+    ] = None,
+    strict_versions: Annotated[
+        bool | None,
+        typer.Option(
+            "--strict-versions/--no-strict-versions",
+            help="Fail instead of testing the bundled fallback list when no version data "
+            "is available (also set by TESTUDOS_STRICT_VERSIONS; default: from "
+            "[tool.testudos])",
+            show_default=False,
+        ),
+    ] = None,
+    python_preference: Annotated[
+        str | None,
+        typer.Option(
+            "--python-preference",
+            help="Which interpreters uv may use: only-managed, managed, system, only-system "
+            "(only-managed tests the same patch release on every machine)",
         ),
     ] = None,
     fail_fast: Annotated[
@@ -694,6 +726,11 @@ def run(
     # environment if it said anything, else the project's own setting -- which
     # only the runner knows, so the announcement waits until it exists.
     requested_offline = offline if offline is not None else _offline_from_env()
+    requested_strict = (
+        strict_versions
+        if strict_versions is not None
+        else _flag_from_env("TESTUDOS_STRICT_VERSIONS")
+    )
 
     # One RunOptions, built once from what the user asked for and handed to
     # whichever branch runs. Forwarding these by hand gave run() 29
@@ -719,6 +756,7 @@ def run(
         locked=locked,
         frozen=frozen,
         exclude_newer=exclude_newer,
+        python_preference=python_preference,
         default_index=default_index,
         index=index,
         find_links=find_links,
@@ -753,6 +791,7 @@ def run(
                 python=python,
                 include_prerelease=include_prerelease,
                 offline=requested_offline,
+                strict_versions=requested_strict,
                 parallel_packages=parallel_packages,
                 package_jobs=package_jobs,
                 coverage_report=coverage_report,
@@ -801,6 +840,7 @@ def run(
                 python=python,
                 include_prerelease=include_prerelease,
                 offline=requested_offline,
+                strict_versions=requested_strict,
                 parallel_packages=parallel_packages,
                 package_jobs=package_jobs,
                 coverage_report=coverage_report,
@@ -821,6 +861,7 @@ def run(
             explicit_versions=python,
             include_prerelease=include_prerelease,
             offline=requested_offline,
+            strict_versions=requested_strict,
         )
     except Exception as e:
         fail(f"Loading config: {e}", json_mode=json_mode, output=output)
@@ -1030,6 +1071,23 @@ def versions(
             "(also set by TESTUDOS_OFFLINE; default: from [tool.testudos])",
         ),
     ] = None,
+    strict_versions: Annotated[
+        bool | None,
+        typer.Option(
+            "--strict-versions/--no-strict-versions",
+            help="Fail instead of reporting the bundled fallback list when no version data "
+            "is available (also set by TESTUDOS_STRICT_VERSIONS)",
+            show_default=False,
+        ),
+    ] = None,
+    format: Annotated[
+        str,
+        typer.Option(
+            "--format",
+            help="Output format: 'text' (a table), 'json' (for CI matrices), or 'plain' "
+            "(the versions to test, space-separated, for shell use)",
+        ),
+    ] = "text",
 ) -> None:
     """Show Python versions that would be tested.
 
@@ -1041,7 +1099,13 @@ def versions(
         testudos versions ./my-package
         testudos versions --include-prerelease
         testudos versions --offline
+        testudos versions --format json
+        uv python install $(testudos versions --format plain)
     """
+    if format not in ("text", "json", "plain"):
+        fail(f"Invalid --format '{format}'. Must be 'text', 'json' or 'plain'.")
+    json_mode = format == "json"
+
     # This command answers "what would `run` test?", so it has to resolve
     # versions the way `run` does: through a TestRunner, which folds in
     # [tool.testudos] (python-versions, offline, include-prerelease). Asking
@@ -1053,13 +1117,18 @@ def versions(
             project_path=path,
             include_prerelease=include_prerelease,
             offline=offline if offline is not None else _offline_from_env(),
+            strict_versions=(
+                strict_versions
+                if strict_versions is not None
+                else _flag_from_env("TESTUDOS_STRICT_VERSIONS")
+            ),
         )
     except Exception as e:
-        fail(f"Loading config: {e}")
+        fail(f"Loading config: {e}", json_mode=json_mode)
     warn_about_config(runner.config)
 
     requested_offline = runner.offline
-    if requested_offline:
+    if requested_offline and format == "text":
         print_info("[bold]Offline mode:[/bold] using cached/bundled Python versions")
 
     # Get supported versions. Fetching them here and handing them to the
@@ -1068,21 +1137,33 @@ def versions(
     try:
         resolution = get_supported_versions_with_source(offline=requested_offline)
     except Exception as e:
-        fail(f"Fetching supported versions: {e}")
+        fail(f"Fetching supported versions: {e}", json_mode=json_mode)
 
     runner.use_supported_versions(resolution.versions, resolution.source)
-
-    supported = [v.cycle for v in resolution.versions]
-    prereleases = {v.cycle for v in resolution.versions if v.prerelease}
 
     # Get versions that would be tested
     try:
         test_versions = runner.versions
     except VersionResolutionError as e:
-        fail(str(e))
+        fail(str(e), json_mode=json_mode)
 
     compatible = compatibility_check(runner.pyproject_path, resolution.versions)
-    display_versions_table(supported, test_versions, prereleases, compatible)
+
+    if json_mode:
+        write_json_or_exit(
+            build_versions_json(
+                test_versions, resolution.versions, compatible, runner.version_source
+            ),
+            None,
+        )
+    elif format == "plain":
+        # print(), not the console: nothing here is markup, and a console
+        # would wrap a long list at 80 columns when stdout is a pipe.
+        print(" ".join(test_versions))
+    else:
+        supported = [v.cycle for v in resolution.versions]
+        prereleases = {v.cycle for v in resolution.versions if v.prerelease}
+        display_versions_table(supported, test_versions, prereleases, compatible)
 
 
 # Coverage subcommand group

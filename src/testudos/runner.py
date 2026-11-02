@@ -29,8 +29,10 @@ from testudos.executor import (
     run_tests_sequential_async,
 )
 from testudos.versions import (
+    PYTHON_VERSIONS_ENV,
     SupportedVersion,
     VersionResolution,
+    VersionResolutionError,
     VersionSource,
     get_supported_versions_with_source,
     resolve_test_versions,
@@ -66,6 +68,7 @@ class TestRunner:
         offline: bool | None = None,
         supported_versions: list[SupportedVersion] | None = None,
         version_source: VersionSource | None = None,
+        strict_versions: bool | None = None,
     ) -> None:
         """Initialize the test runner.
 
@@ -88,6 +91,9 @@ class TestRunner:
             version_source: Which step of the fallback chain produced
                 ``supported_versions``, so a runner that did not fetch them
                 can still report a degraded matrix.
+            strict_versions: Whether a matrix from the bundled fallback list
+                is an error rather than a warning, or None to take whatever
+                the configuration says.
         """
         self.project_path = project_path
         self.pyproject_path = project_path / "pyproject.toml"
@@ -96,6 +102,7 @@ class TestRunner:
         self._offline = offline
         self._supported_versions = supported_versions
         self._version_source: VersionSource | None = version_source
+        self._strict_versions = strict_versions
 
         # Load configuration if not provided
         if config is None:
@@ -131,6 +138,11 @@ class TestRunner:
         the configuration otherwise.
         """
         return resolve_flag(self._include_prerelease, self._config.include_prerelease)
+
+    @property
+    def strict_versions(self) -> bool:
+        """Whether a matrix guessed from the bundled list stops the run."""
+        return resolve_flag(self._strict_versions, self._config.strict_versions)
 
     def use_supported_versions(
         self, supported: list[SupportedVersion], source: VersionSource | None = None
@@ -199,6 +211,16 @@ class TestRunner:
                 )
                 self._supported_versions = resolution.versions
                 self._version_source = resolution.source
+            if self.strict_versions and self.version_source is VersionSource.FALLBACK:
+                # Ephemeral CI runners have no cache, so a blocked or failed
+                # endoflife.date call lands here, and the run would otherwise
+                # pass on a guessed matrix with only a warning in the log.
+                raise VersionResolutionError(
+                    "No version data from endoflife.date or the cache, and strict-versions "
+                    "is set, so the bundled fallback list was not used. Check network "
+                    f"access to endoflife.date, set {PYTHON_VERSIONS_ENV}, or pin "
+                    "python-versions."
+                )
             self._resolved_versions = resolve_test_versions(
                 pyproject_path=self.pyproject_path,
                 explicit_versions=self._named_versions,

@@ -2370,3 +2370,99 @@ class TestDependencyFlagsReachThePlan:
 
         assert result.exit_code == 1
         assert "cannot be combined" in strip_ansi(result.stderr)
+
+
+class TestVersionsMachineFormats:
+    """`testudos versions --format json|plain` feeds CI matrices (#215)."""
+
+    @staticmethod
+    def _project(tmp_path):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.12"\n'
+        )
+        return tmp_path
+
+    def test_json(self, tmp_path):
+        result = runner.invoke(app, ["versions", str(self._project(tmp_path)), "--format", "json"])
+
+        assert result.exit_code == 0, result.stderr
+        payload = json.loads(result.stdout)
+        assert payload["schema"] == 1
+        assert payload["version_source"] in ("api", "cache")
+        assert payload["versions"] and "3.11" not in payload["versions"]
+        by_cycle = {entry["cycle"]: entry for entry in payload["supported"]}
+        assert by_cycle["3.12"]["tested"] is True
+        assert by_cycle["3.11"]["admitted"] is False
+        assert by_cycle["3.11"]["tested"] is False
+
+    def test_plain(self, tmp_path):
+        result = runner.invoke(app, ["versions", str(self._project(tmp_path)), "--format", "plain"])
+
+        assert result.exit_code == 0, result.stderr
+        assert result.stdout.strip().split()[0] == "3.12"
+        assert "\n" not in result.stdout.strip()
+
+    def test_an_error_is_a_json_document(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("TESTUDOS_PYTHON_VERSIONS", "nonsense")
+
+        result = runner.invoke(app, ["versions", str(self._project(tmp_path)), "--format", "json"])
+
+        assert result.exit_code == 1
+        assert json.loads(result.stdout)["success"] is False
+
+    def test_an_unknown_format_is_refused(self, tmp_path):
+        result = runner.invoke(app, ["versions", str(self._project(tmp_path)), "--format", "xml"])
+
+        assert result.exit_code == 1
+
+    def test_strict_versions_from_the_environment(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("TESTUDOS_STRICT_VERSIONS", "1")
+        monkeypatch.setattr(httpx, "get", MagicMock(side_effect=httpx.ConnectError("blocked")))
+        monkeypatch.setattr("testudos.versions.time.sleep", lambda _s: None)
+
+        result = runner.invoke(app, ["versions", str(self._project(tmp_path))])
+
+        assert result.exit_code == 1
+        assert "strict-versions" in strip_ansi(result.stderr)
+
+
+class TestPythonPreference:
+    """--python-preference makes the tested patch release reproducible (#222)."""
+
+    def test_flag_reaches_the_command(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.11"\n'
+        )
+
+        result = runner.invoke(
+            app,
+            [
+                "run",
+                str(tmp_path),
+                "-p",
+                "3.12",
+                "--python-preference",
+                "only-managed",
+                "--dry-run",
+                "--format",
+                "json",
+            ],
+        )
+
+        assert result.exit_code == 0, result.stderr
+        assert (
+            "--python=3.12 --python-preference only-managed"
+            in json.loads(result.stdout)["commands"][0]
+        )
+
+    def test_an_invalid_value_is_refused(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.11"\n'
+        )
+
+        result = runner.invoke(
+            app, ["run", str(tmp_path), "-p", "3.12", "--python-preference", "any", "--dry-run"]
+        )
+
+        assert result.exit_code == 1
+        assert "python-preference" in strip_ansi(result.stderr)
