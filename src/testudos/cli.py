@@ -516,6 +516,16 @@ def run(
             max=100,
         ),
     ] = None,
+    allow_failure: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--allow-failure",
+            envvar="TESTUDOS_ALLOW_FAILURE",
+            help="A version whose failure is reported but does not fail the run, or "
+            "'prerelease' / 'freethreaded' for every such version (repeatable; added to "
+            "allow-failure in [tool.testudos])",
+        ),
+    ] = None,
     test_arg: Annotated[
         list[str] | None,
         typer.Option(
@@ -814,6 +824,7 @@ def run(
         coverage_source=coverage_source,
         test_dependencies=test_dependency,
         test_args=_test_args(test_arg),
+        allow_failure=allow_failure,
         groups=group,
         extras=extra,
         locked=locked,

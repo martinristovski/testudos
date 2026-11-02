@@ -664,7 +664,7 @@ def _run_exit_code(workspace_result: WorkspaceResult, coverage_failed: bool) -> 
         for package in workspace_result.package_results.values()
         for result in package.results.values()
     ]
-    if coverage_failed or any(not r.success and not r.skipped for r in results):
+    if coverage_failed or any(r.failed for r in results):
         return EXIT_FAILED
     errored = [p for p in workspace_result.package_results.values() if p.errored]
     if errored:
@@ -787,14 +787,12 @@ def _package_plans(
         if error is not None:
             plans[pkg.display_name] = (None, error)
             continue
+        runner = multi_runner.get_package_runner(pkg.display_name)
+        if runner is None:
+            plans[pkg.display_name] = (None, "configuration did not load")
+            continue
         try:
-            plan = RunPlan.from_options(
-                versions=multi_runner.get_package_versions(pkg.display_name),
-                working_dir=pkg.path,
-                config=multi_runner.get_package_config(pkg.display_name),
-                options=options,
-                package=multi_runner.junit_package(pkg.display_name),
-            )
+            plan = runner.plan(options)
         except Exception as e:  # noqa: BLE001 - recorded as this package's error
             plans[pkg.display_name] = (None, str(e))
         else:
@@ -1153,6 +1151,8 @@ def _run_sequential_with_display(
                 # A fail-fast skip is not a success, and not a failure either:
                 # one failure must not be announced as several.
                 marker = "[dim]- Skipped[/dim]"
+            elif result.allowed_failure:
+                marker = f"[yellow]✗ Failed, allowed{duration}[/yellow]"
             elif result.setup_failed:
                 marker = "[red]✗ Setup failed[/red]"
             elif result.success:

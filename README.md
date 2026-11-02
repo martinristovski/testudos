@@ -176,6 +176,21 @@ also be named directly, in `--python`, `python-versions` or
 `TESTUDOS_PYTHON_VERSIONS`. `requires-python` is matched against the language
 version, so `3.14t` and `pypy3.10` count as 3.14 and 3.10.
 
+To hear early from the next Python, or a free-threaded build, without
+blocking merges on it, let it fail:
+
+```bash
+testudos run --include-prerelease --allow-failure prerelease
+testudos run --allow-failure 3.15 --allow-failure freethreaded
+```
+
+`allow-failure` (config, or `TESTUDOS_ALLOW_FAILURE`) takes versions --
+matched by cycle and build, so `3.15` covers `3.15.0b1` but not `3.15t` --
+and the words `prerelease` and `freethreaded`. Such a version runs and reports
+as usual: `FAILED, ALLOWED` in the table, `"allowed_failure": true` in the
+JSON, a `::warning` rather than an `::error` on GitHub. It does not change the
+exit code, and fail-fast does not stop on it.
+
 #### Deciding the matrix centrally
 
 endoflife.date moves on its own schedule, so the same commit can test a
@@ -680,7 +695,7 @@ templates are usually configured; a flag on the command line still wins.
 `TESTUDOS_WITH`, `TESTUDOS_GROUP`, `TESTUDOS_EXTRA`, `TESTUDOS_LOCKED`,
 `TESTUDOS_FROZEN`, `TESTUDOS_EXCLUDE_NEWER`, `TESTUDOS_PYTHON_PREFERENCE`,
 `TESTUDOS_SETUP`, `TESTUDOS_SETUP_TIMEOUT`, `TESTUDOS_DEFAULT_INDEX`,
-`TESTUDOS_INDEX`, `TESTUDOS_TEST_ARGS`, `TESTUDOS_FORMAT`, `TESTUDOS_OUTPUT`, `TESTUDOS_PACKAGE_JOBS`.
+`TESTUDOS_INDEX`, `TESTUDOS_TEST_ARGS`, `TESTUDOS_ALLOW_FAILURE`, `TESTUDOS_FORMAT`, `TESTUDOS_OUTPUT`, `TESTUDOS_PACKAGE_JOBS`.
 Repeatable options take a space-separated list (`TESTUDOS_GROUP="test lint"`).
 `TESTUDOS_OFFLINE`, `TESTUDOS_STRICT_VERSIONS`, `TESTUDOS_PYTHON_VERSIONS`,
 `TESTUDOS_ENDOFLIFE_URL` and `TESTUDOS_TRACEBACK` are described with their
@@ -707,6 +722,7 @@ requires-python = ">=3.11"
 python-versions = ["3.11", "3.12", "3.13"]   # override auto-detection
 include-prerelease = false                    # include unreleased cycles
 include-variants = ["freethreaded"]           # add 3.13t, 3.14t, ... to auto-detection
+allow-failure = ["prerelease", "freethreaded"] # report these, but do not fail on them
 offline = false                               # never call endoflife.date
 strict-versions = false                       # fail rather than test the bundled list
 python-preference = "only-managed"            # uv-managed interpreters only

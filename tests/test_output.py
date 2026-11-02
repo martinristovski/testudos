@@ -184,6 +184,7 @@ class TestBuildWorkspaceResultJson:
             "passed_versions": 1,
             "failed_versions": 1,
             "skipped_versions": 0,
+            "allowed_failures": 0,
             "duration": 3.5,
         }
 

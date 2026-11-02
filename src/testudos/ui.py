@@ -515,6 +515,8 @@ def display_results(
             status = "[yellow]INTERRUPTED[/yellow]"
         elif result.skipped:
             status = "[dim]SKIPPED[/dim]"
+        elif result.allowed_failure:
+            status = f"[yellow]FAILED, ALLOWED[/yellow] (exit code: {result.return_code})"
         elif result.setup_failed:
             status = "[red]SETUP FAILED[/red]"
         elif result.success:
@@ -539,8 +541,11 @@ def display_results(
     else:
         total_duration = sum(r.duration or 0 for r in results.values())
     skipped_note = f", {skipped} skipped" if skipped else ""
+    allowed = sum(1 for r in results.values() if r.allowed_failure)
+    allowed_note = f", {allowed} failed but allowed to" if allowed else ""
     console.print(
-        f"\n[bold]Summary:[/bold] {passed}/{total} passed{skipped_note} in {total_duration:.1f}s"
+        f"\n[bold]Summary:[/bold] {passed}/{total} passed{skipped_note}{allowed_note} "
+        f"in {total_duration:.1f}s"
     )
 
 

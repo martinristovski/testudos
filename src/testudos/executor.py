@@ -592,6 +592,8 @@ class TestResult:
         interrupted: True when Ctrl-C, SIGTERM or SIGHUP stopped the run
             before this version finished. Such a version is also ``skipped``:
             it reached no verdict, so counts treat it as one that did not run.
+        allowed_failure: True when the version failed but was allowed to
+            (``allow-failure``): reported, and kept out of the verdict
     """
 
     # Not a test class, whatever pytest makes of the name. See TestStatus.
@@ -609,6 +611,13 @@ class TestResult:
     setup_failed: bool = False
     junit_xml: str | None = None
     interrupted: bool = False
+    allowed_failure: bool = False
+
+    @property
+    def failed(self) -> bool:
+        """Whether this version fails the run: it did not pass, was not
+        skipped, and was not allowed to fail. Every verdict reads this."""
+        return not self.success and not self.skipped and not self.allowed_failure
 
     @property
     def output_truncated(self) -> bool:
@@ -745,6 +754,9 @@ class RunOptions:
             or None to take whatever the configuration says
         setup_timeout: Timeout in seconds for each version's setup phase
         junit_xml: Directory for a JUnit XML report per version
+        allow_failure: Versions allowed to fail, added to any configured as
+            ``allow-failure``: version requests, ``prerelease`` or
+            ``freethreaded``
     """
 
     parallel: bool | None = None
@@ -774,6 +786,7 @@ class RunOptions:
     setup: bool | None = None
     setup_timeout: float | None = None
     junit_xml: str | None = None
+    allow_failure: list[str] | None = None
 
 
 def _copy_list(values: list[str] | None) -> list[str] | None:
@@ -926,6 +939,8 @@ class RunPlan:
         package: The package's name when it is one of several in a workspace,
             which qualifies its JUnit suites and report directory; None for a
             run of one package
+        allow_failure: The versions whose failure is reported but does not
+            fail the run
         command_args: The argv list that will be executed, per version
         commands: Shell-quoted rendering of ``command_args``, for display
         setup_commands: Shell-quoted setup commands, per version, when
@@ -959,6 +974,7 @@ class RunPlan:
     setup_timeout: float | None = None
     junit_dir: Path | None = None
     package: str | None = None
+    allow_failure: list[str] = field(default_factory=list)
     command_args: list[list[str]] = field(init=False, default_factory=list)
     commands: list[str] = field(init=False, default_factory=list)
     setup_commands: list[str] = field(init=False, default_factory=list)
@@ -1026,6 +1042,7 @@ class RunPlan:
         config: TestudosConfig,
         options: RunOptions,
         package: str | None = None,
+        prerelease_cycles: frozenset[str] = frozenset(),
     ) -> RunPlan:
         """Resolve CLI options against project configuration into a plan.
 
@@ -1067,7 +1084,79 @@ class RunPlan:
             setup_timeout=options.setup_timeout or config.setup_timeout or DEFAULT_SETUP_TIMEOUT,
             junit_dir=_junit_dir(options.junit_xml or config.junit_xml),
             package=package,
+            allow_failure=allowed_failures(
+                versions,
+                _merged(config.allow_failure, options.allow_failure),
+                prerelease_cycles,
+            ),
         )
+
+
+# Words allow-failure takes besides version requests.
+ALLOW_FAILURE_KEYWORDS = ("prerelease", "freethreaded")
+
+
+def validate_allow_failure(entry: str) -> str:
+    """Validate an ``allow-failure`` entry: a keyword or a version request.
+
+    Raises:
+        CommandValidationError: If it is neither
+    """
+    if entry in ALLOW_FAILURE_KEYWORDS:
+        return entry
+    try:
+        return PythonVersion.request(entry)
+    except InvalidPythonVersionError as e:
+        raise CommandValidationError(
+            f"Invalid allow-failure entry '{entry}': expected a version or one of "
+            f"{', '.join(ALLOW_FAILURE_KEYWORDS)} ({e})"
+        ) from e
+
+
+def allowed_failures(
+    versions: list[str], entries: list[str], prerelease_cycles: frozenset[str] = frozenset()
+) -> list[str]:
+    """The versions a run may let fail.
+
+    A version entry matches its cycle and build (``3.15`` matches ``3.15``
+    and ``3.15.0b1``, not ``3.15t``); ``prerelease`` matches pre-release
+    requests and the cycles auto-detection found unreleased
+    (``prerelease_cycles``); ``freethreaded`` matches every ``t`` build.
+
+    Raises:
+        CommandValidationError: If an entry is neither a keyword nor a version
+    """
+    wanted = [validate_allow_failure(entry) for entry in entries]
+    allowed = []
+    for version in versions:
+        try:
+            parsed = PythonVersion.parse(version)
+        except InvalidPythonVersionError:
+            continue
+        for entry in wanted:
+            if entry == "prerelease":
+                match = parsed.is_prerelease or version in prerelease_cycles
+            elif entry == "freethreaded":
+                match = parsed.freethreaded
+            else:
+                named = PythonVersion.parse(entry)
+                match = (named.major, named.minor, named.freethreaded, named.implementation) == (
+                    parsed.major,
+                    parsed.minor,
+                    parsed.freethreaded,
+                    parsed.implementation,
+                )
+            if match:
+                allowed.append(version)
+                break
+    return allowed
+
+
+def _allowing(plan: RunPlan, version: str, result: TestResult) -> TestResult:
+    """Mark a failure the plan allows."""
+    if not result.success and not result.skipped and version in plan.allow_failure:
+        result.allowed_failure = True
+    return result
 
 
 def _environment_command(plan: RunPlan, version: str) -> tuple[list[str], list[str]]:
@@ -1341,7 +1430,7 @@ def run_single_test(
         )
         failed = _setup_failure(version, setup, plan.setup_timeout)
         if failed is not None:
-            return failed
+            return _allowing(plan, version, failed)
         python, setup_duration = _probed_python(setup.stdout), setup.duration
 
     outcome = _run_process(
@@ -1351,8 +1440,10 @@ def run_single_test(
         capture=capture_output,
         env=_child_environment(slots),
     )
-    return _test_result(
-        version, outcome, plan.timeout, python=python, setup_duration=setup_duration
+    return _allowing(
+        plan,
+        version,
+        _test_result(version, outcome, plan.timeout, python=python, setup_duration=setup_duration),
     )
 
 
@@ -1690,14 +1781,16 @@ async def run_single_test_async(plan: RunPlan, version: str, *, slots: int = 1) 
         )
         failed = _setup_failure(version, setup, plan.setup_timeout)
         if failed is not None:
-            return failed
+            return _allowing(plan, version, failed)
         python, setup_duration = _probed_python(setup.stdout), setup.duration
 
     outcome = await _run_process_async(
         plan.command_for(version), plan.working_dir, plan.timeout, env=_child_environment(slots)
     )
-    return _test_result(
-        version, outcome, plan.timeout, python=python, setup_duration=setup_duration
+    return _allowing(
+        plan,
+        version,
+        _test_result(version, outcome, plan.timeout, python=python, setup_duration=setup_duration),
     )
 
 
@@ -1848,7 +1941,7 @@ def run_tests_sequential(
 
         _notify(on_status_change, version, _completion_status(result), result)
 
-        if plan.fail_fast and not result.success:
+        if plan.fail_fast and result.failed:
             _record_skipped(plan.versions[index + 1 :], results, on_status_change)
             break
 
@@ -1894,7 +1987,7 @@ async def run_tests_sequential_async(
 
         _notify(on_status_change, version, _completion_status(result), result)
 
-        if plan.fail_fast and not result.success:
+        if plan.fail_fast and result.failed:
             _record_skipped(plan.versions[index + 1 :], results, on_status_change)
             break
 
