@@ -156,6 +156,26 @@ def interrupt_on_termination_signals() -> Iterator[None]:
         _stopping_on = None
 
 
+@contextlib.contextmanager
+def ignoring_termination_signals() -> Iterator[None]:
+    """Hold off SIGTERM and SIGHUP while an interrupted run writes its results.
+
+    A cancelled CI job is sent SIGINT, then SIGTERM seconds later, then
+    SIGKILL. The first stops the tests; reporting what had finished takes a
+    moment, and the second would otherwise cut that short and throw the
+    results away. SIGINT still works, so a person can insist with Ctrl-C.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous = {sig: signal.signal(sig, signal.SIG_IGN) for sig in TERMINATION_SIGNALS}
+    try:
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
 def tool_available(command: str, *, timeout: float = TOOL_CHECK_TIMEOUT) -> bool:
     """Whether ``command --version`` runs and succeeds.
 

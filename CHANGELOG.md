@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.47.0] - 2026-11-02
+
+### Changed
+- A setup failure now exits 1, like a test failure; it exited 3, which the
+  README told CI to retry. A stale lock under `--locked`, requirements that do
+  not resolve and a build that fails are the project's to fix, and the same
+  breakage already exited 1 under `--no-setup` (#247).
+
+### Fixed
+- An interrupted run -- Ctrl-C, or the SIGTERM a cancelled or timed-out CI job
+  sends -- wrote nothing: no JSON document, no step summary, no JUnit. It now
+  reports the versions that finished, marks the rest `INTERRUPTED`
+  (`"interrupted": true` per version and on the document), writes the JUnit and
+  the summary, and exits 2. Coverage is not combined. A further SIGTERM or
+  SIGHUP is held off while that is written (#248).
+
 ## [0.46.0] - 2026-11-02
 
 ### Fixed

@@ -221,9 +221,14 @@ testudos run --dry-run                      # print commands, run nothing (-n)
 
 Ctrl-C, `SIGTERM` and `SIGHUP` all stop a run the same way: every running
 test process is interrupted, given five seconds to finish its teardown, and
-then killed. testudos exits with code 2. `SIGTERM` is what a cancelled CI
-job, `docker stop` or `timeout(1)` sends, so cancelling a pipeline does not
-leave suites running behind it.
+then killed. testudos then reports what it has -- the results table, the
+`--format json` document (with `"interrupted": true`), the GitHub step summary
+and a JUnit file per version -- with every version that had not finished marked
+`INTERRUPTED`, and exits with code 2. Coverage is not combined. `SIGTERM` is
+what a cancelled CI job, `docker stop` or `timeout(1)` sends, so cancelling a
+pipeline does not leave suites running behind it, and does not throw away the
+hour of results that came before it. While those are written, a further
+`SIGTERM` or `SIGHUP` is held off; a second Ctrl-C still stops at once.
 
 Progress is a live table when stdout is a terminal. Anywhere else -- a CI
 log, a pipe, a file -- testudos prints one line as each version starts and
@@ -586,13 +591,14 @@ global = ["libs/shared/fixtures/**"] # these affect every package
 | Code | Meaning |
 |---|---|
 | 0 | Every version passed, and coverage met its threshold |
-| 1 | Tests failed, or coverage missed `--coverage-fail-under` |
+| 1 | Tests failed, an environment could not be set up (a stale lock under `--locked`, requirements that do not resolve, a build that fails), or coverage missed `--coverage-fail-under` |
 | 2 | Interrupted: Ctrl-C, `SIGTERM` or `SIGHUP` |
-| 3 | testudos could not run: uv or coverage missing, no version data under `--strict-versions`, an environment uv could not install, an unwritable `--output`, or testudos itself crashed |
+| 3 | testudos could not run: uv or coverage missing, no version data under `--strict-versions`, an unwritable `--output`, or testudos itself crashed |
 | 4 | The command line or a configuration is wrong: an unknown option or value, an invalid `[tool.testudos]`, a `requires-python` nothing satisfies, a missing coverage source |
 
-A test failure wins over a setup failure in the same run. CI can retry on 3,
-send 4 to whoever owns the configuration, and treat 1 as the result.
+CI can retry on 3, send 4 to whoever owns the configuration, and treat 1 as
+the result. A setup failure is a 1 rather than a 3 because retrying it almost
+never helps: the lockfile, the requirements or the build is what needs fixing.
 
 ### Environment variables
 

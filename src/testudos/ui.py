@@ -511,7 +511,9 @@ def display_results(
 
     for version in sorted(results.keys(), key=version_sort_key):
         result = results[version]
-        if result.skipped:
+        if result.interrupted:
+            status = "[yellow]INTERRUPTED[/yellow]"
+        elif result.skipped:
             status = "[dim]SKIPPED[/dim]"
         elif result.setup_failed:
             status = "[red]SETUP FAILED[/red]"

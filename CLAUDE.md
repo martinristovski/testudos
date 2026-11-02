@@ -95,8 +95,8 @@ than in a sweeping pass.
 
 2. **Type Safety:** All code uses type hints; dataclasses for data structures; enums for states
 
-3. **Error Handling:** Exit codes are `cli_common.EXIT_*` (0 ok, 1 failed,
-   2 interrupted, 3 could not run, 4 usage); pass `code=` to `fail()`, and
+3. **Error Handling:** Exit codes are `cli_common.EXIT_*` (0 ok, 1 failed --
+   setup failures included, 2 interrupted, 3 could not run, 4 usage); pass `code=` to `fail()`, and
    classify a recorded exception with `exit_code_for()`. Two conventions, one
    per failure kind. Raise for
    problems that stop a run before it starts (`VersionResolutionError`,

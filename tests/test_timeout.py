@@ -21,6 +21,7 @@ never be signalled.
 
 import asyncio
 import contextlib
+import json
 import os
 import signal
 import subprocess
@@ -531,6 +532,45 @@ class TestTerminationSignalsStopTheRun:
                 proc.kill()
 
         assert returncode == 2
+        assert_tree_is_dead(marker)
+
+    @pytest.mark.parametrize("mode", ["--no-parallel", "--parallel"])
+    def test_an_interrupted_run_still_writes_its_document(
+        self, tmp_path: Path, stub_uv: StubFactory, mode: str
+    ):
+        """What a cancelled CI job leaves behind is a report, not nothing (#248)."""
+        marker = stub_uv(UV_FOR_THE_CLI)
+        project = tmp_path / "project"
+        project.mkdir()
+
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "from testudos.cli import app; app()",
+                *("run", str(project), mode, "-p", "3.11", "-p", "3.12", "--format", "json"),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            deadline = time.monotonic() + 30
+            while not marker.exists():
+                assert proc.poll() is None, "testudos exited before the suite started"
+                assert time.monotonic() < deadline, "the stub never ran; is it on PATH?"
+                time.sleep(0.05)
+
+            proc.send_signal(signal.SIGTERM)
+            stdout, _ = proc.communicate(timeout=30)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+        assert proc.returncode == 2
+        payload = json.loads(stdout)
+        assert payload["interrupted"] is True
+        assert set(payload["results"]) == {"3.11", "3.12"}
+        assert all(r["interrupted"] for r in payload["results"].values())
         assert_tree_is_dead(marker)
 
     def test_handlers_are_restored(self):

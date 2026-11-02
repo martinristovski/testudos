@@ -384,6 +384,17 @@ default action for `SIGTERM` ended testudos at once and orphaned every running
 suite -- the signal a cancelled CI job, `docker stop` and `timeout(1)` send.
 A signal that is already ignored (`SIGHUP` under `nohup`) is left ignored.
 
+An interrupt does not lose the run. `run_workspace()` records every result as
+its status callback delivers it, because the interrupt unwinds the executors
+and their return values with them; on `KeyboardInterrupt` it builds the
+workspace from those (`_interrupted_workspace()`), marks every planned version
+that had not finished `interrupted` (also `skipped`, so counts treat it as not
+run), and runs the reporting tail -- table, JSON with `"interrupted": true`,
+step summary, JUnit -- without coverage, before exiting 2. A cancelled GitHub
+job gets SIGTERM a few seconds after SIGINT, so
+`tools.ignoring_termination_signals()` holds SIGTERM and SIGHUP off while that
+is written; SIGINT stays live (#248).
+
 Process groups are POSIX. Elsewhere only `uv` itself can be killed, so a
 timeout can leave the interpreter it started running; testudos supports Linux
 and macOS, and warns at the start of a run on anything else.
@@ -630,7 +641,9 @@ to exit 1. `fail()` takes the code; an exception recorded rather than handled
 -- a package's error, kept as `PackageResult.cause` -- is classified by
 `exit_code_for()`: configuration, command and resolution errors are usage
 errors, except `VersionDataUnavailableError` (strict mode with no data), which
-nothing in a project fixes. A test failure wins over a setup failure.
+nothing in a project fixes. A setup failure is a failure (1), like a test
+failure: it is almost always the project's lockfile, requirements or build,
+which no retry fixes (#247).
 `cli.entrypoint()` is the console script: click exits 2 for a usage error, the
 code an interrupted run has, so it runs the app outside click's standalone
 mode and maps that to 4. click's exception classes are read off
@@ -699,6 +712,8 @@ shipping.
 | 2026-11 | Releases publish their dependency pins | `uvx testudos==X` pins testudos and nothing under it; #243 was a new typer release breaking every pipeline at once. `constraints.txt` (uv.lock, hashed) is attached to each release and the reusable workflow installs through it (#260). |
 | 2026-11 | The reusable workflow takes environment as inputs | A caller's `env:` does not reach a reusable workflow, so the central matrix and private-index credentials could not get in (#259). |
 | 2026-11 | A package's own changes reach the packages nested in it | A root that is also a package contains every file, so its lockfile and CI changes stopped widening to the members it holds (#246). Conservative by design; `ignore` and `global` rules narrow or widen it (#258). |
+| 2026-11 | A setup failure exits 1 | It was 3, "could not run, retry", but a stale lock, unresolvable requirements and a broken build are the project's and no retry fixes them; it also made the code depend on `--no-setup` (#247). |
+| 2026-11 | An interrupt reports what finished | A cancelled or timed-out CI job left no JSON, summary or JUnit, so everything before the cancellation was lost (#248). |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---
