@@ -355,6 +355,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
             _, runner, plan = single_run
             if not stdout_json:
                 _display_dry_run(plan)
+                _display_inherited(runner.config)
             if json_mode:
                 write_json_or_exit(
                     _with_not_affected(
@@ -894,6 +895,7 @@ def _display_multi_package_dry_run(
             ui.console.print(Text(f"  Cannot be planned: {error}", style="red"))
         else:
             ui.console.print(f"  Versions: {', '.join(plan.versions)}")
+            _display_inherited(multi_runner.get_package_config(pkg.display_name), indent="  ")
             if plan.unpinned_dependencies:
                 ui.console.print(
                     "  Unpinned --with: "
@@ -984,6 +986,17 @@ def _run_multi_package_with_display(
     """
     return asyncio.run(
         _run_multi_package_with_display_async(multi_runner, options, observe, show_versions)
+    )
+
+
+def _display_inherited(config: TestudosConfig, indent: str = "") -> None:
+    """Say which settings came from the workspace root, and from where."""
+    if config.inherited_from is None:
+        return
+    ui.console.print(
+        f"{indent}[dim]Inherited from {escape(str(config.inherited_from))}:[/dim] "
+        f"{escape(', '.join(config.inherited_keys))}",
+        soft_wrap=True,
     )
 
 

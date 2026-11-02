@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.54.0] - 2026-11-02
+
+### Changed
+- `--discover` follows the workspace's definition: `[tool.uv.workspace]`
+  `members` / `exclude`, or the new `[tool.testudos.workspace]` for monorepos
+  uv does not manage. Without one, git-ignored directories are no longer
+  packages (it lists files through git inside a repository) (#257).
+
+### Added
+- `--exclude` / `-x` path globs for directories that are not packages (test
+  fixtures, examples, templates), on `run` and `plan` (#257).
+- A workspace root's `[tool.testudos]` is inherited by its members: a member's
+  own setting replaces the root's, lists included. Only a root that declares a
+  workspace is inherited from, and `--dry-run` names what was inherited (#257).
+
 ## [0.53.0] - 2026-11-02
 
 ### Added
