@@ -4,6 +4,7 @@ This module handles loading and validating configuration from pyproject.toml.
 Configuration can be specified in [tool.testudos] section.
 """
 
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,6 +39,23 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
         list,
         False,
         "extra packages to install in each isolated environment (e.g. pytest plugins)",
+    ),
+    "test-groups": (
+        list,
+        False,
+        "dependency groups ([dependency-groups]) to install in each isolated environment",
+    ),
+    "test-extras": (
+        list,
+        False,
+        "optional-dependency extras to install in each isolated environment",
+    ),
+    "locked": (bool, False, "fail when uv.lock is out of date (uv run --locked)"),
+    "frozen": (bool, False, "use uv.lock as it is, without checking it (uv run --frozen)"),
+    "exclude-newer": (
+        (str, type(None)),
+        False,
+        "ignore packages released after this date (uv run --exclude-newer)",
     ),
     "parallel": (bool, False, "whether to run tests in parallel"),
     "max-jobs": ((int, type(None)), False, "maximum number of parallel jobs"),
@@ -170,6 +188,18 @@ def validate_config(config: dict[str, Any]) -> list[str]:
                     f"Configuration 'test-dependencies' must be a list of strings, got {value}"
                 )
 
+        if key in ("test-groups", "test-extras") and value is not None:
+            if not all(isinstance(v, str) for v in value):
+                raise ConfigValidationError(
+                    f"Configuration '{key}' must be a list of strings, got {value}"
+                )
+            for name in value:
+                if not is_valid_dependency_name(name):
+                    raise ConfigValidationError(
+                        f"Invalid name in '{key}': '{name}'. Expected a group or extra "
+                        "name like 'test'"
+                    )
+
         if key == "max-jobs" and value is not None:
             if value < 1:
                 raise ConfigValidationError(
@@ -244,7 +274,22 @@ def validate_config(config: dict[str, Any]) -> list[str]:
                     f"Valid strategies are: {', '.join(sorted(valid_strategies))}"
                 )
 
+    if config.get("locked") and config.get("frozen"):
+        raise ConfigValidationError(
+            "Configuration 'locked' and 'frozen' cannot both be true: 'locked' checks "
+            "uv.lock is up to date, 'frozen' uses it without checking"
+        )
+
     return warnings
+
+
+# PEP 735 group names and PEP 685 extra names share PEP 508's name rule.
+_DEPENDENCY_NAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$")
+
+
+def is_valid_dependency_name(name: str) -> bool:
+    """Whether ``name`` is a valid dependency group or extra name."""
+    return bool(_DEPENDENCY_NAME.match(name))
 
 
 def _is_valid_version_string(version: str) -> bool:
@@ -288,6 +333,11 @@ class TestudosConfig:
     test-command = "pytest"                      # Test command line (default: pytest)
     test-args = ["-v", "--tb=short"]            # Additional arguments for test command
     test-dependencies = ["pytest-asyncio"]      # Extra packages for the isolated environments
+    test-groups = ["test"]                       # [dependency-groups] to install (uv --group)
+    test-extras = ["test"]                       # Extras to install (uv --extra)
+    locked = false                               # Fail if uv.lock is stale (uv --locked)
+    frozen = false                               # Use uv.lock unchecked (uv --frozen)
+    exclude-newer = "2026-10-01"                 # Ignore releases after this date
     parallel = false                             # Run tests in parallel (default: false)
     max-jobs = 4                                 # Max parallel jobs (default: number of versions)
     max-concurrency = 8                          # Ceiling on uv processes at once (default: CPUs)
@@ -315,6 +365,11 @@ class TestudosConfig:
     test_command: str = "pytest"
     test_args: list[str] = field(default_factory=list)
     test_dependencies: list[str] = field(default_factory=list)
+    test_groups: list[str] = field(default_factory=list)
+    test_extras: list[str] = field(default_factory=list)
+    locked: bool = False
+    frozen: bool = False
+    exclude_newer: str | None = None
     parallel: bool = False
     max_jobs: int | None = None
     max_concurrency: int | None = None
@@ -396,6 +451,11 @@ class TestudosConfig:
             test_command=tool_config.get("test-command", "pytest"),
             test_args=tool_config.get("test-args", []),
             test_dependencies=tool_config.get("test-dependencies", []),
+            test_groups=tool_config.get("test-groups", []),
+            test_extras=tool_config.get("test-extras", []),
+            locked=tool_config.get("locked", False),
+            frozen=tool_config.get("frozen", False),
+            exclude_newer=tool_config.get("exclude-newer"),
             parallel=tool_config.get("parallel", False),
             max_jobs=tool_config.get("max-jobs"),
             max_concurrency=tool_config.get("max-concurrency"),

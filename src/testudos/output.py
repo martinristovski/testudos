@@ -283,6 +283,8 @@ def build_dry_run_json(
         "timeout": plan.timeout,
         "coverage": plan.coverage,
         "commands": plan.commands,
+        # Resolved fresh, outside any lockfile: see RunPlan.unpinned_dependencies.
+        "unpinned_dependencies": plan.unpinned_dependencies,
     }
     if version_source is not None:
         payload["version_source"] = version_source.value

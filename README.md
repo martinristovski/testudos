@@ -83,9 +83,27 @@ them, so what you see is what would execute.
 
 ### Test dependencies
 
-`uv run --isolated` installs your project and its **runtime** dependencies. If
-your suite needs anything more — pytest plugins, fixture packages — name it,
-either per-invocation or in config:
+`uv run --isolated` installs your project, its runtime dependencies, and its
+`dev` dependency group (`[dependency-groups] dev`), which uv includes by
+default. Other groups and extras are not installed unless you name them. If
+your test dependencies live in a group or an extra, name that: they are then
+installed at the versions in `uv.lock`.
+
+```bash
+testudos run --group test           # [dependency-groups] test
+testudos run --extra test           # [project.optional-dependencies] test
+```
+
+```toml
+[tool.testudos]
+test-groups = ["test"]
+test-extras = ["test"]
+```
+
+(`[tool.uv] default-groups = ["dev", "test"]` in your project has the same
+effect for every `uv run`, testudos' included.)
+
+For anything not declared in the project, name the package itself:
 
 ```bash
 testudos run --with pytest-asyncio --with pytest-mock
@@ -95,6 +113,32 @@ testudos run --with pytest-asyncio --with pytest-mock
 [tool.testudos]
 test-dependencies = ["pytest-asyncio", "pytest-cov>=7"]
 ```
+
+These are installed outside the lockfile, so a requirement without `==`
+resolves to the newest release on every run: a new plugin release can change a
+run with no change to your project, and a freshly published release reaches
+every pipeline at once. `--dry-run` lists them as "Unpinned --with". Prefer a
+group or an extra; otherwise pin them, or pass `--exclude-newer 2026-10-01`
+(config `exclude-newer`) so resolution ignores anything released after that
+date. The same applies to a project with no `uv.lock` -- a Poetry or setuptools
+project, say -- whose whole dependency tree is resolved fresh each run, since uv
+does not read other tools' lock files.
+
+### The lockfile
+
+With a `uv.lock`, each environment is installed from it. If `pyproject.toml`
+has changed since the lock was written, uv re-resolves in memory, says nothing
+and leaves `uv.lock` alone, so the run tests something other than what is
+committed. In CI you usually want that to fail:
+
+```bash
+testudos run --locked     # fail when uv.lock is out of date
+testudos run --frozen     # use uv.lock as it is, without checking it
+```
+
+`locked = true` / `frozen = true` in `[tool.testudos]` do the same, and
+`--no-locked` / `--no-frozen` override them. `UV_LOCKED=1` in the environment
+works too.
 
 ## Usage
 
@@ -293,8 +337,15 @@ offline = false                               # never call endoflife.date
 # What to run
 test-command = "pytest"
 test-args = ["-v", "--tb=short"]
+test-groups = ["test"]                        # [dependency-groups] to install
+test-extras = ["test"]                        # extras to install
 test-dependencies = ["pytest-asyncio"]        # extra packages per isolated env
 timeout = 300                                 # seconds per version
+
+# The lockfile
+locked = true                                 # fail when uv.lock is stale
+frozen = false                                # use uv.lock without checking it
+exclude-newer = "2026-10-01"                  # ignore releases after this date
 
 # How to run it
 parallel = false

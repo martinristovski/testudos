@@ -551,6 +551,12 @@ def _display_multi_package_dry_run(
             ui.console.print(Text(f"  Cannot be planned: {error}", style="red"))
         else:
             ui.console.print(f"  Versions: {', '.join(plan.versions)}")
+            if plan.unpinned_dependencies:
+                ui.console.print(
+                    "  Unpinned --with: "
+                    f"{escape(', '.join(plan.unpinned_dependencies))} "
+                    "(newest release each run, unless uv.lock provides it)"
+                )
             ui.console.print("  Commands that would be executed:")
             for cmd in plan.commands:
                 # soft_wrap: a command is data. See _display_dry_run().

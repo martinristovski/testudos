@@ -283,8 +283,17 @@ uv run --isolated --python=3.12 \
 `--isolated` gives each version a throwaway environment. `--with` puts the
 test command inside it — without that, uv may find a globally installed
 pytest running in a different environment with no access to the project's
-dependencies. Since `uv run --isolated` installs only *runtime* dependencies,
-anything else the suite needs comes from `test-dependencies` / `--with`.
+dependencies. `uv run --isolated` installs the project's runtime dependencies
+and its `dev` dependency group, which uv includes by default. Other groups and
+extras come from `--group` / `--extra` (`test-groups` / `test-extras`), which
+uv installs from `uv.lock` at their locked versions; anything the project does
+not declare comes from `test-dependencies` / `--with`, which uv resolves
+outside the lockfile, to the newest release unless pinned.
+`RunPlan.unpinned_dependencies` names those, and the dry-run shows them, since
+an unpinned plugin is how a run changes with no change to the project.
+`--locked` / `--frozen` and `--exclude-newer` pass straight through: without
+`--locked`, a `uv.lock` older than `pyproject.toml` is re-resolved in memory,
+silently.
 
 With `--coverage`, the command becomes
 `coverage run --data-file=… --source=… --branch -m pytest`, and `coverage` is
@@ -593,6 +602,7 @@ worse than no exception type.
 | 2026-10 | Python 3.11+ | 3.10 reached end of life on 2026-10-01, the reason for supporting it was that it had not, and testudos tests only supported cycles. Dropping it removed `tomli` and its import shims. Testing a project on 3.10 still works: uv supplies the interpreter. |
 | 2026-10 | Messages are plain text, never markup | `print_error`/`print_warning` are almost always handed an exception, a path or a tool's output. Rendered as markup, `[tool.testudos]` vanished as a style tag, and the markup that testudos itself wrote leaked into the JSON error document. |
 | 2026-10 | Config warnings are printed by the CLI | `warnings.warn` named a testudos source line instead of the pyproject.toml, printed once per typo however many packages shared it, and was silenced by `PYTHONWARNINGS=ignore`. `config` cannot print -- it sits below the presentation layer -- so it records them and the CLI reports them. |
+| 2026-11 | Test dependencies come from the lockfile where they can | `--with` resolves outside `uv.lock`, to the newest release; `--group` / `--extra` install the project's own declared, locked test dependencies. Unpinned `--with` requirements are named in the dry-run, and `--locked` makes a stale lock fail instead of being re-resolved in silence. |
 | 2026-11 | Subprocesses are measured through a generated rcfile | `patch = ["subprocess"]` has no command-line form, and `--rcfile` replaces the project's config; reading that config with coverage's own reader and writing it back with the patch keeps every project setting while measuring pytest-xdist workers. |
 | 2026-11 | Live progress only on a real TTY | Colour and animation are separate. A colour-forced pipe got every redraw written into it, and a plain pipe got nothing until the run ended; a line per event serves logs. |
 | 2026-11 | `--output` keeps the human-readable run | The JSON document and the log a person reads in CI are both wanted; stdout is reserved for the document only when it is the document's destination. |

@@ -242,3 +242,36 @@ class TestUnknownKeysAreRecorded:
         pyproject.write_text("[project]\nname = 'x'\n\n[tool.testudos]\nparralel = true\n")
 
         assert TestudosConfig.from_pyproject(pyproject) == TestudosConfig()
+
+
+class TestDependencySelectionKeys:
+    """test-groups, test-extras, locked, frozen, exclude-newer (#209-#211)."""
+
+    def _load(self, tmp_path, body: str) -> TestudosConfig:
+        path = tmp_path / "pyproject.toml"
+        path.write_text(f"[tool.testudos]\n{body}\n")
+        return TestudosConfig.from_pyproject(path)
+
+    def test_loaded(self, tmp_path):
+        config = self._load(
+            tmp_path,
+            'test-groups = ["test", "lint"]\ntest-extras = ["fast"]\nlocked = true\n'
+            'exclude-newer = "2026-10-01"',
+        )
+
+        assert config.test_groups == ["test", "lint"]
+        assert config.test_extras == ["fast"]
+        assert config.locked is True
+        assert config.frozen is False
+        assert config.exclude_newer == "2026-10-01"
+        assert config.warnings == []
+
+    @pytest.mark.parametrize("key", ["test-groups", "test-extras"])
+    @pytest.mark.parametrize("value", ['["-x"]', '["has space"]', "[1]", '"test"'])
+    def test_bad_names_are_rejected(self, tmp_path, key, value):
+        with pytest.raises(ConfigValidationError, match=key):
+            self._load(tmp_path, f"{key} = {value}")
+
+    def test_locked_and_frozen_conflict(self, tmp_path):
+        with pytest.raises(ConfigValidationError, match="cannot both be true"):
+            self._load(tmp_path, "locked = true\nfrozen = true")

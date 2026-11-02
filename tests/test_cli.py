@@ -2314,3 +2314,59 @@ class TestVersionsTableSeparatesCompatibleFromTested:
         row = self._row(output, "3.11")
         assert "✗" in row
         assert row.count("✓") == 1  # tested anyway, because it was pinned
+
+
+class TestDependencyFlagsReachThePlan:
+    """--group, --extra, --locked, --frozen and --exclude-newer (#209-#211)."""
+
+    @staticmethod
+    def _project(tmp_path):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "probe"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n'
+            '\n[tool.testudos]\npython-versions = ["3.11"]\n'
+            'test-dependencies = ["pytest-asyncio>=1", "pytest-mock==3.14.0"]\n'
+        )
+        return tmp_path
+
+    def test_flags_appear_in_the_dry_run_command(self, tmp_path):
+        project = self._project(tmp_path)
+
+        result = runner.invoke(
+            app,
+            [
+                "run",
+                str(project),
+                "--dry-run",
+                "--format",
+                "json",
+                "--group",
+                "test",
+                "--extra",
+                "fast",
+                "--locked",
+                "--exclude-newer",
+                "2026-10-01",
+            ],
+        )
+
+        assert result.exit_code == 0, result.stderr
+        payload = json.loads(result.stdout)
+        command = payload["commands"][0]
+        assert "--locked --group test --extra fast --exclude-newer 2026-10-01" in command
+        assert payload["unpinned_dependencies"] == ["pytest", "pytest-asyncio>=1"]
+
+    def test_text_dry_run_names_unpinned_dependencies(self, tmp_path):
+        project = self._project(tmp_path)
+
+        result = runner.invoke(app, ["run", str(project), "--dry-run"])
+
+        assert "Unpinned --with" in strip_ansi(result.stdout)
+        assert "pytest-asyncio>=1" in strip_ansi(result.stdout)
+
+    def test_locked_and_frozen_together_fail_before_running(self, tmp_path):
+        project = self._project(tmp_path)
+
+        result = runner.invoke(app, ["run", str(project), "--dry-run", "--locked", "--frozen"])
+
+        assert result.exit_code == 1
+        assert "cannot be combined" in strip_ansi(result.stderr)
