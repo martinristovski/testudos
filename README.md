@@ -41,20 +41,11 @@ uv tool install testudos    # recommended
 pip install testudos
 ```
 
-Coverage needs coverage.py on your machine as well as in the test
-environments: `testudos run --coverage` combines and reports the data with it,
-and so do `testudos coverage combine` and `testudos coverage report`. Install
-the extra:
-
-```bash
-uv tool install 'testudos[coverage]'
-pip install 'testudos[coverage]'
-```
-
-testudos runs the coverage installed alongside it, so the extra works under
-`uv tool install`, which keeps it out of your `PATH`. Without the extra, a
-`coverage` on `PATH` is used instead. Each isolated environment gets its own
-copy too, pinned to the same version so the data files stay readable.
+Coverage needs nothing extra. testudos runs coverage through uv -- in each
+test environment, and on your machine to combine and report the data -- at one
+version for both, so the data files always read. It is pinned with testudos
+(currently 7.17.0); `TESTUDOS_COVERAGE_VERSION` picks another. The `coverage`
+extra still installs, and does nothing.
 
 ### Requirements
 
@@ -375,11 +366,10 @@ against exact totals, so it gives the same verdict whichever report formats
 you asked for.
 
 Tests that run in subprocesses -- pytest-xdist workers, `multiprocessing` --
-are measured too, when testudos is installed with the `coverage` extra: the
-run is given your project's coverage configuration plus coverage's
-`patch = ["subprocess"]`, written to `.testudos/coverage/coveragerc` (edit your
-project's own config, not that file). Without the extra only the top process is
-measured. Either way, a run that measures 0% of its source says so on stderr.
+are measured too: the run is given your project's coverage configuration plus
+coverage's `patch = ["subprocess"]`, written to `.testudos/coverage/coveragerc`
+(edit your project's own config, not that file). A run that measures 0% of its
+source says so on stderr.
 
 Coverage is reported whenever data was collected, including when a version
 failed its tests. The two verdicts are independent and both feed the exit
@@ -599,9 +589,7 @@ Whatever the CI system:
   as well, with the constraints file the release publishes:
   `uvx --constraints
   https://github.com/martinristovski/testudos/releases/download/v0.49.0/constraints.txt
-  --from 'testudos[coverage]==0.49.0' testudos`. The `coverage` extra is
-  needed for `--coverage`, or the run stops before it starts because nothing
-  can combine the data.
+  --from 'testudos==0.49.0' testudos`.
 - **Pin uv** (`astral-sh/setup-uv` with `version:`, or `[tool.uv]
   required-version`): uv is still 0.x, and its behaviour changes between
   releases.
@@ -709,7 +697,7 @@ templates are usually configured; a flag on the command line still wins.
 `TESTUDOS_WITH`, `TESTUDOS_GROUP`, `TESTUDOS_EXTRA`, `TESTUDOS_LOCKED`,
 `TESTUDOS_FROZEN`, `TESTUDOS_EXCLUDE_NEWER`, `TESTUDOS_PYTHON_PREFERENCE`,
 `TESTUDOS_SETUP`, `TESTUDOS_SETUP_TIMEOUT`, `TESTUDOS_DEFAULT_INDEX`,
-`TESTUDOS_INDEX`, `TESTUDOS_TEST_ARGS`, `TESTUDOS_ALLOW_FAILURE`, `TESTUDOS_FORMAT`, `TESTUDOS_OUTPUT`, `TESTUDOS_PACKAGE_JOBS`.
+`TESTUDOS_INDEX`, `TESTUDOS_TEST_ARGS`, `TESTUDOS_ALLOW_FAILURE`, `TESTUDOS_COVERAGE_VERSION`, `TESTUDOS_FORMAT`, `TESTUDOS_OUTPUT`, `TESTUDOS_PACKAGE_JOBS`.
 Repeatable options take a space-separated list (`TESTUDOS_GROUP="test lint"`).
 `TESTUDOS_OFFLINE`, `TESTUDOS_STRICT_VERSIONS`, `TESTUDOS_PYTHON_VERSIONS`,
 `TESTUDOS_ENDOFLIFE_URL` and `TESTUDOS_TRACEBACK` are described with their

@@ -221,6 +221,10 @@ group (uv's default). Anything else the suite needs comes from `test-groups` /
 - Fail-fast records skipped versions (`TestStatus.SKIPPED`) rather than
   dropping them from the results
 - Coverage data stored in `.testudos/coverage/` directory
+- Coverage runs through uv on the host too (`coverage.coverage_command()`,
+  `coverage_python()`), at one pinned version (`DEFAULT_COVERAGE_VERSION`,
+  `TESTUDOS_COVERAGE_VERSION`); `tests/conftest.py` points both at the dev
+  environment's coverage so the default suite stays hermetic
 - Fallback versions `["3.11", "3.12", "3.13", "3.14", "3.15"]` used when API/cache unavailable
 - `.github/workflows/update-fallback-versions.yml` refreshes that list every
   31 October through `scripts/update_fallback_versions.py`, which rewrites the

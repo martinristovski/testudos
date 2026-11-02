@@ -36,7 +36,6 @@ from testudos.coverage import (
     list_coverage_data_files,
     missing_coverage_sources,
     run_coverage_combine,
-    subprocess_measurement_supported,
 )
 from testudos.python_version import version_sort_key
 from testudos.ui import (
@@ -303,14 +302,7 @@ def _warn_if_nothing_was_measured(summary: CoverageSummary | None) -> None:
     """
     if summary is None or summary.total_lines == 0 or summary.covered_lines > 0:
         return
-    if subprocess_measurement_supported():
-        hint = "check that --coverage-source names the code the tests import"
-    else:
-        hint = (
-            "if the tests run in subprocesses (pytest-xdist, multiprocessing), install "
-            "testudos with the coverage extra so those are measured too; otherwise check "
-            "--coverage-source"
-        )
+    hint = "check that --coverage-source names the code the tests import"
     print_warning(
         f"Coverage measured none of the {summary.total_lines} lines in its source: {hint}."
     )

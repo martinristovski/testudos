@@ -309,24 +309,17 @@ an unpinned plugin is how a run changes with no change to the project.
 silently.
 
 With `--coverage`, the command becomes
-`coverage run --data-file=… --source=… --branch -m pytest`, and `coverage` is
-added to the environment too — pinned to the host's version, because that is
-the copy that will `combine` and `report` the data. The host's copy is
-`coverage_command()`: testudos' own interpreter (`python -P -m coverage`) when
-that runs, else `coverage` on `PATH` -- the first of the two that answers
-`--version`, asked once per process. A bare `PATH` lookup alone would make the
-extra useless under `uv tool install`, which exposes only testudos' own entry
-point.
-`-P` matters because `combine` and `report` run in the project: `-m` alone puts
-the working directory first on `sys.path`, and a project with its own
-`coverage/` would have had that run instead. Data files
-carry a schema version and a newer writer cannot be read by an older reader, so
-an unpinned `coverage` (whatever is newest on PyPI that day) breaks against a
-host copy that has fallen behind. When the host copy cannot be interrogated the
-pin is dropped, and `combine` names the skew in its error rather than leaving
-coverage's message, which names only the data file. That check reads combine's
-*output*, not just its exit code: `coverage combine` exits 0 when only some
-inputs are unreadable, naming them and carrying on, and trusting the exit code
+`coverage run --rcfile=… --data-file=… --source=… --branch -m pytest`, and
+`coverage==V` is added to the environment. The host combines and reports with
+the same `V`, run by uv (`coverage.coverage_command()`: `uv tool run --from
+coverage==V coverage`), so there is no host copy to install, find or keep in
+step: data files carry a schema version that another release may not read, and
+both sides are always the one release. `V` is `DEFAULT_COVERAGE_VERSION`,
+bumped deliberately, or `TESTUDOS_COVERAGE_VERSION`. A console script, so a
+project with its own `coverage/` at the root, where combine and report run,
+cannot shadow it (#254). combine's *output* is read, not just its exit code:
+`coverage combine` exits 0 when only some inputs are unreadable, naming them
+(in wording that changed in 7.14) and carrying on, and trusting the exit code
 would let a version vanish from the combined report while the threshold was
 checked against what was left.
 
@@ -335,15 +328,14 @@ tests run in pytest-xdist workers would report 0% from a passing run. coverage
 measures subprocesses with `[run] patch = ["subprocess"]`, which is only a
 config-file setting, and `--rcfile` replaces the project's configuration rather
 than adding to it. So `coverage.write_run_config()` reads the project's config
-with coverage's own reader -- the same files, in the same order -- and writes
-it to `.testudos/coverage/coveragerc` with `patch` extended; the command passes
-`--rcfile` to it, and coverage hands the merged configuration, CLI options
-included, to every subprocess. That needs coverage importable in testudos'
-interpreter (the `coverage` extra, whose version the environment is pinned to);
-without it the command is unchanged and only the top process is measured. A
-config that will not read still produces the file, with subprocess measurement
-alone, since the command names it; combine and report then report the project's
-error in coverage's words. A report that covers none of its lines warns either
+with coverage's own reader -- the same files, in the same order -- by running
+`testudos/_rcfile.py` under `uv run --with coverage==V python -I`, and writes
+it to `.testudos/coverage/coveragerc` with `patch` extended, once per run; the
+command passes `--rcfile` to it, and coverage hands the merged configuration,
+CLI options included, to every subprocess. A config that will not read, or a
+reader that cannot run, still produces the file, with subprocess measurement
+alone and the reason in a comment, since the command names it; combine and
+report then report the project's error in coverage's words. A report that covers none of its lines warns either
 way (`_warn_if_nothing_was_measured()`).
 
 `--source` matters more than it looks: coverage collects nothing at all from a
@@ -742,6 +734,7 @@ shipping.
 | 2026-11 | pytest-xdist gets a share of the CPUs | The limiter bounds `uv` processes, but each suite's `-n auto` claimed every CPU, so N parallel versions ran N x N workers. Each child gets `PYTEST_XDIST_AUTO_NUM_WORKERS` = usable CPUs / concurrent suites: `plan_slots()` for one package, `MultiPackageRunner.concurrent_demand()` (carried on the `Limiter`) for a workspace (#256). |
 | 2026-11 | Free-threaded and PyPy builds are versions | uv takes `3.14t` and `pypy3.10` for `--python`, and organisations need the free-threaded build tested beside the regular one. `PythonVersion` carries `freethreaded` and `implementation` (in its equality, hash and sort key); `with_patch()` stays the language version for `requires-python`; `include-variants` adds `X.Yt` to auto-detection (#251). |
 | 2026-11 | Some versions may fail | `--include-prerelease` let a 3.15 beta break the build, which nobody wants and is why nobody turned it on. `RunPlan.allow_failure` (from `allow-failure`, `--allow-failure`, and the cycles auto-detection found unreleased) marks a failure `allowed_failure`; `TestResult.failed` is what every verdict reads -- exit code, fail-fast, package success, counts (#266). |
+| 2026-11 | Host-side coverage runs through uv | A coverage installed next to testudos meant an extra that was easy to miss, a pin to whatever the host had, skew detection, and a degraded mode without subprocess measurement. testudos requires uv, so one pinned coverage version runs on both sides through it (#254). |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---

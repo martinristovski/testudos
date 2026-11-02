@@ -16,6 +16,7 @@ Run them with: `pytest -m network`
 """
 
 import shutil
+import subprocess
 import sys
 
 import pytest
@@ -462,3 +463,33 @@ class TestCoverageMeasuresSubprocesses:
 
         assert report.summary is not None, report.error
         assert report.summary.percent_covered == 100.0
+
+
+class TestCoverageThroughUv:
+    """The host's coverage is uv's, at the run's version (#254)."""
+
+    def test_the_host_command_runs_the_pinned_coverage(self):
+        from testudos.coverage import coverage_command, coverage_version
+
+        result = subprocess.run(
+            [*coverage_command(), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=NETWORK_TIMEOUT,
+            check=False,
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert f"version {coverage_version()}" in result.stdout
+
+    def test_the_rcfile_is_written_with_the_projects_config(self, tmp_path):
+        from testudos.coverage import write_run_config
+
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "p"\n[tool.coverage.run]\nomit = ["*/generated/*"]\n'
+        )
+
+        text = write_run_config(tmp_path).read_text()
+
+        assert "*/generated/*" in text
+        assert "subprocess" in text

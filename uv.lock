@@ -460,7 +460,7 @@ wheels = [
 
 [[package]]
 name = "testudos"
-version = "0.54.0"
+version = "0.55.0"
 source = { editable = "." }
 dependencies = [
     { name = "packaging" },
@@ -469,9 +469,6 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
-coverage = [
-    { name = "coverage" },
-]
 dev = [
     { name = "coverage" },
     { name = "mypy" },
@@ -484,7 +481,6 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "coverage", marker = "extra == 'coverage'", specifier = ">=7.13.0" },
     { name = "coverage", marker = "extra == 'dev'", specifier = ">=7.13.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.19.0" },
     { name = "packaging", specifier = ">=25.0" },

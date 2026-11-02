@@ -32,9 +32,7 @@ from testudos.cli_common import (
 )
 from testudos.config import TestudosConfig
 from testudos.coverage import (
-    COVERAGE_MISSING_MESSAGE,
     CoverageResult,
-    check_coverage_available,
 )
 from testudos.coverage_cli import (
     check_coverage_source,
@@ -320,9 +318,6 @@ def run_workspace(request: WorkspaceRequest) -> None:
     ]
     if not all(checked):
         stop("Coverage would measure nothing; see the source reported above", code=EXIT_USAGE)
-
-    if any_coverage and not options.dry_run and not check_coverage_available():
-        stop(COVERAGE_MISSING_MESSAGE)
 
     # The plan a single package runs from, built now so that an invalid
     # command stops the run before it starts. Coverage is passed resolved:

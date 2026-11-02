@@ -1,10 +1,8 @@
 """Tests for coverage collection and aggregation."""
 
-import asyncio
 import json
 import subprocess
 import sys
-import threading
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -21,12 +19,11 @@ from testudos.coverage import (
     coverage_command,
     coverage_data_files,
     coverage_data_version,
+    coverage_python,
     ensure_coverage_dir,
     generate_coverage_report,
     get_combined_coverage_path,
     get_coverage_data_path,
-    host_coverage_pin,
-    host_coverage_version,
     list_coverage_data_files,
     run_coverage_combine,
 )
@@ -307,210 +304,6 @@ class TestCheckCoverageAvailable:
         assert check_coverage_available() is False
 
 
-class TestCoverageCommand:
-    """Which coverage testudos runs.
-
-    Regression: a bare `coverage` was looked up on PATH, and `uv tool install
-    'testudos[coverage]'` -- the install the README recommends -- puts it in
-    the tool's environment, which is not on PATH. The extra did nothing:
-    `testudos run --coverage` refused to start with coverage installed.
-    """
-
-    INTERPRETER = [sys.executable, "-P", "-m", "coverage"]
-
-    def test_testudos_own_interpreter_is_preferred(self):
-        with patch("testudos.coverage.tool_version", return_value="Coverage.py") as mock_version:
-            assert coverage_command() == self.INTERPRETER
-
-        assert list(mock_version.call_args.args[0]) == self.INTERPRETER
-
-    def test_path_is_the_fallback_without_the_extra(self):
-        with patch("testudos.coverage.tool_version", side_effect=[None, "Coverage.py"]):
-            assert coverage_command() == ["coverage"]
-            assert check_coverage_available() is True
-
-    def test_neither_running_is_unavailable(self):
-        with patch("testudos.coverage.tool_version", return_value=None):
-            assert check_coverage_available() is False
-            assert coverage_command() == ["coverage"]
-
-    @patch("testudos.tools.subprocess.Popen")
-    def test_the_availability_check_asks_that_coverage(self, mock_popen):
-        proc = MagicMock(returncode=0)
-        proc.communicate.return_value = (b"", b"")
-        mock_popen.return_value = proc
-
-        assert check_coverage_available() is True
-
-        assert mock_popen.call_args.args[0] == [*self.INTERPRETER, "--version"]
-
-    async def test_combine_runs_that_coverage(self, tmp_path):
-        data_file = ensure_coverage_dir(tmp_path) / ".coverage.3.11"
-        data_file.touch()
-        proc = MagicMock(returncode=0)
-        proc.communicate = AsyncMock(return_value=(b"", b""))
-
-        with (
-            patch("testudos.coverage.tool_version", return_value="Coverage.py"),
-            patch(
-                "testudos.coverage.asyncio.create_subprocess_exec", return_value=proc
-            ) as mock_exec,
-        ):
-            await run_coverage_combine(tmp_path, [data_file])
-
-        assert mock_exec.call_args.args[:5] == (*self.INTERPRETER, "combine")
-
-    async def test_a_slow_probe_does_not_block_the_event_loop(self, tmp_path):
-        """The first coroutine to ask runs the probe, in a thread.
-
-        Regression: run in the coroutine, a coverage that hung on --version
-        stalled every report being generated alongside it.
-        """
-        data_file = ensure_coverage_dir(tmp_path) / ".coverage.3.11"
-        data_file.touch()
-        proc = MagicMock(returncode=0)
-        proc.communicate = AsyncMock(return_value=(b"", b""))
-        other_coroutine_ran = threading.Event()
-        probe_saw_it: list[bool] = []
-
-        def slow_probe(_command):
-            # A blocked loop cannot run the other coroutine, so this times out.
-            probe_saw_it.append(other_coroutine_ran.wait(timeout=2))
-            return "Coverage.py"
-
-        async def other_coroutine():
-            other_coroutine_ran.set()
-
-        with (
-            patch("testudos.coverage.tool_version", side_effect=slow_probe),
-            patch("testudos.coverage.asyncio.create_subprocess_exec", return_value=proc),
-        ):
-            combine = asyncio.create_task(run_coverage_combine(tmp_path, [data_file]))
-            await asyncio.sleep(0)  # let combine start, and reach the probe
-            await asyncio.wait_for(other_coroutine(), timeout=1)
-            await combine
-
-        assert probe_saw_it[0] is True
-
-    def test_a_project_coverage_module_does_not_shadow_it(self, tmp_path):
-        """Combine and report run in the project, and ``-m`` puts it on sys.path.
-
-        Regression: a project with its own ``coverage/`` at the root -- coverage.py's
-        own repository, for one -- had that run in place of coverage.
-        """
-        shadow = tmp_path / "coverage"
-        shadow.mkdir()
-        (shadow / "__init__.py").write_text("")
-        (shadow / "__main__.py").write_text("print('SHADOWED')\n")
-
-        result = subprocess.run(
-            [*coverage_command(), "--version"],
-            capture_output=True,
-            text=True,
-            check=False,
-            cwd=tmp_path,
-        )
-
-        assert "SHADOWED" not in result.stdout
-        assert "Coverage.py" in result.stdout
-
-    def test_a_real_coverage_is_found_this_way(self):
-        """End to end: the dev environment has coverage, and this finds it."""
-        result = subprocess.run(
-            [*coverage_command(), "--version"], capture_output=True, text=True, check=False
-        )
-        assert result.returncode == 0
-        assert "Coverage.py" in result.stdout
-
-
-class TestHostCoverageVersion:
-    """The version the isolated environment is pinned to.
-
-    Coverage data files carry a schema version, and a newer writer and an
-    older reader do not interoperate. The environment used to get `coverage`
-    unpinned -- whatever was newest on PyPI at run time -- while combine and
-    report shell out to the host's copy.
-    """
-
-    @pytest.mark.parametrize(
-        ("stdout", "expected"),
-        [
-            ("Coverage.py, version 7.13.0 with C extension\n", "7.13.0"),
-            ("Coverage.py, version 7.6 with C extension\n", "7.6"),
-            ("Coverage.py, version 8.0.0b1 without C extension\n", "8.0.0b1"),
-            ("something unexpected\n", None),
-        ],
-    )
-    @patch("testudos.coverage.tool_version")
-    def test_version_is_parsed(self, mock_version, stdout, expected):
-        mock_version.return_value = stdout
-        assert host_coverage_version() == expected
-
-    @pytest.mark.parametrize(
-        ("version_line", "expected"),
-        [
-            ("Coverage.py, version 7.13.0 with C extension\n", "7.13.0"),
-            ("Coverage.py, version 7.6 with C extension\n", "7.6"),
-            # Not on PyPI under this name: pinning to it would turn a working
-            # run into a resolution failure, which is worse than the skew.
-            ("Coverage.py, version 8.0.0b1 without C extension\n", None),
-            ("Coverage.py, version 7.14.0a0.dev1\n", None),
-            ("Coverage.py, version 7.6.0+ubuntu1\n", None),
-            ("something unexpected\n", None),
-        ],
-    )
-    @patch("testudos.coverage.tool_version")
-    def test_only_a_plain_release_is_pinnable(self, mock_version, version_line, expected):
-        mock_version.return_value = version_line
-        assert host_coverage_pin() == expected
-
-    @patch("testudos.coverage.tool_version", return_value=None)
-    def test_a_coverage_that_does_not_run_has_no_version(self, _mock_version):
-        assert host_coverage_version() is None
-
-    @patch("testudos.coverage.tool_version")
-    def test_the_version_is_read_once(self, mock_version):
-        mock_version.return_value = "Coverage.py, version 7.13.0\n"
-        host_coverage_version()
-        host_coverage_version()
-        coverage_command()
-        check_coverage_available()
-        assert mock_version.call_count == 1
-
-
-class TestCombineNamesVersionSkew:
-    """coverage's own message names the data file, not the skew."""
-
-    async def _combine_failing_with(self, tmp_path, stderr):
-        coverage_dir = ensure_coverage_dir(tmp_path)
-        data_file = coverage_dir / ".coverage.3.11"
-        data_file.touch()
-
-        proc = AsyncMock()
-        proc.communicate.return_value = (b"", stderr.encode())
-        proc.returncode = 1
-        with patch("asyncio.create_subprocess_exec", return_value=proc):
-            return await run_coverage_combine(tmp_path, [data_file])
-
-    async def test_a_schema_error_explains_the_skew(self, tmp_path):
-        with patch("testudos.coverage.tool_version", return_value="Coverage.py, version 7.6.0\n"):
-            result = await self._combine_failing_with(
-                tmp_path, "Couldn't use data file '.coverage.3.11': wrong schema: 8 instead of 7"
-            )
-
-        assert result.success is False
-        assert "wrong schema" in result.error
-        assert "different version" in result.error
-        assert "coverage 7.6.0" in result.error
-
-    async def test_an_unrelated_error_is_left_alone(self, tmp_path):
-        result = await self._combine_failing_with(tmp_path, "Permission denied")
-
-        assert result.success is False
-        assert "Permission denied" in result.error
-        assert "different version" not in result.error
-
-
 class TestPartialCombineIsAFailure:
     """`coverage combine` exits 0 when only *some* inputs are unreadable.
 
@@ -544,27 +337,6 @@ class TestPartialCombineIsAFailure:
         assert result.success is False
         assert ".coverage.3.12" in result.error
         assert "wrong schema" in result.error
-
-    async def test_the_skew_hint_reaches_the_partial_case(self, tmp_path):
-        coverage_dir = ensure_coverage_dir(tmp_path)
-        data_file = coverage_dir / ".coverage.3.11"
-        data_file.touch()
-
-        proc = AsyncMock()
-        proc.communicate.return_value = (
-            b"Couldn't combine data file .coverage.3.11: Couldn't use data file "
-            b"'.coverage.3.11': wrong schema: 99 instead of 7\n",
-            b"",
-        )
-        proc.returncode = 0
-
-        with patch("testudos.coverage.tool_version", return_value="Coverage.py, version 7.6.0\n"):
-            with patch("asyncio.create_subprocess_exec", return_value=proc):
-                result = await run_coverage_combine(tmp_path, [data_file])
-
-        assert result.success is False
-        assert "different version" in result.error
-        assert "coverage 7.6.0" in result.error
 
     async def test_the_newer_wording_fails_the_combine(self, tmp_path):
         """coverage 7.14+: a warning per input on stderr and a tally on stdout."""
@@ -1155,12 +927,24 @@ class TestSubprocessMeasurementConfig:
         assert "was not used" in rcfile.read_text()
         assert self._read_back(rcfile).patch == ["subprocess"]
 
-    def test_unsupported_writes_nothing(self, tmp_path):
+    def test_a_reader_that_fails_still_writes_subprocess_measurement(self, tmp_path):
         from testudos import coverage
 
-        with patch.object(coverage, "subprocess_measurement_supported", return_value=False):
-            assert coverage.write_run_config(tmp_path) is None
-        assert not coverage.run_config_path(tmp_path).exists()
+        failing = [sys.executable, "-c", "import sys; sys.exit('no coverage here')"]
+        with patch.object(coverage, "coverage_python", return_value=failing):
+            written = coverage.write_run_config(tmp_path)
+
+        text = written.read_text()
+        assert "no coverage here" in text
+        assert "subprocess" in text
+
+    def test_no_uv_still_writes_it(self, tmp_path):
+        from testudos import coverage
+
+        with patch.object(coverage, "coverage_python", return_value=["/nonexistent/uv"]):
+            text = coverage.write_run_config(tmp_path).read_text()
+
+        assert "could not be read" in text and "subprocess" in text
 
     def test_the_command_names_the_config(self, tmp_path):
         from testudos.runner import RunPlan
@@ -1171,14 +955,6 @@ class TestSubprocessMeasurementConfig:
         assert rcfile in plan.command_args[0]
         run = plan.command_args[0].index("run", 2)
         assert plan.command_args[0][run - 1 : run + 2] == ["coverage", "run", rcfile]
-
-    def test_without_support_the_command_is_unchanged(self, tmp_path):
-        from testudos.runner import RunPlan
-
-        with patch("testudos.executor.subprocess_measurement_supported", return_value=False):
-            plan = RunPlan(versions=["3.12"], working_dir=tmp_path, coverage=True)
-
-        assert not any(arg.startswith("--rcfile") for arg in plan.command_args[0])
 
 
 class TestNothingMeasuredWarning:
@@ -1192,16 +968,6 @@ class TestNothingMeasuredWarning:
         )
 
         assert "Coverage measured none of the 12 lines" in capsys.readouterr().err
-
-    def test_the_hint_names_the_extra_when_subprocesses_are_not_measured(self, capsys):
-        from testudos.coverage_cli import _warn_if_nothing_was_measured
-
-        with patch("testudos.coverage_cli.subprocess_measurement_supported", return_value=False):
-            _warn_if_nothing_was_measured(
-                CoverageSummary(covered_lines=0, total_lines=3, percent_covered=0.0)
-            )
-
-        assert "coverage extra" in capsys.readouterr().err
 
     @pytest.mark.parametrize(
         "summary",
@@ -1217,3 +983,74 @@ class TestNothingMeasuredWarning:
         _warn_if_nothing_was_measured(summary)
 
         assert capsys.readouterr().err == ""
+
+
+class TestCoverageRunsThroughUv:
+    """One coverage version on both sides, run by uv (#254)."""
+
+    def test_the_host_runs_it_with_uv_tool_run(self, monkeypatch):
+        monkeypatch.delenv("TESTUDOS_COVERAGE_VERSION", raising=False)
+        from testudos.coverage import DEFAULT_COVERAGE_VERSION
+
+        assert coverage_command() == [
+            "uv",
+            "tool",
+            "run",
+            "--quiet",
+            "--from",
+            f"coverage=={DEFAULT_COVERAGE_VERSION}",
+            "coverage",
+        ]
+
+    def test_the_version_comes_from_the_environment(self, monkeypatch):
+        from testudos.coverage import coverage_version
+
+        monkeypatch.setenv("TESTUDOS_COVERAGE_VERSION", " 7.10.2 ")
+
+        assert coverage_version() == "7.10.2"
+        assert "coverage==7.10.2" in coverage_command()
+        assert "coverage==7.10.2" in coverage_python()
+
+    def test_available_means_uv_is(self):
+        with patch("testudos.coverage.tool_available", return_value=True) as available:
+            assert check_coverage_available() is True
+
+        available.assert_called_once_with("uv")
+
+
+class TestTheRcfileScript:
+    """`_rcfile.render()`: the project's config, plus subprocess measurement."""
+
+    def test_the_projects_settings_are_kept(self, tmp_path):
+        from testudos._rcfile import render
+
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.coverage.run]\nomit = ["*/generated/*"]\npatch = ["_exit"]\n'
+            '[tool.coverage.report]\nexclude_also = ["if TYPE_CHECKING:"]\n'
+            '[tool.coverage.paths]\nsource = ["src/", "*/site-packages/"]\n'
+        )
+
+        text = render(tmp_path)
+
+        assert "*/generated/*" in text
+        assert "if TYPE_CHECKING:" in text
+        assert "_exit" in text and "subprocess" in text
+        assert "[paths]" in text and "*/site-packages/" in text
+
+    def test_a_literal_dollar_survives_the_round_trip(self, tmp_path):
+        """coverage expands $VAR on reading, so a literal dollar is `$$` both ways."""
+        from testudos._rcfile import render
+
+        (tmp_path / "pyproject.toml").write_text('[tool.coverage.run]\nomit = ["*$$py.class"]\n')
+
+        assert "*$$py.class" in render(tmp_path)
+
+    def test_an_unreadable_config_is_named(self, tmp_path):
+        from testudos._rcfile import render
+
+        (tmp_path / ".coveragerc").write_text("[run\nbroken")
+
+        text = render(tmp_path)
+
+        assert text.startswith("# The project's coverage config was not used:")
+        assert "subprocess" in text
