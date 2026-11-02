@@ -545,11 +545,19 @@ writes what GitHub reads from a job:
 
 - each version's output inside a `::group::`, so the log folds to one line
   per version;
-- an `::error` annotation for each failed version, setup failure, timeout or
+- with `--junit-xml`, an `::error` annotation for each failing test, on its
+  line in the pull request's diff and naming every version it fails on
+  (`tests.test_x::test_parse -- fails on 3.12, 3.13`): a test that fails
+  everywhere is one annotation, not one per version;
+- an `::error` annotation for each failed version the tests do not account
+  for -- a setup failure, a timeout, a suite that is not pytest -- and for a
   missed coverage threshold, and a `::warning` for each warning (a fallback
-  matrix, an unknown config key) -- these show on the run's summary page and
-  the pull request's checks;
-- a results table appended to `$GITHUB_STEP_SUMMARY`.
+  matrix, an unknown config key). These show on the run's summary page and the
+  pull request's checks. GitHub shows at most ten error annotations per step,
+  so the tests failing on the most versions come first and the last annotation
+  says how many more there are;
+- a results table appended to `$GITHUB_STEP_SUMMARY`, with a grid of the
+  failing tests by Python version (❌ failed, ✅ passed, – not run).
 
 `--ci-format github` turns this on anywhere, `--ci-format none` turns it off.
 

@@ -510,13 +510,34 @@ def run_workspace(request: WorkspaceRequest) -> None:
                 result.junit_xml = str(report)
 
         # GitHub Actions: annotations for what failed, and the summary table.
+        # The tests that failed come from the JUnit reports; a version they
+        # account for needs no annotation of its own, and the tests take what
+        # is left of GitHub's per-step limit.
         source = single_run[1].version_source if single_run else multi_runner.version_source
+        failed = (
+            github.failed_tests(
+                {
+                    name: (p.package.path, p.results)
+                    for name, p in workspace_result.package_results.items()
+                },
+                single=single,
+            )
+            if github.enabled()
+            else []
+        )
+        explained = github.explained_versions(failed)
         for pkg_name, pkg_result in workspace_result.package_results.items():
-            github.annotate_results(pkg_result.results, None if single else pkg_name)
+            label = None if single else pkg_name
+            github.annotate_results(pkg_result.results, label, explained.get(label, set()))
             if pkg_result.errored:
                 github.annotate("error", f"{pkg_name}: not run", pkg_result.error or "")
         for pkg_name, coverage_result in package_coverage_results.items():
             github.annotate_coverage(coverage_result, None if single else pkg_name)
+        if interrupted:
+            github.annotate(
+                "error", "Interrupted", "The run was stopped before every version finished"
+            )
+        github.annotate_failed_tests(failed)
         github.write_summary(
             {name: p.results for name, p in workspace_result.package_results.items()},
             single=single,
@@ -529,11 +550,8 @@ def run_workspace(request: WorkspaceRequest) -> None:
             version_source=source.value if source else None,
             wall_clock_time=wall_clock_time,
             interrupted=interrupted,
+            failed=failed,
         )
-        if interrupted:
-            github.annotate(
-                "error", "Interrupted", "The run was stopped before every version finished"
-            )
 
         if json_mode:
             if single_run is not None:

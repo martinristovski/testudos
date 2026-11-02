@@ -205,3 +205,143 @@ class TestJsonStaysJsonOnGitHub:
 
         assert json.loads(result.stdout)["success"] is False
         assert "::error title=Python 3.12 failed::" in result.stderr
+
+
+def _report(path: Path, cases: list[tuple[str, str, str | None]]) -> str:
+    """A JUnit report shaped like pytest's: (classname, name, failing frame or None)."""
+    body = []
+    for classname, name, frame in cases:
+        if frame is None:
+            body.append(f'<testcase classname="{classname}" name="{name}" time="0.1"/>')
+        else:
+            body.append(
+                f'<testcase classname="{classname}" name="{name}" time="0.1">'
+                f'<failure message="AssertionError: nope&#10;assert 1 == 2">'
+                f"    def {name}(self):\n&gt;       helper(1)\n\n{frame}: \n"
+                "_ _ _ _\n\n    def helper(v):\n&gt;       assert v == 2\n"
+                "E       AssertionError: nope\n\ntests/helpers.py:4: AssertionError"
+                "</failure></testcase>"
+            )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests">'
+        f'<testsuite name="python-x">{"".join(body)}</testsuite></testsuites>'
+    )
+    return str(path)
+
+
+class TestFailedTests:
+    """Failures are annotated test by test, merged across versions (#263)."""
+
+    def _results(self, tmp_path):
+        a = _report(
+            tmp_path / "pkg" / "3.12.xml",
+            [
+                ("tests.test_x.TestThing", "test_both", "tests/test_x.py:8"),
+                ("tests.test_x", "test_one", "tests/test_x.py:20"),
+            ],
+        )
+        b = _report(
+            tmp_path / "pkg" / "3.13.xml",
+            [
+                ("tests.test_x.TestThing", "test_both", "tests/test_x.py:8"),
+                ("tests.test_x", "test_one", None),
+            ],
+        )
+        return {
+            "3.12": TestResult("3.12", success=False, return_code=1, junit_xml=a),
+            "3.13": TestResult("3.13", success=False, return_code=1, junit_xml=b),
+        }
+
+    def test_they_are_merged_across_versions(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("GITHUB_WORKSPACE", str(tmp_path))
+        failed = github.failed_tests(
+            {"pkg": (tmp_path / "pkg", self._results(tmp_path))}, single=True
+        )
+
+        assert [(t.name, t.failed_on, t.passed_on) for t in failed] == [
+            ("test_both", ["3.12", "3.13"], []),
+            ("test_one", ["3.12"], ["3.13"]),
+        ]
+
+    def test_the_location_is_the_tests_own_frame_relative_to_the_repo(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("GITHUB_WORKSPACE", str(tmp_path))
+        failed = github.failed_tests(
+            {"pkg": (tmp_path / "pkg", self._results(tmp_path))}, single=True
+        )
+
+        assert (failed[0].file, failed[0].line) == ("pkg/tests/test_x.py", 8)
+        assert failed[0].message == "AssertionError: nope"
+
+    def test_a_testudos_report_stands_for_no_test(self, tmp_path):
+        report = tmp_path / "3.12.xml"
+        report.write_text(
+            '<testsuites><testsuite name="python-3.12">'
+            '<testcase classname="python-3.12" name="setup"><failure message="x"/></testcase>'
+            "</testsuite></testsuites>"
+        )
+        results = {"3.12": TestResult("3.12", success=False, return_code=1, junit_xml=str(report))}
+
+        assert github.failed_tests({"p": (tmp_path, results)}, single=True) == []
+
+    def test_an_annotation_lands_on_the_line(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setenv("GITHUB_WORKSPACE", str(tmp_path))
+        github.configure("github")
+        failed = github.failed_tests(
+            {"pkg": (tmp_path / "pkg", self._results(tmp_path))}, single=True
+        )
+
+        github.annotate_failed_tests(failed)
+
+        first = capsys.readouterr().out.splitlines()[0]
+        assert first == (
+            "::error title=tests.test_x.TestThing%3A%3Atest_both -- fails on 3.12%2C 3.13,"
+            "file=pkg/tests/test_x.py,line=8::AssertionError: nope"
+        )
+
+    def test_the_limit_is_respected_and_the_rest_counted(self, capsys):
+        github.configure("github")
+        github.annotate("error", "Python 3.11 failed", "exit code 1")  # one already spent
+        failed = [
+            github.FailedTest(None, "tests.t", f"test_{i}", "boom", failed_on=["3.12"])
+            for i in range(12)
+        ]
+
+        github.annotate_failed_tests(failed)
+
+        lines = capsys.readouterr().out.splitlines()
+        assert len(lines) == github.ERROR_ANNOTATION_LIMIT
+        assert "4 more failing tests" in lines[-1]
+
+    def test_an_explained_version_gets_no_annotation_of_its_own(self, capsys):
+        github.configure("github")
+        results = {
+            "3.12": TestResult("3.12", success=False, return_code=1),
+            "3.13": TestResult("3.13", success=False, return_code=1, setup_failed=True),
+        }
+
+        github.annotate_results(results, explained={"3.12"})
+
+        out = capsys.readouterr().out
+        assert "3.12" not in out and "Python 3.13%3A setup failed" in out
+
+    def test_the_summary_has_a_grid(self, tmp_path, monkeypatch):
+        summary = tmp_path / "summary.md"
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+        github.configure("github")
+        results = self._results(tmp_path)
+        failed = github.failed_tests({"pkg": (tmp_path / "pkg", results)}, single=True)
+
+        github.write_summary(
+            {"pkg": results},
+            single=True,
+            coverage={},
+            errors={},
+            version_source=None,
+            wall_clock_time=1.0,
+            failed=failed,
+        )
+
+        text = summary.read_text()
+        assert "### Failing tests" in text
+        assert "| `tests.test_x::test_one` | ❌ | ✅ |" in text

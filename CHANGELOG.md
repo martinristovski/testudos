@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.48.0] - 2026-11-02
+
+### Added
+- GitHub Actions annotations per failing test, read from the JUnit reports
+  `--junit-xml` writes: one `::error` per test, on the test's line in the pull
+  request's diff (`file=`, `line=`, found from the test's own frame in the
+  traceback), merged across versions -- `tests.test_x::test_parse -- fails on
+  3.12, 3.13` -- with the first line of the failure as its message. A version
+  the tests account for no longer gets an annotation of its own. GitHub shows
+  ten error annotations per step: the tests failing on the most versions come
+  first, and the last says how many more there are (#263).
+- The job summary gains a grid of the failing tests by Python version
+  (❌ / ✅ / –), the first 25 rows shown and the rest collapsed (#263).
+
+### Fixed
+- A `|` in a package's error broke the job summary's table.
+
 ## [0.47.3] - 2026-11-02
 
 ### Fixed
