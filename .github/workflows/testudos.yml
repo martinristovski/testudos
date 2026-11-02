@@ -259,7 +259,8 @@ jobs:
           } > "$bin/testudos"
           chmod +x "$bin/testudos"
           echo "$bin" >> "$GITHUB_PATH"
-          "$bin/testudos" --version
+          # testudos has no --version; --help proves the install, on every release.
+          "$bin/testudos" --help > /dev/null
 
       - name: Resolve the Python matrix
         id: plan
