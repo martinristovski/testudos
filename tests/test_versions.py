@@ -231,43 +231,51 @@ class TestParseRequiresPython:
             parse_requires_python(pyproject)
 
 
-class TestExplicitVersionsAreDeduplicated:
-    """One cycle named twice is one cycle.
+class TestExplicitVersionsAreRunAsWritten:
+    """A version named is the version run, and each is run once (#250).
 
-    Regression: `--python 3.11 --python 3.11.9` both truncate to 3.11 and
-    neither was dropped, so the dry-run reported `["3.11", "3.11"]`, two
-    identical `uv run` commands were built, the suite ran twice -- and it
-    was counted once, since results are keyed by version.
+    `--python 3.12.3` ran `--python=3.12`, whatever 3.12 uv found: the patch
+    was dropped without a word. A repeated request is still one run, since
+    results are keyed by version.
     """
 
-    def test_a_patch_and_its_cycle_collapse(self, temp_pyproject):
+    def test_a_patch_is_kept(self, temp_pyproject):
         pyproject = temp_pyproject(">=3.11")
 
-        versions = resolve_test_versions(pyproject, explicit_versions=["3.11", "3.11.9"])
+        assert resolve_test_versions(pyproject, explicit_versions=["3.12.3"]) == ["3.12.3"]
 
-        assert versions == ["3.11"]
+    def test_a_patch_and_its_cycle_are_two_requests(self, temp_pyproject):
+        pyproject = temp_pyproject(">=3.11")
+
+        versions = resolve_test_versions(pyproject, explicit_versions=["3.11.9", "3.11"])
+
+        assert versions == ["3.11", "3.11.9"]
 
     def test_an_exact_repeat_collapses(self, temp_pyproject):
         pyproject = temp_pyproject(">=3.11")
 
-        assert resolve_test_versions(pyproject, explicit_versions=["3.12", "3.12"]) == ["3.12"]
+        assert resolve_test_versions(pyproject, explicit_versions=["3.12", " 3.12 "]) == ["3.12"]
 
     def test_the_rest_is_still_sorted(self, temp_pyproject):
         pyproject = temp_pyproject(">=3.11")
 
-        versions = resolve_test_versions(
-            pyproject, explicit_versions=["3.13", "3.11.9", "3.11", "3.12"]
-        )
+        versions = resolve_test_versions(pyproject, explicit_versions=["3.13", "3.11.9", "3.12"])
 
-        assert versions == ["3.11", "3.12", "3.13"]
+        assert versions == ["3.11.9", "3.12", "3.13"]
 
-    def test_a_prerelease_is_not_its_own_release(self, temp_pyproject):
-        """3.14rc1 and 3.14 are different things to install."""
+    def test_a_prerelease_sorts_before_its_release(self, temp_pyproject):
         pyproject = temp_pyproject(">=3.11")
 
         versions = resolve_test_versions(pyproject, explicit_versions=["3.14", "3.14.0rc1"])
 
-        assert versions == ["3.14rc1", "3.14"]
+        assert versions == ["3.14.0rc1", "3.14"]
+
+    @pytest.mark.parametrize("bad", ["3.12.x", "3.12.3.4", "3", "3.12-dev", "py3.12"])
+    def test_a_malformed_request_is_an_error(self, temp_pyproject, bad):
+        pyproject = temp_pyproject(">=3.11")
+
+        with pytest.raises(VersionResolutionError, match="Expected a version like"):
+            resolve_test_versions(pyproject, explicit_versions=[bad])
 
 
 class TestInvalidRequiresPython:
@@ -424,7 +432,7 @@ class TestResolveTestVersions:
 
         versions = resolve_test_versions(pyproject, explicit_versions=["3.13", "3.14.0rc1"])
 
-        assert versions == ["3.13", "3.14rc1"]
+        assert versions == ["3.13", "3.14.0rc1"]
 
     def test_include_prerelease_false_excludes_prerelease(self, temp_pyproject):
         """A cycle with no stable release is excluded by default.

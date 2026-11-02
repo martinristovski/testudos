@@ -15,6 +15,10 @@ _PRERELEASE_PATTERN = re.compile(
     r"^(?P<base>\d+\.\d+)(?:\.\d+)?(?P<pre_kind>a|b|rc)(?P<pre_num>\d+)$"
 )
 
+# A version request as uv takes it for --python: a cycle, optionally a patch,
+# optionally a pre-release. Anything after that is a typo, not a detail.
+_REQUEST_PATTERN = re.compile(r"^\d+\.\d+(?:\.\d+)?(?:(?:a|b|rc)\d+)?$")
+
 # Ordering of pre-release kinds: alpha < beta < rc < final
 _PRERELEASE_ORDER = {"a": 0, "b": 1, "rc": 2}
 
@@ -114,6 +118,33 @@ class PythonVersion:
             ) from e
 
         return cls(major=major, minor=minor)
+
+    @staticmethod
+    def request(version_str: str) -> str:
+        """Validate a version request and return it as written, patch included.
+
+        ``parse()`` reduces a version to its cycle, which is right for
+        matching and sorting and wrong for what to run: ``--python 3.12.3``
+        asks for that release, and ran whatever 3.12 uv found. This keeps the
+        request -- ``3.12.3``, ``3.14.0rc1`` -- and is strict about its shape,
+        so ``3.12.x`` is an error rather than 3.12.
+
+        Args:
+            version_str: A request like "3.12", "3.12.3" or "3.14.0rc1"
+
+        Returns:
+            The request, stripped of surrounding whitespace
+
+        Raises:
+            InvalidPythonVersionError: If it is not a version request
+        """
+        request = version_str.strip()
+        if not _REQUEST_PATTERN.match(request):
+            raise InvalidPythonVersionError(
+                f"Expected a version like 3.12, 3.12.3 or 3.14.0rc1, got '{request}'"
+            )
+        PythonVersion.parse(request)
+        return request
 
     @property
     def is_prerelease(self) -> bool:

@@ -390,7 +390,7 @@ def _is_valid_version_string(version: str) -> bool:
         True if valid, False otherwise
     """
     try:
-        PythonVersion.parse(version)
+        PythonVersion.request(version)
         return True
     except InvalidPythonVersionError:
         return False

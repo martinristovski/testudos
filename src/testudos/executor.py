@@ -215,20 +215,19 @@ DANGEROUS_ARG_PATTERN = re.compile(r"[`$]|\$\(|;\s*[a-zA-Z]|&&|\|\|")
 
 
 def validate_version(version: str) -> str:
-    """Validate a Python version string.
+    """Validate a Python version request.
 
     Args:
-        version: Version string like "3.11" or "3.12"
+        version: A request like "3.12", "3.12.3" or "3.14.0rc1"
 
     Returns:
-        The validated version string
+        The request as written: a patch release asked for is the one run
 
     Raises:
         CommandValidationError: If the version is invalid
     """
     try:
-        pv = PythonVersion.parse(version)
-        return str(pv)
+        return PythonVersion.request(version)
     except InvalidPythonVersionError as e:
         raise CommandValidationError(f"Invalid Python version '{version}': {e}") from e
 

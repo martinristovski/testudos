@@ -147,6 +147,7 @@ works too.
 ```bash
 testudos run                                # auto-detect
 testudos run --python 3.11 --python 3.12    # explicit (-p)
+testudos run --python 3.12.3                # a specific patch release
 testudos run --python 3.14.0rc1             # pre-releases are allowed explicitly
 testudos run --include-prerelease           # include unreleased cycles when auto-detecting
 testudos run --offline                      # skip the API, use cached or bundled data
