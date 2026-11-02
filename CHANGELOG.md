@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.55.0] - 2026-11-02
+
+### Changed
+- Coverage runs through uv on the host as well as in the test environments:
+  `uv tool run --from coverage==V coverage` combines and reports, with the same
+  `V` the environments measure with -- 7.17.0, or `TESTUDOS_COVERAGE_VERSION`.
+  The `coverage` extra is no longer needed (it still installs, empty), the
+  host copy is no longer probed or pinned to, and version-skew errors cannot
+  happen (#254).
+- Subprocess measurement (pytest-xdist workers) is always on: the project's
+  coverage config is merged into the rcfile by a script run under that
+  coverage, where it needed coverage importable in testudos' interpreter (#254).
+- The rcfile is written once per run rather than once per version.
+
+### Removed
+- The `coverage not found` pre-flight check: uv, which the run already
+  requires, is what runs coverage.
+
 ## [0.54.0] - 2026-11-02
 
 ### Changed

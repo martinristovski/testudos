@@ -1,6 +1,6 @@
 [project]
 name = "testudos"
-version = "0.54.0"
+version = "0.55.0"
 description = "A testing harness for Python packages using uv's isolated environments"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -30,12 +30,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# `testudos coverage combine` and `report` shell out to coverage on the host.
-# Running tests under coverage does not need this: the isolated environment
-# gets its own copy via `uv run --with coverage`.
-coverage = [
-    "coverage>=7.13.0",
-]
+# Kept so `testudos[coverage]` still installs: coverage runs through uv now,
+# on the host as in the test environments, and needs no install of its own.
+coverage = []
 # Test runners belong in the environments testudos creates, not in testudos.
 dev = [
     "mypy>=1.19.0",

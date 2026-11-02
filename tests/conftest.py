@@ -8,10 +8,13 @@ Three things are isolated for every test in the suite:
   about the API's shape could never be detected by a test.
 * the on-disk version cache, which otherwise lands in the developer's real
   ``~/.cache/testudos`` and leaks state between runs.
-* which coverage testudos found, which is cached for the life of the
-  process.
+* the coverage testudos runs on the host, which goes through ``uv`` and so
+  would resolve coverage from a package index. The default suite runs the
+  dev environment's own copy instead; the ``network`` suite keeps the real
+  ``uv`` path.
 """
 
+import sys
 from collections.abc import Iterator
 from datetime import date, timedelta
 from pathlib import Path
@@ -19,8 +22,7 @@ from typing import Any
 
 import pytest
 
-from testudos import github, versions
-from testudos.coverage import _find_coverage
+from testudos import coverage, github, versions
 from testudos.versions import CacheConfig, cache_config_context
 
 # The real fetch, before the autouse stub below replaces it, for the tests
@@ -151,12 +153,13 @@ def no_github_actions(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def fresh_coverage_probe() -> Iterator[None]:
-    """Forget which coverage was found, before and after each test.
+def local_coverage(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the dev environment's coverage rather than one uv would fetch.
 
-    It is cached for the life of the process, so a test that patched the probe
-    would otherwise decide what every later test sees.
+    The ``network`` suite steps aside, so the real ``uv tool run`` path is
+    exercised there.
     """
-    _find_coverage.cache_clear()
-    yield
-    _find_coverage.cache_clear()
+    if request.node.get_closest_marker("network"):
+        return
+    monkeypatch.setattr(coverage, "coverage_command", lambda: [sys.executable, "-m", "coverage"])
+    monkeypatch.setattr(coverage, "coverage_python", lambda: [sys.executable, "-I"])

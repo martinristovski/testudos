@@ -353,7 +353,8 @@ jobs:
       - name: Run testudos
         working-directory: ${{ inputs.working-directory }}
         run: |
-          # The coverage extra, so --coverage can combine and report the data.
+          # The coverage extra: releases before 0.55.0 need it for --coverage, and
+          # from 0.55.0 it is empty, since coverage runs through uv.
           # testudos at the given version, with its own dependencies pinned to
           # the constraints published with that release (uv.lock, with
           # hashes), so a new upstream release cannot change -- or break --

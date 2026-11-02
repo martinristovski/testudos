@@ -313,37 +313,26 @@ coverage = true
 class TestBuildTestCommand:
     """Tests for command building with custom coverage source directories."""
 
-    def test_coverage_is_pinned_to_the_host_version(self, tmp_path):
-        """The env that writes the data gets the version that will read it."""
-        with patch("testudos.coverage.tool_version", return_value="Coverage.py, version 7.6.0\n"):
-            cmd = build_test_command(
-                RunPlan(test_command="pytest", coverage=True, working_dir=tmp_path), "3.11"
-            )
+    def test_coverage_is_pinned_to_the_runs_version(self, tmp_path, monkeypatch):
+        """The env that writes the data gets the version that will read it (#254)."""
+        monkeypatch.delenv("TESTUDOS_COVERAGE_VERSION", raising=False)
+        from testudos.coverage import DEFAULT_COVERAGE_VERSION
 
-        assert "coverage==7.6.0" in cmd
-        assert "--with" in cmd
+        cmd = build_test_command(
+            RunPlan(test_command="pytest", coverage=True, working_dir=tmp_path), "3.11"
+        )
 
-    def test_coverage_is_unpinned_for_a_non_release_host_version(self, tmp_path):
-        """Pinning to a version PyPI does not have would fail the whole run."""
-        with patch(
-            "testudos.coverage.tool_version", return_value="Coverage.py, version 7.14.0a0.dev1\n"
-        ):
-            cmd = build_test_command(
-                RunPlan(test_command="pytest", coverage=True, working_dir=tmp_path), "3.11"
-            )
+        assert f"coverage=={DEFAULT_COVERAGE_VERSION}" in cmd
 
-        assert "coverage" in cmd
-        assert not any(a.startswith("coverage==") for a in cmd)
+    def test_the_version_can_be_chosen(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("TESTUDOS_COVERAGE_VERSION", "7.10.2")
 
-    def test_coverage_is_unpinned_when_the_host_cannot_be_read(self, tmp_path):
-        """The old behaviour; the combine step names the skew if it bites."""
-        with patch("testudos.coverage.tool_version", return_value=None):
-            cmd = build_test_command(
-                RunPlan(test_command="pytest", coverage=True, working_dir=tmp_path), "3.11"
-            )
+        cmd = build_test_command(
+            RunPlan(test_command="pytest", coverage=True, working_dir=tmp_path), "3.11"
+        )
 
-        assert "coverage" in cmd
-        assert not any(a.startswith("coverage==") for a in cmd)
+        assert "coverage==7.10.2" in cmd
+        assert any(a.startswith("--rcfile=") for a in cmd)
 
     def test_build_command_default_source(self, tmp_path):
         """With no source configured, the project's layout decides."""
@@ -591,7 +580,6 @@ test-command = "pytest"
         """Test that --coverage-source is forwarded to RunOptions via plan()."""
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.multi_cli.check_coverage_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = cli_runner.invoke(
@@ -614,7 +602,6 @@ test-command = "pytest"
         """Test that --coverage-source can be repeated for multiple directories."""
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.multi_cli.check_coverage_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = cli_runner.invoke(
@@ -639,7 +626,6 @@ test-command = "pytest"
         """Nothing would be measured, so the run does not start."""
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.multi_cli.check_coverage_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = cli_runner.invoke(
@@ -661,7 +647,6 @@ test-command = "pytest"
         """Test that no warning is printed when the coverage source directory exists."""
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.multi_cli.check_coverage_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = cli_runner.invoke(

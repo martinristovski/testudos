@@ -928,15 +928,6 @@ class TestWorkspaceFailures:
         ):
             run_workspace(request)  # does not raise
 
-    def test_missing_coverage_tool_is_caught_before_running(self, packages):
-        request = WorkspaceRequest(paths=packages, options=RunOptions(coverage=True))
-
-        with patch("testudos.multi_cli.check_coverage_available", return_value=False):
-            with pytest.raises(typer.Exit) as exc:
-                run_workspace(request)
-
-        assert exc.value.exit_code == 4
-
 
 class TestWorkspaceLiveDisplay:
     """The live display runs the workspace and renders what it reports."""
@@ -1181,7 +1172,6 @@ class TestAnUnplannablePackageGetsNoCoverageReport:
             return CoverageResult(success=True, report_paths={})
 
         with (
-            patch("testudos.multi_cli.check_coverage_available", return_value=True),
             patch("testudos.multi_cli.check_coverage_source", return_value=True),
             patch("testudos.multi_cli.handle_coverage_reporting", side_effect=record),
             patch(

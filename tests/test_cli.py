@@ -826,7 +826,6 @@ python-versions = ["3.11"]
 
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.multi_cli.check_coverage_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch(
                 "testudos.multi_cli.handle_coverage_reporting",
@@ -1648,7 +1647,6 @@ class TestCoverageReportedAfterFailures:
 
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.multi_cli.check_coverage_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch(
                 "testudos.multi_cli.handle_coverage_reporting",
@@ -1669,7 +1667,6 @@ class TestCoverageReportedAfterFailures:
 
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.multi_cli.check_coverage_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch(
                 "testudos.multi_cli.handle_coverage_reporting",
@@ -1696,7 +1693,6 @@ class TestCoverageReportedAfterFailures:
 
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.multi_cli.check_coverage_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch(
                 "testudos.multi_cli.handle_coverage_reporting",
@@ -1783,7 +1779,6 @@ python-versions = ["3.11"]
 
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.multi_cli.check_coverage_available", return_value=True),
             patch(
                 "testudos.multi_cli._run_multi_package_with_display",
                 return_value=self._workspace_result([pkg_a, pkg_b]),
@@ -1829,7 +1824,6 @@ python-versions = ["3.11"]
 
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.multi_cli.check_coverage_available", return_value=True),
             patch(
                 "testudos.multi_cli._run_multi_package_with_display",
                 return_value=workspace_result,
@@ -1852,7 +1846,6 @@ python-versions = ["3.11"]
 
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.multi_cli.check_coverage_available", return_value=True),
             patch(
                 "testudos.multi_cli._run_multi_package_with_display",
                 return_value=self._workspace_result([pkg_a, pkg_b]),
@@ -1889,7 +1882,6 @@ python-versions = ["3.11"]
 
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.multi_cli.check_coverage_available", return_value=True),
             patch(
                 "testudos.multi_cli._run_multi_package_with_display",
                 return_value=self._workspace_result([pkg_a, pkg_b]),

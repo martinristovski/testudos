@@ -44,7 +44,7 @@ class TestCoverageCombineCommand:
             result = runner.invoke(app, ["coverage", "combine", str(tmp_path)])
 
         assert result.exit_code == 1
-        assert "coverage not found" in strip_ansi(result.stderr)
+        assert "uv not found" in strip_ansi(result.stderr)
 
     def test_reports_no_data_files(self, tmp_path):
         with patch("testudos.coverage_cli.check_coverage_available", return_value=True):
@@ -98,7 +98,7 @@ class TestCoverageReportCommand:
             result = runner.invoke(app, ["coverage", "report", str(tmp_path)])
 
         assert result.exit_code == 1
-        assert "coverage not found" in strip_ansi(result.stderr)
+        assert "uv not found" in strip_ansi(result.stderr)
 
     def test_reports_no_data(self, tmp_path):
         with patch("testudos.coverage_cli.check_coverage_available", return_value=True):

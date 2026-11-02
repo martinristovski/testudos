@@ -11,22 +11,19 @@ The coverage workflow:
 """
 
 import asyncio
-import configparser
-import io
 import json
 import os
 import re
 import shutil
-import sys
+import subprocess
 import tomllib
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from testudos.python_version import version_sort_key
-from testudos.tools import tool_version
+from testudos.tools import tool_available
 
 # Default directory for coverage data storage
 COVERAGE_DIR = ".testudos/coverage"
@@ -37,12 +34,16 @@ COVERAGE_DIR = ".testudos/coverage"
 # --coverage-fail-under is the threshold testudos judges a run by.
 THRESHOLD_NOT_MET = 2
 
-# What to tell someone whose machine has no coverage testudos can run. The
-# extra is the documented way to get one, and it is what coverage_command()
-# finds; a bare `pip install coverage` only helps if it lands on PATH.
+# The coverage every run measures with, in each isolated environment, and
+# combines and reports with on the host: one version on both sides, since data
+# files carry a schema version that a different release may not read.
+# TESTUDOS_COVERAGE_VERSION overrides it for the whole run.
+DEFAULT_COVERAGE_VERSION = "7.17.0"
+COVERAGE_VERSION_ENV = "TESTUDOS_COVERAGE_VERSION"
+
+# What to tell someone whose machine cannot run coverage: uv runs it.
 COVERAGE_MISSING_MESSAGE = (
-    "coverage not found. Install testudos with the coverage extra: "
-    "uv tool install 'testudos[coverage]' (or pip install 'testudos[coverage]')"
+    "uv not found, and coverage runs through it. Install from https://docs.astral.sh/uv/"
 )
 
 # Directories that are never the code under measurement, so a layout scan
@@ -303,108 +304,46 @@ def detect_coverage_source(project_path: Path) -> list[str]:
     return ["src"]
 
 
-# testudos' own interpreter running coverage. ``-P`` keeps the working
-# directory off ``sys.path``: ``-m`` puts it first, and combine and report run
-# in the project being tested, so a project with its own ``coverage.py`` or
-# ``coverage/`` at the root (coverage.py's own repository, for one) would have
-# that imported instead.
-_INTERPRETER_COVERAGE = (sys.executable, "-P", "-m", "coverage")
-_PATH_COVERAGE = ("coverage",)
-
-
-@lru_cache(maxsize=1)
-def _find_coverage() -> tuple[tuple[str, ...], str | None]:
-    """The first coverage that runs, and what it said to ``--version``.
-
-    testudos' own interpreter comes first: ``uv tool install
-    'testudos[coverage]'`` -- the install the README recommends -- puts
-    coverage in the tool's environment and exposes only testudos' own entry
-    point, so a bare ``coverage`` is not on PATH. ``coverage`` on PATH is the
-    fallback, both for an install without the extra and for one whose copy
-    is importable but does not run -- which is why the probe runs it rather
-    than asking ``find_spec()``.
-
-    Cached: every combine, report and summary asks, and the answer cannot
-    change while the process lives. Tests reset it with ``cache_clear()``.
-
-    Returns:
-        The argv prefix, and its ``--version`` output -- None when neither
-        ran, in which case the prefix is the PATH one, for error messages
-    """
-    for command in (_INTERPRETER_COVERAGE, _PATH_COVERAGE):
-        output = tool_version(command)
-        if output is not None:
-            return command, output
-    return _PATH_COVERAGE, None
+def coverage_version() -> str:
+    """The coverage version this run measures, combines and reports with."""
+    return os.environ.get(COVERAGE_VERSION_ENV, "").strip() or DEFAULT_COVERAGE_VERSION
 
 
 def coverage_command() -> list[str]:
-    """The argv prefix that runs the host's coverage.
+    """The argv prefix that runs coverage on the host, through uv.
 
-    Returns:
-        ``[sys.executable, "-P", "-m", "coverage"]`` when testudos' own
-        interpreter can run coverage, else ``["coverage"]``
+    testudos requires uv already, so coverage needs no install of its own --
+    no extra, no copy on PATH -- and is always the version the environments
+    wrote their data with. A console script, so a project with its own
+    ``coverage/`` at the root, where combine and report run, cannot shadow it.
     """
-    return list(_find_coverage()[0])
+    return ["uv", "tool", "run", "--quiet", "--from", f"coverage=={coverage_version()}", "coverage"]
 
 
-async def _coverage_command_async() -> list[str]:
-    """``coverage_command()``, for a coroutine.
+def coverage_python() -> list[str]:
+    """The argv prefix of a Python with that coverage importable.
 
-    The first call runs the probe, up to two blocking ``--version`` calls of
-    up to ``TOOL_CHECK_TIMEOUT`` each. In a thread, so a coverage that hangs
-    on the first one stalls only its own caller, not every coroutine on the
-    loop -- several reports are generated at once with ``asyncio.gather``.
+    ``-I`` keeps the working directory and the user's site off its path.
     """
-    return await asyncio.to_thread(coverage_command)
-
-
-def host_coverage_version() -> str | None:
-    """The version of the coverage that ``coverage_command()`` runs, if known.
-
-    Coverage data files carry a schema version, and a newer writer and an
-    older reader do not interoperate. The isolated environment writes the
-    data and ``combine`` and ``report`` read it with the host's copy, so the
-    environment is pinned to this version rather than to whatever is newest
-    on PyPI.
-
-    Returns:
-        A version like "7.13.0", or None if coverage is missing or its output
-        cannot be parsed.
-    """
-    output = _find_coverage()[1]
-    if output is None:
-        return None
-    # "Coverage.py, version 7.13.0 with C extension"
-    match = re.search(r"version\s+(\S+)", output)
-    return match.group(1) if match else None
-
-
-def host_coverage_pin() -> str | None:
-    """The host's coverage version, when it is safe to pin the env to it.
-
-    Only a plain release is pinnable. A host running a pre-release, a dev
-    build or a locally patched coverage would otherwise have the isolated
-    environment ask PyPI for a version that is not there: a resolution
-    failure, which is worse than the skew this pin prevents, since that at
-    least only affects combining.
-
-    Returns:
-        A version like "7.13.0", or None to leave coverage unpinned.
-    """
-    version = host_coverage_version()
-    if version is None or not re.fullmatch(r"\d+(?:\.\d+){0,2}", version):
-        return None
-    return version
+    return [
+        "uv",
+        "run",
+        "--quiet",
+        "--no-project",
+        "--with",
+        f"coverage=={coverage_version()}",
+        "python",
+        "-I",
+    ]
 
 
 def check_coverage_available() -> bool:
-    """Check if coverage.py is available.
+    """Whether coverage can run: uv, which runs it, is installed.
 
     Returns:
-        True if coverage is available, False otherwise
+        True if uv is available, False otherwise
     """
-    return _find_coverage()[1] is not None
+    return tool_available("uv")
 
 
 def ensure_coverage_dir(working_dir: Path) -> Path:
@@ -462,133 +401,63 @@ def coverage_data_files(working_dir: Path, version: str) -> list[Path]:
     return files + sorted(base.parent.glob(f"{base.name}.*"))
 
 
-# coverage 7.10 is the first with ``[run] patch = ["subprocess"]``.
-_SUBPROCESS_PATCH_VERSION = (7, 10)
-
-
-@lru_cache(maxsize=1)
-def subprocess_measurement_supported() -> bool:
-    """Whether a run can measure the processes the suite starts.
-
-    ``coverage run`` measures its own process only, so a suite whose tests run
-    in workers -- pytest-xdist above all -- recorded almost nothing: 0% with a
-    passing run. coverage's ``patch = ["subprocess"]`` fixes that, but only as
-    a config-file setting, so testudos writes one (:func:`write_run_config`).
-    Writing it faithfully needs coverage's own config reader, which is here
-    when coverage is importable in testudos' interpreter -- the
-    ``testudos[coverage]`` install, whose version the environment is pinned
-    to. Otherwise the run measures the top process only.
-    """
-    try:
-        import coverage
-    except ImportError:
-        return False
-    match = re.match(r"(\d+)\.(\d+)", coverage.__version__)
-    return match is not None and (int(match[1]), int(match[2])) >= _SUBPROCESS_PATCH_VERSION
-
-
 def run_config_path(working_dir: Path) -> Path:
     """Where the config handed to ``coverage run --rcfile`` lives."""
     return working_dir / COVERAGE_DIR / "coveragerc"
 
 
-def _ini_value(value: object) -> str:
-    """One coverage config value, as its INI reader reads it back.
+# How long writing the rcfile may take: the first run downloads coverage.
+_RCFILE_TIMEOUT = 300.0
 
-    coverage expands ``$VAR`` in every value it reads, and the values here
-    were expanded already, so a literal ``$`` is written as ``$$``.
-    """
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, list | tuple):
-        return "".join(f"\n{str(item).replace('$', '$$')}" for item in value)
-    return str(value).replace("$", "$$")
+_RCFILE_HEADER = (
+    "# Written by testudos for each coverage run: the project's coverage\n"
+    "# configuration, plus subprocess measurement. Edit the project's own.\n"
+)
 
 
-def write_run_config(working_dir: Path) -> Path | None:
+def write_run_config(working_dir: Path) -> Path:
     """Write the project's coverage config, plus subprocess measurement.
 
-    ``--rcfile`` replaces the project's own configuration rather than adding
-    to it, so the project's settings -- omit patterns, exclusions, plugins,
-    path remapping -- are read with coverage's own reader, from the files it
-    would read in the project, and written back out with ``patch`` extended.
-    coverage then hands the merged configuration, ``--data-file``,
-    ``--source`` and ``--branch`` included, to every subprocess it starts.
+    ``coverage run`` measures its own process only, so a suite whose tests run
+    in workers -- pytest-xdist above all -- recorded almost nothing.
+    coverage's ``patch = ["subprocess"]`` fixes that, but only as a
+    config-file setting, and ``--rcfile`` replaces the project's config. The
+    project's config is read with coverage's own reader, by
+    ``testudos/_rcfile.py`` run under the run's coverage, and written back
+    with ``patch`` extended. When that cannot run, the file holds subprocess
+    measurement alone, and says why.
 
     Args:
         working_dir: Project working directory
 
     Returns:
-        The file written, or None when coverage is not importable here
+        The file written
     """
-    if not subprocess_measurement_supported():
-        return None
-    from coverage.config import CoverageConfig, config_files_to_try
-    from coverage.exceptions import CoverageException
-
-    config = CoverageConfig()
-    unreadable = None
+    script = Path(__file__).with_name("_rcfile.py")
     try:
-        for name, our_file, specified in config_files_to_try(True):
-            path = Path(name) if os.path.isabs(name) else working_dir / name
-            if config.from_file(str(path), lambda _msg: None, our_file=our_file):
-                break
-            if specified:
-                unreadable = f"{path} could not be read"
-                break
-    except (CoverageException, OSError, ValueError) as e:
-        unreadable = str(e)
-    if unreadable is not None:
-        # Still written, with subprocess measurement alone: the command names
-        # this file, and a missing one fails every version with a message
-        # about testudos' file. combine and report read the project's config
-        # themselves, and say what is wrong with it in coverage's words.
-        config = CoverageConfig()
-
-    defaults = CoverageConfig()
-    parser = configparser.ConfigParser(interpolation=None)
-    parser.optionxform = str  # type: ignore[assignment,method-assign]
-    for attr, where, *_type in CoverageConfig.CONFIG_FILE_OPTIONS:
-        value = getattr(config, attr)
-        if attr.startswith("_") or value is None or value == getattr(defaults, attr):
-            continue
-        section, option = where.split(":")
-        if not parser.has_section(section):
-            parser.add_section(section)
-        parser.set(section, option, _ini_value(value))
-
-    if not parser.has_section("run"):
-        parser.add_section("run")
-    parser.set("run", "patch", _ini_value([*config.patch, "subprocess"]))
-    # The top process of a pytest-xdist run collects nothing -- its workers
-    # do -- and coverage warns about that on every run. testudos warns about
-    # a run that measured nothing at all, which is the case that matters.
-    parser.set(
-        "run",
-        "disable_warnings",
-        _ini_value([*config.disable_warnings, "no-data-collected"]),
-    )
-    if config.paths:
-        parser.add_section("paths")
-        for alias, locations in config.paths.items():
-            parser.set("paths", alias, _ini_value(locations))
-    for plugin, options in config.plugin_options.items():
-        if not parser.has_section(plugin):
-            parser.add_section(plugin)
-        for option, value in options.items():
-            parser.set(plugin, option, _ini_value(value))
-
-    buffer = io.StringIO()
-    if unreadable is not None:
-        buffer.write(f"# The project's coverage config was not used: {unreadable}\n")
-    parser.write(buffer)
+        completed = subprocess.run(
+            [*coverage_python(), str(script), str(working_dir)],
+            capture_output=True,
+            text=True,
+            timeout=_RCFILE_TIMEOUT,
+            cwd=working_dir,
+            check=False,
+        )
+        body = completed.stdout if completed.returncode == 0 else None
+        reason = (completed.stderr or "").strip().splitlines()[-1:] if body is None else []
+    except (OSError, subprocess.SubprocessError) as e:
+        body, reason = None, [str(e)]
+    if body is None:
+        body = (
+            f"# The project's coverage config could not be read: {' '.join(reason)}\n"
+            "[run]\npatch =\n\tsubprocess\ndisable_warnings =\n\tno-data-collected\n"
+        )
     target = run_config_path(working_dir)
     ensure_coverage_dir(working_dir)
-    target.write_text(
-        "# Written by testudos for each coverage run: the project's coverage\n"
-        "# configuration, plus subprocess measurement. Edit the project's own.\n"
-        + buffer.getvalue()
-    )
+    # Replaced whole, so a version starting meanwhile never reads half a file.
+    partial = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    partial.write_text(_RCFILE_HEADER + body)
+    os.replace(partial, target)
     return target
 
 
@@ -635,25 +504,6 @@ def _uncombinable(output: str) -> list[str]:
     if tally and int(tally.group(1)) > 0:
         return [f"coverage combine could not read {tally.group(1)} of its inputs"]
     return []
-
-
-def _with_skew_hint(error: str) -> str:
-    """Name the version skew when coverage rejects a data file for it.
-
-    coverage's own message names the data file and the two schema numbers,
-    which is not the piece of information needed to fix it: that two
-    different coverage versions wrote and read the file.
-    """
-    if "schema" not in error and "Couldn't use data file" not in error:
-        return error
-    version = host_coverage_version()
-    named = f"coverage {version}" if version else "the host's coverage"
-    return (
-        f"{error.rstrip()}\n"
-        f"This usually means the coverage that wrote the data is a different "
-        f"version from the one reading it ({named}). Upgrade the host's "
-        f"coverage, or pin one both sides share."
-    )
 
 
 async def run_coverage_combine(
@@ -709,7 +559,7 @@ async def run_coverage_combine(
     try:
         # Run coverage combine
         proc = await asyncio.create_subprocess_exec(
-            *await _coverage_command_async(),
+            *coverage_command(),
             "combine",
             *(["--keep"] if keep else []),
             f"--data-file={combined_path}",
@@ -728,7 +578,7 @@ async def run_coverage_combine(
             reported = output.strip() or "Unknown error"
             return CoverageResult(
                 success=False,
-                error=f"Failed to combine coverage: {_with_skew_hint(reported)}",
+                error=f"Failed to combine coverage: {reported}",
             )
 
         # `coverage combine` exits 0 when only *some* inputs are unreadable:
@@ -740,7 +590,7 @@ async def run_coverage_combine(
             reported = "\n".join(skipped)
             return CoverageResult(
                 success=False,
-                error=f"Failed to combine coverage: {_with_skew_hint(reported)}",
+                error=f"Failed to combine coverage: {reported}",
             )
 
         return CoverageResult(
@@ -850,7 +700,7 @@ async def _generate_single_report(
     coverage_dir = ensure_coverage_dir(working_dir)
     report_paths: dict[str, Path] = {}
 
-    cmd = await _coverage_command_async()
+    cmd = coverage_command()
 
     if fmt in ("term", "term-missing"):
         cmd.append("report")
@@ -942,7 +792,7 @@ async def _get_coverage_summary(working_dir: Path, data_file: Path) -> CoverageS
     """
     try:
         proc = await asyncio.create_subprocess_exec(
-            *await _coverage_command_async(),
+            *coverage_command(),
             "json",
             f"--data-file={data_file}",
             "-o",

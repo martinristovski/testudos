@@ -35,12 +35,11 @@ from packaging.requirements import InvalidRequirement, Requirement
 from testudos.config import PYTHON_PREFERENCES, TestudosConfig, is_valid_dependency_name
 from testudos.coverage import (
     clear_coverage_data,
+    coverage_version,
     detect_coverage_source,
     ensure_coverage_dir,
     get_coverage_data_path,
-    host_coverage_pin,
     run_config_path,
-    subprocess_measurement_supported,
     write_run_config,
 )
 from testudos.python_version import InvalidPythonVersionError, PythonVersion
@@ -1244,15 +1243,9 @@ def _environment_command(plan: RunPlan, version: str) -> tuple[list[str], list[s
         cmd.extend(["--with", program])
 
     if plan.coverage:
-        # The isolated environment writes the coverage data; the host's
-        # coverage combines and reports it. Data files carry a schema
-        # version, and a newer writer and an older reader do not
-        # interoperate, so the environment gets the host's version rather
-        # than whatever is newest on PyPI today. Unpinned when the host copy
-        # cannot be interrogated, or is not a plain release PyPI would have;
-        # the combine step names a version skew if one then occurs.
-        coverage_version = host_coverage_pin()
-        cmd.extend(["--with", f"coverage=={coverage_version}" if coverage_version else "coverage"])
+        # The same coverage the host combines and reports with: data files
+        # carry a schema version that another release may not read.
+        cmd.extend(["--with", f"coverage=={coverage_version()}"])
 
     # `uv run --isolated` installs the project, its runtime dependencies and
     # its `dev` group. Anything else the suite needs and the project does not
@@ -1318,11 +1311,10 @@ def build_test_command(plan: RunPlan, version: str) -> list[str]:
         source_dirs = plan.coverage_source or detect_coverage_source(plan.working_dir or Path("."))
 
         cmd.extend(["coverage", "run"])
-        if subprocess_measurement_supported():
-            # The project's config plus `patch = ["subprocess"]`, written by
-            # prepare_coverage_run(), so tests run in subprocesses -- pytest-
-            # xdist workers -- are measured too.
-            cmd.append(f"--rcfile={run_config_path(plan.working_dir or Path('.'))}")
+        # The project's config plus `patch = ["subprocess"]`, written before
+        # the run, so tests run in subprocesses -- pytest-xdist workers -- are
+        # measured too.
+        cmd.append(f"--rcfile={run_config_path(plan.working_dir or Path('.'))}")
         cmd.extend(
             [
                 f"--data-file={coverage_data_file}",
@@ -1389,12 +1381,13 @@ def _coverage_target(command_parts: list[str]) -> list[str]:
 def prepare_coverage_run(working_dir: Path) -> None:
     """Make what a coverage run's command refers to exist.
 
-    The data directory, and the config ``--rcfile`` names when subprocesses
-    are measured. Rewritten for every version, so it always reflects the
-    project's coverage settings as they are now; nothing else writes it.
+    The data directory, and the config ``--rcfile`` names. The executors
+    write the config once per run (:func:`_prepare_coverage`); this writes it
+    only when it is missing, for a version run on its own.
     """
     ensure_coverage_dir(working_dir)
-    write_run_config(working_dir)
+    if not run_config_path(working_dir).exists():
+        write_run_config(working_dir)
 
 
 def run_single_test(
@@ -1878,6 +1871,9 @@ def _prepare_coverage(plan: RunPlan) -> None:
     working_dir = plan.working_dir or Path(".")
     ensure_coverage_dir(working_dir)
     clear_coverage_data(working_dir, plan.versions)
+    # Once per run, so it reflects the project's coverage settings as they
+    # are now, and concurrent versions do not each rewrite it.
+    write_run_config(working_dir)
 
 
 def executed_versions(results: dict[str, TestResult]) -> list[str]:
