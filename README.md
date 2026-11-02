@@ -466,10 +466,10 @@ jobs:
 
 It resolves the matrix with `--strict-versions`, uses uv-managed interpreters,
 enforces `uv.lock` when the repository has one, and installs testudos with the
-`coverage` extra. Each job keeps an artifact named `<artifact-prefix>-<python>`
-(`all` without per-version jobs) holding `.testudos/results.json` (the
-`--format json` document), the JUnit XML and any coverage reports; the
-`artifact-prefix` output names it. Inputs worth knowing:
+`coverage` extra. Each job keeps an artifact named `<artifact-prefix>-<id>`,
+where `id` names its package and Python version (`all` without fan-out),
+holding `.testudos/results.json` (the `--format json` document), the JUnit XML
+and any coverage reports; the `artifact-prefix` output names it. Inputs worth knowing:
 
 - `args`: split on whitespace. For an argument with spaces or quotes, put one
   argument per line:
@@ -529,8 +529,11 @@ only what a change reaches:
       working-directory: .
       discover: true
       fan-out: package-version     # or `package`: one job per package
-      # The PR's base on pull requests; the previous tip on a push.
-      changed-since: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+      # The PR's base, or the merge queue's; empty elsewhere, so a push to the
+      # default branch and a scheduled run test everything.
+      changed-since: >-
+        ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref)
+         || github.event_name == 'merge_group' && github.event.merge_group.base_sha || '' }}
 ```
 
 The plan job runs `testudos plan`, which selects packages exactly as a run
@@ -726,10 +729,16 @@ the way `.gitignore` writes them:
 [tool.testudos.changed-since]
 ignore = ["*.md", "docs/**"]        # these changes affect no package
 global = ["libs/shared/fixtures/**"] # these affect every package
-``` It needs the ref's history:
-`actions/checkout` with `fetch-depth: 0`. `github.base_ref` is empty on a
-`push`, so a workflow that runs on both compares a push against
-`github.event.before`, the commit the branch pointed at before it.
+```
+
+It needs the ref's history: `actions/checkout` with `fetch-depth: 0`. Compare a
+pull request against its base (`origin/${{ github.base_ref }}`) and a merge
+queue entry against `github.event.merge_group.base_sha`; leave `changed-since`
+empty on pushes to the default branch and on scheduled runs, so the default
+branch is always tested in full. A ref that cannot be compared against -- the
+null commit GitHub reports as `github.event.before` for a push that creates a
+branch, a commit a force-push left behind, a ref a shallow clone lacks -- tests
+every package, with a warning saying why, rather than failing the run.
 
 ### Exit codes
 
