@@ -678,3 +678,45 @@ class TestSetupPhase:
         assert result.success is True
         assert result.python is None
         assert not marker.exists()
+
+
+class TestTheRunsDeadline:
+    """A run-wide deadline stops the run and leaves the rest recorded (#267)."""
+
+    def test_sequential(self, tmp_path: Path, stub_uv: StubFactory):
+        marker = stub_uv(UV_WAITS)
+        plan = RunPlan(
+            versions=["3.12", "3.13"],
+            working_dir=tmp_path,
+            timeout=60,
+            deadline_at=time.monotonic() + 1.0,
+        )
+
+        started = time.monotonic()
+        results = run_tests_sequential(plan, capture_output=True)
+
+        assert time.monotonic() - started < 15
+        assert "Stopped at the run's deadline" in (results["3.12"].error or "")
+        assert results["3.13"].skipped
+        assert "deadline" in (results["3.13"].error or "")
+        assert_tree_is_dead(marker)
+
+    async def test_parallel_with_a_queue(self, tmp_path: Path, stub_uv: StubFactory):
+        marker = stub_uv(UV_WAITS)
+        plan = RunPlan(
+            versions=["3.11", "3.12", "3.13"],
+            working_dir=tmp_path,
+            timeout=60,
+            parallel=True,
+            max_jobs=1,
+            deadline_at=time.monotonic() + 1.0,
+        )
+
+        results = await run_tests_parallel_async(plan)
+
+        stopped = [
+            v for v, r in results.items() if "Stopped at the run's deadline" in (r.error or "")
+        ]
+        skipped = [v for v, r in results.items() if r.skipped]
+        assert len(stopped) == 1 and len(skipped) == 2
+        assert_tree_is_dead(marker)

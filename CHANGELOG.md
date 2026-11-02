@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.56.0] - 2026-11-02
+
+### Added
+- `--deadline` (or `TESTUDOS_DEADLINE`): the whole run's time limit, as `90`,
+  `90s`, `50m` or `1h30m`, shared by every package in a workspace. When it
+  passes, versions not yet started are recorded as skipped for it, running ones
+  are stopped the way a timeout stops them ("Stopped at the run's deadline"),
+  and the results are reported. The reusable workflow sets it from
+  `timeout-minutes`, five minutes short, unless `env` names it (#267).
+
+### Changed
+- A skipped version reports the `skipped` status to progress displays, where
+  it reported `failed`.
+
 ## [0.55.0] - 2026-11-02
 
 ### Changed

@@ -34,6 +34,7 @@ from testudos.coverage_cli import (
 from testudos.executor import (
     UV_MISSING_MESSAGE,
     check_uv_available,
+    parse_duration,
 )
 from testudos.multi_cli import WorkspaceRequest, run_workspace
 from testudos.multi_runner import MultiPackageRunner
@@ -167,6 +168,16 @@ def _test_args(given: list[str] | None) -> list[str] | None:
         return shlex.split(value)
     except ValueError as e:
         fail(f"TESTUDOS_TEST_ARGS could not be split: {e}", code=EXIT_USAGE)
+
+
+def _deadline_seconds(value: str | None, *, json_mode: bool, output: Path | None) -> float | None:
+    """--deadline as seconds, or a usage error."""
+    if value is None or not value.strip():
+        return None
+    try:
+        return parse_duration(value)
+    except ValueError as e:
+        fail(f"Invalid --deadline: {e}", json_mode=json_mode, output=output, code=EXIT_USAGE)
 
 
 def _passthrough(argv: list[str]) -> list[str]:
@@ -526,6 +537,16 @@ def run(
             max=100,
         ),
     ] = None,
+    deadline: Annotated[
+        str | None,
+        typer.Option(
+            "--deadline",
+            envvar="TESTUDOS_DEADLINE",
+            help="How long the whole run may take, e.g. 50m or 1h30m: versions not started "
+            "by then are skipped, running ones are stopped, and the results are reported. "
+            "Set it inside the CI job's own time limit",
+        ),
+    ] = None,
     allow_failure: Annotated[
         list[str] | None,
         typer.Option(
@@ -835,6 +856,7 @@ def run(
         test_dependencies=test_dependency,
         test_args=_test_args(test_arg),
         allow_failure=allow_failure,
+        deadline=_deadline_seconds(deadline, json_mode=json_mode, output=output),
         groups=group,
         extras=extra,
         locked=locked,
