@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.56.2] - 2026-11-02
+
+### Fixed
+- The test suite no longer inherits `PYTEST_XDIST_AUTO_NUM_WORKERS` from a
+  testudos run around it, so it passes when testudos runs it (the dogfood job).
+
 ## [0.56.1] - 2026-11-02
 
 ### Added
