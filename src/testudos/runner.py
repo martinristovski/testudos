@@ -226,6 +226,7 @@ class TestRunner:
                 pyproject_path=self.pyproject_path,
                 explicit_versions=self._named_versions,
                 include_prerelease=self.include_prerelease,
+                variants=self._config.include_variants,
                 offline=self.offline,
                 supported=self._supported_versions,
             )

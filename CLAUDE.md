@@ -172,6 +172,7 @@ Testudos reads from `[tool.testudos]` in pyproject.toml:
 [tool.testudos]
 python-versions = ["3.10", "3.11", "3.12"]  # Override auto-detection
 include-prerelease = false                   # Include unreleased cycles
+include-variants = ["freethreaded"]          # Add X.Yt builds to auto-detection
 offline = false                              # Never call endoflife.date
 strict-versions = false                      # Fail rather than use the fallback list
 python-preference = "only-managed"           # uv-managed interpreters only

@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.52.0] - 2026-11-02
+
+### Added
+- Free-threaded and PyPy builds as Python versions: `--python 3.14t` (or
+  `3.14+freethreaded`) and `--python pypy3.10`, and the same in
+  `python-versions` and `TESTUDOS_PYTHON_VERSIONS`. `requires-python` is
+  matched against the language version (#251).
+- `include-variants = ["freethreaded"]` adds the free-threaded build of every
+  auto-detected cycle that has one, 3.13 onwards, to the matrix (#251).
+
 ## [0.51.0] - 2026-11-02
 
 ### Changed

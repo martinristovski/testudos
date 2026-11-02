@@ -149,6 +149,8 @@ testudos run                                # auto-detect
 testudos run --python 3.11 --python 3.12    # explicit (-p)
 testudos run --python 3.12.3                # a specific patch release
 testudos run --python 3.14.0rc1             # pre-releases are allowed explicitly
+testudos run --python 3.14t                 # the free-threaded build (or 3.14+freethreaded)
+testudos run --python pypy3.10              # PyPy
 testudos run --include-prerelease           # include unreleased cycles when auto-detecting
 testudos run --offline                      # skip the API, use cached or bundled data
 testudos run --no-offline                   # refuse a configured offline = true
@@ -166,6 +168,13 @@ testudos versions --format plain    # 3.11 3.12 3.13 3.14
 testudos plan --discover             # a GitHub Actions matrix: one entry per package and version
 uv python install $(testudos versions --format plain)
 ```
+
+Free-threaded builds are where C extensions and thread-safety assumptions
+break first. `include-variants = ["freethreaded"]` adds the free-threaded build
+of every auto-detected cycle that has one (3.13 onwards) to the matrix; it can
+also be named directly, in `--python`, `python-versions` or
+`TESTUDOS_PYTHON_VERSIONS`. `requires-python` is matched against the language
+version, so `3.14t` and `pypy3.10` count as 3.14 and 3.10.
 
 #### Deciding the matrix centrally
 
@@ -697,6 +706,7 @@ requires-python = ">=3.11"
 # Version selection
 python-versions = ["3.11", "3.12", "3.13"]   # override auto-detection
 include-prerelease = false                    # include unreleased cycles
+include-variants = ["freethreaded"]           # add 3.13t, 3.14t, ... to auto-detection
 offline = false                               # never call endoflife.date
 strict-versions = false                       # fail rather than test the bundled list
 python-preference = "only-managed"            # uv-managed interpreters only

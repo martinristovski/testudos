@@ -15,12 +15,22 @@ _PRERELEASE_PATTERN = re.compile(
     r"^(?P<base>\d+\.\d+)(?:\.\d+)?(?P<pre_kind>a|b|rc)(?P<pre_num>\d+)$"
 )
 
-# A version request as uv takes it for --python: a cycle, optionally a patch,
-# optionally a pre-release. Anything after that is a typo, not a detail.
-_REQUEST_PATTERN = re.compile(r"^\d+\.\d+(?:\.\d+)?(?:(?:a|b|rc)\d+)?$")
+# A version request as uv takes it for --python: an optional implementation
+# (PyPy), a cycle, optionally a patch, optionally a pre-release, optionally
+# the free-threaded build. Anything after that is a typo, not a detail.
+_REQUEST_PATTERN = re.compile(
+    r"^(?P<impl>pypy@?)?(?P<major>\d+)\.(?P<minor>\d+)(?:\.\d+)?"
+    r"(?:(?P<pre_kind>a|b|rc)(?P<pre_num>\d+))?(?P<freethreaded>t|\+freethreaded)?$"
+)
+
+# The interpreters a request can name besides CPython.
+IMPLEMENTATIONS = ("cpython", "pypy")
 
 # Ordering of pre-release kinds: alpha < beta < rc < final
 _PRERELEASE_ORDER = {"a": 0, "b": 1, "rc": 2}
+
+
+SortKey = tuple[int, int, int, int, int, int, int]
 
 
 class InvalidPythonVersionError(ValueError):
@@ -52,6 +62,10 @@ class PythonVersion:
     minor: int
     pre_kind: str | None = None
     pre_num: int | None = None
+    # The free-threaded build (`3.14t`), which needs testing on its own: C
+    # extensions and thread-safety assumptions break there first.
+    freethreaded: bool = False
+    implementation: str = "cpython"
 
     def __post_init__(self) -> None:
         """Validate version components."""
@@ -70,6 +84,13 @@ class PythonVersion:
             raise InvalidPythonVersionError(
                 f"Pre-release number must be non-negative, got {self.pre_num}"
             )
+        if self.implementation not in IMPLEMENTATIONS:
+            raise InvalidPythonVersionError(
+                f"Unknown Python implementation '{self.implementation}', expected one of: "
+                f"{', '.join(IMPLEMENTATIONS)}"
+            )
+        if self.freethreaded and self.implementation != "cpython":
+            raise InvalidPythonVersionError("Only CPython has a free-threaded build")
 
     @classmethod
     def parse(cls, version_str: str) -> "PythonVersion":
@@ -90,6 +111,18 @@ class PythonVersion:
 
         if not version_str:
             raise InvalidPythonVersionError("Version string cannot be empty")
+
+        request = _REQUEST_PATTERN.match(version_str)
+        if request and (request.group("impl") or request.group("freethreaded")):
+            pre_kind, pre_num = request.group("pre_kind"), request.group("pre_num")
+            return cls(
+                major=int(request.group("major")),
+                minor=int(request.group("minor")),
+                pre_kind=pre_kind,
+                pre_num=int(pre_num) if pre_num is not None else None,
+                freethreaded=request.group("freethreaded") is not None,
+                implementation="pypy" if request.group("impl") else "cpython",
+            )
 
         pre_match = _PRERELEASE_PATTERN.match(version_str)
         if pre_match:
@@ -130,7 +163,8 @@ class PythonVersion:
         so ``3.12.x`` is an error rather than 3.12.
 
         Args:
-            version_str: A request like "3.12", "3.12.3" or "3.14.0rc1"
+            version_str: A request like "3.12", "3.12.3", "3.14.0rc1", "3.14t"
+                (free-threaded) or "pypy3.10"
 
         Returns:
             The request, stripped of surrounding whitespace
@@ -141,7 +175,8 @@ class PythonVersion:
         request = version_str.strip()
         if not _REQUEST_PATTERN.match(request):
             raise InvalidPythonVersionError(
-                f"Expected a version like 3.12, 3.12.3 or 3.14.0rc1, got '{request}'"
+                "Expected a version like 3.12, 3.12.3, 3.14.0rc1, 3.14t or pypy3.10, "
+                f"got '{request}'"
             )
         PythonVersion.parse(request)
         return request
@@ -152,17 +187,23 @@ class PythonVersion:
         return self.pre_kind is not None
 
     def __str__(self) -> str:
-        """Return the version as a string."""
+        """Return the version as a string: ``3.14``, ``3.14t``, ``pypy3.10``."""
         base = f"{self.major}.{self.minor}"
         if self.pre_kind is not None:
-            return f"{base}{self.pre_kind}{self.pre_num}"
-        return base
+            base = f"{base}{self.pre_kind}{self.pre_num}"
+        if self.freethreaded:
+            base = f"{base}t"
+        return f"pypy{base}" if self.implementation == "pypy" else base
 
-    def _sort_key(self) -> tuple[int, int, int, int, int]:
-        """Sort key ordering final releases after their pre-releases."""
+    def _sort_key(self) -> SortKey:
+        """CPython before PyPy, cycles in order, pre-releases before their
+        release, and a build before its free-threaded variant."""
+        implementation = IMPLEMENTATIONS.index(self.implementation)
+        variant = 1 if self.freethreaded else 0
         if self.pre_kind is None:
-            return (self.major, self.minor, 1, 0, 0)
-        return (self.major, self.minor, 0, _PRERELEASE_ORDER[self.pre_kind], self.pre_num or 0)
+            return (implementation, self.major, self.minor, 1, 0, 0, variant)
+        pre = _PRERELEASE_ORDER[self.pre_kind]
+        return (implementation, self.major, self.minor, 0, pre, self.pre_num or 0, variant)
 
     def __lt__(self, other: object) -> bool:
         """Compare versions for sorting."""
@@ -174,16 +215,11 @@ class PythonVersion:
         """Check version equality."""
         if not isinstance(other, PythonVersion):
             return NotImplemented
-        return (
-            self.major == other.major
-            and self.minor == other.minor
-            and self.pre_kind == other.pre_kind
-            and self.pre_num == other.pre_num
-        )
+        return self._sort_key() == other._sort_key()
 
     def __hash__(self) -> int:
         """Hash the version for use in sets/dicts."""
-        return hash((self.major, self.minor, self.pre_kind, self.pre_num))
+        return hash(self._sort_key())
 
     def with_patch(self, patch: int = 0) -> str:
         """Return version string with patch component.
@@ -192,7 +228,9 @@ class PythonVersion:
             patch: Patch version number (default: 0)
 
         Returns:
-            Version string like "3.11.0", or "3.14.0rc1" for pre-releases
+            Version string like "3.11.0", or "3.14.0rc1" for pre-releases --
+            the language version, for matching ``requires-python``, so a
+            free-threaded or PyPy build gives its plain CPython number
         """
         base = f"{self.major}.{self.minor}.{patch}"
         if self.pre_kind is not None:
@@ -200,7 +238,7 @@ class PythonVersion:
         return base
 
 
-def version_sort_key(version: str) -> tuple[int, int, int, int, int]:
+def version_sort_key(version: str) -> SortKey:
     """Return a sort key for a Python version string.
 
     Handles pre-release versions (e.g. "3.14rc1") correctly, unlike a naive
@@ -217,4 +255,4 @@ def version_sort_key(version: str) -> tuple[int, int, int, int, int]:
     try:
         return PythonVersion.parse(version)._sort_key()
     except InvalidPythonVersionError:
-        return (sys.maxsize, 0, 0, 0, 0)
+        return (sys.maxsize, 0, 0, 0, 0, 0, 0)
