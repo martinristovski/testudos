@@ -156,7 +156,46 @@ testudos --debug run                        # show the traceback behind a failur
 ```
 
 `testudos versions` shows the same resolution as a table, marking each cycle
-stable or pre-release and naming any pre-release it left out.
+stable or pre-release and naming any pre-release it left out. For scripts and
+CI it also prints JSON or a plain list:
+
+```bash
+testudos versions --format json     # {"versions": [...], "version_source": "api", "supported": [...]}
+testudos versions --format plain    # 3.11 3.12 3.13 3.14
+uv python install $(testudos versions --format plain)
+```
+
+#### Deciding the matrix centrally
+
+endoflife.date moves on its own schedule, so the same commit can test a
+different matrix the day a Python ships or reaches end of life. An organisation
+that sets its own policy can name its supported cycles once, in a shared CI
+template or the runner environment:
+
+```bash
+export TESTUDOS_PYTHON_VERSIONS="3.11 3.12 3.13"   # stands in for endoflife.date
+```
+
+The list replaces endoflife.date (no network call is made) and is still
+intersected with each project's `requires-python`. A project's own
+`python-versions`, and `--python`, still win over it. `version_source` reports
+`env`. To keep endoflife.date's data but fetch it from an internal mirror of
+its API v1 response, set `TESTUDOS_ENDOFLIFE_URL`.
+
+#### Refusing a guessed matrix
+
+When neither endoflife.date nor the cache answers, testudos warns and tests its
+bundled list. On ephemeral CI runners there is never a cache, so a blocked or
+failed request takes that path. `--strict-versions` (config
+`strict-versions = true`, environment `TESTUDOS_STRICT_VERSIONS=1`) makes that
+an error instead.
+
+#### Which interpreter
+
+`uv run --python=3.12` uses a 3.12 already installed on the machine if there is
+one, so the patch release tested depends on the runner image.
+`--python-preference only-managed` (config `python-preference`) makes uv use
+its own managed builds only, so every machine tests the same release.
 
 Offline mode is also enabled by setting `TESTUDOS_OFFLINE` to anything except
 `0`, `false`, `no`, `off`, `n`, `f` or the empty string (case-insensitive, and
@@ -333,6 +372,8 @@ requires-python = ">=3.11"
 python-versions = ["3.11", "3.12", "3.13"]   # override auto-detection
 include-prerelease = false                    # include unreleased cycles
 offline = false                               # never call endoflife.date
+strict-versions = false                       # fail rather than test the bundled list
+python-preference = "only-managed"            # uv-managed interpreters only
 
 # What to run
 test-command = "pytest"

@@ -159,6 +159,8 @@ Testudos reads from `[tool.testudos]` in pyproject.toml:
 python-versions = ["3.10", "3.11", "3.12"]  # Override auto-detection
 include-prerelease = false                   # Include unreleased cycles
 offline = false                              # Never call endoflife.date
+strict-versions = false                      # Fail rather than use the fallback list
+python-preference = "only-managed"           # uv-managed interpreters only
 test-command = "pytest"
 test-args = ["-v", "--tb=short"]
 test-dependencies = ["pytest-asyncio"]       # Extra packages per isolated env

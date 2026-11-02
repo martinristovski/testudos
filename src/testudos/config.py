@@ -33,6 +33,16 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
         False,
         "whether to skip the endoflife.date API call and use cached/bundled versions only",
     ),
+    "strict-versions": (
+        bool,
+        False,
+        "fail instead of testing the bundled fallback list when no version data is available",
+    ),
+    "python-preference": (
+        (str, type(None)),
+        False,
+        "which interpreters uv may use: only-managed, managed, system or only-system",
+    ),
     "test-command": (str, False, "test command line (e.g., 'pytest' or 'python -m unittest')"),
     "test-args": (list, False, "list of test arguments"),
     "test-dependencies": (
@@ -90,6 +100,9 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
         "strategy for multiple indexes (first-index, unsafe-first-match, unsafe-best-match)",
     ),
 }
+
+# What uv's --python-preference accepts.
+PYTHON_PREFERENCES = frozenset({"only-managed", "managed", "system", "only-system"})
 
 # Known valid keys
 VALID_KEYS = set(CONFIG_SCHEMA.keys())
@@ -266,6 +279,13 @@ def validate_config(config: dict[str, Any]) -> list[str]:
                     f"Configuration 'find-links' must be a list of strings, got {value}"
                 )
 
+        if key == "python-preference" and value is not None:
+            if value not in PYTHON_PREFERENCES:
+                raise ConfigValidationError(
+                    f"Invalid python-preference: '{value}'. "
+                    f"Valid values are: {', '.join(sorted(PYTHON_PREFERENCES))}"
+                )
+
         if key == "index-strategy" and value is not None:
             valid_strategies = {"first-index", "unsafe-first-match", "unsafe-best-match"}
             if value not in valid_strategies:
@@ -330,6 +350,8 @@ class TestudosConfig:
     python-versions = ["3.11", "3.12", "3.13"]  # Optional: override auto-detection
     include-prerelease = false                   # Include alpha/beta/rc versions (default: false)
     offline = false                               # Skip API call, use cached/bundled versions only
+    strict-versions = false                      # Fail rather than test the bundled fallback list
+    python-preference = "only-managed"           # Which interpreters uv may use
     test-command = "pytest"                      # Test command line (default: pytest)
     test-args = ["-v", "--tb=short"]            # Additional arguments for test command
     test-dependencies = ["pytest-asyncio"]      # Extra packages for the isolated environments
@@ -362,6 +384,8 @@ class TestudosConfig:
     python_versions: list[str] | None = None
     include_prerelease: bool = False
     offline: bool = False
+    strict_versions: bool = False
+    python_preference: str | None = None
     test_command: str = "pytest"
     test_args: list[str] = field(default_factory=list)
     test_dependencies: list[str] = field(default_factory=list)
@@ -448,6 +472,8 @@ class TestudosConfig:
             python_versions=tool_config.get("python-versions"),
             include_prerelease=tool_config.get("include-prerelease", False),
             offline=tool_config.get("offline", False),
+            strict_versions=tool_config.get("strict-versions", False),
+            python_preference=tool_config.get("python-preference"),
             test_command=tool_config.get("test-command", "pytest"),
             test_args=tool_config.get("test-args", []),
             test_dependencies=tool_config.get("test-dependencies", []),

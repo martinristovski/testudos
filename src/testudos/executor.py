@@ -33,7 +33,7 @@ from typing import TypeAlias
 # Import coverage utilities
 from packaging.requirements import InvalidRequirement, Requirement
 
-from testudos.config import TestudosConfig, is_valid_dependency_name
+from testudos.config import PYTHON_PREFERENCES, TestudosConfig, is_valid_dependency_name
 from testudos.coverage import (
     clear_coverage_data,
     detect_coverage_source,
@@ -647,6 +647,8 @@ class RunOptions:
         frozen: Use uv.lock without checking it, or None to take whatever the
             configuration says
         exclude_newer: Ignore packages released after this date
+        python_preference: Which interpreters uv may use (``only-managed``,
+            ``managed``, ``system``, ``only-system``)
         default_index: URL of the default package index (replaces PyPI)
         index: List of additional package index URLs
         find_links: List of local/remote directories for packages
@@ -673,6 +675,7 @@ class RunOptions:
     locked: bool | None = None
     frozen: bool | None = None
     exclude_newer: str | None = None
+    python_preference: str | None = None
     default_index: str | None = None
     index: list[str] | None = None
     find_links: list[str] | None = None
@@ -753,6 +756,7 @@ class RunPlan:
         locked: Fail when uv.lock is out of date
         frozen: Use uv.lock without checking it
         exclude_newer: Ignore packages released after this date
+        python_preference: Which interpreters uv may use for ``--python``
         working_dir: Working directory for test execution
         parallel: Whether tests will run in parallel
         max_jobs: Maximum parallel jobs (None = one per version)
@@ -782,6 +786,7 @@ class RunPlan:
     locked: bool = False
     frozen: bool = False
     exclude_newer: str | None = None
+    python_preference: str | None = None
     working_dir: Path = Path(".")
     parallel: bool = False
     max_jobs: int | None = None
@@ -874,6 +879,7 @@ class RunPlan:
             locked=resolve_flag(options.locked, config.locked),
             frozen=resolve_flag(options.frozen, config.frozen),
             exclude_newer=options.exclude_newer or config.exclude_newer,
+            python_preference=options.python_preference or config.python_preference,
             working_dir=working_dir,
             parallel=resolve_flag(options.parallel, config.parallel),
             max_jobs=options.max_jobs if options.max_jobs is not None else config.max_jobs,
@@ -927,6 +933,17 @@ def build_test_command(plan: RunPlan, version: str) -> list[str]:
         "--isolated",
         f"--python={validated_version}",
     ]
+
+    # Which interpreter satisfies --python. By default uv takes a system
+    # Python of the right minor version if one is installed, so the patch
+    # release tested -- 3.12.3 or 3.12.11 -- depends on the runner image.
+    if plan.python_preference:
+        if plan.python_preference not in PYTHON_PREFERENCES:
+            raise CommandValidationError(
+                f"Invalid python-preference: '{plan.python_preference}'. "
+                f"Valid values are: {', '.join(sorted(PYTHON_PREFERENCES))}"
+            )
+        cmd.extend(["--python-preference", plan.python_preference])
 
     # The lockfile and what to install from it. Groups and extras come from
     # uv.lock, pinned; --with packages below do not.

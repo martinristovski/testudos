@@ -651,3 +651,36 @@ class TestAMessagelessFailureIsStillDescribed:
 
         for pkg_result in result.package_results.values():
             assert pkg_result.error == "RuntimeError"
+
+
+class TestWorkspaceVersionPolicy:
+    """The organisation's list and strict mode reach every package (#213, #214)."""
+
+    def test_the_environment_list_is_the_workspace_source(self, workspace_config, monkeypatch):
+        monkeypatch.setenv("TESTUDOS_PYTHON_VERSIONS", "3.12")
+
+        runner = MultiPackageRunner(config=workspace_config)
+
+        for pkg in workspace_config.packages:
+            assert runner.get_package_versions(pkg.display_name) == ["3.12"]
+        assert runner.version_source is VersionSource.ENV
+
+    def test_a_bad_environment_list_is_each_package_error(self, workspace_config, monkeypatch):
+        monkeypatch.setenv("TESTUDOS_PYTHON_VERSIONS", "three")
+
+        runner = MultiPackageRunner(config=workspace_config)
+
+        for pkg in workspace_config.packages:
+            assert runner.get_package_versions(pkg.display_name) == []
+            assert "TESTUDOS_PYTHON_VERSIONS" in (runner.get_package_error(pkg.display_name) or "")
+
+    def test_strict_fallback_is_each_package_error(self, workspace_config):
+        fallback = VersionResolution([SupportedVersion("3.12")], VersionSource.FALLBACK)
+
+        with patch(
+            "testudos.multi_runner.get_supported_versions_with_source", return_value=fallback
+        ):
+            runner = MultiPackageRunner(config=workspace_config, strict_versions=True)
+            for pkg in workspace_config.packages:
+                assert runner.get_package_versions(pkg.display_name) == []
+                assert "strict-versions" in (runner.get_package_error(pkg.display_name) or "")

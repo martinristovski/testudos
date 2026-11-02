@@ -275,3 +275,23 @@ class TestDependencySelectionKeys:
     def test_locked_and_frozen_conflict(self, tmp_path):
         with pytest.raises(ConfigValidationError, match="cannot both be true"):
             self._load(tmp_path, "locked = true\nfrozen = true")
+
+
+class TestVersionPolicyKeys:
+    def test_loaded(self, tmp_path):
+        path = tmp_path / "pyproject.toml"
+        path.write_text(
+            '[tool.testudos]\nstrict-versions = true\npython-preference = "only-managed"\n'
+        )
+
+        config = TestudosConfig.from_pyproject(path)
+
+        assert config.strict_versions is True
+        assert config.python_preference == "only-managed"
+
+    def test_bad_preference(self, tmp_path):
+        path = tmp_path / "pyproject.toml"
+        path.write_text('[tool.testudos]\npython-preference = "newest"\n')
+
+        with pytest.raises(ConfigValidationError, match="python-preference"):
+            TestudosConfig.from_pyproject(path)

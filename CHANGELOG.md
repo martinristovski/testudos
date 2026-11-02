@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.40.0] - 2026-11-02
+
+### Added
+- `TESTUDOS_PYTHON_VERSIONS="3.11 3.12 3.13"` names the supported cycles in
+  place of endoflife.date, so an organisation decides its matrix in one place
+  and a commit tests the same versions every day. It is still intersected with
+  each project's `requires-python`, a project's `python-versions` still wins,
+  and `version_source` reports `env` (#213).
+- `TESTUDOS_ENDOFLIFE_URL` fetches the supported cycles from a mirror of the
+  endoflife.date API (#213).
+- `--strict-versions` (config `strict-versions`, environment
+  `TESTUDOS_STRICT_VERSIONS`) fails the run instead of testing the bundled
+  fallback list when neither endoflife.date nor the cache answers (#214).
+- `testudos versions --format json` prints the versions a run would test, in
+  the shape a CI matrix reads with `fromJSON`, with `version_source` and each
+  supported cycle's status; `--format plain` prints them space-separated
+  (#215).
+- `--python-preference` (config `python-preference`) passes through to `uv run`;
+  `only-managed` tests uv's own builds, so the patch release no longer depends
+  on which Python the runner image has installed (#222).
+
 ## [0.39.0] - 2026-11-02
 
 ### Added

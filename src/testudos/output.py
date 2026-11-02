@@ -7,13 +7,14 @@ CI pipeline gets one machine-readable shape whichever mode produced it.
 """
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 from testudos.coverage import CoverageResult
 from testudos.executor import TestResult
 from testudos.python_version import version_sort_key
 from testudos.runner import RunPlan
-from testudos.versions import VersionSource
+from testudos.versions import SupportedVersion, VersionSource
 from testudos.workspace import WorkspaceResult
 
 # Bumped whenever a key is removed or an existing key's meaning changes.
@@ -289,6 +290,43 @@ def build_dry_run_json(
     if version_source is not None:
         payload["version_source"] = version_source.value
     return payload
+
+
+def build_versions_json(
+    test_versions: list[str],
+    supported: list[SupportedVersion],
+    compatible: Callable[[str], bool] | None,
+    version_source: VersionSource | None,
+) -> dict[str, object]:
+    """Build the payload for ``testudos versions --format json``.
+
+    ``versions`` is what ``run`` would test, in the shape a GitHub Actions
+    matrix reads with ``fromJSON``; ``supported`` is the detail behind it.
+
+    Args:
+        test_versions: The versions a run would test
+        supported: Every cycle the version source listed
+        compatible: Whether ``requires-python`` admits a cycle, or None when
+            it could not be read
+        version_source: Which step of the chain answered, or None when the
+            versions were named rather than resolved
+    """
+    tested = set(test_versions)
+    return {
+        "schema": SCHEMA_VERSION,
+        "versions": test_versions,
+        "version_source": version_source.value if version_source is not None else None,
+        "supported": [
+            {
+                "cycle": v.cycle,
+                "prerelease": v.prerelease,
+                "latest": v.latest,
+                "admitted": compatible(v.cycle) if compatible is not None else None,
+                "tested": v.cycle in tested,
+            }
+            for v in supported
+        ],
+    }
 
 
 class OutputWriteError(Exception):

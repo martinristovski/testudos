@@ -77,6 +77,7 @@ class WorkspaceRequest:
         explicit_versions: Versions from --python, if given
         include_prerelease: Whether --include-prerelease was passed
         offline: Whether the endoflife.date call is skipped
+        strict_versions: Whether a fallback matrix fails the run
         parallel_packages: Whether packages run concurrently
         package_jobs: Ceiling on concurrent packages
         coverage_report: Report formats from --coverage-report
@@ -92,6 +93,7 @@ class WorkspaceRequest:
     explicit_versions: list[str] | None = None
     include_prerelease: bool | None = None
     offline: bool | None = None
+    strict_versions: bool | None = None
     parallel_packages: bool = True
     package_jobs: int | None = None
     coverage_report: list[str] | None = None
@@ -216,6 +218,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
             explicit_versions=request.explicit_versions,
             include_prerelease=request.include_prerelease,
             offline=request.offline,
+            strict_versions=request.strict_versions,
         )
     except Exception as e:
         fail(f"Initializing multi-package runner: {e}", json_mode=json_mode, output=request.output)
