@@ -566,6 +566,59 @@ class TestPartialCombineIsAFailure:
         assert "different version" in result.error
         assert "coverage 7.6.0" in result.error
 
+    async def test_the_newer_wording_fails_the_combine(self, tmp_path):
+        """coverage 7.14+: a warning per input on stderr and a tally on stdout."""
+        coverage_dir = ensure_coverage_dir(tmp_path)
+        good = coverage_dir / ".coverage.3.11"
+        bad = coverage_dir / ".coverage.3.12"
+        good.touch()
+        bad.touch()
+
+        proc = AsyncMock()
+        proc.communicate.return_value = (
+            b"Combined 1 file, 1 file errored\n",
+            b"coverage/data.py:213: CoverageWarning: Couldn't use data file "
+            b"'.coverage.3.12': file is not a database: (SQLITE_NOTADB)\n"
+            b"  data._warn(str(exc))\n",
+        )
+        proc.returncode = 0
+
+        with patch("asyncio.create_subprocess_exec", return_value=proc):
+            result = await run_coverage_combine(tmp_path, [good, bad])
+
+        assert result.success is False
+        assert ".coverage.3.12" in result.error
+
+    async def test_the_tally_alone_fails_the_combine(self, tmp_path):
+        """With warnings disabled, the tally is the only sign of a dropped input."""
+        coverage_dir = ensure_coverage_dir(tmp_path)
+        data_file = coverage_dir / ".coverage.3.11"
+        data_file.touch()
+
+        proc = AsyncMock()
+        proc.communicate.return_value = (b"Combined 1 file, 2 files errored\n", b"")
+        proc.returncode = 0
+
+        with patch("asyncio.create_subprocess_exec", return_value=proc):
+            result = await run_coverage_combine(tmp_path, [data_file])
+
+        assert result.success is False
+        assert "2 of its inputs" in result.error
+
+    async def test_a_clean_tally_is_not_a_failure(self, tmp_path):
+        coverage_dir = ensure_coverage_dir(tmp_path)
+        data_file = coverage_dir / ".coverage.3.11"
+        data_file.touch()
+
+        proc = AsyncMock()
+        proc.communicate.return_value = (b"Combined 2 files, 0 files errored\n", b"")
+        proc.returncode = 0
+
+        with patch("asyncio.create_subprocess_exec", return_value=proc):
+            result = await run_coverage_combine(tmp_path, [data_file])
+
+        assert result.success is True
+
     async def test_a_duplicate_is_not_a_failure(self, tmp_path):
         """ "Skipping duplicate data" is combine doing its job."""
         coverage_dir = ensure_coverage_dir(tmp_path)

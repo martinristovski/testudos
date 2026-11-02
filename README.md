@@ -385,9 +385,9 @@ The shortest setup is the reusable workflow this repository publishes:
 ```yaml
 jobs:
   test:
-    uses: martinristovski/testudos/.github/workflows/testudos.yml@v0.44.0
+    uses: martinristovski/testudos/.github/workflows/testudos.yml@v0.44.2
     with:
-      testudos-version: "0.44.0"
+      testudos-version: "0.44.2"
       args: --no-fail-fast --coverage --coverage-fail-under 80
       # per-version-jobs: true    # one job, and one check, per Python version
 ```
@@ -411,7 +411,7 @@ test:
     - uses: actions/checkout@<sha>
     - uses: astral-sh/setup-uv@<sha>
       with: { enable-cache: true }
-    - run: uvx testudos@0.44.0 run --parallel --no-fail-fast --junit-xml .testudos/junit
+    - run: uvx testudos@0.44.2 run --parallel --no-fail-fast --junit-xml .testudos/junit
 ```
 
 Or one job per Python version, so each is its own check and can be re-run on
@@ -425,7 +425,7 @@ plan:
     - uses: actions/checkout@<sha>
     - uses: astral-sh/setup-uv@<sha>
     - id: p
-      run: echo "versions=$(uvx testudos@0.44.0 versions --format json --strict-versions | jq -c .versions)" >> "$GITHUB_OUTPUT"
+      run: echo "versions=$(uvx testudos@0.44.2 versions --format json --strict-versions | jq -c .versions)" >> "$GITHUB_OUTPUT"
 test:
   needs: plan
   runs-on: ubuntu-latest
@@ -436,12 +436,12 @@ test:
     - uses: actions/checkout@<sha>
     - uses: astral-sh/setup-uv@<sha>
       with: { enable-cache: true }
-    - run: uvx testudos@0.44.0 run --python ${{ matrix.python }} --locked
+    - run: uvx testudos@0.44.2 run --python ${{ matrix.python }} --locked
 ```
 
 Whatever the CI system:
 
-- **Pin testudos** (`uvx testudos@0.44.0`): every change merged here is
+- **Pin testudos** (`uvx testudos@0.44.2`): every change merged here is
   published, so an unpinned install changes under you.
 - `--no-fail-fast`, so one run reports every failing version.
 - `--locked` when `uv.lock` is committed, and test dependencies in a
@@ -503,7 +503,7 @@ nothing affected the run exits 0. It needs the ref's history:
 | 0 | Every version passed, and coverage met its threshold |
 | 1 | Tests failed, or coverage missed `--coverage-fail-under` |
 | 2 | Interrupted: Ctrl-C, `SIGTERM` or `SIGHUP` |
-| 3 | testudos could not run: uv or coverage missing, no version data under `--strict-versions`, an environment uv could not install, an unwritable `--output` |
+| 3 | testudos could not run: uv or coverage missing, no version data under `--strict-versions`, an environment uv could not install, an unwritable `--output`, or testudos itself crashed |
 | 4 | The command line or a configuration is wrong: an unknown option or value, an invalid `[tool.testudos]`, a `requires-python` nothing satisfies, a missing coverage source |
 
 A test failure wins over a setup failure in the same run. CI can retry on 3,

@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.44.2] - 2026-11-02
+
+### Fixed
+- Every fresh install of 0.42.0 to 0.44.1 crashed on start with
+  `ModuleNotFoundError: No module named 'click'`. testudos imported click
+  without declaring it, and typer 0.26 vendors click and no longer installs
+  it. click's exceptions are now read off `typer.BadParameter`, so usage
+  errors exit 4 on every typer from 0.21 up (#243).
+- `coverage combine` from coverage 7.14 on reports an unreadable input in new
+  words ("Couldn't use data file", "N files errored"), and a combine that
+  dropped a version was reported as a success. Both wordings are recognised,
+  and the tally alone is enough when warnings are disabled.
+- An exception nothing handled exited 1, which CI reads as failing tests, and
+  left no JSON document under `--format json`. It is now reported as a crash
+  and exits 3, with the error document written to stdout or `--output` (#249).
+
+### Added
+- `install-check.yml` builds the wheel, installs it with its declared
+  dependency ranges resolved at their highest and at their lowest rather than
+  from `uv.lock`, and runs it end to end against `.github/smoke-project`:
+  setup, the suite, coverage and JUnit. It runs on pull requests, weekly, and
+  before `python-publish.yml` publishes anything (#244).
+
 ## [0.44.1] - 2026-11-02
 
 ### Changed

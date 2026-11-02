@@ -201,7 +201,11 @@ group (uv's default). Anything else the suite needs comes from `test-groups` /
   covers every version endoflife.date supports that `requires-python` admits.
   Both run on PRs as well as main
 - **Dogfood:** Every run of CI runs testudos on itself
-- **Publishing:** Automated PyPI release on version tags
+- **Publishing:** Automated PyPI release on version tags, gated on the install check
+- **Install check:** `install-check.yml` installs the built wheel with its
+  dependency ranges resolved at their highest and lowest -- not from
+  `uv.lock` -- and runs it against `.github/smoke-project`; weekly too.
+  Never import a package testudos does not declare (click comes through typer)
 - **Fallback list:** a yearly workflow (31 October) opens a PR updating
   `FALLBACK_VERSIONS`, and dispatches CI on it
 

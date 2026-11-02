@@ -59,6 +59,46 @@ def exit_code_for(cause: BaseException | None) -> int:
     return EXIT_ERROR
 
 
+# Where an error document goes if the command crashes rather than failing:
+# (json requested, --output path). Set by a command once it has parsed
+# --format and --output, read by the console script's last-resort handler.
+_json_target: tuple[bool, Path | None] = (False, None)
+
+
+def expect_json(json_mode: bool, output: Path | None) -> None:
+    """Record where this command's JSON document goes, for :func:`report_crash`.
+
+    Args:
+        json_mode: Whether ``--format json`` was requested
+        output: The ``--output`` path, when one was given
+    """
+    global _json_target
+    _json_target = (json_mode, output)
+
+
+def _report(
+    message: str, *, json_mode: bool, output: Path | None, cause: BaseException | None
+) -> None:
+    """Say what went wrong on stderr, and in JSON mode leave an error document."""
+    print_error(message)
+    # Under --debug, the stack behind the message. Every handler that reaches
+    # here collapses an exception into one line and raises `from None`, which
+    # is right for a user whose pyproject.toml has a typo and useless for a
+    # maintainer reading a CI log for a bug in the run path.
+    if ui.debug_enabled():
+        if cause is not None:
+            traceback.print_exception(cause)
+        elif sys.exc_info()[0] is not None:
+            traceback.print_exc()
+    if json_mode:
+        try:
+            write_json_output(build_error_json(message), output)
+        except OutputWriteError as e:
+            # The run has already failed; a write failure on the way out is
+            # worth saying, but it must not replace the reason.
+            print_error(str(e))
+
+
 def fail(
     message: str,
     *,
@@ -85,24 +125,34 @@ def fail(
     Raises:
         typer.Exit: Always, with ``code``
     """
-    print_error(message)
-    # Under --debug, the stack behind the message. Every handler that reaches
-    # here collapses an exception into one line and raises `from None`, which
-    # is right for a user whose pyproject.toml has a typo and useless for a
-    # maintainer reading a CI log for a bug in the run path.
-    if ui.debug_enabled():
-        if cause is not None:
-            traceback.print_exception(cause)
-        elif sys.exc_info()[0] is not None:
-            traceback.print_exc()
-    if json_mode:
-        try:
-            write_json_output(build_error_json(message), output)
-        except OutputWriteError as e:
-            # The run has already failed; a write failure on the way out is
-            # worth saying, but it must not replace the reason.
-            print_error(str(e))
+    _report(message, json_mode=json_mode, output=output, cause=cause)
     raise typer.Exit(code) from None
+
+
+def report_crash(error: BaseException) -> int:
+    """Report an exception nothing else handled, and return the exit code.
+
+    Uncaught, Python exits 1 -- ``EXIT_FAILED``, which CI reads as a failing
+    suite -- and a ``--format json`` consumer gets a traceback where a
+    document was promised. A crash is testudos failing to run, so it is
+    ``EXIT_ERROR``, with the error document the command would have written.
+
+    Args:
+        error: The exception that escaped the command
+
+    Returns:
+        ``EXIT_ERROR``
+    """
+    json_mode, output = _json_target
+    detail = str(error) or "no message"
+    hint = "" if ui.debug_enabled() else "; rerun with --debug for the traceback"
+    _report(
+        f"testudos crashed: {type(error).__name__}: {detail}. This is a bug in testudos{hint}",
+        json_mode=json_mode,
+        output=output,
+        cause=error,
+    )
+    return EXIT_ERROR
 
 
 def write_json_or_exit(payload: dict[str, object], output: Path | None) -> None:

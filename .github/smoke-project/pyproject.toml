@@ -1,0 +1,13 @@
+# A minimal project that install-check.yml runs testudos against, end to end:
+# setup, the suite, coverage combine and report, and JUnit.
+[project]
+name = "smoke"
+version = "0.0.0"
+requires-python = ">=3.11"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

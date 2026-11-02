@@ -626,7 +626,14 @@ errors, except `VersionDataUnavailableError` (strict mode with no data), which
 nothing in a project fixes. A test failure wins over a setup failure.
 `cli.entrypoint()` is the console script: click exits 2 for a usage error, the
 code an interrupted run has, so it runs the app outside click's standalone
-mode and maps that to 4.
+mode and maps that to 4. click's exception classes are read off
+`typer.BadParameter`'s MRO rather than imported: typer 0.26 and later vendor
+click and do not install it. Any other exception is a crash, reported by
+`cli_common.report_crash()` as exit 3 with the JSON error document the command
+would have written (`expect_json()` records where); uncaught, Python would exit
+1, which reads as failing tests. An exception raised while importing testudos
+cannot be caught this way; `install-check.yml` exists to keep one from
+shipping.
 
 ---
 
@@ -678,6 +685,9 @@ mode and maps that to 4.
 | 2026-11 | `--output` keeps the human-readable run | The JSON document and the log a person reads in CI are both wanted; stdout is reserved for the document only when it is the document's destination. |
 | 2026-11 | SIGTERM and SIGHUP stop a run like Ctrl-C | Test processes lead their own sessions, so a signal to testudos never reaches them; Python's default SIGTERM action orphaned every running suite. Translating to SIGINT reuses the cleanup Ctrl-C already has on every path. |
 | 2026-11 | Linux and macOS only | Process-group termination is POSIX. On Windows a timeout stops `uv` but not the interpreter it forks, so the platform is declared unsupported and a run there warns, rather than shipping a partial tree-kill. |
+| 2026-11 | click is reached through typer, never imported | typer 0.26 vendored click and dropped the dependency, so `import click` crashed every fresh install of 0.42.0–0.44.1 (#243). |
+| 2026-11 | The wheel is installed fresh before every release | Everything else in CI installs from `uv.lock` and could not see that. `install-check.yml` resolves the declared ranges at their highest and lowest, runs the result end to end, gates `python-publish.yml` and runs weekly, since upstream drift needs no commit here (#244). |
+| 2026-11 | A crash exits 3 | Python's own exit code for an uncaught exception is 1, which CI reads as failing tests (#249). |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---
@@ -713,6 +723,13 @@ of every executor entry point: does the call return promptly, does the result
 name the timeout, and does the tree actually die. Both stub shapes are covered
 (`uv` waiting on the interpreter, and `uv` exiting straight after forking,
 which is what the real one does).
+
+`install-check.yml` covers what the lockfile hides: it builds the wheel,
+installs it with the declared dependency ranges resolved at their highest and
+at their lowest (the declared requirements passed as direct ones, so
+`lowest-direct` lowers them and not just testudos), and runs it end to end
+against `.github/smoke-project`. It runs on pull requests, weekly, and before
+every publish.
 
 CI runs lint, strict mypy, the suite on 3.11 (the floor `requires-python`
 admits) with an 80% coverage gate, and a dogfood run of testudos against
