@@ -1983,3 +1983,56 @@ class TestAllowedFailures:
             results = run_tests_sequential(plan)
 
         assert results["3.15"].allowed_failure is False
+
+
+class TestDeadlines:
+    """--deadline parsing and the cap it puts on each phase (#267)."""
+
+    @pytest.mark.parametrize(
+        ("text", "seconds"),
+        [("90", 90), ("90s", 90), ("50m", 3000), ("1h", 3600), ("1h30m", 5400), ("2m5s", 125)],
+    )
+    def test_durations(self, text, seconds):
+        from testudos.executor import parse_duration
+
+        assert parse_duration(text) == seconds
+
+    @pytest.mark.parametrize("text", ["", "0", "0m", "soon", "5x", "-5"])
+    def test_bad_durations(self, text):
+        from testudos.executor import parse_duration
+
+        with pytest.raises(ValueError):
+            parse_duration(text)
+
+    def test_the_cap(self, tmp_path):
+        import time
+
+        from testudos.executor import _capped
+
+        plan = RunPlan(versions=["3.12"], working_dir=tmp_path, deadline_at=time.monotonic() + 10)
+
+        limit, by_deadline = _capped(1800, plan)
+        assert by_deadline and 9 < limit <= 10
+        assert _capped(5, plan) == (5, False)
+        assert _capped(None, RunPlan(versions=["3.12"], working_dir=tmp_path)) == (None, False)
+
+    def test_a_past_deadline_skips_without_running(self, tmp_path):
+        import time
+
+        plan = RunPlan(versions=["3.12"], working_dir=tmp_path, deadline_at=time.monotonic() - 1)
+
+        with patch("testudos.executor._run_process") as never:
+            result = run_tests_sequential(plan)["3.12"]
+
+        never.assert_not_called()
+        assert result.skipped and "deadline" in (result.error or "")
+
+    def test_the_cli_rejects_a_bad_deadline(self, tmp_path):
+        from typer.testing import CliRunner
+
+        from testudos.cli import app
+
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "p"\n')
+        result = CliRunner().invoke(app, ["run", str(tmp_path), "-p", "3.12", "--deadline", "soon"])
+
+        assert result.exit_code == 4

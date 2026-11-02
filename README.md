@@ -230,6 +230,7 @@ testudos run --no-fail-fast                 # keep going after a failure (-F)
 testudos run --timeout 300                  # seconds per version (-t; default 1800)
 testudos run --no-timeout                   # no timeout at all
 testudos run --no-setup                     # skip the setup phase (below)
+testudos run --deadline 50m                 # the whole run's time limit
 testudos run --setup-timeout 1200           # seconds per version's setup (default 900)
 testudos run --verbose                      # more detail (-v)
 testudos run --quiet                        # suppress failed-test output (-q)
@@ -267,6 +268,13 @@ log, a pipe, a file -- testudos prints one line as each version starts and
 finishes, and a "still running" line every minute while nothing finishes, so a
 long run never looks hung. `FORCE_COLOR` and `--color` add colour to those
 lines; they do not turn the live table on.
+
+`--deadline` (or `TESTUDOS_DEADLINE`) bounds the whole run rather than one
+version: `90`, `90s`, `50m`, `1h30m`. When it passes, versions not yet started
+are recorded as skipped, running ones are stopped the way a timeout stops them,
+and the results are reported as usual -- set it a few minutes inside a CI job's
+own limit, which kills the job with nothing written. The reusable workflow sets
+it from `timeout-minutes`, five minutes short.
 
 Every version runs under a timeout, 30 minutes unless you say otherwise
 (`timeout = 0` in config, or `--no-timeout`, turns it off), so a hung suite
@@ -697,7 +705,7 @@ templates are usually configured; a flag on the command line still wins.
 `TESTUDOS_WITH`, `TESTUDOS_GROUP`, `TESTUDOS_EXTRA`, `TESTUDOS_LOCKED`,
 `TESTUDOS_FROZEN`, `TESTUDOS_EXCLUDE_NEWER`, `TESTUDOS_PYTHON_PREFERENCE`,
 `TESTUDOS_SETUP`, `TESTUDOS_SETUP_TIMEOUT`, `TESTUDOS_DEFAULT_INDEX`,
-`TESTUDOS_INDEX`, `TESTUDOS_TEST_ARGS`, `TESTUDOS_ALLOW_FAILURE`, `TESTUDOS_COVERAGE_VERSION`, `TESTUDOS_FORMAT`, `TESTUDOS_OUTPUT`, `TESTUDOS_PACKAGE_JOBS`.
+`TESTUDOS_INDEX`, `TESTUDOS_TEST_ARGS`, `TESTUDOS_ALLOW_FAILURE`, `TESTUDOS_COVERAGE_VERSION`, `TESTUDOS_DEADLINE`, `TESTUDOS_FORMAT`, `TESTUDOS_OUTPUT`, `TESTUDOS_PACKAGE_JOBS`.
 Repeatable options take a space-separated list (`TESTUDOS_GROUP="test lint"`).
 `TESTUDOS_OFFLINE`, `TESTUDOS_STRICT_VERSIONS`, `TESTUDOS_PYTHON_VERSIONS`,
 `TESTUDOS_ENDOFLIFE_URL` and `TESTUDOS_TRACEBACK` are described with their

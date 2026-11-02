@@ -384,6 +384,8 @@ def run_workspace(request: WorkspaceRequest) -> None:
         if request.verbose:
             for path, why in request.affected_by.items():
                 print_info(f"[dim]{escape(path.name)}: {escape(why)}[/dim]")
+        if options.deadline is not None:
+            print_info(f"[bold]Deadline:[/bold] {format_seconds(options.deadline)}s for the run")
         if single_run is not None:
             _, runner, plan = single_run
             _announce_single(plan, any_coverage, request.verbose, runner.config)
@@ -401,6 +403,9 @@ def run_workspace(request: WorkspaceRequest) -> None:
 
     interrupted = False
     start_time = time.monotonic()
+    if options.deadline is not None:
+        # One moment for every package, measured from the start of the run.
+        options = replace(options, deadline_at=start_time + options.deadline)
     try:
         if single_run is not None:
             only, runner, plan = single_run

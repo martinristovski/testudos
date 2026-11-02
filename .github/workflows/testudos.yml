@@ -286,6 +286,7 @@ jobs:
       ARGS: ${{ inputs.args }}
       CHANGED_SINCE: ${{ inputs.changed-since }}
       DISCOVER: ${{ inputs.discover }}
+      TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
       PACKAGE: ${{ matrix.package }}
       PACKAGE_PATH: ${{ matrix.path }}
       PYTHON: ${{ matrix.python }}
@@ -398,6 +399,16 @@ jobs:
           else
             read -r -a argv <<< "$ARGS"
           fi
+          # A deadline inside the job's own limit, so a run that would overrun
+          # it stops itself and reports, instead of being killed with nothing
+          # written. An `env` input naming TESTUDOS_DEADLINE wins.
+          if [ -z "${TESTUDOS_DEADLINE:-}" ]; then
+            margin=$(( TIMEOUT_MINUTES >= 20 ? 5 : TIMEOUT_MINUTES / 4 ))
+            if [ $(( TIMEOUT_MINUTES - margin )) -gt 0 ]; then
+              export TESTUDOS_DEADLINE="$(( TIMEOUT_MINUTES - margin ))m"
+            fi
+          fi
+
           # The workflow's own options go before the caller's args, which may
           # end in `-- <test arguments>`.
           own=(--format json --output .testudos/results.json)

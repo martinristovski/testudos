@@ -756,6 +756,10 @@ class RunOptions:
         allow_failure: Versions allowed to fail, added to any configured as
             ``allow-failure``: version requests, ``prerelease`` or
             ``freethreaded``
+        deadline: Seconds the whole run may take, from when it starts
+        deadline_at: When the run's deadline falls, on the ``time.monotonic()``
+            clock: set from ``deadline`` as the run starts, so every package
+            in a workspace shares it
     """
 
     parallel: bool | None = None
@@ -786,6 +790,8 @@ class RunOptions:
     setup_timeout: float | None = None
     junit_xml: str | None = None
     allow_failure: list[str] | None = None
+    deadline: float | None = None
+    deadline_at: float | None = None
 
 
 def _copy_list(values: list[str] | None) -> list[str] | None:
@@ -940,6 +946,8 @@ class RunPlan:
             run of one package
         allow_failure: The versions whose failure is reported but does not
             fail the run
+        deadline_at: When the whole run must stop, on the ``time.monotonic()``
+            clock: no version starts after it, and one running is stopped
         command_args: The argv list that will be executed, per version
         commands: Shell-quoted rendering of ``command_args``, for display
         setup_commands: Shell-quoted setup commands, per version, when
@@ -974,6 +982,7 @@ class RunPlan:
     junit_dir: Path | None = None
     package: str | None = None
     allow_failure: list[str] = field(default_factory=list)
+    deadline_at: float | None = None
     command_args: list[list[str]] = field(init=False, default_factory=list)
     commands: list[str] = field(init=False, default_factory=list)
     setup_commands: list[str] = field(init=False, default_factory=list)
@@ -1088,6 +1097,7 @@ class RunPlan:
                 _merged(config.allow_failure, options.allow_failure),
                 prerelease_cycles,
             ),
+            deadline_at=options.deadline_at,
         )
 
 
@@ -1390,6 +1400,56 @@ def prepare_coverage_run(working_dir: Path) -> None:
         write_run_config(working_dir)
 
 
+_DURATION = re.compile(r"^(?:(?P<h>\d+)h)?(?:(?P<m>\d+)m)?(?:(?P<s>\d+)s?)?$")
+
+
+def parse_duration(text: str) -> float:
+    """``90``, ``90s``, ``50m``, ``1h30m`` -> seconds.
+
+    Raises:
+        ValueError: If it is not a duration, or is zero
+    """
+    match = _DURATION.match(text.strip())
+    if not text.strip() or match is None:
+        raise ValueError(f"'{text}' is not a duration like 90, 90s, 50m or 1h30m")
+    seconds = int(match["h"] or 0) * 3600 + int(match["m"] or 0) * 60 + int(match["s"] or 0)
+    if seconds <= 0:
+        raise ValueError(f"A deadline must be longer than zero, got '{text}'")
+    return float(seconds)
+
+
+def _capped(timeout: float | None, plan: RunPlan) -> tuple[float | None, bool]:
+    """A phase's timeout, cut to the time left before the run's deadline.
+
+    Returns:
+        The limit to run under, and whether it is the deadline that set it
+    """
+    if plan.deadline_at is None:
+        return timeout, False
+    remaining = max(plan.deadline_at - time.monotonic(), 0.001)
+    if timeout is None or remaining < timeout:
+        return remaining, True
+    return timeout, False
+
+
+def _past_deadline(plan: RunPlan) -> bool:
+    return plan.deadline_at is not None and time.monotonic() >= plan.deadline_at
+
+
+DEADLINE_SKIP_MESSAGE = "Skipped: the run's deadline passed before this version started"
+
+
+def deadline_skipped(version: str) -> TestResult:
+    """The result recorded for a version the run's deadline kept from starting."""
+    return TestResult(
+        version=version,
+        success=False,
+        return_code=SKIPPED_RETURN_CODE,
+        skipped=True,
+        error=DEADLINE_SKIP_MESSAGE,
+    )
+
+
 def run_single_test(
     plan: RunPlan, version: str, *, capture_output: bool = False, slots: int = 1
 ) -> TestResult:
@@ -1408,6 +1468,8 @@ def run_single_test(
     Returns:
         TestResult with the outcome
     """
+    if _past_deadline(plan):
+        return deadline_skipped(version)
     if plan.coverage:
         prepare_coverage_run(plan.working_dir or Path("."))
     if plan.junit_dir is not None:
@@ -1418,25 +1480,32 @@ def run_single_test(
     python: str | None = None
     setup_duration: float | None = None
     if plan.setup:
-        setup = _run_process(
-            plan.setup_command_for(version), plan.working_dir, plan.setup_timeout, capture=True
-        )
-        failed = _setup_failure(version, setup, plan.setup_timeout)
+        limit, by_deadline = _capped(plan.setup_timeout, plan)
+        setup = _run_process(plan.setup_command_for(version), plan.working_dir, limit, capture=True)
+        failed = _setup_failure(version, setup, limit, deadline=by_deadline)
         if failed is not None:
             return _allowing(plan, version, failed)
         python, setup_duration = _probed_python(setup.stdout), setup.duration
 
+    limit, by_deadline = _capped(plan.timeout, plan)
     outcome = _run_process(
         plan.command_for(version),
         plan.working_dir,
-        plan.timeout,
+        limit,
         capture=capture_output,
         env=_child_environment(slots),
     )
     return _allowing(
         plan,
         version,
-        _test_result(version, outcome, plan.timeout, python=python, setup_duration=setup_duration),
+        _test_result(
+            version,
+            outcome,
+            limit,
+            python=python,
+            setup_duration=setup_duration,
+            deadline=by_deadline,
+        ),
     )
 
 
@@ -1538,8 +1607,13 @@ def _test_result(
     *,
     python: str | None = None,
     setup_duration: float | None = None,
+    deadline: bool = False,
 ) -> TestResult:
-    """The result of a version's test run."""
+    """The result of a version's test run.
+
+    ``deadline`` says the limit it ran under was the time left before the
+    run's deadline rather than its own timeout.
+    """
     if outcome.missing:
         return TestResult(
             version=version,
@@ -1551,7 +1625,11 @@ def _test_result(
             setup_duration=setup_duration,
         )
     if outcome.timed_out:
-        timed_out = f"Test timed out after {format_seconds(timeout or 0)} seconds"
+        timed_out = (
+            f"Stopped at the run's deadline after {format_seconds(round(timeout or 0))} seconds"
+            if deadline
+            else f"Test timed out after {format_seconds(timeout or 0)} seconds"
+        )
         return TestResult(
             version=version,
             success=False,
@@ -1574,7 +1652,9 @@ def _test_result(
     )
 
 
-def _setup_failure(version: str, setup: _Outcome, timeout: float | None) -> TestResult | None:
+def _setup_failure(
+    version: str, setup: _Outcome, timeout: float | None, *, deadline: bool = False
+) -> TestResult | None:
     """The result for a version whose setup failed, or None if it worked.
 
     A setup failure is uv failing to provide the interpreter or install the
@@ -1584,6 +1664,8 @@ def _setup_failure(version: str, setup: _Outcome, timeout: float | None) -> Test
     """
     if setup.missing:
         reason = UV_MISSING_MESSAGE
+    elif setup.timed_out and deadline:
+        reason = f"Stopped at the run's deadline during setup of Python {version}; no test ran"
     elif setup.timed_out:
         reason = (
             f"Setup timed out after {format_seconds(timeout or 0)} seconds, downloading "
@@ -1759,6 +1841,8 @@ async def run_single_test_async(plan: RunPlan, version: str, *, slots: int = 1) 
     Returns:
         TestResult with the outcome
     """
+    if _past_deadline(plan):
+        return deadline_skipped(version)
     if plan.coverage:
         prepare_coverage_run(plan.working_dir or Path("."))
     if plan.junit_dir is not None:
@@ -1769,21 +1853,28 @@ async def run_single_test_async(plan: RunPlan, version: str, *, slots: int = 1) 
     python: str | None = None
     setup_duration: float | None = None
     if plan.setup:
-        setup = await _run_process_async(
-            plan.setup_command_for(version), plan.working_dir, plan.setup_timeout
-        )
-        failed = _setup_failure(version, setup, plan.setup_timeout)
+        limit, by_deadline = _capped(plan.setup_timeout, plan)
+        setup = await _run_process_async(plan.setup_command_for(version), plan.working_dir, limit)
+        failed = _setup_failure(version, setup, limit, deadline=by_deadline)
         if failed is not None:
             return _allowing(plan, version, failed)
         python, setup_duration = _probed_python(setup.stdout), setup.duration
 
+    limit, by_deadline = _capped(plan.timeout, plan)
     outcome = await _run_process_async(
-        plan.command_for(version), plan.working_dir, plan.timeout, env=_child_environment(slots)
+        plan.command_for(version), plan.working_dir, limit, env=_child_environment(slots)
     )
     return _allowing(
         plan,
         version,
-        _test_result(version, outcome, plan.timeout, python=python, setup_duration=setup_duration),
+        _test_result(
+            version,
+            outcome,
+            limit,
+            python=python,
+            setup_duration=setup_duration,
+            deadline=by_deadline,
+        ),
     )
 
 
@@ -1899,6 +1990,8 @@ def _notify(
 
 def _completion_status(result: TestResult) -> TestStatus:
     """Map a finished result to its terminal status."""
+    if result.skipped:
+        return TestStatus.SKIPPED
     return TestStatus.PASSED if result.success else TestStatus.FAILED
 
 
@@ -1937,6 +2030,11 @@ def run_tests_sequential(
 
         _notify(on_status_change, version, _completion_status(result), result)
 
+        if _past_deadline(plan):
+            _record_skipped(
+                plan.versions[index + 1 :], results, on_status_change, DEADLINE_SKIP_MESSAGE
+            )
+            break
         if plan.fail_fast and result.failed:
             _record_skipped(plan.versions[index + 1 :], results, on_status_change)
             break
@@ -1983,6 +2081,11 @@ async def run_tests_sequential_async(
 
         _notify(on_status_change, version, _completion_status(result), result)
 
+        if _past_deadline(plan):
+            _record_skipped(
+                plan.versions[index + 1 :], results, on_status_change, DEADLINE_SKIP_MESSAGE
+            )
+            break
         if plan.fail_fast and result.failed:
             _record_skipped(plan.versions[index + 1 :], results, on_status_change)
             break
@@ -2083,6 +2186,7 @@ def _record_skipped(
     versions: list[str],
     results: dict[str, TestResult],
     on_status_change: StatusCallback | None,
+    reason: str = "Skipped: an earlier Python version failed and fail-fast is enabled",
 ) -> None:
     """Record versions that fail-fast prevented from running.
 
@@ -2095,7 +2199,7 @@ def _record_skipped(
             success=False,
             return_code=SKIPPED_RETURN_CODE,
             skipped=True,
-            error="Skipped: an earlier Python version failed and fail-fast is enabled",
+            error=reason,
         )
         results[version] = result
         _notify(on_status_change, version, TestStatus.SKIPPED, result)
