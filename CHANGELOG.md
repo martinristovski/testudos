@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.56.4] - 2026-11-02
+
+### Fixed
+- `--changed-since` follows dependencies declared outside PEP 621 tables, so a
+  shared library's change tests its consumers in more monorepos (#298):
+  - Poetry's `[tool.poetry.dependencies]`, `dev-dependencies` and group tables,
+    by name and by `path`, and a package named only in `[tool.poetry]`;
+  - the requirement files `[tool.setuptools.dynamic]` names, following `-r`
+    and reading `-e <path>` and path lines as local packages;
+  - path sources in `[tool.uv.sources]`.
+
+  A package whose dependencies are `dynamic` with nothing readable behind them
+  is assumed to depend on every package, and says so in `affected_by`.
+
 ## [0.56.3] - 2026-11-02
 
 ### Fixed

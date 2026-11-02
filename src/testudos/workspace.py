@@ -6,7 +6,6 @@ packages in a workspace or monorepo setup.
 
 from __future__ import annotations
 
-import contextlib
 import os
 import re
 import subprocess
@@ -652,29 +651,127 @@ def _rules(root: Path) -> dict[str, list[re.Pattern[str]]]:
     return {key: [glob_regex(p) for p in patterns] for key, patterns in rules.items()}
 
 
-def _dependency_names(pyproject: dict[str, object]) -> set[str]:
-    """Every package a pyproject.toml depends on, by canonical name."""
-    project = pyproject.get("project")
-    project = project if isinstance(project, dict) else {}
-    requirements: list[object] = list(project.get("dependencies") or [])
-    for extra in (project.get("optional-dependencies") or {}).values():
-        requirements += list(extra or [])
-    groups = pyproject.get("dependency-groups")
-    for group in (groups if isinstance(groups, dict) else {}).values():
-        requirements += list(group or [])
+@dataclass
+class _Dependencies:
+    """What one package depends on: requirement names, and local paths."""
 
-    names: set[str] = set()
+    names: set[str] = field(default_factory=set)
+    paths: set[Path] = field(default_factory=set)
+
+
+def _dict(value: object) -> dict[str, object]:
+    return value if isinstance(value, dict) else {}
+
+
+def _list(value: object) -> list[object]:
+    return value if isinstance(value, list) else []
+
+
+def _add_requirement(deps: _Dependencies, line: str, base: Path) -> None:
+    """One PEP 508 requirement, or a path to a local package."""
+    try:
+        deps.names.add(canonicalize_name(Requirement(line).name))
+    except InvalidRequirement:
+        if line.startswith((".", "/", "~")) or line.startswith("file:"):
+            deps.paths.add((base / line.removeprefix("file:")).expanduser().resolve())
+
+
+def _read_requirements_file(deps: _Dependencies, path: Path, seen: set[Path]) -> bool:
+    """A requirements file, following ``-r``; False if one cannot be read."""
+    path = path.resolve()
+    if path in seen:
+        return True
+    seen.add(path)
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        return False
+    for raw in lines:
+        line = raw.split(" #", 1)[0].strip()
+        if not line or line.startswith("#"):
+            continue
+        option, _, value = line.partition(" ")
+        if option in ("-r", "--requirement"):
+            if not _read_requirements_file(deps, path.parent / value.strip(), seen):
+                return False
+        elif option in ("-e", "--editable"):
+            _add_requirement(deps, value.strip(), path.parent)
+        elif not line.startswith("-"):
+            _add_requirement(deps, line, path.parent)
+    return True
+
+
+def _setuptools_dynamic(deps: _Dependencies, package: Path, dynamic: dict[str, object]) -> bool:
+    """Requirement files ``[tool.setuptools.dynamic]`` names; False if any is unreadable."""
+    tables = [_dict(dynamic.get("dependencies"))]
+    tables += [_dict(t) for t in _dict(dynamic.get("optional-dependencies")).values()]
+    files: list[str] = []
+    for table in tables:
+        value = table.get("file")
+        if isinstance(value, str):
+            files.append(value)
+        elif isinstance(value, list):
+            files += [f for f in value if isinstance(f, str)]
+    if not files:
+        return False
+    return all(_read_requirements_file(deps, package / name, set()) for name in files)
+
+
+def _poetry_dependencies(deps: _Dependencies, package: Path, poetry: dict[str, object]) -> bool:
+    """Poetry's dependency tables; False if it has none."""
+    tables = [poetry.get("dependencies"), poetry.get("dev-dependencies")]
+    tables += [_dict(group).get("dependencies") for group in _dict(poetry.get("group")).values()]
+    found = False
+    for table in tables:
+        if not isinstance(table, dict):
+            continue
+        found = True
+        for name, spec in table.items():
+            if name.lower() == "python":
+                continue
+            deps.names.add(canonicalize_name(name))
+            for entry in spec if isinstance(spec, list) else [spec]:
+                local = _dict(entry).get("path")
+                if isinstance(local, str):
+                    deps.paths.add((package / local).resolve())
+    return found
+
+
+def _dependencies(package: Path, pyproject: dict[str, object]) -> _Dependencies | None:
+    """What a package depends on, or None when that cannot be read.
+
+    PEP 621 tables and dependency groups, ``[tool.uv.sources]``, Poetry's own
+    tables, and the requirement files setuptools reads for dynamic
+    dependencies. Dependencies declared ``dynamic`` with nothing readable
+    behind them -- a ``setup.py`` that computes them -- are unknown, and an
+    unknown dependency could be any package.
+    """
+    deps = _Dependencies()
+    project = _dict(pyproject.get("project"))
+    tool = _dict(pyproject.get("tool"))
+    requirements = list(_list(project.get("dependencies")))
+    for extra in _dict(project.get("optional-dependencies")).values():
+        requirements += _list(extra)
+    for group in _dict(pyproject.get("dependency-groups")).values():
+        requirements += _list(group)
     for requirement in requirements:
-        if not isinstance(requirement, str):
-            continue  # an {include-group = ...} entry
-        with contextlib.suppress(InvalidRequirement):
-            names.add(canonicalize_name(Requirement(requirement).name))
-    tool = pyproject.get("tool")
-    uv = tool.get("uv") if isinstance(tool, dict) else None
-    sources = uv.get("sources") if isinstance(uv, dict) else None
-    if isinstance(sources, dict):
-        names.update(canonicalize_name(name) for name in sources)
-    return names
+        if isinstance(requirement, str):  # not an {include-group = ...} entry
+            _add_requirement(deps, requirement, package)
+    for name, source in _dict(_dict(tool.get("uv")).get("sources")).items():
+        deps.names.add(canonicalize_name(name))
+        local = _dict(source).get("path")
+        if isinstance(local, str):
+            deps.paths.add((package / local).resolve())
+
+    poetry = _dict(tool.get("poetry"))
+    has_poetry = _poetry_dependencies(deps, package, poetry)
+
+    dynamic = project.get("dynamic")
+    if isinstance(dynamic, list) and {"dependencies", "optional-dependencies"} & set(dynamic):
+        setuptools = _dict(_dict(tool.get("setuptools")).get("dynamic"))
+        if not has_poetry and not _setuptools_dynamic(deps, package, setuptools):
+            return None
+    return deps
 
 
 def _read_pyproject(path: Path) -> dict[str, object]:
@@ -778,15 +875,23 @@ def change_impact(paths: list[Path], ref: str) -> ChangeImpact:
     by_name: dict[str, Path] = {}
     names: dict[Path, str] = {}
     for path, pyproject in data.items():
-        project = pyproject.get("project")
-        name = project.get("name") if isinstance(project, dict) else None
+        name = _dict(pyproject.get("project")).get("name") or _dict(
+            _dict(pyproject.get("tool")).get("poetry")
+        ).get("name")
         if isinstance(name, str):
             by_name[canonicalize_name(name)] = path
             names[path] = name
-    depends_on = {
-        path: {by_name[n] for n in _dependency_names(pyproject) if n in by_name}
-        for path, pyproject in data.items()
-    }
+    depends_on: dict[Path, set[Path]] = {}
+    unknown: set[Path] = set()
+    for path, pyproject in data.items():
+        deps = _dependencies(path, pyproject)
+        if deps is None:
+            unknown.add(path)
+            depends_on[path] = set(packages) - {path}
+            continue
+        depends_on[path] = {by_name[n] for n in deps.names if n in by_name} | (
+            deps.paths & set(packages)
+        ) - {path}
 
     grew = True
     while grew:
@@ -796,7 +901,12 @@ def change_impact(paths: list[Path], ref: str) -> ChangeImpact:
                 continue
             reached = sorted(dependencies & reasons.keys())
             if reached:
-                reasons[path] = f"depends on {names.get(reached[0], label(reached[0]))}"
+                which = names.get(reached[0], label(reached[0]))
+                reasons[path] = (
+                    f"its dependencies are dynamic, so it is assumed to depend on {which}"
+                    if path in unknown
+                    else f"depends on {which}"
+                )
                 grew = True
 
     return ChangeImpact(

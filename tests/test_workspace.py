@@ -723,6 +723,139 @@ class TestChangedPackages:
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+class TestDependenciesBeyondPep621:
+    """Poetry tables and dynamic dependencies are followed, or assumed (#298)."""
+
+    @staticmethod
+    def _repo(tmp_path, packages, files=()):
+        """A repository of packages (rel path -> pyproject text) on a feature branch."""
+        root = tmp_path / "mono"
+        for rel, pyproject in packages.items():
+            (root / rel).mkdir(parents=True)
+            (root / rel / "pyproject.toml").write_text(pyproject)
+        for rel, text in files:
+            (root / rel).write_text(text)
+        git = ["git", "-C", str(root), "-c", "user.email=t@t", "-c", "user.name=t"]
+        subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", "init"], check=True)
+        subprocess.run([*git, "checkout", "-qb", "feature"], check=True)
+        return root
+
+    @staticmethod
+    def _affected(root, rels, changed):
+        (root / changed).write_text("changed")
+        impact = change_impact([root / rel for rel in rels], "main")
+        return {p.relative_to(root).as_posix() for p in impact.affected}, impact
+
+    def test_a_poetry_path_dependency_is_followed(self, tmp_path):
+        root = self._repo(
+            tmp_path,
+            {
+                "libs/shared": '[tool.poetry]\nname = "shared"\nversion = "0"\n',
+                "apps/web": (
+                    '[tool.poetry]\nname = "web"\nversion = "0"\n'
+                    "[tool.poetry.dependencies]\n"
+                    'python = "^3.11"\n'
+                    'common = { path = "../../libs/shared", develop = true }\n'
+                ),
+                "apps/api": '[tool.poetry]\nname = "api"\nversion = "0"\n',
+            },
+        )
+        affected, _ = self._affected(
+            root, ["libs/shared", "apps/web", "apps/api"], "libs/shared/x.py"
+        )
+        assert affected == {"libs/shared", "apps/web"}
+
+    def test_a_poetry_group_dependency_is_followed_by_name(self, tmp_path):
+        root = self._repo(
+            tmp_path,
+            {
+                "libs/shared": '[tool.poetry]\nname = "Shared_Lib"\nversion = "0"\n',
+                "apps/web": (
+                    '[tool.poetry]\nname = "web"\nversion = "0"\n'
+                    '[tool.poetry.group.test.dependencies]\nshared-lib = "*"\n'
+                ),
+            },
+        )
+        affected, impact = self._affected(root, ["libs/shared", "apps/web"], "libs/shared/x.py")
+        assert affected == {"libs/shared", "apps/web"}
+        assert impact.reasons[(root / "apps/web").resolve()] == "depends on Shared_Lib"
+
+    def test_setuptools_requirement_files_are_read(self, tmp_path):
+        root = self._repo(
+            tmp_path,
+            {
+                "libs/core": '[project]\nname = "core"\nversion = "0"\n',
+                "libs/util": '[project]\nname = "util"\nversion = "0"\n',
+                "apps/web": (
+                    '[project]\nname = "web"\nversion = "0"\ndynamic = ["dependencies"]\n'
+                    "[tool.setuptools.dynamic]\n"
+                    'dependencies = { file = ["requirements.txt"] }\n'
+                ),
+                "apps/api": '[project]\nname = "api"\nversion = "0"\n',
+            },
+            files=[
+                ("apps/web/requirements.txt", "-r base.txt\n-e ../../libs/util  # local\n"),
+                ("apps/web/base.txt", "--index-url https://example.invalid\ncore>=1\n"),
+            ],
+        )
+        rels = ["libs/core", "libs/util", "apps/web", "apps/api"]
+        assert self._affected(root, rels, "libs/core/x.py")[0] == {"libs/core", "apps/web"}
+        (root / "libs/core/x.py").unlink()
+        assert self._affected(root, rels, "libs/util/x.py")[0] == {"libs/util", "apps/web"}
+
+    def test_unreadable_dynamic_dependencies_are_assumed_to_be_everything(self, tmp_path):
+        root = self._repo(
+            tmp_path,
+            {
+                "libs/core": '[project]\nname = "core"\nversion = "0"\n',
+                "apps/legacy": (
+                    '[project]\nname = "legacy"\nversion = "0"\ndynamic = ["dependencies"]\n'
+                ),
+                "apps/edge": '[project]\nname = "edge"\nversion = "0"\ndependencies = ["legacy"]\n',
+                "apps/api": '[project]\nname = "api"\nversion = "0"\n',
+            },
+        )
+        rels = ["libs/core", "apps/legacy", "apps/edge", "apps/api"]
+
+        affected, impact = self._affected(root, rels, "libs/core/x.py")
+
+        assert affected == {"libs/core", "apps/legacy", "apps/edge"}
+        assert "dynamic" in impact.reasons[(root / "apps/legacy").resolve()]
+        assert impact.reasons[(root / "apps/edge").resolve()] == "depends on legacy"
+
+    def test_a_missing_requirements_file_is_unknown_not_empty(self, tmp_path):
+        root = self._repo(
+            tmp_path,
+            {
+                "libs/core": '[project]\nname = "core"\nversion = "0"\n',
+                "apps/web": (
+                    '[project]\nname = "web"\nversion = "0"\ndynamic = ["dependencies"]\n'
+                    "[tool.setuptools.dynamic]\n"
+                    'dependencies = { file = "missing.txt" }\n'
+                ),
+            },
+        )
+        affected, _ = self._affected(root, ["libs/core", "apps/web"], "libs/core/x.py")
+        assert affected == {"libs/core", "apps/web"}
+
+    def test_nothing_affected_assumes_nothing(self, tmp_path):
+        """An unknown package is affected by others' changes, not by none."""
+        root = self._repo(
+            tmp_path,
+            {
+                "libs/core": '[project]\nname = "core"\nversion = "0"\n',
+                "apps/legacy": (
+                    '[project]\nname = "legacy"\nversion = "0"\ndynamic = ["dependencies"]\n'
+                ),
+            },
+        )
+        impact = change_impact([root / "libs/core", root / "apps/legacy"], "main")
+        assert impact.affected == []
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
 class TestChangesUnderAPackageThatContainsOthers:
     """A package that contains others owns what none of them does (#246).
 
