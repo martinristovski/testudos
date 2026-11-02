@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.58.0] - 2026-11-02
+
+### Added
+- Reusable workflow: a `Result` job, the one check to require in branch
+  protection. It passes when the plan, every test job that may not fail and the
+  coverage check passed, or when a change reached nothing to test (#299).
+- Reusable workflow: a `coverage-fail-under` input, which turns on `--coverage`
+  and checks coverage across every Python version. With `fan-out:
+  package-version` the test jobs keep their raw data and no threshold, and a
+  `Coverage` job combines it per package, checks the threshold, writes a table
+  to the step summary and keeps the combined reports as
+  `<artifact-prefix>-coverage`; `--coverage-fail-under` in `args` is refused
+  there, since it would be checked against one version (#295).
+
+### Changed
+- `testudos coverage report` applies the package's configured
+  `coverage-fail-under` when `--fail-under` is not given, as `testudos run`
+  does. An invalid configuration exits 4.
+- Reusable workflow: testudos is installed once per job by its own step, which
+  puts a pinned `testudos` on `PATH`; it and the caller-environment step are
+  shared by every job.
+- The smoke project covers one branch on each side of 3.13, and
+  `install-check.yml` runs it on 3.12 and 3.13, so combining across versions is
+  part of what the install check proves.
+
 ## [0.57.0] - 2026-11-02
 
 ### Added

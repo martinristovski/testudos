@@ -196,8 +196,10 @@ jobs:
         --coverage-fail-under
         100
 
-  # The fan-out path: a plan job running `testudos plan`, and a matrix job per
-  # entry. One version, so one test job.
+  # The fan-out path: a plan job running `testudos run --matrix`, a test job
+  # per version, the coverage job and the result job. The smoke project covers
+  # one branch on each side of 3.13, so each test job measures less than 100%
+  # and only the coverage job's combined report reaches it.
   reusable-workflow-fan-out:
     name: Reusable workflow (fan-out)
     needs: checks
@@ -206,7 +208,8 @@ jobs:
       testudos-from: "."
       working-directory: .github/smoke-project
       fan-out: package-version
-      python-versions: "3.13"
+      python-versions: "3.12 3.13"
+      coverage-fail-under: "100"
       name: fan-out
 
   status-check:

@@ -81,7 +81,10 @@ jobs:
           testudos --help > /dev/null
           testudos versions --format json --offline
           testudos run --python 3.12 --dry-run
-          testudos run --python 3.12 --coverage --coverage-fail-under 100 \
+          # Two versions: the suite covers one branch on each side of 3.13, so
+          # only the combined report reaches 100%.
+          testudos run --python 3.12 --python 3.13 --coverage --coverage-fail-under 100 \
             --junit-xml .testudos/junit --format json --output results.json
           python3 -c "import json; d = json.load(open('results.json')); assert d['success'], d"
           test -f .testudos/junit/3.12.xml
+          test -f .testudos/junit/3.13.xml

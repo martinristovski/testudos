@@ -20,7 +20,8 @@ from rich.markup import escape
 from rich.text import Text
 
 from testudos import ui
-from testudos.config import TestudosConfig
+from testudos.cli_common import EXIT_USAGE
+from testudos.config import ConfigValidationError, TestudosConfig
 from testudos.coverage import (
     COVERAGE_MISSING_MESSAGE,
     CoverageResult,
@@ -408,7 +409,8 @@ def coverage_report_cmd(
         float | None,
         typer.Option(
             "--fail-under",
-            help="Fail if coverage percentage is below this threshold",
+            help="Fail if coverage percentage is below this threshold (default: the "
+            "package's coverage-fail-under)",
             min=0,
             max=100,
         ),
@@ -427,6 +429,16 @@ def coverage_report_cmd(
     if not check_coverage_available():
         print_error(COVERAGE_MISSING_MESSAGE)
         raise typer.Exit(1) from None
+
+    # The package's own threshold when none is given, as `run` applies it:
+    # the reusable workflow's coverage job reports this way, after every
+    # version has run in a job of its own.
+    if fail_under is None:
+        try:
+            fail_under = TestudosConfig.from_pyproject(path / "pyproject.toml").coverage_fail_under
+        except ConfigValidationError as e:
+            print_error(str(e))
+            raise typer.Exit(EXIT_USAGE) from None
 
     # Try to find coverage data
     combined_path = get_combined_coverage_path(path)

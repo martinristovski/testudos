@@ -122,10 +122,11 @@ The runtime import graph is acyclic. Ordered by what depends on what:
 | L1 | `config`, `versions`, `coverage`, `workspace` |
 | L2 | `executor` |
 | L3 | `runner`, `ui` |
-| L4 | `multi_runner`, `output`, `coverage_cli` |
+| L4 | `multi_runner`, `output` |
 | L5 | `cli_common` |
-| L6 | `multi_cli` |
-| L7 | `cli` |
+| L6 | `coverage_cli` |
+| L7 | `multi_cli` |
+| L8 | `cli` |
 
 Two edges run the other way, and both are the same thing: `versions.py` and
 `workspace.py` each import one function from `ui` to report something at the
@@ -754,6 +755,8 @@ shipping.
 | 2026-11 | Some versions may fail | `--include-prerelease` let a 3.15 beta break the build, which nobody wants and is why nobody turned it on. `RunPlan.allow_failure` (from `allow-failure`, `--allow-failure`, and the cycles auto-detection found unreleased) marks a failure `allowed_failure`; `TestResult.failed` is what every verdict reads -- exit code, fail-fast, package success, counts (#266). |
 | 2026-11 | Host-side coverage runs through uv | A coverage installed next to testudos meant an extra that was easy to miss, a pin to whatever the host had, skew detection, and a degraded mode without subprocess measurement. testudos requires uv, so one pinned coverage version runs on both sides through it (#254). |
 | 2026-11 | A run can have a deadline | Per-version timeouts leave a workspace's total unbounded, so the CI job's limit ended long runs, losing their results. `--deadline` sets `RunOptions.deadline_at` once as the run starts, shared by every package; each phase's timeout is capped at the time left (`_capped()`), and versions not started are skipped for it (#267). |
+| 2026-11 | The reusable workflow ends in one `Result` job | Fanned-out job names follow the packages and versions, and the test job is skipped when nothing changed, so branch protection had nothing stable to require (#299). |
+| 2026-11 | Coverage under per-version fan-out is combined in its own job | Each job measured one version, so `--coverage-fail-under` failed on version-gated code the versions covered together. The jobs keep their raw data and run with the threshold at 0; a `Coverage` job combines per package and checks it, and `coverage report` defaults to the package's configured threshold (#295). |
 | 2026-11 | The matrix comes from `run --matrix` | The reusable workflow passed its `args` to `run` and not to `plan`, so `--include-prerelease`, `--exclude` and `--allow-failure` shaped the run and not the jobs. `run --matrix` plans with `run`'s own parser, so no selection option can be missed, now or later; entries carry `allow-failure`, and named versions fetch the supported list when `prerelease` is asked for, so `--python 3.16` still knows 3.16 is unreleased (#293, #294). |
 | 2026-11 | Unknown dependencies are every package | Poetry monorepos and setuptools `dynamic` dependencies were invisible to `--changed-since`, so a shared library's consumers went untested; what cannot be read is assumed to be everything (#298). |
 | 2026-11 | A ref that cannot be compared tests everything | GitHub's own `github.event.before` is the null commit on a branch's first push, so failing on it made the documented expression fail; a full run with a warning cannot miss a change (#297). |
@@ -797,6 +800,9 @@ which is what the real one does).
 `ci.yml` also calls the reusable workflow, `testudos.yml`, the way another
 repository would, with `testudos-from: "."` so it runs this commit's testudos
 against `.github/smoke-project` under `--coverage --coverage-fail-under 100`.
+Its fan-out call tests 3.12 and 3.13 in separate jobs with
+`coverage-fail-under: "100"`: the smoke project covers one branch on each side
+of 3.13, so only the coverage job's combined report reaches 100%.
 
 `install-check.yml` covers what the lockfile hides: it builds the wheel,
 installs it with the declared dependency ranges resolved at their highest and
