@@ -181,3 +181,27 @@ def test_module_is_stdlib_and_core_only():
     """No HTTP, no token: GitHub reads plain text."""
     source = Path(github.__file__).read_text()
     assert "import httpx" not in source and "urllib" not in source
+
+
+class TestJsonStaysJsonOnGitHub:
+    """--format json on a runner: commands go to stderr, stdout is the document."""
+
+    def test_annotations_do_not_corrupt_the_document(self, tmp_path, monkeypatch):
+        import json
+
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.11"\n'
+        )
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+
+        def fake_run(self, options=None, on_status_change=None):
+            return {"3.12": TestResult("3.12", success=False, return_code=1, duration=2.0)}
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.runner.TestRunner.run", fake_run),
+        ):
+            result = runner.invoke(app, ["run", str(tmp_path), "-p", "3.12", "--format", "json"])
+
+        assert json.loads(result.stdout)["success"] is False
+        assert "::error title=Python 3.12 failed::" in result.stderr

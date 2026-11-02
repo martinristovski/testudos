@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   version, setup failure, timeout or missed coverage threshold (and a
   `::warning` for each warning), and a results table in
   `$GITHUB_STEP_SUMMARY`. `--ci-format github|none` overrides the detection
-  (#223).
+  (#223). Under `--format json` without `--output`, the workflow commands go to
+  stderr, so stdout stays exactly one JSON document.
 - `--junit-xml DIR` (config `junit-xml`) writes a JUnit XML report per Python
   version: pytest's own, with a suite named `python-<version>`, and a
   one-test-case report from testudos for any version pytest did not write one

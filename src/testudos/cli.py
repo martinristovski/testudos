@@ -634,7 +634,7 @@ def run(
             f"Invalid --ci-format '{ci_format}'. Must be one of: {', '.join(github.CI_FORMATS)}",
             code=EXIT_USAGE,
         )
-    github.configure(ci_format)
+    github.configure(ci_format, stdout_reserved=json_mode and output is None)
 
     # testudos is supported on Linux and macOS. Elsewhere the tree under `uv`
     # cannot be signalled as a group, so a timeout or an interrupt stops `uv`

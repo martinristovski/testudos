@@ -30,15 +30,26 @@ from testudos.python_version import version_sort_key
 CI_FORMATS = ("auto", "github", "none")
 
 _enabled = False
+# Where workflow commands are written. stdout, so group markers stay in order
+# with the test output streamed there -- except when stdout is reserved for a
+# --format json document, which a stray "::warning" line would corrupt. The
+# runner reads workflow commands from stderr as well.
+_to_stderr = False
 
 
-def configure(ci_format: str) -> None:
-    """Decide, once per command, whether GitHub output is written."""
-    global _enabled
+def configure(ci_format: str, *, stdout_reserved: bool = False) -> None:
+    """Decide, once per command, whether GitHub output is written, and where.
+
+    Args:
+        ci_format: ``auto``, ``github`` or ``none``
+        stdout_reserved: Whether stdout carries nothing but a JSON document
+    """
+    global _enabled, _to_stderr
     if ci_format == "auto":
         _enabled = os.environ.get("GITHUB_ACTIONS") == "true"
     else:
         _enabled = ci_format == "github"
+    _to_stderr = stdout_reserved
 
 
 def enabled() -> bool:
@@ -62,10 +73,11 @@ def _command(name: str, message: str = "", **properties: str) -> str:
 
 
 def _emit(line: str) -> None:
-    # Straight to stdout and flushed: a test run streaming to the same file
-    # descriptor must not overtake a group marker sitting in a buffer.
-    sys.stdout.write(line + "\n")
-    sys.stdout.flush()
+    # Flushed at once: a test run streaming to the same file descriptor must
+    # not overtake a group marker sitting in a buffer.
+    stream = sys.stderr if _to_stderr else sys.stdout
+    stream.write(line + "\n")
+    stream.flush()
 
 
 def start_group(title: str) -> None:
