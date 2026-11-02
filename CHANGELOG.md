@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.49.1] - 2026-11-02
+
+### Security
+- On GitHub Actions, a line a test suite printed that started with `::` was
+  obeyed as a workflow command: a pull request's code could add fake error
+  annotations, mask real output with `::add-mask::`, or close testudos' log
+  groups. Streamed output and the failed output testudos replays are now
+  inside a `::stop-commands::` block with a random token, and an interrupted
+  run ends an open block before reporting (#264).
+
 ## [0.49.0] - 2026-11-02
 
 ### Added

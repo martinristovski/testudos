@@ -18,11 +18,13 @@ switched on by ``GITHUB_ACTIONS=true``, which the runner sets, or by
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
+import secrets
 import sys
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -45,6 +47,10 @@ _to_stderr = False
 # many more there were.
 ERROR_ANNOTATION_LIMIT = 10
 _errors_emitted = 0
+
+# The token of a stop-commands block not yet ended, so a run interrupted
+# while output streamed can end it before reporting.
+_open_token: str | None = None
 
 # Rows of the step summary's failing-tests grid shown before the rest go in a
 # collapsed block.
@@ -105,6 +111,57 @@ def end_group() -> None:
     """Close the group opened by :func:`start_group`."""
     if _enabled:
         _emit("::endgroup::")
+
+
+def start_verbatim() -> str | None:
+    """Stop the runner reading workflow commands from what follows.
+
+    A test suite's output is untrusted -- a pull request's code and its
+    dependencies wrote it -- and any line of it starting with ``::`` is a
+    command to the runner: a fake ``::error``, an ``::add-mask::`` that hides
+    real output, an ``::endgroup::`` that breaks the log's folding. Between
+    this and :func:`end_verbatim` the runner shows such lines as text. The
+    token is random, so the output cannot end the block itself.
+
+    Returns:
+        The token to pass to :func:`end_verbatim`, or None when GitHub output
+        is off
+    """
+    global _open_token
+    if not _enabled:
+        return None
+    token = secrets.token_hex(16)
+    _emit(f"::stop-commands::{token}")
+    _open_token = token
+    return token
+
+
+def end_verbatim(token: str | None) -> None:
+    """Resume workflow commands after :func:`start_verbatim`."""
+    global _open_token
+    if token is not None:
+        _emit(f"::{token}::")
+        if token == _open_token:
+            _open_token = None
+
+
+def end_open_verbatim() -> None:
+    """End a stop-commands block an interrupt left open.
+
+    Until it ends the runner reads no workflow command, so the annotations
+    and groups an interrupted run reports would be printed as text.
+    """
+    end_verbatim(_open_token)
+
+
+@contextlib.contextmanager
+def verbatim() -> Iterator[None]:
+    """:func:`start_verbatim` and :func:`end_verbatim` around a block."""
+    token = start_verbatim()
+    try:
+        yield
+    finally:
+        end_verbatim(token)
 
 
 def annotate(

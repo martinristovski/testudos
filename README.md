@@ -562,7 +562,9 @@ On GitHub Actions (`GITHUB_ACTIONS=true`, which the runner sets) testudos also
 writes what GitHub reads from a job:
 
 - each version's output inside a `::group::`, so the log folds to one line
-  per version;
+  per version, and inside a `::stop-commands::` block with a random token, so
+  a line the suite prints that starts with `::` -- a fake `::error`, an
+  `::add-mask::` -- is shown as text rather than obeyed;
 - with `--junit-xml`, an `::error` annotation for each failing test, on its
   line in the pull request's diff and naming every version it fails on
   (`tests.test_x::test_parse -- fails on 3.12, 3.13`): a test that fails

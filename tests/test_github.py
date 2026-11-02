@@ -1,15 +1,20 @@
 """Tests for the GitHub Actions integration (#223)."""
 
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from rich.console import Console
 from typer.testing import CliRunner
 
-from testudos import github
+from testudos import github, ui
 from testudos.cli import app
 from testudos.coverage import CoverageResult, CoverageSummary
 from testudos.executor import TestResult
+from testudos.multi_cli import _show_failed_output
+from testudos.runner import RunOptions, RunPlan
+from testudos.workspace import PackageResult, PackageSpec, WorkspaceResult
 
 runner = CliRunner()
 
@@ -345,3 +350,65 @@ class TestFailedTests:
         text = summary.read_text()
         assert "### Failing tests" in text
         assert "| `tests.test_x::test_one` | ❌ | ✅ |" in text
+
+
+class TestReplayedOutputIsReadVerbatim:
+    """Test output cannot issue workflow commands (#264)."""
+
+    def test_a_block_is_fenced_by_a_random_token(self, capsys):
+        github.configure("github")
+
+        with github.verbatim():
+            print("::error::pwned")
+            print("::endgroup::")
+
+        lines = capsys.readouterr().out.splitlines()
+        assert lines[0].startswith("::stop-commands::")
+        token = lines[0].removeprefix("::stop-commands::")
+        assert len(token) == 32
+        assert lines[-1] == f"::{token}::"
+
+    def test_tokens_differ(self):
+        github.configure("github")
+        first, second = github.start_verbatim(), github.start_verbatim()
+        assert first != second
+
+    def test_nothing_is_written_when_off(self, capsys):
+        github.configure("none")
+
+        with github.verbatim():
+            pass
+
+        assert capsys.readouterr().out == ""
+
+    def test_an_interrupted_block_is_ended(self, capsys):
+        github.configure("github")
+        token = github.start_verbatim()
+
+        github.end_open_verbatim()
+        github.end_open_verbatim()  # once only
+
+        assert capsys.readouterr().out.splitlines()[1:] == [f"::{token}::"]
+
+    def test_failed_output_is_replayed_inside_the_fence(self):
+        """The CLI's failed-output section wraps what the suite printed."""
+        github.configure("github")
+        result = TestResult("3.12", success=False, return_code=1, output="::error::pwned\n")
+        workspace = WorkspaceResult(
+            package_results={
+                "p": PackageResult(package=PackageSpec(path=Path.cwd()), results={"3.12": result})
+            }
+        )
+        plan = RunPlan(versions=["3.12"], working_dir=Path.cwd(), parallel=True)
+
+        buffer = StringIO()
+        with (
+            patch.object(ui, "console", Console(file=buffer, force_terminal=False)),
+            patch("sys.stdout", buffer),
+        ):
+            _show_failed_output(workspace, plan, RunOptions())
+
+        out = buffer.getvalue().splitlines()
+        start = next(i for i, line in enumerate(out) if line.startswith("::stop-commands::"))
+        token = out[start].removeprefix("::stop-commands::")
+        assert start < out.index("::error::pwned") < out.index(f"::{token}::")

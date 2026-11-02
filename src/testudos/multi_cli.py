@@ -447,6 +447,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
         # stopped every test process. What finished is reported, the rest is
         # recorded as interrupted, and the run exits EXIT_INTERRUPTED below.
         interrupted = True
+        github.end_open_verbatim()
         workspace_result = _interrupted_workspace(
             multi_runner, single_run[0] if single_run else None, collected
         )
@@ -746,10 +747,11 @@ def _show_failed_output(
         for result in failed:
             ui.console.print(f"\n[bold]Python {result.version}:[/bold]")
             github.start_group(f"Python {result.version} output")
-            if result.output:
-                ui.console.print(Text(result.output))
-            if result.error:
-                ui.console.print(Text(result.error, style="red"))
+            with github.verbatim():
+                if result.output:
+                    ui.console.print(Text(result.output))
+                if result.error:
+                    ui.console.print(Text(result.error, style="red"))
             github.end_group()
         return
 
@@ -760,7 +762,8 @@ def _show_failed_output(
         if failed_output:
             ui.console.print(f"\n[bold red]Failed output for {escape(pkg_name)}:[/bold red]")
             github.start_group(f"{pkg_name} output")
-            ui.console.print(Text(failed_output))
+            with github.verbatim():
+                ui.console.print(Text(failed_output))
             github.end_group()
 
 
@@ -1124,9 +1127,12 @@ def _run_sequential_with_display(
     """
     total = len(test_versions)
     completed = 0
+    # The suite's output streams straight to the terminal between RUNNING and
+    # its result, so that is the stretch read verbatim.
+    verbatim: str | None = None
 
     def on_status_change(version: str, status: TestStatus, result: TestResult | None) -> None:
-        nonlocal completed
+        nonlocal completed, verbatim
         if observe is not None:
             observe(version, status, result)
         if status == TestStatus.RUNNING:
@@ -1135,8 +1141,11 @@ def _run_sequential_with_display(
             github.start_group(f"Python {version}")
             if not quiet:
                 ui.console.print(f"[bold]Testing Python {version}...[/bold]")
+            verbatim = github.start_verbatim()
         elif result is not None:
             if not result.skipped:
+                github.end_verbatim(verbatim)
+                verbatim = None
                 github.end_group()
             completed += 1
             duration = f" ({result.duration:.1f}s)" if result.duration else ""
