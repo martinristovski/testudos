@@ -175,7 +175,11 @@ flowchart LR
 ```
 
 Explicit versions (`--python`, or `python-versions` in config) bypass all of
-this: they are validated and used as given, pre-releases included.
+this: they are validated and used as given, pre-releases and patch releases
+included. `PythonVersion.request()` checks a request's shape strictly and
+returns it as written, so `--python 3.12.3` reaches uv as `--python=3.12.3`;
+`PythonVersion.parse()`, which reduces a version to its cycle, is for
+matching and sorting only (#250).
 
 `TESTUDOS_PYTHON_VERSIONS` replaces step 1 instead: the named cycles are the
 supported list (`VersionSource.ENV`), checked before the cache or the network,

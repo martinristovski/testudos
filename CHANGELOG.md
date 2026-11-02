@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.47.1] - 2026-11-02
+
+### Fixed
+- An explicit patch release was silently dropped: `--python 3.12.3` (or
+  `python-versions = ["3.12.3"]`) ran `--python=3.12`, whatever 3.12 uv found.
+  A version request now reaches uv as written, pre-releases included
+  (`3.14.0rc1` is no longer rewritten to `3.14rc1`), and its shape is checked
+  strictly, so `3.12.x` is an error rather than 3.12. `--python 3.11 --python
+  3.11.9` now runs both (#250).
+
 ## [0.47.0] - 2026-11-02
 
 ### Changed

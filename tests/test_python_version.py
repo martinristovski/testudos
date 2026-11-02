@@ -208,3 +208,27 @@ class TestPythonVersionComparison:
 
         version_set = {v1, v2, v3}
         assert len(version_set) == 2
+
+
+class TestRequest:
+    """What to run is the request as written, patch included (#250)."""
+
+    @pytest.mark.parametrize(
+        "request_str", ["3.12", "3.12.3", "3.14.0rc1", "3.14rc1", "3.15a2", "3.13.0b1"]
+    )
+    def test_a_request_is_kept_as_written(self, request_str):
+        assert PythonVersion.request(f"  {request_str} ") == request_str
+
+    @pytest.mark.parametrize("bad", ["3.12.x", "3.12.3.4", "3", "", "3.12-dev", "3.12.3rc"])
+    def test_a_malformed_request_is_rejected(self, bad):
+        with pytest.raises(InvalidPythonVersionError):
+            PythonVersion.request(bad)
+
+
+class TestThePatchReachesTheCommand:
+    def test_the_command_runs_the_patch_requested(self, tmp_path):
+        from testudos.executor import RunPlan
+
+        plan = RunPlan(versions=["3.12.3"], working_dir=tmp_path)
+
+        assert "--python=3.12.3" in plan.command_args[0]

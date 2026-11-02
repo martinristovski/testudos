@@ -863,13 +863,12 @@ def resolve_test_versions(
     # If explicit versions provided, validate and use those
     if explicit_versions:
         try:
-            validated = [PythonVersion.parse(v) for v in explicit_versions]
+            requests = {PythonVersion.request(v) for v in explicit_versions}
         except InvalidPythonVersionError as e:
             raise VersionResolutionError(f"Invalid Python version: {e}") from e
-        # De-duplicated after truncation: `--python 3.11 --python 3.11.9`
-        # names one cycle twice, and both truncate to 3.11; results are keyed
-        # by version, so a duplicate would run twice and count once.
-        return [str(v) for v in sorted(set(validated))]
+        # As written, so `--python 3.12.3` runs 3.12.3; each request once,
+        # since results are keyed by version.
+        return sorted(requests, key=lambda v: (version_sort_key(v), v))
 
     # Get supported versions, unless the caller already fetched them
     if supported is None:
