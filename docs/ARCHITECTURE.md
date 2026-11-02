@@ -727,6 +727,7 @@ shipping.
 | 2026-11 | An interrupt reports what finished | A cancelled or timed-out CI job left no JSON, summary or JUnit, so everything before the cancellation was lost (#248). |
 | 2026-11 | A workspace's JUnit is qualified by package | An absolute `--junit-xml` was keyed on the directory name, so `libs/core` and `services/core` overwrote -- and deleted -- each other's reports, and every package's suite was `python-3.12`. `RunPlan.package` (the unique display name, set only when there are several packages) names both (#253). |
 | 2026-11 | Annotations are per test, from the JUnit reports | "Python 3.12 failed: exit code 1" sent every reader to the log. `github.failed_tests()` reads the reports pytest already writes, merges a test's failures across versions, finds the test's own frame in the traceback for `file=`/`line=`, and spends GitHub's ten-per-step limit on the tests failing most widely (#263). |
+| 2026-11 | `testudos plan` emits the CI matrix | A monorepo ran every package and version in one job on one runner, a single red check that re-ran everything. `plan` selects packages with the same code as `run` (`cli._select_packages()`), so the jobs together test what one run would; the reusable workflow's `fan-out` consumes it (#261). |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---

@@ -5,7 +5,9 @@ built using typer with rich output formatting.
 """
 
 import functools
+import json
 import os
+import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -33,6 +35,7 @@ from testudos.executor import (
     check_uv_available,
 )
 from testudos.multi_cli import WorkspaceRequest, run_workspace
+from testudos.multi_runner import MultiPackageRunner
 from testudos.output import (
     SCHEMA_VERSION,
     build_versions_json,
@@ -220,6 +223,68 @@ def _workspace_request(
         not_affected=not_affected or [],
         affected_by=affected_by or {},
     )
+
+
+def _select_packages(
+    path: Path,
+    *,
+    path_given: bool,
+    discover: bool,
+    package: list[Path] | None,
+    changed_since: str | None,
+    json_mode: bool,
+    output: Path | None,
+) -> tuple[list[Path], list[Path], dict[Path, str]]:
+    """The packages a command works on: discovered or named, then narrowed.
+
+    ``run`` and ``plan`` select the same way, so a planned matrix holds
+    exactly the packages a run would have tested.
+
+    Returns:
+        The packages, those --changed-since left out, and why each kept one
+        is affected
+
+    Raises:
+        typer.Exit: When discovery finds nothing or change detection fails
+    """
+    # --discover searches for packages, otherwise --package names them, and
+    # the positional path joins them only when it was actually given -- which
+    # is what `testudos run . --package ./other` means. The same directory
+    # named twice is one package.
+    if discover:
+        discovered_config = WorkspaceConfig.auto_discover(path)
+        if not discovered_config.packages:
+            fail(
+                f"No packages found under {path}",
+                json_mode=json_mode,
+                output=output,
+                code=EXIT_USAGE,
+            )
+        # --package is "additional package path(s)", under --discover too.
+        paths = _unique_paths(
+            [pkg.path for pkg in discovered_config.packages] + list(package or [])
+        )
+    elif package:
+        paths = _unique_paths([path, *package] if path_given else list(package))
+    else:
+        paths = [path]
+
+    # Only what a change since the ref reaches, when asked: in a monorepo,
+    # re-testing every package on every Python for every pull request is most
+    # of what CI spends.
+    if not changed_since:
+        return paths, [], {}
+    try:
+        impact = change_impact(paths, changed_since)
+    except ChangeDetectionError as e:
+        fail(
+            f"{e}. A shallow clone may not have {changed_since}: fetch it first "
+            "(actions/checkout with fetch-depth: 0)",
+            json_mode=json_mode,
+            output=output,
+            code=EXIT_USAGE,
+        )
+    return impact.affected, impact.not_affected, impact.reasons
 
 
 @app.command()
@@ -716,46 +781,16 @@ def run(
         junit_xml=junit_xml,
     )
 
-    # Every run takes the same path from here: --discover finds the
-    # packages, otherwise --package names them, and the positional path joins
-    # them only when it was actually given -- which is what
-    # `testudos run . --package ./other` means. The same directory named
-    # twice is one package.
-    if discover:
-        discovered_config = WorkspaceConfig.auto_discover(path)
-        if not discovered_config.packages:
-            fail(
-                f"No packages found under {path}",
-                json_mode=json_mode,
-                output=output,
-                code=EXIT_USAGE,
-            )
-        # --package is "additional package path(s)", under --discover too.
-        paths = _unique_paths(
-            [pkg.path for pkg in discovered_config.packages] + list(package or [])
-        )
-    elif package:
-        paths = _unique_paths([path, *package] if path_given else list(package))
-    else:
-        paths = [path]
-
-    # Only what a change since the ref reaches, when asked: in a monorepo,
-    # re-testing every package on every Python for every pull request is most
-    # of what CI spends.
-    not_affected: list[Path] = []
-    affected_by: dict[Path, str] = {}
+    paths, not_affected, affected_by = _select_packages(
+        path,
+        path_given=path_given,
+        discover=discover,
+        package=package,
+        changed_since=changed_since,
+        json_mode=json_mode,
+        output=output,
+    )
     if changed_since:
-        try:
-            impact = change_impact(paths, changed_since)
-        except ChangeDetectionError as e:
-            fail(
-                f"{e}. A shallow clone may not have {changed_since}: fetch it first "
-                "(actions/checkout with fetch-depth: 0)",
-                json_mode=json_mode,
-                output=output,
-                code=EXIT_USAGE,
-            )
-        paths, not_affected, affected_by = impact.affected, impact.not_affected, impact.reasons
         if not paths:
             names = ", ".join(p.name for p in not_affected)
             if json_mode:
@@ -800,6 +835,235 @@ def run(
             affected_by=affected_by,
         )
     )
+
+
+# GitHub refuses a matrix with more jobs than this.
+GITHUB_MATRIX_LIMIT = 256
+
+MATRIX_GRANULARITIES = ("package-version", "package")
+
+
+def _matrix_id(*parts: str) -> str:
+    """A matrix entry's name, safe in an artifact name and a path component."""
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", "-".join(parts)).strip("-.") or "package"
+
+
+def _display_path(path: Path) -> str:
+    """A package's path relative to the working directory, where it is inside it."""
+    try:
+        relative = path.resolve().relative_to(Path.cwd().resolve())
+    except ValueError:
+        return path.as_posix()
+    return relative.as_posix() or "."
+
+
+@app.command()
+@_interruptible
+def plan(
+    path: Annotated[
+        Path | None,
+        typer.Argument(
+            help="Path to the package, or the root to discover packages under",
+            exists=True,
+            file_okay=False,
+            dir_okay=True,
+            resolve_path=True,
+            show_default=".",
+        ),
+    ] = None,
+    package: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--package",
+            "-k",
+            help="Additional package path(s) (can be repeated)",
+            exists=True,
+            file_okay=False,
+            dir_okay=True,
+            resolve_path=True,
+        ),
+    ] = None,
+    discover: Annotated[
+        bool,
+        typer.Option("--discover", "-d", help="Discover every package under path"),
+    ] = False,
+    changed_since: Annotated[
+        str | None,
+        typer.Option(
+            "--changed-since",
+            envvar="TESTUDOS_CHANGED_SINCE",
+            help="Only the packages affected by changes since this git ref",
+        ),
+    ] = None,
+    python: Annotated[
+        list[str] | None,
+        typer.Option("--python", "-p", help="Python version(s) to plan (can be repeated)"),
+    ] = None,
+    include_prerelease: Annotated[
+        bool | None,
+        typer.Option(
+            "--include-prerelease/--no-include-prerelease",
+            help="Include pre-release Python versions during auto-detection",
+        ),
+    ] = None,
+    offline: Annotated[
+        bool | None,
+        typer.Option("--offline/--no-offline", help="Skip the endoflife.date API call"),
+    ] = None,
+    strict_versions: Annotated[
+        bool | None,
+        typer.Option(
+            "--strict-versions/--no-strict-versions",
+            help="Fail instead of planning the bundled fallback list",
+            show_default=False,
+        ),
+    ] = None,
+    matrix: Annotated[
+        str,
+        typer.Option(
+            "--matrix",
+            help="One entry per package and Python version ('package-version'), or one per "
+            "package testing all its versions ('package')",
+        ),
+    ] = "package-version",
+    format: Annotated[
+        str,
+        typer.Option(
+            "--format",
+            help="'github-matrix' (for strategy.matrix) or 'json' (the matrix, the packages "
+            "and their versions, and what --changed-since left out)",
+        ),
+    ] = "github-matrix",
+) -> None:
+    """Plan a CI matrix: the packages and Python versions a run would test.
+
+    The packages are selected exactly as `testudos run` selects them -- named,
+    discovered, narrowed by --changed-since -- so each matrix job runs
+    `testudos run <path> --python <version>` and the jobs together test what
+    one run would have. An empty matrix means nothing to test.
+
+    Examples:
+        testudos plan --discover --changed-since origin/main
+        testudos plan --discover --matrix package --format json
+    """
+    if format not in ("github-matrix", "json"):
+        fail(f"Invalid --format '{format}'. Must be 'github-matrix' or 'json'.", code=EXIT_USAGE)
+    if matrix not in MATRIX_GRANULARITIES:
+        fail(
+            f"Invalid --matrix '{matrix}'. Must be one of: {', '.join(MATRIX_GRANULARITIES)}",
+            code=EXIT_USAGE,
+        )
+    # stdout is the document whatever the format, so errors write one too.
+    expect_json(True, None)
+    path_given = path is not None
+    path = path if path is not None else Path.cwd()
+
+    paths, not_affected, affected_by = _select_packages(
+        path,
+        path_given=path_given,
+        discover=discover,
+        package=package,
+        changed_since=changed_since,
+        json_mode=True,
+        output=None,
+    )
+
+    # (name, path, versions) for each package, in workspace order.
+    planned: list[tuple[str, str, list[str]]] = []
+    version_source = None
+    if paths:
+        try:
+            workspace = WorkspaceConfig.from_paths(paths=paths)
+        except ValueError as e:
+            fail(str(e), json_mode=True, code=EXIT_USAGE)
+        multi_runner = MultiPackageRunner(
+            config=workspace,
+            explicit_versions=python,
+            include_prerelease=include_prerelease,
+            offline=offline if offline is not None else _offline_from_env(),
+            strict_versions=(
+                strict_versions
+                if strict_versions is not None
+                else _flag_from_env("TESTUDOS_STRICT_VERSIONS")
+            ),
+        )
+        for pkg in workspace.packages:
+            warn_about_config(multi_runner.get_package_config(pkg.display_name))
+            error = multi_runner.get_package_error(pkg.display_name)
+            if error is not None:
+                fail(
+                    f"{pkg.display_name}: {error}",
+                    json_mode=True,
+                    cause=multi_runner.get_package_cause(pkg.display_name),
+                    code=exit_code_for(multi_runner.get_package_cause(pkg.display_name)),
+                )
+            planned.append(
+                (
+                    pkg.display_name,
+                    _display_path(pkg.path),
+                    multi_runner.get_package_versions(pkg.display_name),
+                )
+            )
+        version_source = multi_runner.version_source
+
+    granularity = matrix
+    jobs = sum(len(versions) for _, _, versions in planned)
+    if granularity == "package-version" and jobs > GITHUB_MATRIX_LIMIT:
+        print_warning(
+            f"{jobs} package-version jobs exceed GitHub's limit of {GITHUB_MATRIX_LIMIT} per "
+            "matrix; planning one job per package instead"
+        )
+        granularity = "package"
+    if len(planned) > GITHUB_MATRIX_LIMIT:
+        print_warning(
+            f"{len(planned)} packages exceed GitHub's limit of {GITHUB_MATRIX_LIMIT} jobs per "
+            "matrix; split the workspace across workflows"
+        )
+
+    include: list[dict[str, str]] = []
+    for name, where, versions in planned:
+        if granularity == "package":
+            include.append(
+                {
+                    "package": name,
+                    "path": where,
+                    "python": "all",
+                    "versions": " ".join(versions),
+                    "id": _matrix_id(name),
+                }
+            )
+            continue
+        for version in versions:
+            include.append(
+                {
+                    "package": name,
+                    "path": where,
+                    "python": version,
+                    "id": _matrix_id(name, version),
+                }
+            )
+
+    document: dict[str, object] = {"include": include}
+    if format == "json":
+        document = {
+            "schema": SCHEMA_VERSION,
+            "matrix": {"include": include},
+            "granularity": granularity,
+            "packages": [
+                {"name": name, "path": where, "versions": versions}
+                for name, where, versions in planned
+            ],
+        }
+        if version_source is not None:
+            document["version_source"] = version_source.value
+        if changed_since:
+            document["not_affected"] = [_display_path(p) for p in not_affected]
+            document["affected_by"] = {_display_path(p): why for p, why in affected_by.items()}
+    # Compact for github-matrix: it goes into $GITHUB_OUTPUT on one line.
+    if format == "github-matrix":
+        sys.stdout.write(json.dumps(document, separators=(",", ":")) + "\n")
+    else:
+        write_json_or_exit(document, None)
 
 
 @app.command()

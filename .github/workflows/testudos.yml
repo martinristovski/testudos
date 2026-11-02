@@ -2,13 +2,14 @@
 #
 #   jobs:
 #     test:
-#       uses: martinristovski/testudos/.github/workflows/testudos.yml@v0.45.0
+#       uses: martinristovski/testudos/.github/workflows/testudos.yml@v0.49.0
 #       with:
-#         testudos-version: "0.45.0"
+#         testudos-version: "0.49.0"
 #
-# It resolves the Python matrix once (`testudos versions --format json`) and,
-# with `per-version-jobs: true`, fans it out to one job per version, so each
-# version is its own check and can be re-run on its own. Every job installs its
+# With `fan-out: package` or `package-version`, a plan job asks `testudos plan`
+# for the matrix -- the packages (discovered, narrowed by changed-since) and
+# their Python versions -- and fans the run out to one job per entry, so each
+# is its own check and can be re-run on its own. Every job installs its
 # interpreters before the timed run, enforces uv.lock when there is one, writes
 # JUnit XML and a JSON results document, keeps them (and any coverage reports)
 # as an artifact, and gets testudos' GitHub Actions output (log groups,
@@ -21,7 +22,7 @@ on:
   workflow_call:
     inputs:
       testudos-version:
-        description: "testudos version to run, e.g. 0.45.0 (empty: the newest release)"
+        description: "testudos version to run, e.g. 0.49.0 (empty: the newest release)"
         type: string
         default: ""
       testudos-from:
@@ -78,8 +79,21 @@ on:
           checkout is shallow otherwise.
         type: string
         default: ""
+      fan-out:
+        description: >-
+          How to split the run across jobs: `none` (one job), `package` (one
+          job per package, testing its versions in parallel) or
+          `package-version` (one job per package and Python version). The
+          matrix comes from `testudos plan`, honouring discover and
+          changed-since.
+        type: string
+        default: none
+      discover:
+        description: "Test every package under working-directory (--discover)"
+        type: boolean
+        default: false
       per-version-jobs:
-        description: "One job per Python version instead of one for all (single packages only)"
+        description: "Deprecated: fan-out: package-version"
         type: boolean
         default: false
       strict-versions:
@@ -114,7 +128,8 @@ on:
       artifact-prefix:
         description: >-
           Prefix of the artifacts this call uploads, one per job:
-          `<prefix>-<python>`, where python is `all` without per-version-jobs
+          `<prefix>-<id>`, where id names the job's package and Python version
+          (`all` without fan-out)
         value: ${{ jobs.plan.outputs.artifact-prefix }}
 
 permissions:
@@ -126,9 +141,14 @@ jobs:
     runs-on: ${{ inputs.runs-on }}
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
+      has-jobs: ${{ steps.plan.outputs.has-jobs }}
       artifact-prefix: ${{ steps.plan.outputs.artifact-prefix }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # testudos plan --changed-since reads the history it compares against.
+          fetch-depth: ${{ inputs.changed-since != '' && '0' || '1' }}
+          filter: ${{ inputs.changed-since != '' && 'blob:none' || '' }}
 
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -181,12 +201,18 @@ jobs:
         env:
           TESTUDOS_VERSION: ${{ inputs.testudos-version }}
           TESTUDOS_FROM: ${{ inputs.testudos-from }}
-          PER_VERSION_JOBS: ${{ inputs.per-version-jobs }}
+          FAN_OUT: ${{ inputs.per-version-jobs && 'package-version' || inputs.fan-out }}
+          DISCOVER: ${{ inputs.discover }}
+          CHANGED_SINCE: ${{ inputs.changed-since }}
           TESTUDOS_STRICT_VERSIONS: ${{ inputs.strict-versions && '1' || '0' }}
           NAME: ${{ inputs.name }}
           WORKING_DIRECTORY: ${{ inputs.working-directory }}
         run: |
-          if [ "$PER_VERSION_JOBS" = "true" ]; then
+          case "$FAN_OUT" in
+            none | package | package-version) ;;
+            *) echo "::error::fan-out must be none, package or package-version, got '$FAN_OUT'"; exit 1 ;;
+          esac
+          if [ "$FAN_OUT" != none ]; then
             # testudos at the given version, with its own dependencies pinned to
             # the constraints published with that release (uv.lock, with
             # hashes), so a new upstream release cannot change -- or break --
@@ -220,11 +246,17 @@ jobs:
               fi
             fi
             testudos=(uvx "${constraints[@]}" --from "$spec" testudos)
-            matrix=$("${testudos[@]}" versions --format json | jq -c .versions)
+            plan_args=(--matrix "$FAN_OUT")
+            if [ "$DISCOVER" = true ]; then plan_args+=(--discover); fi
+            if [ -n "$CHANGED_SINCE" ]; then plan_args+=(--changed-since "$CHANGED_SINCE"); fi
+            matrix=$("${testudos[@]}" plan "${plan_args[@]}")
           else
-            matrix='["all"]'
+            matrix='{"include":[{"package":"all","path":".","python":"all","id":"all"}]}'
           fi
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          # A matrix with no entries is an error to GitHub, so the test job is
+          # skipped instead: nothing a change reaches is nothing to test.
+          echo "has-jobs=$(jq '.include | length > 0' <<< "$matrix")" >> "$GITHUB_OUTPUT"
 
           # Artifact names must be unique within a workflow run, so a caller
           # that uses this workflow twice -- two directories, two
@@ -234,14 +266,17 @@ jobs:
           echo "artifact-prefix=testudos${label:+-$label}" >> "$GITHUB_OUTPUT"
 
   test:
-    name: ${{ matrix.python == 'all' && 'Test' || format('Test (Python {0})', matrix.python) }}
+    name: >-
+      ${{ matrix.package == 'all' && 'Test'
+      || matrix.python == 'all' && format('Test ({0})', matrix.package)
+      || format('Test ({0}, Python {1})', matrix.package, matrix.python) }}
     needs: plan
+    if: needs.plan.outputs.has-jobs == 'true'
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     strategy:
       fail-fast: false
-      matrix:
-        python: ${{ fromJSON(needs.plan.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       TESTUDOS_VERSION: ${{ inputs.testudos-version }}
       TESTUDOS_FROM: ${{ inputs.testudos-from }}
@@ -250,6 +285,9 @@ jobs:
       TESTUDOS_JUNIT_XML: .testudos/junit
       ARGS: ${{ inputs.args }}
       CHANGED_SINCE: ${{ inputs.changed-since }}
+      DISCOVER: ${{ inputs.discover }}
+      PACKAGE: ${{ matrix.package }}
+      PACKAGE_PATH: ${{ matrix.path }}
       PYTHON: ${{ matrix.python }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -257,8 +295,9 @@ jobs:
           # --changed-since needs the history it compares against; nothing
           # else does, and a full clone per matrix job is slow in a big
           # repository. Blobless, so the history costs commits, not files.
-          fetch-depth: ${{ (inputs.changed-since != '' || contains(inputs.args, '--changed-since')) && '0' || '1' }}
-          filter: ${{ (inputs.changed-since != '' || contains(inputs.args, '--changed-since')) && 'blob:none' || '' }}
+          # In a fanned-out job the plan has already applied changed-since.
+          fetch-depth: ${{ ((inputs.changed-since != '' && matrix.package == 'all') || contains(inputs.args, '--changed-since')) && '0' || '1' }}
+          filter: ${{ ((inputs.changed-since != '' && matrix.package == 'all') || contains(inputs.args, '--changed-since')) && 'blob:none' || '' }}
 
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -266,7 +305,7 @@ jobs:
           version: ${{ inputs.uv-version }}
           enable-cache: true
           # One key per matrix job: with a shared key they race to save it.
-          cache-suffix: ${{ matrix.python }}
+          cache-suffix: ${{ matrix.id }}
           # TESTUDOS_PYTHON_PREFERENCE is only-managed, so every job would
           # download its interpreters again.
           cache-python: true
@@ -358,20 +397,25 @@ jobs:
           else
             read -r -a argv <<< "$ARGS"
           fi
-          if [ -n "$CHANGED_SINCE" ]; then argv+=(--changed-since "$CHANGED_SINCE"); fi
           argv+=(--format json --output .testudos/results.json)
 
-          if [ "$PYTHON" = "all" ]; then
+          if [ "$PACKAGE" = all ]; then
+            # One job for everything: the run selects its own packages.
+            if [ "$DISCOVER" = true ]; then argv+=(--discover); fi
+            if [ -n "$CHANGED_SINCE" ]; then argv+=(--changed-since "$CHANGED_SINCE"); fi
             "${testudos[@]}" run --parallel "${argv[@]}"
+          elif [ "$PYTHON" = all ]; then
+            # One package, already selected by the plan.
+            "${testudos[@]}" run "$PACKAGE_PATH" --parallel "${argv[@]}"
           else
-            "${testudos[@]}" run --python "$PYTHON" "${argv[@]}"
+            "${testudos[@]}" run "$PACKAGE_PATH" --python "$PYTHON" "${argv[@]}"
           fi
 
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ${{ needs.plan.outputs.artifact-prefix }}-${{ matrix.python }}
+          name: ${{ needs.plan.outputs.artifact-prefix }}-${{ matrix.id }}
           path: |
             ${{ inputs.working-directory }}/.testudos/results.json
             ${{ inputs.working-directory }}/**/.testudos/junit/

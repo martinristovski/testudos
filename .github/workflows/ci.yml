@@ -196,10 +196,23 @@ jobs:
         --coverage-fail-under
         100
 
+  # The fan-out path: a plan job running `testudos plan`, and a matrix job per
+  # entry. One version, so one test job.
+  reusable-workflow-fan-out:
+    name: Reusable workflow (fan-out)
+    needs: checks
+    uses: ./.github/workflows/testudos.yml
+    with:
+      testudos-from: "."
+      working-directory: .github/smoke-project
+      fan-out: package-version
+      python-versions: "3.13"
+      name: fan-out
+
   status-check:
     name: Status Check
     if: always()
-    needs: [checks, test, dogfood, reusable-workflow]
+    needs: [checks, test, dogfood, reusable-workflow, reusable-workflow-fan-out]
     runs-on: ubuntu-latest
     steps:
       - name: Check all jobs passed
@@ -207,7 +220,8 @@ jobs:
           if [[ "${{ needs.checks.result }}" != "success" ]] || \
              [[ "${{ needs.test.result }}" != "success" ]] || \
              [[ "${{ needs.dogfood.result }}" != "success" ]] || \
-             [[ "${{ needs.reusable-workflow.result }}" != "success" ]]; then
+             [[ "${{ needs.reusable-workflow.result }}" != "success" ]] || \
+             [[ "${{ needs.reusable-workflow-fan-out.result }}" != "success" ]]; then
             echo "One or more jobs failed"
             exit 1
           fi
