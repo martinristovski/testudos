@@ -152,6 +152,7 @@ than in a sweeping pass.
 testudos run [PATH]           # Run tests across versions
 testudos versions [PATH]      # Show which versions would be tested
 testudos plan [PATH]          # A CI matrix: packages x versions a run would test
+testudos run --matrix MODE    # The same matrix, from every run option (what CI uses)
 testudos coverage combine     # Combine coverage data
 testudos coverage report      # Generate coverage reports
 testudos coverage clean       # Clean coverage files

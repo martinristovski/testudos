@@ -1145,7 +1145,12 @@ def allowed_failures(
             continue
         for entry in wanted:
             if entry == "prerelease":
-                match = parsed.is_prerelease or version in prerelease_cycles
+                # By cycle, so an unreleased cycle's free-threaded build and an
+                # explicit `--python 3.16` both match it.
+                match = parsed.is_prerelease or (
+                    parsed.implementation == "cpython"
+                    and f"{parsed.major}.{parsed.minor}" in prerelease_cycles
+                )
             elif entry == "freethreaded":
                 match = parsed.freethreaded
             else:

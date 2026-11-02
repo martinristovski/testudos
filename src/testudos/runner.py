@@ -31,6 +31,7 @@ from testudos.versions import (
     SupportedVersion,
     VersionDataUnavailableError,
     VersionResolution,
+    VersionResolutionError,
     VersionSource,
     get_supported_versions_with_source,
     resolve_test_versions,
@@ -113,6 +114,8 @@ class TestRunner:
             self._config = config
 
         self._resolved_versions: list[str] | None = None
+        # The supported list, fetched only to classify named versions.
+        self._named_supported: list[SupportedVersion] | None = None
 
     @property
     def config(self) -> TestudosConfig:
@@ -248,10 +251,30 @@ class TestRunner:
             config=self._config,
             options=options,
             package=self.package_name,
-            prerelease_cycles=frozenset(
-                v.cycle for v in self._supported_versions or [] if v.prerelease
-            ),
+            prerelease_cycles=self._prerelease_cycles(options),
         )
+
+    def _prerelease_cycles(self, options: RunOptions) -> frozenset[str]:
+        """The cycles with no stable release, for ``allow-failure prerelease``.
+
+        Auto-detection already has the supported list. Named versions do not
+        need it to resolve -- ``--python 3.16`` is what a fanned-out CI job
+        runs -- but whether 3.16 is unreleased is in it, so it is fetched
+        (cache first) when ``prerelease`` is asked for. Without it, a
+        named cycle counts as released.
+        """
+        supported = self._supported_versions
+        wanted = [*self._config.allow_failure, *(options.allow_failure or [])]
+        if supported is None and "prerelease" in wanted:
+            if self._named_supported is None:
+                try:
+                    self._named_supported = get_supported_versions_with_source(
+                        offline=self.offline
+                    ).versions
+                except VersionResolutionError:
+                    self._named_supported = []
+            supported = self._named_supported
+        return frozenset(v.cycle for v in supported or [] if v.prerelease)
 
     def run(
         self,

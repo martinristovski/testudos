@@ -2849,10 +2849,34 @@ class TestPlan:
         assert result.exit_code == 0, result.output
         assert json.loads(result.stdout) == {
             "include": [
-                {"package": "alpha", "path": "alpha", "python": "3.12", "id": "alpha-3.12"},
-                {"package": "alpha", "path": "alpha", "python": "3.13", "id": "alpha-3.13"},
-                {"package": "beta", "path": "beta", "python": "3.12", "id": "beta-3.12"},
-                {"package": "beta", "path": "beta", "python": "3.13", "id": "beta-3.13"},
+                {
+                    "package": "alpha",
+                    "path": "alpha",
+                    "python": "3.12",
+                    "id": "alpha-3.12",
+                    "allow-failure": False,
+                },
+                {
+                    "package": "alpha",
+                    "path": "alpha",
+                    "python": "3.13",
+                    "id": "alpha-3.13",
+                    "allow-failure": False,
+                },
+                {
+                    "package": "beta",
+                    "path": "beta",
+                    "python": "3.12",
+                    "id": "beta-3.12",
+                    "allow-failure": False,
+                },
+                {
+                    "package": "beta",
+                    "path": "beta",
+                    "python": "3.13",
+                    "id": "beta-3.13",
+                    "allow-failure": False,
+                },
             ]
         }
 
@@ -2896,7 +2920,9 @@ class TestPlan:
             )
 
         payload = json.loads(result.stdout)
-        assert payload["packages"] == [{"name": "alpha", "path": "alpha", "versions": ["3.12"]}]
+        assert payload["packages"] == [
+            {"name": "alpha", "path": "alpha", "versions": ["3.12"], "allow_failure": []}
+        ]
         assert payload["not_affected"] == ["beta"]
         assert payload["affected_by"] == {"alpha": "alpha/x.py changed"}
         assert payload["matrix"]["include"][0]["id"] == "alpha-3.12"
@@ -2914,6 +2940,98 @@ class TestPlan:
 
     def test_an_unknown_granularity_is_a_usage_error(self, workspace):
         assert runner.invoke(app, ["plan", "--matrix", "nope"]).exit_code == 4
+
+    def test_configured_allowed_failures_are_marked(self, workspace):
+        (workspace / "beta" / "pyproject.toml").write_text(
+            '[project]\nname = "beta"\nversion = "0"\nrequires-python = ">=3.11"\n'
+            '[tool.testudos]\nallow-failure = ["3.13"]\n'
+        )
+
+        result = runner.invoke(
+            app, ["plan", "--discover", "-p", "3.12", "-p", "3.13", "--format", "json"]
+        )
+
+        entries = json.loads(result.stdout)["matrix"]["include"]
+        assert [e["id"] for e in entries if e["allow-failure"]] == ["beta-3.13"]
+        packages = json.loads(result.stdout)["packages"]
+        assert [p["allow_failure"] for p in packages] == [[], ["3.13"]]
+
+
+class TestRunMatrix:
+    """`run --matrix` plans with every selection option a run has (#293, #294)."""
+
+    @pytest.fixture
+    def workspace(self, tmp_path, monkeypatch):
+        for name in ("alpha", "beta", "legacy"):
+            pkg = tmp_path / name
+            pkg.mkdir()
+            (pkg / "pyproject.toml").write_text(
+                f'[project]\nname = "{name}"\nversion = "0"\nrequires-python = ">=3.11"\n'
+            )
+        monkeypatch.chdir(tmp_path)
+        return tmp_path
+
+    def _matrix(self, *args):
+        with (
+            patch("testudos.cli.check_uv_available") as uv,
+            patch("testudos.cli.run_workspace") as run_workspace,
+        ):
+            result = runner.invoke(app, ["run", "--discover", *args])
+        assert not run_workspace.called and not uv.called, "a matrix runs nothing"
+        assert result.exit_code == 0, result.output
+        return json.loads(result.stdout)["include"]
+
+    def test_selection_options_shape_the_matrix(self, workspace):
+        entries = self._matrix("-p", "3.12", "--exclude", "legacy", "--matrix", "package")
+
+        assert [e["package"] for e in entries] == ["alpha", "beta"]
+
+    def test_allow_failure_marks_entries(self, workspace):
+        entries = self._matrix(
+            "-p", "3.12", "-p", "3.13", "--allow-failure", "3.13", "--matrix", "package-version"
+        )
+
+        assert {e["id"]: e["allow-failure"] for e in entries if e["package"] == "alpha"} == {
+            "alpha-3.12": False,
+            "alpha-3.13": True,
+        }
+
+    def test_a_package_entry_may_fail_only_if_all_its_versions_may(self, workspace):
+        entries = self._matrix(
+            "-p", "3.12", "-p", "3.13", "--allow-failure", "3.13", "--matrix", "package"
+        )
+        assert {e["allow-failure"] for e in entries} == {False}
+
+        entries = self._matrix("-p", "3.13", "--allow-failure", "3.13", "--matrix", "package")
+        assert {e["allow-failure"] for e in entries} == {True}
+
+    def test_execution_options_and_test_arguments_are_accepted(self, workspace):
+        entries = self._matrix(
+            "-p",
+            "3.12",
+            "--matrix",
+            "package-version",
+            "--coverage",
+            "--timeout",
+            "60",
+            "--no-fail-fast",
+            "--format",
+            "json",
+            "--test-arg=-m",
+            "--test-arg=not slow",
+        )
+        assert len(entries) == 3
+
+    def test_nothing_affected_is_an_empty_matrix(self, workspace):
+        impact = ChangeImpact([], [workspace / "alpha"])
+        with patch("testudos.cli.change_impact", return_value=impact):
+            entries = self._matrix("--changed-since", "main", "--matrix", "package")
+        assert entries == []
+
+    def test_an_unknown_granularity_is_a_usage_error(self, workspace):
+        result = runner.invoke(app, ["run", "--matrix", "nope"])
+        assert result.exit_code == 4
+        assert json.loads(result.stdout)["success"] is False
 
 
 class TestExtraTestArguments:

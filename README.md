@@ -536,9 +536,13 @@ only what a change reaches:
          || github.event_name == 'merge_group' && github.event.merge_group.base_sha || '' }}
 ```
 
-The plan job runs `testudos plan`, which selects packages exactly as a run
-does, and each matrix job runs `testudos run <package> --python <version>`.
-When a change reaches nothing, the test job is skipped. GitHub caps a matrix at
+The plan job runs `testudos run <args> --matrix`: the same command, options and
+`args` as the jobs, so `--include-prerelease`, `--exclude`, `--package`,
+`--python` and `--allow-failure` shape the matrix exactly as they would a run.
+Each matrix job runs `testudos run <package> --python <version>`. A job whose
+version may fail (`allow-failure`, or an unreleased Python under
+`--allow-failure prerelease`) is named "(allowed to fail)" and set to
+`continue-on-error`. When a change reaches nothing, the test job is skipped. GitHub caps a matrix at
 256 jobs; past that the plan falls back to one job per package and says so.
 `fan-out: none` (the default) is one job for everything; `per-version-jobs:
 true` still works and means `fan-out: package-version`.
@@ -572,7 +576,7 @@ plan:
       with: { fetch-depth: 0 }                 # for --changed-since
     - uses: astral-sh/setup-uv@<sha>
     - id: p
-      run: echo "matrix=$(uvx testudos@0.49.0 plan --discover --strict-versions --changed-since origin/main)" >> "$GITHUB_OUTPUT"
+      run: echo "matrix=$(uvx testudos@0.49.0 run --matrix package-version --discover --strict-versions --changed-since origin/main)" >> "$GITHUB_OUTPUT"
 test:
   needs: plan
   if: fromJSON(needs.plan.outputs.matrix).include[0] != null   # nothing to test
@@ -581,6 +585,7 @@ test:
     fail-fast: false
     matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
   name: Test (${{ matrix.package }}, Python ${{ matrix.python }})
+  continue-on-error: ${{ matrix['allow-failure'] }}
   steps:
     - uses: actions/checkout@<sha>
     - uses: astral-sh/setup-uv@<sha>
@@ -588,10 +593,12 @@ test:
     - run: uvx testudos@0.49.0 run ${{ matrix.path }} --python ${{ matrix.python }} --locked
 ```
 
-`testudos plan` prints `{"include": [{"package", "path", "python", "id"}, ...]}`
--- `--matrix package` makes it one entry per package, with `python: all` -- and
-`--format json` adds the packages, their versions and what `--changed-since`
-left out.
+`testudos run --matrix package-version` (or `package`: one entry per package,
+with `python: all`) prints `{"include": [{"package", "path", "python", "id",
+"allow-failure"}, ...]}` and runs nothing; every option a run takes applies.
+`testudos plan` prints the same matrix from its own, smaller set of options,
+and its `--format json` adds the packages, their versions, which may fail, and
+what `--changed-since` left out.
 
 #### For an organisation
 

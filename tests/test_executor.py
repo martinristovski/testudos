@@ -1947,6 +1947,65 @@ class TestAllowedFailures:
         ]
         assert allowed_failures(versions, ["3.13"]) == ["3.13"]
 
+    def test_an_unreleased_cycle_matches_by_cycle(self):
+        """Its free-threaded build too, and not a PyPy of the same number (#294)."""
+        from testudos.executor import allowed_failures
+
+        versions = ["3.15", "3.16", "3.16t", "pypy3.16"]
+        assert allowed_failures(versions, ["prerelease"], frozenset({"3.16"})) == [
+            "3.16",
+            "3.16t",
+        ]
+
+    def test_named_versions_learn_which_cycles_are_unreleased(self, tmp_path):
+        """`--python 3.16`, as a fanned-out job runs, still matches prerelease (#294)."""
+        from testudos.runner import TestRunner
+        from testudos.versions import SupportedVersion, VersionResolution, VersionSource
+
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "0"\n')
+        resolution = VersionResolution(
+            [
+                SupportedVersion("3.15", latest="3.15.0"),
+                SupportedVersion("3.16", prerelease=True, latest="3.16.0a1"),
+            ],
+            VersionSource.API,
+        )
+        named = TestRunner(tmp_path, explicit_versions=["3.15", "3.16"])
+
+        with patch(
+            "testudos.runner.get_supported_versions_with_source", return_value=resolution
+        ) as fetch:
+            plan = named.plan(RunOptions(allow_failure=["prerelease"]))
+            named.plan(RunOptions(allow_failure=["prerelease"]))
+
+        assert plan.allow_failure == ["3.16"]
+        assert fetch.call_count == 1, "fetched once per runner"
+        assert named.version_source is None, "named versions still report no source"
+
+    def test_named_versions_fetch_nothing_unless_prerelease_is_asked_for(self, tmp_path):
+        from testudos.runner import TestRunner
+
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "0"\n')
+        with patch("testudos.runner.get_supported_versions_with_source") as fetch:
+            TestRunner(tmp_path, explicit_versions=["3.16"]).plan(
+                RunOptions(allow_failure=["3.16"])
+            )
+        assert not fetch.called
+
+    def test_no_version_data_counts_a_named_cycle_as_released(self, tmp_path):
+        from testudos.runner import TestRunner
+        from testudos.versions import VersionResolutionError
+
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "0"\n')
+        with patch(
+            "testudos.runner.get_supported_versions_with_source",
+            side_effect=VersionResolutionError("bad TESTUDOS_PYTHON_VERSIONS"),
+        ):
+            plan = TestRunner(tmp_path, explicit_versions=["3.16"]).plan(
+                RunOptions(allow_failure=["prerelease"])
+            )
+        assert plan.allow_failure == []
+
     def test_a_bad_entry_is_rejected(self):
         from testudos.executor import CommandValidationError, allowed_failures
 

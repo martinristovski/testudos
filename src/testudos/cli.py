@@ -33,6 +33,7 @@ from testudos.coverage_cli import (
 )
 from testudos.executor import (
     UV_MISSING_MESSAGE,
+    CommandValidationError,
     check_uv_available,
     parse_duration,
 )
@@ -748,6 +749,15 @@ def run(
             help="Write --format json output to this file instead of stdout",
         ),
     ] = None,
+    matrix: Annotated[
+        str | None,
+        typer.Option(
+            "--matrix",
+            help="Print the GitHub Actions matrix this run would fan out to, one job per "
+            "'package' or per 'package-version', and exit without running: every selection "
+            "option of the run applies to it",
+        ),
+    ] = None,
 ) -> None:
     """Run tests across multiple Python versions.
 
@@ -791,6 +801,16 @@ def run(
         fail(f"Invalid --format '{format}'. Must be 'text' or 'json'.", code=EXIT_USAGE)
     json_mode = format == "json"
 
+    if matrix is not None:
+        # The matrix is stdout's document, whatever --format says, so errors
+        # are written as one too.
+        if matrix not in MATRIX_GRANULARITIES:
+            fail(
+                f"Invalid --matrix '{matrix}'. Must be one of: {', '.join(MATRIX_GRANULARITIES)}",
+                json_mode=True,
+                code=EXIT_USAGE,
+            )
+        json_mode, output = True, None
     if output is not None and not json_mode:
         fail("--output is only supported with --format json", code=EXIT_USAGE)
     expect_json(json_mode, output)
@@ -880,6 +900,21 @@ def run(
         output=output,
         exclude=exclude,
     )
+    if matrix is not None:
+        _emit_matrix(
+            paths,
+            not_affected,
+            affected_by,
+            changed_since=changed_since,
+            python=python,
+            include_prerelease=include_prerelease,
+            offline=requested_offline,
+            strict_versions=requested_strict,
+            options=options,
+            granularity=matrix,
+            format="github-matrix",
+        )
+        return
     if changed_since:
         if not paths:
             names = ", ".join(p.name for p in not_affected)
@@ -945,6 +980,128 @@ def _display_path(path: Path) -> str:
     except ValueError:
         return path.as_posix()
     return relative.as_posix() or "."
+
+
+def _emit_matrix(
+    paths: list[Path],
+    not_affected: list[Path],
+    affected_by: dict[Path, str],
+    *,
+    changed_since: str | None,
+    python: list[str] | None,
+    include_prerelease: bool | None,
+    offline: bool | None,
+    strict_versions: bool | None,
+    options: RunOptions,
+    granularity: str,
+    format: str,
+) -> None:
+    """Print the CI matrix for the selected packages, for `plan` and `run --matrix`.
+
+    Each entry says whether its job may fail (``allow-failure``): every
+    version it tests is one the run would let fail, from ``allow-failure`` in
+    the options or the package's configuration.
+    """
+    # (name, path, versions, allowed to fail) for each package, in workspace order.
+    planned: list[tuple[str, str, list[str], list[str]]] = []
+    version_source = None
+    if paths:
+        try:
+            workspace = WorkspaceConfig.from_paths(paths=paths)
+        except ValueError as e:
+            fail(str(e), json_mode=True, code=EXIT_USAGE)
+        multi_runner = MultiPackageRunner(
+            config=workspace,
+            explicit_versions=python,
+            include_prerelease=include_prerelease,
+            offline=offline,
+            strict_versions=strict_versions,
+        )
+        for pkg in workspace.packages:
+            warn_about_config(multi_runner.get_package_config(pkg.display_name))
+            error = multi_runner.get_package_error(pkg.display_name)
+            runner = multi_runner.get_package_runner(pkg.display_name)
+            if error is not None or runner is None:
+                cause = multi_runner.get_package_cause(pkg.display_name)
+                fail(
+                    f"{pkg.display_name}: {error}",
+                    json_mode=True,
+                    cause=cause,
+                    code=exit_code_for(cause),
+                )
+            try:
+                allowed = runner.plan(options).allow_failure
+            except CommandValidationError as e:
+                fail(f"{pkg.display_name}: {e}", json_mode=True, cause=e, code=EXIT_USAGE)
+            planned.append(
+                (
+                    pkg.display_name,
+                    _display_path(pkg.path),
+                    multi_runner.get_package_versions(pkg.display_name),
+                    allowed,
+                )
+            )
+        version_source = multi_runner.version_source
+
+    jobs = sum(len(versions) for _, _, versions, _ in planned)
+    if granularity == "package-version" and jobs > GITHUB_MATRIX_LIMIT:
+        print_warning(
+            f"{jobs} package-version jobs exceed GitHub's limit of {GITHUB_MATRIX_LIMIT} per "
+            "matrix; planning one job per package instead"
+        )
+        granularity = "package"
+    if len(planned) > GITHUB_MATRIX_LIMIT:
+        print_warning(
+            f"{len(planned)} packages exceed GitHub's limit of {GITHUB_MATRIX_LIMIT} jobs per "
+            "matrix; split the workspace across workflows"
+        )
+
+    include: list[dict[str, object]] = []
+    for name, where, versions, allowed in planned:
+        if granularity == "package":
+            include.append(
+                {
+                    "package": name,
+                    "path": where,
+                    "python": "all",
+                    "versions": " ".join(versions),
+                    "id": _matrix_id(name),
+                    "allow-failure": bool(versions) and set(versions) <= set(allowed),
+                }
+            )
+            continue
+        for version in versions:
+            include.append(
+                {
+                    "package": name,
+                    "path": where,
+                    "python": version,
+                    "id": _matrix_id(name, version),
+                    "allow-failure": version in allowed,
+                }
+            )
+
+    document: dict[str, object] = {"include": include}
+    if format == "json":
+        document = {
+            "schema": SCHEMA_VERSION,
+            "matrix": {"include": include},
+            "granularity": granularity,
+            "packages": [
+                {"name": name, "path": where, "versions": versions, "allow_failure": allowed}
+                for name, where, versions, allowed in planned
+            ],
+        }
+        if version_source is not None:
+            document["version_source"] = version_source.value
+        if changed_since:
+            document["not_affected"] = [_display_path(p) for p in not_affected]
+            document["affected_by"] = {_display_path(p): why for p, why in affected_by.items()}
+    # Compact for github-matrix: it goes into $GITHUB_OUTPUT on one line.
+    if format == "github-matrix":
+        sys.stdout.write(json.dumps(document, separators=(",", ":")) + "\n")
+    else:
+        write_json_or_exit(document, None)
 
 
 @app.command()
@@ -1068,102 +1225,23 @@ def plan(
         exclude=exclude,
     )
 
-    # (name, path, versions) for each package, in workspace order.
-    planned: list[tuple[str, str, list[str]]] = []
-    version_source = None
-    if paths:
-        try:
-            workspace = WorkspaceConfig.from_paths(paths=paths)
-        except ValueError as e:
-            fail(str(e), json_mode=True, code=EXIT_USAGE)
-        multi_runner = MultiPackageRunner(
-            config=workspace,
-            explicit_versions=python,
-            include_prerelease=include_prerelease,
-            offline=offline if offline is not None else _offline_from_env(),
-            strict_versions=(
-                strict_versions
-                if strict_versions is not None
-                else _flag_from_env("TESTUDOS_STRICT_VERSIONS")
-            ),
-        )
-        for pkg in workspace.packages:
-            warn_about_config(multi_runner.get_package_config(pkg.display_name))
-            error = multi_runner.get_package_error(pkg.display_name)
-            if error is not None:
-                fail(
-                    f"{pkg.display_name}: {error}",
-                    json_mode=True,
-                    cause=multi_runner.get_package_cause(pkg.display_name),
-                    code=exit_code_for(multi_runner.get_package_cause(pkg.display_name)),
-                )
-            planned.append(
-                (
-                    pkg.display_name,
-                    _display_path(pkg.path),
-                    multi_runner.get_package_versions(pkg.display_name),
-                )
-            )
-        version_source = multi_runner.version_source
-
-    granularity = matrix
-    jobs = sum(len(versions) for _, _, versions in planned)
-    if granularity == "package-version" and jobs > GITHUB_MATRIX_LIMIT:
-        print_warning(
-            f"{jobs} package-version jobs exceed GitHub's limit of {GITHUB_MATRIX_LIMIT} per "
-            "matrix; planning one job per package instead"
-        )
-        granularity = "package"
-    if len(planned) > GITHUB_MATRIX_LIMIT:
-        print_warning(
-            f"{len(planned)} packages exceed GitHub's limit of {GITHUB_MATRIX_LIMIT} jobs per "
-            "matrix; split the workspace across workflows"
-        )
-
-    include: list[dict[str, str]] = []
-    for name, where, versions in planned:
-        if granularity == "package":
-            include.append(
-                {
-                    "package": name,
-                    "path": where,
-                    "python": "all",
-                    "versions": " ".join(versions),
-                    "id": _matrix_id(name),
-                }
-            )
-            continue
-        for version in versions:
-            include.append(
-                {
-                    "package": name,
-                    "path": where,
-                    "python": version,
-                    "id": _matrix_id(name, version),
-                }
-            )
-
-    document: dict[str, object] = {"include": include}
-    if format == "json":
-        document = {
-            "schema": SCHEMA_VERSION,
-            "matrix": {"include": include},
-            "granularity": granularity,
-            "packages": [
-                {"name": name, "path": where, "versions": versions}
-                for name, where, versions in planned
-            ],
-        }
-        if version_source is not None:
-            document["version_source"] = version_source.value
-        if changed_since:
-            document["not_affected"] = [_display_path(p) for p in not_affected]
-            document["affected_by"] = {_display_path(p): why for p, why in affected_by.items()}
-    # Compact for github-matrix: it goes into $GITHUB_OUTPUT on one line.
-    if format == "github-matrix":
-        sys.stdout.write(json.dumps(document, separators=(",", ":")) + "\n")
-    else:
-        write_json_or_exit(document, None)
+    _emit_matrix(
+        paths,
+        not_affected,
+        affected_by,
+        changed_since=changed_since,
+        python=python,
+        include_prerelease=include_prerelease,
+        offline=offline if offline is not None else _offline_from_env(),
+        strict_versions=(
+            strict_versions
+            if strict_versions is not None
+            else _flag_from_env("TESTUDOS_STRICT_VERSIONS")
+        ),
+        options=RunOptions(),
+        granularity=matrix,
+        format=format,
+    )
 
 
 @app.command()
