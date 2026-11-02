@@ -720,18 +720,18 @@ def change_impact(paths: list[Path], ref: str) -> ChangeImpact:
     refines that: files matching an ``ignore`` glob affect nothing, and files
     matching a ``global`` glob affect every package.
 
+    A ref HEAD cannot be compared against -- the null commit GitHub reports
+    for a push that creates a branch, a commit a force-push left behind, a
+    ref missing from a shallow clone -- affects every package, and
+    ``fallback`` says why: testing everything is the answer that cannot miss
+    a change.
+
     Args:
         paths: The packages, as resolved directories
         ref: The git ref the change is measured from, e.g. ``origin/main``
 
     Returns:
         The affected packages, the unaffected ones, and the reasons
-
-    A ref HEAD cannot be compared against -- the null commit GitHub reports
-    for a push that creates a branch, a commit a force-push left behind, a
-    ref missing from a shallow clone -- affects every package, and
-    ``fallback`` says why: testing everything is the answer that cannot miss
-    a change.
 
     Raises:
         ChangeDetectionError: If git is missing, this is not a repository, or
