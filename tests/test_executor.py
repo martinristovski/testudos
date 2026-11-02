@@ -1709,6 +1709,87 @@ class TestUnpinnedDependencies:
         )
         assert RunPlan(working_dir=tmp_path, test_command="./run-tests").unpinned_dependencies == []
 
+    LOCK = '[[package]]\nname = "PyTest"\nversion = "8.3.0"\n\n[[package]]\nname = "x"\n'
+
+    def test_what_the_lockfile_pins_is_not_unpinned(self, tmp_path):
+        """The environment already has it at its locked version (#307)."""
+        (tmp_path / "uv.lock").write_text(self.LOCK)
+        plan = RunPlan(working_dir=tmp_path, test_dependencies=["pytest-asyncio"])
+
+        assert plan.unpinned_dependencies == ["pytest-asyncio"]
+
+    def test_a_members_lockfile_is_its_workspaces(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text('[tool.uv.workspace]\nmembers = ["pkg"]\n')
+        (tmp_path / "uv.lock").write_text(self.LOCK)
+        (tmp_path / "pkg").mkdir()
+
+        assert RunPlan(working_dir=tmp_path / "pkg").unpinned_dependencies == []
+
+    def test_an_unreadable_lockfile_pins_nothing(self, tmp_path):
+        (tmp_path / "uv.lock").write_text("not [ toml")
+        assert RunPlan(working_dir=tmp_path).unpinned_dependencies == ["pytest"]
+
+
+class TestRequirePinned:
+    """A policy can refuse requirements resolved outside the lockfile (#307)."""
+
+    def test_the_configuration_refuses_unpinned_requirements(self, tmp_path):
+        config = TestudosConfig(require_pinned=True, test_dependencies=["pytest-mock"])
+
+        with pytest.raises(CommandValidationError, match="pytest, pytest-mock") as raised:
+            RunPlan.from_options(["3.12"], tmp_path, config, RunOptions())
+        assert "test-groups" in str(raised.value)
+
+    def test_the_command_line_can_refuse_a_configured_true(self, tmp_path):
+        config = TestudosConfig(require_pinned=True)
+        RunPlan.from_options(["3.12"], tmp_path, config, RunOptions(require_pinned=False))
+
+    def test_the_command_line_can_ask_for_it(self, tmp_path):
+        with pytest.raises(CommandValidationError, match="require-pinned"):
+            RunPlan.from_options(
+                ["3.12"], tmp_path, TestudosConfig(), RunOptions(require_pinned=True)
+            )
+
+    def test_pinned_and_locked_requirements_pass(self, tmp_path):
+        (tmp_path / "uv.lock").write_text('[[package]]\nname = "pytest"\nversion = "8"\n')
+        config = TestudosConfig(require_pinned=True, test_dependencies=["pytest-mock==3.14"])
+
+        plan = RunPlan.from_options(["3.12"], tmp_path, config, RunOptions())
+
+        assert plan.unpinned_dependencies == []
+
+
+class TestUvVersion:
+    """An old uv is named as the problem, not reported as the project's (#308)."""
+
+    @pytest.mark.parametrize(
+        ("printed", "expected"),
+        [
+            ("uv 0.11.32 (x86_64-unknown-linux-gnu)", None),
+            ("uv 0.4.27", None),
+            ("uv 0.4.26 (abc123 2024-10-30)", True),
+            (None, True),
+            ("not a version", False),
+        ],
+    )
+    def test_the_verdict(self, printed, expected):
+        from testudos.executor import uv_version_problem
+
+        with patch("testudos.executor.tool_version", return_value=printed):
+            problem = uv_version_problem()
+
+        if expected is None:
+            assert problem is None
+        else:
+            assert problem is not None and problem[1] is expected
+
+    def test_too_old_says_what_to_do(self):
+        from testudos.executor import uv_version_problem
+
+        with patch("testudos.executor.tool_version", return_value="uv 0.4.0"):
+            message, _ = uv_version_problem() or ("", False)
+        assert "0.4.0" in message and "0.4.27" in message and "uv self update" in message
+
 
 class TestDefaultTimeout:
     """A hung suite stops well inside a CI job's limit (#219)."""

@@ -471,7 +471,7 @@ class TestTimeoutIsStillOptional:
 # UV_WAITS, so the whole CLI can run against it.
 UV_FOR_THE_CLI = (
     "#!/bin/sh\n"
-    'if [ "$1" = "--version" ]; then echo "uv 0.0.0"; exit 0; fi\n'
+    'if [ "$1" = "--version" ]; then echo "uv 0.13.6"; exit 0; fi\n'
     '( while true; do echo tick >> "{marker}"; sleep 0.05; done ) &\n'
     "sleep {lifetime}\n"
 )

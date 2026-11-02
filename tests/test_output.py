@@ -174,6 +174,7 @@ class TestBuildWorkspaceResultJson:
             "success": True,
             "versions_tested": ["3.11"],
             "results": {"3.11": {"success": True, "return_code": 0, "duration": 1.0}},
+            "unpinned_dependencies": [],
         }
         assert payload["summary"] == {
             "total_packages": 2,

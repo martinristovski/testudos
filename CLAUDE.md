@@ -184,6 +184,7 @@ test-dependencies = ["pytest-asyncio"]       # Extra packages per isolated env
 test-groups = ["test"]                       # [dependency-groups] to install
 test-extras = ["test"]                       # Extras to install
 locked = true                                # Fail if uv.lock is stale
+require-pinned = true                        # Refuse unpinned --with requirements
 exclude-newer = "2026-10-01"                 # Ignore newer releases
 parallel = true
 max-jobs = 4

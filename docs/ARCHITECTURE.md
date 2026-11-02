@@ -303,8 +303,10 @@ extras come from `--group` / `--extra` (`test-groups` / `test-extras`), which
 uv installs from `uv.lock` at their locked versions; anything the project does
 not declare comes from `test-dependencies` / `--with`, which uv resolves
 outside the lockfile, to the newest release unless pinned.
-`RunPlan.unpinned_dependencies` names those, and the dry-run shows them, since
-an unpinned plugin is how a run changes with no change to the project.
+`RunPlan.unpinned_dependencies` names those -- leaving out what `uv.lock`
+already pins (`executor.locked_names()`) -- and a run warns about them, the
+JSON lists them and `require-pinned` refuses them, since an unpinned plugin is
+how a run changes with no change to the project.
 `--locked` / `--frozen` and `--exclude-newer` pass straight through: without
 `--locked`, a `uv.lock` older than `pyproject.toml` is re-resolved in memory,
 silently.
@@ -755,6 +757,8 @@ shipping.
 | 2026-11 | Some versions may fail | `--include-prerelease` let a 3.15 beta break the build, which nobody wants and is why nobody turned it on. `RunPlan.allow_failure` (from `allow-failure`, `--allow-failure`, and the cycles auto-detection found unreleased) marks a failure `allowed_failure`; `TestResult.failed` is what every verdict reads -- exit code, fail-fast, package success, counts (#266). |
 | 2026-11 | Host-side coverage runs through uv | A coverage installed next to testudos meant an extra that was easy to miss, a pin to whatever the host had, skew detection, and a degraded mode without subprocess measurement. testudos requires uv, so one pinned coverage version runs on both sides through it (#254). |
 | 2026-11 | A run can have a deadline | Per-version timeouts leave a workspace's total unbounded, so the CI job's limit ended long runs, losing their results. `--deadline` sets `RunOptions.deadline_at` once as the run starts, shared by every package; each phase's timeout is capped at the time left (`_capped()`), and versions not started are skipped for it (#267). |
+| 2026-11 | A minimum uv, checked before a run | testudos passes flags an older uv rejects, so every version failed its setup -- exit 1, "the project is broken". `uv --version` is checked against `MIN_UV_VERSION` (0.4.27, the first `uv run --group`, found by running old releases), exit 3 (#308). |
+| 2026-11 | Unpinned requirements are named in real runs, and can be refused | Reported only in dry runs, and counting packages `uv.lock` already pins, the list was unseen and noisy. It skips locked names, warns before every run, is in the run JSON, and `require-pinned` refuses a plan with any (#307). |
 | 2026-11 | The reusable workflow ends in one `Result` job | Fanned-out job names follow the packages and versions, and the test job is skipped when nothing changed, so branch protection had nothing stable to require (#299). |
 | 2026-11 | Coverage under per-version fan-out is combined in its own job | Each job measured one version, so `--coverage-fail-under` failed on version-gated code the versions covered together. The jobs keep their raw data and run with the threshold at 0; a `Coverage` job combines per package and checks it, and `coverage report` defaults to the package's configured threshold (#295). |
 | 2026-11 | The matrix comes from `run --matrix` | The reusable workflow passed its `args` to `run` and not to `plan`, so `--include-prerelease`, `--exclude` and `--allow-failure` shaped the run and not the jobs. `run --matrix` plans with `run`'s own parser, so no selection option can be missed, now or later; entries carry `allow-failure`, and named versions fetch the supported list when `prerelease` is asked for, so `--python 3.16` still knows 3.16 is unreleased (#293, #294). |

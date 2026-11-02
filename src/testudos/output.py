@@ -140,6 +140,7 @@ def build_run_result_json(
     coverage: CoverageResult | None = None,
     coverage_fail_under: float | None = None,
     version_source: VersionSource | None = None,
+    unpinned_dependencies: list[str] | None = None,
 ) -> dict[str, object]:
     """Build the JSON-serializable payload for a completed single-package run.
 
@@ -152,6 +153,8 @@ def build_run_result_json(
         version_source: Which step of the fallback chain resolved the
             matrix, when it was auto-detected. Omitted for a run given
             explicit versions, where no chain was consulted.
+        unpinned_dependencies: The ``--with`` requirements the run resolved
+            outside the lockfile (see ``RunPlan.unpinned_dependencies``)
 
     Returns:
         A dict matching the ``--format json`` schema: success, versions_tested,
@@ -168,6 +171,7 @@ def build_run_result_json(
         "versions_tested": _versions_tested(results),
         "results": _version_results_json(results),
         "summary": _summary_json(results, wall_clock_time=wall_clock_time),
+        "unpinned_dependencies": list(unpinned_dependencies or []),
     }
     if version_source is not None:
         payload["version_source"] = version_source.value
@@ -183,6 +187,7 @@ def build_workspace_result_json(
     package_coverage: dict[str, CoverageResult] | None = None,
     package_fail_under: dict[str, float | None] | None = None,
     version_source: VersionSource | None = None,
+    package_unpinned: dict[str, list[str]] | None = None,
 ) -> dict[str, object]:
     """Build the JSON-serializable payload for a completed multi-package run.
 
@@ -199,6 +204,8 @@ def build_workspace_result_json(
         version_source: Which step of the fallback chain resolved the
             matrix. Workspace-wide: the list is fetched once for the whole
             run, not per package
+        package_unpinned: Each package's ``--with`` requirements resolved
+            outside the lockfile, by display name
 
     Returns:
         A dict with success, a per-package breakdown (each shaped like the
@@ -213,6 +220,7 @@ def build_workspace_result_json(
             "success": pkg_result.success,
             "versions_tested": _versions_tested(pkg_result.results),
             "results": _version_results_json(pkg_result.results),
+            "unpinned_dependencies": list((package_unpinned or {}).get(name, [])),
         }
         if pkg_result.error is not None:
             # A package that never ran is not the same as one that ran

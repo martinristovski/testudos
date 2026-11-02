@@ -375,6 +375,26 @@ def run_workspace(request: WorkspaceRequest) -> None:
             raise typer.Exit(_unplanned_exit_code(multi_runner, plans)) from None
         return
 
+    # What uv will resolve outside the lockfile, to the newest release on every
+    # run: said before the run as well as in its document, since a dry run is
+    # not where most runs look.
+    if single_run is not None:
+        unpinned = {single_run[0].display_name: single_run[2].unpinned_dependencies}
+    else:
+        unpinned = {
+            name: plan.unpinned_dependencies
+            for name, (plan, _) in _package_plans(multi_runner, options).items()
+            if plan is not None
+        }
+    for name, requirements in unpinned.items():
+        if requirements:
+            print_warning(
+                f"{'' if single else f'{name}: '}{', '.join(requirements)} "
+                f"{'is' if len(requirements) == 1 else 'are'} resolved outside the lockfile, "
+                "to the newest release on every run. Pin with ==, or install from a locked "
+                "group or extra (test-groups / test-extras); require-pinned refuses them."
+            )
+
     if not stdout_json:
         if request.not_affected:
             print_info(
@@ -564,6 +584,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
                     coverage=package_coverage_results.get(only.display_name),
                     coverage_fail_under=package_coverage[only.display_name].fail_under,
                     version_source=runner.version_source,
+                    unpinned_dependencies=unpinned.get(only.display_name),
                 )
             else:
                 payload = build_workspace_result_json(
@@ -574,6 +595,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
                     package_fail_under={
                         name: settings.fail_under for name, settings in package_coverage.items()
                     },
+                    package_unpinned=unpinned,
                 )
             if interrupted:
                 payload["interrupted"] = True

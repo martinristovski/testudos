@@ -50,7 +50,9 @@ extra still installs, and does nothing.
 ### Requirements
 
 - Python 3.11 or newer
-- [uv](https://docs.astral.sh/uv/)
+- [uv](https://docs.astral.sh/uv/) 0.4.27 or newer (the first with `uv run --group`).
+  An older uv stops the run with exit 3 and says so, rather than failing every
+  version's setup.
 - Linux or macOS. On other platforms testudos runs, but a timeout or an
   interrupt stops `uv` and can leave the test process it started running, and
   testudos warns about this when a run starts.
@@ -108,7 +110,11 @@ test-dependencies = ["pytest-asyncio", "pytest-cov>=7"]
 These are installed outside the lockfile, so a requirement without `==`
 resolves to the newest release on every run: a new plugin release can change a
 run with no change to your project, and a freshly published release reaches
-every pipeline at once. `--dry-run` lists them as "Unpinned --with". Prefer a
+every pipeline at once. A run warns about them before it starts, the JSON
+lists them as `unpinned_dependencies`, and `--dry-run` as "Unpinned --with". A
+package `uv.lock` pins is not counted: the environment already has it at its
+locked version. `--require-pinned` (`require-pinned = true`,
+`TESTUDOS_REQUIRE_PINNED=1`) refuses to run with any, exit 4. Prefer a
 group or an extra; otherwise pin them, or pass `--exclude-newer 2026-10-01`
 (config `exclude-newer`) so resolution ignores anything released after that
 date. The same applies to a project with no `uv.lock` -- a Poetry or setuptools
@@ -628,6 +634,7 @@ env:
   TESTUDOS_STRICT_VERSIONS: "1"                          # never test the bundled guess
   TESTUDOS_PYTHON_PREFERENCE: only-managed               # the same interpreter on every runner
   TESTUDOS_LOCKED: "1"                                   # a stale uv.lock fails
+  TESTUDOS_REQUIRE_PINNED: "1"                           # no test dependency outside the lock
   TESTUDOS_PARALLEL: "1"
   TESTUDOS_FAIL_FAST: "0"                                # one run reports every failing version
   TESTUDOS_JUNIT_XML: .testudos/junit                    # per-test annotations, and the reports
@@ -681,7 +688,7 @@ Whatever the CI system:
 - `--no-fail-fast`, so one run reports every failing version.
 - `--locked` when `uv.lock` is committed, and test dependencies in a
   dependency group or extra (`--group test`) rather than `--with`, so they come
-  from the lockfile.
+  from the lockfile; `--require-pinned` makes that a rule.
 - `--strict-versions`, or a central `TESTUDOS_PYTHON_VERSIONS`, so the matrix
   is never the bundled guess.
 - `--python-preference only-managed` for the same interpreter everywhere.
@@ -775,7 +782,7 @@ every package, with a warning saying why, rather than failing the run.
 | 0 | Every version passed, and coverage met its threshold |
 | 1 | Tests failed, an environment could not be set up (a stale lock under `--locked`, requirements that do not resolve, a build that fails), or coverage missed `--coverage-fail-under` |
 | 2 | Interrupted: Ctrl-C, `SIGTERM` or `SIGHUP` |
-| 3 | testudos could not run: uv or coverage missing, no version data under `--strict-versions`, an unwritable `--output`, or testudos itself crashed |
+| 3 | testudos could not run: uv missing or older than 0.4.27, no version data under `--strict-versions`, an unwritable `--output`, or testudos itself crashed |
 | 4 | The command line or a configuration is wrong: an unknown option or value, an invalid `[tool.testudos]`, a `requires-python` nothing satisfies, a missing coverage source |
 
 CI can retry on 3, send 4 to whoever owns the configuration, and treat 1 as
@@ -792,7 +799,7 @@ templates are usually configured; a flag on the command line still wins.
 `TESTUDOS_WITH`, `TESTUDOS_GROUP`, `TESTUDOS_EXTRA`, `TESTUDOS_LOCKED`,
 `TESTUDOS_FROZEN`, `TESTUDOS_EXCLUDE_NEWER`, `TESTUDOS_PYTHON_PREFERENCE`,
 `TESTUDOS_SETUP`, `TESTUDOS_SETUP_TIMEOUT`, `TESTUDOS_DEFAULT_INDEX`,
-`TESTUDOS_INDEX`, `TESTUDOS_TEST_ARGS`, `TESTUDOS_ALLOW_FAILURE`, `TESTUDOS_COVERAGE_VERSION`, `TESTUDOS_DEADLINE`, `TESTUDOS_FORMAT`, `TESTUDOS_OUTPUT`, `TESTUDOS_PACKAGE_JOBS`.
+`TESTUDOS_INDEX`, `TESTUDOS_TEST_ARGS`, `TESTUDOS_ALLOW_FAILURE`, `TESTUDOS_COVERAGE_VERSION`, `TESTUDOS_DEADLINE`, `TESTUDOS_FORMAT`, `TESTUDOS_OUTPUT`, `TESTUDOS_PACKAGE_JOBS`, `TESTUDOS_REQUIRE_PINNED`.
 Repeatable options take a space-separated list (`TESTUDOS_GROUP="test lint"`).
 `TESTUDOS_OFFLINE`, `TESTUDOS_STRICT_VERSIONS`, `TESTUDOS_PYTHON_VERSIONS`,
 `TESTUDOS_ENDOFLIFE_URL` and `TESTUDOS_TRACEBACK` are described with their
@@ -837,6 +844,7 @@ setup-timeout = 900                           # seconds per version's setup
 # The lockfile
 locked = true                                 # fail when uv.lock is stale
 frozen = false                                # use uv.lock without checking it
+require-pinned = false                        # refuse unpinned --with requirements
 exclude-newer = "2026-10-01"                  # ignore releases after this date
 
 # How to run it
