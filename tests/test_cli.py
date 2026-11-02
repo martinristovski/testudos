@@ -2975,3 +2975,55 @@ class TestExtraTestArguments:
             entrypoint()
 
         assert exited.value.code == 4
+
+
+class TestAllowedFailuresInTheRun:
+    """An allowed failure is reported and does not fail the run (#266)."""
+
+    def test_the_exit_code_ignores_it_and_the_json_says_so(self, temp_project, mock_runner):
+        mock_runner.run.return_value = {
+            "3.13": TestResult("3.13", success=True, return_code=0),
+            "3.15": TestResult("3.15", success=False, return_code=1, allowed_failure=True),
+        }
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--format", "json"])
+
+        assert result.exit_code == 0
+        payload = json.loads(result.stdout)
+        assert payload["success"] is True
+        assert payload["results"]["3.15"]["allowed_failure"] is True
+        assert payload["summary"]["allowed_failures"] == 1
+        assert payload["summary"]["failed"] == 0
+
+    def test_the_table_shows_it(self, temp_project, mock_runner):
+        mock_runner.run.return_value = {
+            "3.15": TestResult("3.15", success=False, return_code=1, allowed_failure=True),
+        }
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project)])
+
+        assert result.exit_code == 0
+        out = strip_ansi(result.stdout)
+        assert "FAILED, ALLOWED" in out and "failed but allowed to" in out
+
+    def test_github_gets_a_warning_not_an_error(self, temp_project, mock_runner):
+        mock_runner.run.return_value = {
+            "3.15": TestResult("3.15", success=False, return_code=1, allowed_failure=True),
+        }
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--ci-format", "github"])
+
+        assert "::warning title=Python 3.15 failed (allowed)" in result.stdout
+        assert "::error" not in result.stdout

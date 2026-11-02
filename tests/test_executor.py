@@ -23,6 +23,7 @@ from testudos.executor import (
     TestResult,
     TestStatus,
     _cgroup_cpu_quota,
+    _Outcome,
     build_test_command,
     check_uv_available,
     default_max_concurrency,
@@ -1928,3 +1929,57 @@ class TestAWorkspaceSizesXdistFromItsWholeDemand:
             WorkspaceConfig.from_paths(paths, max_workers=2), explicit_versions=["3.12", "3.13"]
         )
         assert limited.concurrent_demand(RunOptions(parallel=True)) == 4
+
+
+class TestAllowedFailures:
+    """Versions that may fail report without gating the run (#266)."""
+
+    def test_matching(self):
+        from testudos.executor import allowed_failures
+
+        versions = ["3.12", "3.13", "3.13t", "3.14", "3.15", "3.15.0b1"]
+        assert allowed_failures(versions, ["3.15"]) == ["3.15", "3.15.0b1"]
+        assert allowed_failures(versions, ["freethreaded"]) == ["3.13t"]
+        assert allowed_failures(versions, ["prerelease"]) == ["3.15.0b1"]
+        assert allowed_failures(versions, ["prerelease"], frozenset({"3.15"})) == [
+            "3.15",
+            "3.15.0b1",
+        ]
+        assert allowed_failures(versions, ["3.13"]) == ["3.13"]
+
+    def test_a_bad_entry_is_rejected(self):
+        from testudos.executor import CommandValidationError, allowed_failures
+
+        with pytest.raises(CommandValidationError, match="allow-failure"):
+            allowed_failures(["3.12"], ["nightly"])
+
+    def test_config_and_options_combine(self, tmp_path):
+        config = TestudosConfig(allow_failure=["3.15"])
+
+        plan = RunPlan.from_options(
+            ["3.13", "3.13t", "3.15"],
+            tmp_path,
+            config,
+            RunOptions(allow_failure=["freethreaded"]),
+        )
+
+        assert plan.allow_failure == ["3.13t", "3.15"]
+
+    def test_an_allowed_failure_is_marked_and_does_not_stop_fail_fast(self, tmp_path):
+        plan = RunPlan(versions=["3.15", "3.13"], working_dir=tmp_path, allow_failure=["3.15"])
+        outcomes = iter([_Outcome(1, None, None, 0.1), _Outcome(0, None, None, 0.1)])
+
+        with patch("testudos.executor._run_process", lambda *a, **k: next(outcomes)):
+            results = run_tests_sequential(plan)
+
+        assert results["3.15"].allowed_failure is True
+        assert results["3.15"].failed is False
+        assert results["3.13"].success is True
+
+    def test_a_pass_is_not_marked(self, tmp_path):
+        plan = RunPlan(versions=["3.15"], working_dir=tmp_path, allow_failure=["3.15"])
+
+        with patch("testudos.executor._run_process", return_value=_Outcome(0, None, None, 0.1)):
+            results = run_tests_sequential(plan)
+
+        assert results["3.15"].allowed_failure is False

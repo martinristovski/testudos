@@ -23,6 +23,11 @@ class ConfigValidationError(ValueError):
 # Each key maps to (expected_type, is_required, description)
 CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
     "python-versions": ((list, type(None)), False, "list of version strings like ['3.11', '3.12']"),
+    "allow-failure": (
+        list,
+        False,
+        "versions whose failure does not fail the run: versions, 'prerelease' or 'freethreaded'",
+    ),
     "include-variants": (
         list,
         False,
@@ -331,6 +336,16 @@ def validate_config(config: dict[str, Any]) -> list[str]:
         if key == "changed-since":
             change_rules(value)
 
+        if key == "allow-failure" and not all(
+            isinstance(v, str)
+            and (v in ("prerelease", "freethreaded") or _is_valid_version_string(v))
+            for v in value
+        ):
+            raise ConfigValidationError(
+                "Configuration 'allow-failure' must list versions, 'prerelease' or "
+                f"'freethreaded', got {value!r}"
+            )
+
         if key == "include-variants":
             unknown = [v for v in value if v not in VARIANTS]
             if unknown or not all(isinstance(v, str) for v in value):
@@ -469,6 +484,7 @@ class TestudosConfig:
     python_versions: list[str] | None = None
     include_prerelease: bool = False
     include_variants: list[str] = field(default_factory=list)
+    allow_failure: list[str] = field(default_factory=list)
     offline: bool = False
     strict_versions: bool = False
     python_preference: str | None = None
@@ -560,6 +576,7 @@ class TestudosConfig:
             python_versions=tool_config.get("python-versions"),
             include_prerelease=tool_config.get("include-prerelease", False),
             include_variants=tool_config.get("include-variants", []),
+            allow_failure=tool_config.get("allow-failure", []),
             offline=tool_config.get("offline", False),
             strict_versions=tool_config.get("strict-versions", False),
             python_preference=tool_config.get("python-preference"),

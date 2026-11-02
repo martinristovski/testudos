@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.53.0] - 2026-11-02
+
+### Added
+- Allowed-to-fail versions: `allow-failure` in `[tool.testudos]`,
+  `--allow-failure` or `TESTUDOS_ALLOW_FAILURE`, taking versions (matched by
+  cycle and build) and the words `prerelease` and `freethreaded`. Such a
+  version runs and reports -- `FAILED, ALLOWED`, `"allowed_failure": true` per
+  version and `allowed_failures` in the summary, a GitHub `::warning` rather
+  than an `::error` -- and does not fail the run or stop fail-fast (#266).
+
 ## [0.52.0] - 2026-11-02
 
 ### Added

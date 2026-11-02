@@ -40,6 +40,8 @@ def _version_results_json(results: dict[str, TestResult]) -> dict[str, object]:
             entry["skipped"] = True
         if result.interrupted:
             entry["interrupted"] = True
+        if result.allowed_failure:
+            entry["allowed_failure"] = True
         if result.duration is not None:
             entry["duration"] = result.duration
         if result.output:
@@ -68,6 +70,7 @@ def _summary_json(
     """Build the ``summary`` block shared by both payload shapes."""
     passed = sum(1 for r in results.values() if r.success)
     skipped = sum(1 for r in results.values() if r.skipped)
+    allowed = sum(1 for r in results.values() if r.allowed_failure)
     total = len(results)
     if wall_clock_time is not None:
         total_duration = wall_clock_time
@@ -76,8 +79,9 @@ def _summary_json(
 
     return {
         "passed": passed,
-        "failed": total - passed - skipped,
+        "failed": total - passed - skipped - allowed,
         "skipped": skipped,
+        "allowed_failures": allowed,
         "total": total,
         "duration": total_duration,
     }
@@ -154,7 +158,7 @@ def build_run_result_json(
         per-version results, a summary, and (when coverage was enabled) a
         coverage block.
     """
-    success = all(r.success for r in results.values()) if results else False
+    success = all(r.success or r.allowed_failure for r in results.values()) if results else False
     if coverage is not None and not coverage.success:
         success = False
 

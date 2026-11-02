@@ -248,6 +248,9 @@ class TestRunner:
             config=self._config,
             options=options,
             package=self.package_name,
+            prerelease_cycles=frozenset(
+                v.cycle for v in self._supported_versions or [] if v.prerelease
+            ),
         )
 
     def run(

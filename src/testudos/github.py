@@ -211,14 +211,17 @@ def annotate_results(
         if result.success or result.skipped or version in skip:
             continue
         label = _label(package, version)
+        # A failure the run allows is worth seeing and not worth an error.
+        level = "warning" if result.allowed_failure else "error"
+        allowed = " (allowed)" if result.allowed_failure else ""
         reason = (result.error or "").strip().splitlines()
         first_line = reason[0] if reason else ""
         if result.setup_failed:
-            annotate("error", f"{label}: setup failed", first_line or "uv could not set up")
+            annotate(level, f"{label}: setup failed{allowed}", first_line or "uv could not set up")
             continue
         duration = f" after {result.duration:.1f}s" if result.duration else ""
         detail = first_line if "timed out" in first_line else f"exit code {result.return_code}"
-        annotate("error", f"{label} failed", f"{detail}{duration}")
+        annotate(level, f"{label} failed{allowed}", f"{detail}{duration}")
 
 
 @dataclass
@@ -246,6 +249,8 @@ class FailedTest:
     line: int | None = None
     failed_on: list[str] = field(default_factory=list)
     passed_on: list[str] = field(default_factory=list)
+    # Whether every version it failed on was allowed to fail.
+    allowed: bool = False
 
     @property
     def label(self) -> str:
@@ -353,6 +358,9 @@ def failed_tests(
                         line=location[1] if location else None,
                     )
                 test.failed_on.append(version)
+    for (package, _, _), test in found.items():
+        results = packages[package][1]
+        test.allowed = all(results[v].allowed_failure for v in test.failed_on)
     # Then where each of them passed, for the summary's grid.
     for package, (_, results) in packages.items():
         for version in sorted(results, key=version_sort_key):
@@ -384,18 +392,23 @@ def annotate_failed_tests(failed: list[FailedTest]) -> None:
     """
     if not _enabled or not failed:
         return
+    # Failures the run allows go as warnings, after the errors: they do not
+    # spend the error limit.
+    failed = [t for t in failed if not t.allowed] + [t for t in failed if t.allowed]
+    errors = [t for t in failed if not t.allowed]
     room = ERROR_ANNOTATION_LIMIT - _errors_emitted
-    shown = failed if len(failed) <= room else failed[: max(room - 1, 0)]
+    shown_errors = errors if len(errors) <= room else errors[: max(room - 1, 0)]
+    shown = shown_errors + [t for t in failed if t.allowed][:ERROR_ANNOTATION_LIMIT]
     for test in shown:
         versions = ", ".join(test.failed_on)
         annotate(
-            "error",
-            f"{test.label} -- fails on {versions}",
+            "warning" if test.allowed else "error",
+            f"{test.label} -- fails on {versions}{' (allowed)' if test.allowed else ''}",
             test.message,
             file=test.file,
             line=test.line,
         )
-    hidden = len(failed) - len(shown)
+    hidden = len(errors) - len(shown_errors)
     if hidden:
         annotate(
             "error",
@@ -445,6 +458,8 @@ def _status(result: TestResult) -> str:
         return "⏹️ interrupted"
     if result.skipped:
         return "⏭️ skipped"
+    if result.allowed_failure:
+        return f"⚠️ failed, allowed (exit {result.return_code})"
     if result.setup_failed:
         return "❌ setup failed"
     return "✅ passed" if result.success else f"❌ failed (exit {result.return_code})"

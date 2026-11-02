@@ -135,10 +135,10 @@ class PackageResult:
 
     @property
     def success(self) -> bool:
-        """Whether all tests passed for this package."""
+        """Whether every version passed, or was allowed to fail."""
         if self.errored or not self.results:
             return False
-        return all(r.success for r in self.results.values())
+        return all(r.success or r.allowed_failure for r in self.results.values())
 
     @property
     def total_duration(self) -> float:
@@ -152,8 +152,13 @@ class PackageResult:
 
     @property
     def failed_count(self) -> int:
-        """Number of versions that ran and failed."""
-        return sum(1 for r in self.results.values() if not r.success and not r.skipped)
+        """Number of versions that ran and failed the run."""
+        return sum(1 for r in self.results.values() if r.failed)
+
+    @property
+    def allowed_failure_count(self) -> int:
+        """Number of versions that failed but were allowed to."""
+        return sum(1 for r in self.results.values() if r.allowed_failure)
 
     @property
     def skipped_count(self) -> int:
@@ -241,12 +246,14 @@ class WorkspaceResult:
         passed_versions = 0
         failed_versions = 0
         skipped_versions = 0
+        allowed_failures = 0
 
         for pr in self.package_results.values():
             total_versions += len(pr.results)
             passed_versions += pr.passed_count
             failed_versions += pr.failed_count
             skipped_versions += pr.skipped_count
+            allowed_failures += pr.allowed_failure_count
 
         return {
             "total_packages": self.total_packages,
@@ -257,6 +264,7 @@ class WorkspaceResult:
             "passed_versions": passed_versions,
             "failed_versions": failed_versions,
             "skipped_versions": skipped_versions,
+            "allowed_failures": allowed_failures,
         }
 
 
