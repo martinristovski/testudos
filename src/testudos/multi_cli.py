@@ -28,6 +28,7 @@ from testudos.cli_common import (
     exit_code_for,
     fail,
     warn_about_config,
+    warn_about_untested_floor,
     write_json_or_exit,
 )
 from testudos.config import TestudosConfig
@@ -288,6 +289,15 @@ def run_workspace(request: WorkspaceRequest) -> None:
         if not multi_runner.get_package_versions(only.display_name):
             stop("No Python versions to test", code=EXIT_USAGE)
         solo = (only, only_runner)
+
+    # Versions are resolved by now (an error was recorded or stopped the run),
+    # which is what tells a package which cycles it admits but never tests.
+    for pkg in workspace_config.packages:
+        if multi_runner.get_package_error(pkg.display_name) is None:
+            warn_about_untested_floor(
+                multi_runner.get_package_runner(pkg.display_name),
+                None if single else pkg.display_name,
+            )
 
     # Resolve coverage settings per package: CLI options win, and each
     # package's own [tool.testudos] supplies the rest.

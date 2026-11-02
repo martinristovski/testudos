@@ -80,6 +80,8 @@ def mock_runner():
     # A property on the spec would otherwise hand back a MagicMock, which the
     # JSON payload cannot serialise.
     mock.version_source = None
+    mock.untested_floor_warning = None
+    mock.untested_admitted = []
     return mock
 
 
@@ -376,6 +378,7 @@ class TestRunCommand:
     def test_run_specific_python_version(self, temp_project):
         """Test running with specific Python version."""
         mock_runner = MagicMock(spec=TestRunner)
+        mock_runner.untested_floor_warning = None
         mock_runner.versions = ["3.12"]
         mock_runner.config = TestudosConfig()
         mock_runner.plan.return_value = RunPlan(
@@ -493,6 +496,7 @@ class TestRunCommand:
     def test_run_multiple_python_versions(self, temp_project):
         """Test running with multiple specific Python versions."""
         mock_runner = MagicMock(spec=TestRunner)
+        mock_runner.untested_floor_warning = None
         mock_runner.versions = ["3.11", "3.12"]
         mock_runner.config = TestudosConfig()
         mock_runner.plan.return_value = RunPlan(
@@ -557,6 +561,7 @@ class TestRunCommand:
     def test_run_no_versions_to_test(self, temp_project):
         """Test error when no versions to test."""
         mock_runner = MagicMock(spec=TestRunner)
+        mock_runner.untested_floor_warning = None
         mock_runner.versions = []
         mock_runner.config = TestudosConfig()
 

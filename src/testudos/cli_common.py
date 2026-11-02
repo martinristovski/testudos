@@ -20,6 +20,7 @@ from testudos import ui
 from testudos.config import ConfigValidationError, TestudosConfig
 from testudos.executor import CommandValidationError
 from testudos.output import OutputWriteError, build_error_json, write_json_output
+from testudos.runner import TestRunner
 from testudos.ui import print_error, print_warning
 from testudos.versions import VersionDataUnavailableError, VersionResolutionError
 
@@ -173,6 +174,18 @@ def write_json_or_exit(payload: dict[str, object], output: Path | None) -> None:
         write_json_output(payload, output)
     except OutputWriteError as e:
         fail(str(e))
+
+
+def warn_about_untested_floor(runner: TestRunner | None, package: str | None = None) -> None:
+    """Warn that a package's requires-python admits versions it will never test.
+
+    Args:
+        runner: The package's runner, its versions already resolved
+        package: Its name, to prefix the warning with in a workspace
+    """
+    warning = runner.untested_floor_warning if runner is not None else None
+    if warning:
+        print_warning(f"{package}: {warning}" if package else warning)
 
 
 def warn_about_config(config: TestudosConfig) -> None:

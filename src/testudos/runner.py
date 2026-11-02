@@ -13,6 +13,7 @@ the other back. Importing either name from here works.
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 
 from testudos.config import TestudosConfig
@@ -28,13 +29,18 @@ from testudos.executor import (
 )
 from testudos.versions import (
     PYTHON_VERSIONS_ENV,
+    UNTESTED_FLOOR_ENV,
+    UNTESTED_FLOOR_POLICIES,
     SupportedVersion,
     VersionDataUnavailableError,
     VersionResolution,
     VersionResolutionError,
     VersionSource,
+    describe_cycles,
     get_supported_versions_with_source,
+    parse_requires_python,
     resolve_test_versions,
+    untested_admitted,
 )
 
 
@@ -114,6 +120,7 @@ class TestRunner:
             self._config = config
 
         self._resolved_versions: list[str] | None = None
+        self._untested: list[str] = []
         # The supported list, fetched only to classify named versions.
         self._named_supported: list[SupportedVersion] | None = None
 
@@ -225,7 +232,7 @@ class TestRunner:
                     f"access to endoflife.date, set {PYTHON_VERSIONS_ENV}, or pin "
                     "python-versions."
                 )
-            self._resolved_versions = resolve_test_versions(
+            resolved = resolve_test_versions(
                 pyproject_path=self.pyproject_path,
                 explicit_versions=self._named_versions,
                 include_prerelease=self.include_prerelease,
@@ -233,7 +240,59 @@ class TestRunner:
                 offline=self.offline,
                 supported=self._supported_versions,
             )
+            if self.auto_detects_versions:
+                self._untested = untested_admitted(
+                    parse_requires_python(self.pyproject_path), self._supported_versions or []
+                )
+                if self._untested and self.untested_floor == "error":
+                    raise VersionResolutionError(self._untested_message())
+            self._resolved_versions = resolved
         return self._resolved_versions
+
+    @property
+    def untested_floor(self) -> str:
+        """What an untested ``requires-python`` floor does: warn, ignore or error.
+
+        The project's ``untested-floor``, else ``TESTUDOS_UNTESTED_FLOOR`` --
+        an organisation's default, which a project can still override -- else
+        ``warn``.
+
+        Raises:
+            VersionResolutionError: If the environment variable names no policy
+        """
+        policy = self._config.untested_floor or os.environ.get(UNTESTED_FLOOR_ENV, "").strip()
+        if policy and policy not in UNTESTED_FLOOR_POLICIES:
+            raise VersionResolutionError(
+                f"Invalid {UNTESTED_FLOOR_ENV}: '{policy}'. Valid values are: "
+                f"{', '.join(UNTESTED_FLOOR_POLICIES)}"
+            )
+        return policy or "warn"
+
+    @property
+    def untested_admitted(self) -> list[str]:
+        """The cycles ``requires-python`` admits that auto-detection will not test.
+
+        Past end of life, older than every supported cycle, and so never run,
+        while the package tells installers it works there. Empty for named
+        versions, which were chosen deliberately, and before ``versions`` is
+        resolved.
+        """
+        return list(self._untested)
+
+    @property
+    def untested_floor_warning(self) -> str | None:
+        """The warning to show for an untested floor, when the policy is ``warn``."""
+        if not self._untested or self.untested_floor != "warn":
+            return None
+        return self._untested_message()
+
+    def _untested_message(self) -> str:
+        specifier = parse_requires_python(self.pyproject_path)
+        return (
+            f"requires-python '{specifier}' admits {describe_cycles(self._untested)}, past end "
+            "of life, which auto-detection does not test. Raise the floor, or name them in "
+            'python-versions to test them; untested-floor = "ignore" silences this'
+        )
 
     def plan(self, options: RunOptions | None = None) -> RunPlan:
         """Create a plan for the test run.

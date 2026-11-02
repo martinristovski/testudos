@@ -320,6 +320,7 @@ def build_versions_json(
     supported: list[SupportedVersion],
     compatible: Callable[[str], bool] | None,
     version_source: VersionSource | None,
+    untested_admitted: list[str] | None = None,
 ) -> dict[str, object]:
     """Build the payload for ``testudos versions --format json``.
 
@@ -333,12 +334,15 @@ def build_versions_json(
             it could not be read
         version_source: Which step of the chain answered, or None when the
             versions were named rather than resolved
+        untested_admitted: The cycles requires-python admits that are too old
+            to be tested
     """
     tested = set(test_versions)
     return {
         "schema": SCHEMA_VERSION,
         "versions": test_versions,
         "version_source": version_source.value if version_source is not None else None,
+        "untested_admitted": list(untested_admitted or []),
         "supported": [
             {
                 "cycle": v.cycle,
