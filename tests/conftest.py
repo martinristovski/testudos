@@ -153,6 +153,18 @@ def no_github_actions(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def no_inherited_xdist_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run every test without a pytest-xdist pool size from outside.
+
+    testudos sets PYTEST_XDIST_AUTO_NUM_WORKERS for the suites it runs, so when
+    it runs this suite (the dogfood job) the variable is already set, and
+    _child_environment() rightly keeps a value it finds. pytest-xdist has read
+    it by the time a test runs, so clearing it here changes nothing else.
+    """
+    monkeypatch.delenv("PYTEST_XDIST_AUTO_NUM_WORKERS", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def local_coverage(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """Run the dev environment's coverage rather than one uv would fetch.
 

@@ -157,6 +157,33 @@ def interrupt_on_termination_signals() -> Iterator[None]:
 
 
 @contextlib.contextmanager
+def deferring_interrupts() -> Iterator[None]:
+    """Hold an interrupt back until the block ends, then deliver it.
+
+    ``subprocess.Popen()`` forks before it returns, so a KeyboardInterrupt
+    raised inside it leaves a running child that no one holds a handle to,
+    leading a session no signal of ours reaches. Spawning inside this block
+    lets the caller bind the process before the interrupt is raised. Every
+    termination signal arrives as SIGINT (see :func:`_interrupt`), so SIGINT is
+    the one to hold. A handler that is not Python's (ignored, or the default)
+    is left alone, as is any thread but the main one.
+    """
+    previous = signal.getsignal(signal.SIGINT)
+    if threading.current_thread() is not threading.main_thread() or not callable(previous):
+        yield
+        return
+
+    pending: list[int] = []
+    signal.signal(signal.SIGINT, lambda signum, _frame: pending.append(signum))
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
+        if pending:
+            signal.raise_signal(signal.SIGINT)
+
+
+@contextlib.contextmanager
 def ignoring_termination_signals() -> Iterator[None]:
     """Hold off SIGTERM and SIGHUP while an interrupted run writes its results.
 
