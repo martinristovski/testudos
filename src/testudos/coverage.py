@@ -607,10 +607,14 @@ def get_combined_coverage_path(working_dir: Path) -> Path:
     return working_dir / COVERAGE_DIR / ".coverage.combined"
 
 
-# What `coverage combine` prints for an input it could not read. It says this
-# and carries on, exiting 0, so it is the only signal that a version was
-# dropped from the combined data.
-_UNCOMBINABLE_PATTERN = re.compile(r"^Couldn't combine data file .+$", re.MULTILINE)
+# What `coverage combine` prints for an input it could not read. It says so
+# and carries on, exiting 0, so this is the only signal that a version was
+# dropped from the combined data. Releases word it differently: up to 7.13 a
+# "Couldn't combine data file X" line per input; later ones a "Couldn't use
+# data file 'X'" warning per input and an "N files errored" tally, which is all
+# that is left when warnings are disabled.
+_UNCOMBINABLE_PATTERN = re.compile(r"^.*Couldn't (?:combine|use) data file .+$", re.MULTILINE)
+_ERRORED_TALLY_PATTERN = re.compile(r"\b(\d+) files? errored\b")
 
 
 def _uncombinable(output: str) -> list[str]:
@@ -622,7 +626,15 @@ def _uncombinable(output: str) -> list[str]:
     Returns:
         One line per skipped input, empty when everything was combined
     """
-    return [match.group(0).strip() for match in _UNCOMBINABLE_PATTERN.finditer(output)]
+    lines = list(
+        dict.fromkeys(match.group(0).strip() for match in _UNCOMBINABLE_PATTERN.finditer(output))
+    )
+    if lines:
+        return lines
+    tally = _ERRORED_TALLY_PATTERN.search(output)
+    if tally and int(tally.group(1)) > 0:
+        return [f"coverage combine could not read {tally.group(1)} of its inputs"]
+    return []
 
 
 def _with_skew_hint(error: str) -> str:

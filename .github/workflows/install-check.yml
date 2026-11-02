@@ -1,0 +1,76 @@
+# testudos as a user installs it: the built wheel, with its declared dependency
+# ranges resolved against today's index rather than uv.lock.
+#
+# Everything else in CI installs from the lockfile, so it cannot see a new
+# release of a dependency breaking testudos (typer 0.26 dropping click, #243)
+# or a floor in pyproject.toml that no longer works. `highest` catches the
+# first, `lowest-direct` the second. It runs weekly as well because upstream
+# drift needs no commit here, and python-publish.yml calls it before anything
+# reaches PyPI.
+
+name: Install check
+
+on:
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: Install (${{ matrix.resolution }}, Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - resolution: highest
+            python: "3.13"
+          - resolution: lowest-direct
+            python: "3.11"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
+
+      - name: Build the wheel
+        run: >-
+          uv build --wheel --python 3.13 --out-dir dist
+          --build-constraint .github/build-constraints.txt --require-hashes
+
+      - name: Install it the way a user would
+        env:
+          RESOLUTION: ${{ matrix.resolution }}
+          PYTHON: ${{ matrix.python }}
+        run: |
+          wheel=$(ls dist/testudos-*.whl)
+          # testudos' declared requirements, passed as direct ones: with only
+          # the wheel direct, `lowest-direct` lowers testudos and nothing else.
+          mapfile -t requirements < <(python3 -c '
+          import tomllib
+          project = tomllib.load(open("pyproject.toml", "rb"))["project"]
+          for r in project["dependencies"] + project["optional-dependencies"]["coverage"]:
+              print("--with=" + r)
+          ')
+          uv tool install --python "$PYTHON" --resolution "$RESOLUTION" \
+            "${requirements[@]}" "testudos[coverage] @ file://$PWD/$wheel"
+          # What was resolved, for the log: the point of this job.
+          uv pip list --python "$(uv tool dir)/testudos/bin/python"
+
+      - name: Smoke test
+        working-directory: .github/smoke-project
+        run: |
+          testudos --help > /dev/null
+          testudos versions --format json --offline
+          testudos run --python 3.12 --dry-run
+          testudos run --python 3.12 --coverage --coverage-fail-under 100 \
+            --junit-xml .testudos/junit --format json --output results.json
+          python3 -c "import json; d = json.load(open('results.json')); assert d['success'], d"
+          test -f .testudos/junit/3.12.xml

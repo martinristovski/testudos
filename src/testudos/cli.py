@@ -11,7 +11,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, ParamSpec
 
-import click
 import typer
 
 from testudos import github, ui
@@ -19,7 +18,9 @@ from testudos.cli_common import (
     EXIT_INTERRUPTED,
     EXIT_USAGE,
     exit_code_for,
+    expect_json,
     fail,
+    report_crash,
     warn_about_config,
     write_json_or_exit,
 )
@@ -50,6 +51,24 @@ from testudos.versions import (
     get_supported_versions_with_source,
 )
 from testudos.workspace import ChangeDetectionError, WorkspaceConfig, changed_packages
+
+
+def _click_exception(name: str) -> type[Exception]:
+    """One of click's exceptions, as the click typer runs on defines it.
+
+    typer 0.26 and later vendor click and no longer depend on it, so
+    ``import click`` either fails or finds a copy whose exceptions typer never
+    raises. ``typer.BadParameter`` exists in every version and subclasses
+    ``UsageError`` and ``ClickException``, so those are read off its MRO.
+    """
+    for cls in typer.BadParameter.__mro__:
+        if cls.__name__ == name:
+            return cls
+    raise ImportError(f"typer.BadParameter does not derive from {name}")
+
+
+_UsageError = _click_exception("UsageError")
+_ClickException = _click_exception("ClickException")
 
 # Create the typer app
 app = typer.Typer(
@@ -621,6 +640,7 @@ def run(
 
     if output is not None and not json_mode:
         fail("--output is only supported with --format json", code=EXIT_USAGE)
+    expect_json(json_mode, output)
 
     if ci_format not in github.CI_FORMATS:
         fail(
@@ -840,6 +860,7 @@ def versions(
     if format not in ("text", "json", "plain"):
         fail(f"Invalid --format '{format}'. Must be 'text', 'json' or 'plain'.", code=EXIT_USAGE)
     json_mode = format == "json"
+    expect_json(json_mode, None)
 
     # This command answers "what would `run` test?", so it has to resolve
     # versions the way `run` does: through a TestRunner, which folds in
@@ -935,22 +956,26 @@ def main(
 
 
 def entrypoint() -> None:
-    """The ``testudos`` console script: ``app``, with usage errors exiting 4.
+    """The ``testudos`` console script: ``app``, with exit codes that say why.
 
     click exits 2 for a usage error -- an unknown option, a bad value --
-    which is the code testudos reports an interrupted run with. Running the
-    app outside click's standalone mode lets this give each its own.
+    which is the code testudos reports an interrupted run with, so the app
+    runs outside click's standalone mode and each gets its own code. An
+    exception nothing else handled is a crash: ``EXIT_ERROR``, never the 1
+    that Python would exit with and CI would read as failing tests.
     """
     try:
         code = app(standalone_mode=False)
-    except click.UsageError as e:
-        e.show()
+    except _UsageError as e:
+        e.show()  # type: ignore[attr-defined]
         sys.exit(EXIT_USAGE)
-    except click.ClickException as e:
-        e.show()
-        sys.exit(e.exit_code)
-    except click.Abort:
+    except _ClickException as e:
+        e.show()  # type: ignore[attr-defined]
+        sys.exit(e.exit_code)  # type: ignore[attr-defined]
+    except typer.Abort:
         sys.exit(EXIT_INTERRUPTED)
+    except Exception as e:  # noqa: BLE001 - the last resort, reported and classified
+        sys.exit(report_crash(e))
     sys.exit(code if isinstance(code, int) else 0)
 
 

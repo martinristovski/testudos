@@ -2,6 +2,7 @@
 
 import json
 import re
+import sys
 from io import StringIO
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -2584,6 +2585,93 @@ class TestExitCodes:
         assert exit_code_for(VersionDataUnavailableError("x")) == 3
         assert exit_code_for(RuntimeError("x")) == 3
         assert exit_code_for(None) == 3
+
+
+class TestCrashes:
+    """An exception nothing handled is testudos failing to run (#249)."""
+
+    @staticmethod
+    def _entry(monkeypatch, *args):
+        from testudos import cli_common
+        from testudos.cli import entrypoint
+
+        monkeypatch.setattr(cli_common, "_json_target", (False, None))
+        monkeypatch.setattr(sys, "argv", ["testudos", *args])
+        with pytest.raises(SystemExit) as exited:
+            entrypoint()
+        return exited.value.code
+
+    def test_a_crash_is_three_not_one(self, monkeypatch, capsys, temp_project, mock_runner):
+        mock_runner.run.side_effect = RuntimeError("boom")
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            code = self._entry(monkeypatch, "run", str(temp_project), "-p", "3.11")
+
+        assert code == 3
+        assert "testudos crashed: RuntimeError: boom" in strip_ansi(capsys.readouterr().err)
+
+    def test_a_crash_under_json_still_writes_the_document(
+        self, monkeypatch, capsys, temp_project, mock_runner
+    ):
+        mock_runner.run.side_effect = RuntimeError("boom")
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            code = self._entry(
+                monkeypatch, "run", str(temp_project), "-p", "3.11", "--format", "json"
+            )
+
+        assert code == 3
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["success"] is False
+        assert "RuntimeError: boom" in payload["error"]
+
+    def test_a_crash_with_output_writes_the_document_there(
+        self, monkeypatch, tmp_path, temp_project, mock_runner
+    ):
+        mock_runner.run.side_effect = RuntimeError("boom")
+        output = tmp_path / "results.json"
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            code = self._entry(
+                monkeypatch,
+                *("run", str(temp_project), "-p", "3.11", "--format", "json", "-o", str(output)),
+            )
+
+        assert code == 3
+        assert json.loads(output.read_text())["success"] is False
+
+    def test_the_usage_error_class_is_the_one_typer_raises(self):
+        """typer 0.26+ vendors click; catching `click.UsageError` caught nothing."""
+        import typer
+
+        from testudos.cli import _ClickException, _UsageError
+
+        assert issubclass(typer.BadParameter, _UsageError)
+        assert issubclass(_UsageError, _ClickException)
+
+    def test_testudos_does_not_import_click(self):
+        """click is not a dependency: typer 0.26+ does not install it."""
+        import ast
+
+        source = Path(__file__).resolve().parent.parent / "src" / "testudos"
+        for module in source.glob("*.py"):
+            for node in ast.walk(ast.parse(module.read_text())):
+                if isinstance(node, ast.Import):
+                    names = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom):
+                    names = [node.module or ""]
+                else:
+                    continue
+                assert not any(n == "click" or n.startswith("click.") for n in names), module
 
 
 class TestChangedSince:

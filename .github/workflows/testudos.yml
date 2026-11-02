@@ -2,9 +2,9 @@
 #
 #   jobs:
 #     test:
-#       uses: martinristovski/testudos/.github/workflows/testudos.yml@v0.44.0
+#       uses: martinristovski/testudos/.github/workflows/testudos.yml@v0.44.2
 #       with:
-#         testudos-version: "0.44.0"
+#         testudos-version: "0.44.2"
 #
 # It resolves the Python matrix once (`testudos versions --format json`) and,
 # with `per-version-jobs: true`, fans it out to one job per version, so each
@@ -20,7 +20,7 @@ on:
   workflow_call:
     inputs:
       testudos-version:
-        description: "testudos version to run, e.g. 0.44.0 (empty: the newest release)"
+        description: "testudos version to run, e.g. 0.44.2 (empty: the newest release)"
         type: string
         default: ""
       working-directory:
