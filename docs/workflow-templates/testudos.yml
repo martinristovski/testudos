@@ -1,0 +1,45 @@
+# A starter workflow for an organisation's `.github` repository: copy this file
+# and testudos.properties.json into its `workflow-templates/` directory, and
+# every repository can add it from Actions -> New workflow. It calls the
+# reusable workflow, so the settings live in one place.
+#
+# Before publishing, set:
+#   - the SHA below to a testudos release commit (tags can be moved), and
+#     testudos-version to that release;
+#   - an organisation variable PYTHON_MATRIX ("3.11 3.12 3.13 3.14"), the
+#     supported Python cycles every project is tested on;
+#   - organisation secrets INDEX_USER / INDEX_TOKEN and index-name, if
+#     packages come from a private index (or delete those lines).
+
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [$default-branch]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: martinristovski/testudos/.github/workflows/testudos.yml@<release-sha> # v0.56.1
+    with:
+      testudos-version: "0.56.1"
+      python-versions: ${{ vars.PYTHON_MATRIX }}
+      # Monorepos: every package, one job each, only what a change reaches.
+      # discover: true
+      # fan-out: package
+      # changed-since: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+      index-name: internal
+      args: |
+        --no-fail-fast
+        --coverage
+      timeout-minutes: 60
+    secrets:
+      index-username: ${{ secrets.INDEX_USER }}
+      index-password: ${{ secrets.INDEX_TOKEN }}
