@@ -1,6 +1,6 @@
 [project]
 name = "testudos"
-version = "0.35.0"
+version = "0.36.0"
 description = "A testing harness for Python packages using uv's isolated environments"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -13,6 +13,8 @@ classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",

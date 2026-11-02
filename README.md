@@ -60,6 +60,9 @@ copy too, pinned to the same version so the data files stay readable.
 
 - Python 3.11 or newer
 - [uv](https://docs.astral.sh/uv/)
+- Linux or macOS. On other platforms testudos runs, but a timeout or an
+  interrupt stops `uv` and can leave the test process it started running, and
+  testudos warns about this when a run starts.
 
 ## How it works
 
@@ -130,6 +133,12 @@ testudos run --verbose                      # more detail (-v)
 testudos run --quiet                        # suppress failed-test output (-q)
 testudos run --dry-run                      # print commands, run nothing (-n)
 ```
+
+Ctrl-C, `SIGTERM` and `SIGHUP` all stop a run the same way: every running
+test process is interrupted, given five seconds to finish its teardown, and
+then killed. testudos exits with code 130. `SIGTERM` is what a cancelled CI
+job, `docker stop` or `timeout(1)` sends, so cancelling a pipeline does not
+leave suites running behind it.
 
 Fail-fast is on by default in sequential mode. Versions it skips are reported
 as `SKIPPED` rather than dropped, so the summary always accounts for every

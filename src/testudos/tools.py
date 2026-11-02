@@ -14,7 +14,9 @@ import contextlib
 import os
 import signal
 import subprocess
-from collections.abc import Sequence
+import threading
+from collections.abc import Iterator, Sequence
+from types import FrameType
 
 # Generous for a `--version` call, and short enough that a tool which hangs
 # fails the check rather than the run. Nothing has started at this point, so
@@ -92,6 +94,67 @@ def terminate_process_group(proc: subprocess.Popen[bytes], *, interrupted: bool 
         # In a finally so a second Ctrl-C landing in the wait above cannot
         # skip it: a tree that ignored the first signal must still be killed.
         signal_group(pgid, signal.SIGKILL)
+
+
+# Signals that ask a run to stop, besides Ctrl-C: SIGTERM is what CI
+# cancellation, `docker stop`, Kubernetes and `timeout(1)` send, and SIGHUP is
+# a closed terminal or SSH session. Absent on Windows.
+TERMINATION_SIGNALS = tuple(
+    getattr(signal, name) for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)
+)
+
+# The termination signal that is stopping this run, once one has arrived.
+_stopping_on: int | None = None
+
+
+def _interrupt(signum: int, _frame: FrameType | None) -> None:
+    """Turn a termination signal into the interrupt every executor handles.
+
+    Test processes lead their own sessions, so a signal sent to testudos never
+    reaches them, and Python's default action for SIGTERM ends testudos on the
+    spot -- which left every running suite orphaned. Ctrl-C already stops a
+    run cleanly on every path: the sync executor catches KeyboardInterrupt and
+    the async ones are cancelled by asyncio.run()'s own SIGINT handler. Raising
+    SIGINT puts a termination signal on that same path rather than a second
+    one. Repeats are ignored: the cleanup is bounded, and a second signal
+    landing in it would only skip the graceful stop.
+    """
+    global _stopping_on
+    if _stopping_on is not None:
+        return
+    _stopping_on = signum
+    signal.raise_signal(signal.SIGINT)
+
+
+@contextlib.contextmanager
+def interrupt_on_termination_signals() -> Iterator[None]:
+    """Stop a run on SIGTERM or SIGHUP the way Ctrl-C stops it.
+
+    A signal that is already ignored (SIGHUP under ``nohup``) or already
+    handled by an embedding application is left alone. SIGINT itself is
+    re-enabled if it was inherited ignored, as it is for a background job
+    started by a non-interactive shell: the translation needs it, and so does
+    asyncio.run(), which installs its cancelling handler only over the default.
+    """
+    global _stopping_on
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    previous: dict[int, signal.Handlers] = {}
+    if signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
+        previous[signal.SIGINT] = signal.SIG_IGN
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+    for sig in TERMINATION_SIGNALS:
+        if signal.getsignal(sig) is signal.SIG_DFL:
+            previous[sig] = signal.SIG_DFL
+            signal.signal(sig, _interrupt)
+    try:
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        _stopping_on = None
 
 
 def tool_available(command: str, *, timeout: float = TOOL_CHECK_TIMEOUT) -> bool:

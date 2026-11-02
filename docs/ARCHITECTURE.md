@@ -326,6 +326,20 @@ inherited pipes — which made `await proc.wait()` block forever and turned the
 timeout into the hang it was meant to prevent. Every wait on that path is
 bounded for the same reason.
 
+The same session that makes the tree signallable also hides it from signals
+sent to testudos. Ctrl-C is forwarded explicitly on every path, and
+`tools.interrupt_on_termination_signals()`, held by the CLI for the whole
+command, turns `SIGTERM` and `SIGHUP` into a `SIGINT` so they take that same
+path rather than a second one: the sync executor catches `KeyboardInterrupt`,
+and `asyncio.run()`'s own handler cancels the async ones. Without it, Python's
+default action for `SIGTERM` ended testudos at once and orphaned every running
+suite -- the signal a cancelled CI job, `docker stop` and `timeout(1)` send.
+A signal that is already ignored (`SIGHUP` under `nohup`) is left ignored.
+
+Process groups are POSIX. Elsewhere only `uv` itself can be killed, so a
+timeout can leave the interpreter it started running; testudos supports Linux
+and macOS, and warns at the start of a run on anything else.
+
 A timed-out version still reports what the suite printed before it was
 stopped, on both paths — usually the only clue to where it hung. The async
 executor reads the two pipes into buffers it owns rather than calling
@@ -550,6 +564,8 @@ worse than no exception type.
 | 2026-10 | Python 3.11+ | 3.10 reached end of life on 2026-10-01, the reason for supporting it was that it had not, and testudos tests only supported cycles. Dropping it removed `tomli` and its import shims. Testing a project on 3.10 still works: uv supplies the interpreter. |
 | 2026-10 | Messages are plain text, never markup | `print_error`/`print_warning` are almost always handed an exception, a path or a tool's output. Rendered as markup, `[tool.testudos]` vanished as a style tag, and the markup that testudos itself wrote leaked into the JSON error document. |
 | 2026-10 | Config warnings are printed by the CLI | `warnings.warn` named a testudos source line instead of the pyproject.toml, printed once per typo however many packages shared it, and was silenced by `PYTHONWARNINGS=ignore`. `config` cannot print -- it sits below the presentation layer -- so it records them and the CLI reports them. |
+| 2026-11 | SIGTERM and SIGHUP stop a run like Ctrl-C | Test processes lead their own sessions, so a signal to testudos never reaches them; Python's default SIGTERM action orphaned every running suite. Translating to SIGINT reuses the cleanup Ctrl-C already has on every path. |
+| 2026-11 | Linux and macOS only | Process-group termination is POSIX. On Windows a timeout stops `uv` but not the interpreter it forks, so the platform is declared unsupported and a run there warns, rather than shipping a partial tree-kill. |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---
