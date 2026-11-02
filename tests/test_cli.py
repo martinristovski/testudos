@@ -2816,3 +2816,90 @@ class TestAnInterruptedRunReportsWhatFinished:
         assert alpha["3.11"]["success"] is True
         assert alpha["3.12"]["interrupted"] is True
         assert all(r["interrupted"] for r in payload["packages"]["beta"]["results"].values())
+
+
+class TestPlan:
+    """`testudos plan` emits the matrix a run would test (#261)."""
+
+    @pytest.fixture
+    def workspace(self, tmp_path, monkeypatch):
+        for name in ("alpha", "beta"):
+            pkg = tmp_path / name
+            pkg.mkdir()
+            (pkg / "pyproject.toml").write_text(
+                f'[project]\nname = "{name}"\nversion = "0"\nrequires-python = ">=3.11"\n'
+            )
+        monkeypatch.chdir(tmp_path)
+        return tmp_path
+
+    def test_one_entry_per_package_and_version(self, workspace):
+        result = runner.invoke(app, ["plan", "--discover", "-p", "3.12", "-p", "3.13"])
+
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout) == {
+            "include": [
+                {"package": "alpha", "path": "alpha", "python": "3.12", "id": "alpha-3.12"},
+                {"package": "alpha", "path": "alpha", "python": "3.13", "id": "alpha-3.13"},
+                {"package": "beta", "path": "beta", "python": "3.12", "id": "beta-3.12"},
+                {"package": "beta", "path": "beta", "python": "3.13", "id": "beta-3.13"},
+            ]
+        }
+
+    def test_one_entry_per_package(self, workspace):
+        result = runner.invoke(
+            app, ["plan", "--discover", "-p", "3.12", "-p", "3.13", "--matrix", "package"]
+        )
+
+        entries = json.loads(result.stdout)["include"]
+        assert [(e["package"], e["python"], e["versions"]) for e in entries] == [
+            ("alpha", "all", "3.12 3.13"),
+            ("beta", "all", "3.12 3.13"),
+        ]
+
+    def test_too_many_jobs_falls_back_to_packages(self, workspace, monkeypatch):
+        monkeypatch.setattr("testudos.cli.GITHUB_MATRIX_LIMIT", 3)
+
+        result = runner.invoke(app, ["plan", "--discover", "-p", "3.12", "-p", "3.13"])
+
+        assert [e["python"] for e in json.loads(result.stdout)["include"]] == ["all", "all"]
+        assert "GitHub's limit" in strip_ansi(result.stderr)
+
+    def test_nothing_affected_is_an_empty_matrix(self, workspace):
+        impact = ChangeImpact([], [workspace / "alpha", workspace / "beta"])
+        with patch("testudos.cli.change_impact", return_value=impact):
+            result = runner.invoke(app, ["plan", "--discover", "--changed-since", "main"])
+
+        assert result.exit_code == 0
+        assert json.loads(result.stdout) == {"include": []}
+
+    def test_the_json_format_says_what_was_left_out(self, workspace):
+        impact = ChangeImpact(
+            [workspace / "alpha"],
+            [workspace / "beta"],
+            {(workspace / "alpha").resolve(): "alpha/x.py changed"},
+        )
+        with patch("testudos.cli.change_impact", return_value=impact):
+            result = runner.invoke(
+                app,
+                ["plan", "--discover", "-p", "3.12", "--changed-since", "main", "--format", "json"],
+            )
+
+        payload = json.loads(result.stdout)
+        assert payload["packages"] == [{"name": "alpha", "path": "alpha", "versions": ["3.12"]}]
+        assert payload["not_affected"] == ["beta"]
+        assert payload["affected_by"] == {"alpha": "alpha/x.py changed"}
+        assert payload["matrix"]["include"][0]["id"] == "alpha-3.12"
+
+    def test_a_package_that_cannot_be_planned_fails(self, workspace):
+        (workspace / "beta" / "pyproject.toml").write_text(
+            '[project]\nname = "beta"\nrequires-python = ">=3.11"\n'
+            "[tool.testudos]\ntimeout = true\n"
+        )
+
+        result = runner.invoke(app, ["plan", "--discover", "-p", "3.12"])
+
+        assert result.exit_code == 4
+        assert json.loads(result.stdout)["success"] is False
+
+    def test_an_unknown_granularity_is_a_usage_error(self, workspace):
+        assert runner.invoke(app, ["plan", "--matrix", "nope"]).exit_code == 4

@@ -163,6 +163,7 @@ CI it also prints JSON or a plain list:
 ```bash
 testudos versions --format json     # {"versions": [...], "version_source": "api", "supported": [...]}
 testudos versions --format plain    # 3.11 3.12 3.13 3.14
+testudos plan --discover             # a GitHub Actions matrix: one entry per package and version
 uv python install $(testudos versions --format plain)
 ```
 
@@ -398,11 +399,11 @@ The shortest setup is the reusable workflow this repository publishes:
 ```yaml
 jobs:
   test:
-    uses: martinristovski/testudos/.github/workflows/testudos.yml@v0.45.0
+    uses: martinristovski/testudos/.github/workflows/testudos.yml@v0.49.0
     with:
-      testudos-version: "0.45.0"
+      testudos-version: "0.49.0"
       args: --no-fail-fast --coverage --coverage-fail-under 80
-      # per-version-jobs: true    # one job, and one check, per Python version
+      # fan-out: package-version  # one job, and one check, per package and version
 ```
 
 It resolves the matrix with `--strict-versions`, uses uv-managed interpreters,
@@ -448,9 +449,9 @@ With a private index and a central matrix:
 ```yaml
 jobs:
   test:
-    uses: martinristovski/testudos/.github/workflows/testudos.yml@<sha>  # v0.45.0
+    uses: martinristovski/testudos/.github/workflows/testudos.yml@<sha>  # v0.49.0
     with:
-      testudos-version: "0.45.0"
+      testudos-version: "0.49.0"
       python-versions: ${{ vars.PYTHON_MATRIX }}
       index-name: internal
       env: |
@@ -462,15 +463,24 @@ jobs:
 
 Pin the workflow by commit SHA rather than tag: a tag can be moved.
 
-For a monorepo:
+For a monorepo, fan out to one job per package and Python version, testing
+only what a change reaches:
 
 ```yaml
     with:
       working-directory: .
-      args: --discover --no-fail-fast
+      discover: true
+      fan-out: package-version     # or `package`: one job per package
       # The PR's base on pull requests; the previous tip on a push.
       changed-since: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
 ```
+
+The plan job runs `testudos plan`, which selects packages exactly as a run
+does, and each matrix job runs `testudos run <package> --python <version>`.
+When a change reaches nothing, the test job is skipped. GitHub caps a matrix at
+256 jobs; past that the plan falls back to one job per package and says so.
+`fan-out: none` (the default) is one job for everything; `per-version-jobs:
+true` still works and means `fan-out: package-version`.
 
 The same in a job of your own:
 
@@ -486,42 +496,50 @@ test:
     - uses: actions/checkout@<sha>
     - uses: astral-sh/setup-uv@<sha>
       with: { enable-cache: true }
-    - run: uvx testudos@0.45.0 run --parallel --no-fail-fast --junit-xml .testudos/junit
+    - run: uvx testudos@0.49.0 run --parallel --no-fail-fast --junit-xml .testudos/junit
 ```
 
-Or one job per Python version, so each is its own check and can be re-run on
-its own:
+Or fan out in a workflow of your own, one job per package and Python version,
+so each is its own check and can be re-run on its own:
 
 ```yaml
 plan:
   runs-on: ubuntu-latest
-  outputs: { versions: "${{ steps.p.outputs.versions }}" }
+  outputs: { matrix: "${{ steps.p.outputs.matrix }}" }
   steps:
     - uses: actions/checkout@<sha>
+      with: { fetch-depth: 0 }                 # for --changed-since
     - uses: astral-sh/setup-uv@<sha>
     - id: p
-      run: echo "versions=$(uvx testudos@0.45.0 versions --format json --strict-versions | jq -c .versions)" >> "$GITHUB_OUTPUT"
+      run: echo "matrix=$(uvx testudos@0.49.0 plan --discover --strict-versions --changed-since origin/main)" >> "$GITHUB_OUTPUT"
 test:
   needs: plan
+  if: fromJSON(needs.plan.outputs.matrix).include[0] != null   # nothing to test
   runs-on: ubuntu-latest
   strategy:
     fail-fast: false
-    matrix: { python: "${{ fromJSON(needs.plan.outputs.versions) }}" }
+    matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+  name: Test (${{ matrix.package }}, Python ${{ matrix.python }})
   steps:
     - uses: actions/checkout@<sha>
     - uses: astral-sh/setup-uv@<sha>
       with: { enable-cache: true }
-    - run: uvx testudos@0.45.0 run --python ${{ matrix.python }} --locked
+    - run: uvx testudos@0.49.0 run ${{ matrix.path }} --python ${{ matrix.python }} --locked
 ```
+
+`testudos plan` prints `{"include": [{"package", "path", "python", "id"}, ...]}`
+-- `--matrix package` makes it one entry per package, with `python: all` -- and
+`--format json` adds the packages, their versions and what `--changed-since`
+left out.
 
 Whatever the CI system:
 
-- **Pin testudos** (`uvx testudos@0.45.0`): every change merged here is
+- **Pin testudos** (`uvx testudos@0.49.0`): every change merged here is
   published, so an unpinned install changes under you. Pin its dependencies
   as well, with the constraints file the release publishes:
   `uvx --constraints
-  https://github.com/martinristovski/testudos/releases/download/v0.45.0/constraints.txt
-  --from 'testudos[coverage]==0.45.0' testudos`. The `coverage` extra is
+  https://github.com/martinristovski/testudos/releases/download/v0.49.0/constraints.txt
+  --from 'testudos[coverage]==0.49.0' testudos`. The `coverage` extra is
   needed for `--coverage`, or the run stops before it starts because nothing
   can combine the data.
 - **Pin uv** (`astral-sh/setup-uv` with `version:`, or `[tool.uv]

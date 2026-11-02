@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.49.0] - 2026-11-02
+
+### Added
+- `testudos plan`: the CI matrix a run would test, as
+  `{"include": [{"package", "path", "python", "id"}, ...]}` for
+  `strategy.matrix`. It selects packages exactly as `run` does -- named,
+  `--discover`ed, narrowed by `--changed-since` -- one entry per package and
+  Python version, or per package with `--matrix package`. Past GitHub's 256-job
+  limit it falls back to one entry per package. `--format json` adds the
+  packages, their versions and what `--changed-since` left out (#261).
+- The reusable workflow's `fan-out` input (`none`, `package`,
+  `package-version`) runs `testudos plan` in the plan job and one test job per
+  entry, with a `discover` input to go with it; a change that reaches nothing
+  skips the test job. `per-version-jobs: true` still works and now means
+  `fan-out: package-version`, for monorepos too (#261).
+- CI calls the reusable workflow a second time, fanned out, so the plan path
+  is exercised on every pull request.
+
 ## [0.48.0] - 2026-11-02
 
 ### Added
