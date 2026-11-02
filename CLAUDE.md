@@ -200,3 +200,6 @@ with `--with`. This project uses it for `pytest-asyncio` and `pytest-cov`.
 - The API is endoflife.date **v1** (`/api/v1/products/python`). v0
   (`/api/python.json`) is deprecated; do not go back to it
 - Respects `NO_COLOR` and `FORCE_COLOR` environment variables
+- Supported on Linux and macOS only: termination relies on POSIX process groups.
+  `SIGTERM` / `SIGHUP` are turned into `SIGINT` by
+  `tools.interrupt_on_termination_signals()`, so every stop takes the Ctrl-C path

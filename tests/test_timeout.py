@@ -23,6 +23,8 @@ import asyncio
 import contextlib
 import os
 import signal
+import subprocess
+import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -38,6 +40,7 @@ from testudos.executor import (
     run_tests_sequential_async,
 )
 from testudos.runner import RunPlan
+from testudos.tools import interrupt_on_termination_signals
 
 pytestmark = pytest.mark.skipif(
     os.name != "posix", reason="process-group termination is POSIX-only"
@@ -460,3 +463,89 @@ class TestTimeoutIsStillOptional:
         assert result.success is True
         assert result.return_code == 0
         assert "ran" in (result.output or "")
+
+
+# A stub that answers the pre-flight `uv --version` and otherwise behaves like
+# UV_WAITS, so the whole CLI can run against it.
+UV_FOR_THE_CLI = (
+    "#!/bin/sh\n"
+    'if [ "$1" = "--version" ]; then echo "uv 0.0.0"; exit 0; fi\n'
+    '( while true; do echo tick >> "{marker}"; sleep 0.05; done ) &\n'
+    "sleep {lifetime}\n"
+)
+
+
+class TestTerminationSignalsStopTheRun:
+    """SIGTERM and SIGHUP stop a run the way Ctrl-C does (#204).
+
+    Test processes lead their own sessions, so a signal sent to testudos never
+    reaches them. Before testudos handled these, Python's default action ended
+    testudos at once and left every running suite orphaned -- which is what a
+    cancelled CI job, `docker stop` or `timeout(1)` produced.
+    """
+
+    @pytest.mark.parametrize(
+        ("signum", "mode"),
+        [
+            (signal.SIGTERM, "--no-parallel"),
+            (signal.SIGTERM, "--parallel"),
+            (signal.SIGHUP, "--no-parallel"),
+        ],
+    )
+    def test_signal_kills_the_tree(
+        self, tmp_path: Path, stub_uv: StubFactory, signum: int, mode: str
+    ):
+        marker = stub_uv(UV_FOR_THE_CLI)
+        project = tmp_path / "project"
+        project.mkdir()
+
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "from testudos.cli import app; app()",
+                "run",
+                str(project),
+                mode,
+                "-p",
+                "3.11",
+                "-p",
+                "3.12",
+                "--format",
+                "json",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            deadline = time.monotonic() + 30
+            while not marker.exists():
+                assert proc.poll() is None, "testudos exited before the suite started"
+                assert time.monotonic() < deadline, "the stub never ran; is it on PATH?"
+                time.sleep(0.05)
+
+            proc.send_signal(signum)
+            returncode = proc.wait(timeout=30)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+        assert returncode == 130
+        assert_tree_is_dead(marker)
+
+    def test_handlers_are_restored(self):
+        before = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP)}
+
+        with interrupt_on_termination_signals():
+            assert signal.getsignal(signal.SIGTERM) is not before[signal.SIGTERM]
+
+        assert {sig: signal.getsignal(sig) for sig in before} == before
+
+    def test_an_ignored_signal_stays_ignored(self):
+        """SIGHUP under nohup is ignored on purpose; that is not overridden."""
+        previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        try:
+            with interrupt_on_termination_signals():
+                assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+        finally:
+            signal.signal(signal.SIGHUP, previous)

@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.36.0] - 2026-11-02
+
+### Fixed
+- `SIGTERM` and `SIGHUP` stop a run the way Ctrl-C does: every running test
+  process is interrupted, given its grace period, then killed, and testudos
+  exits 130. Test processes lead their own sessions, so a signal sent to
+  testudos never reached them, and Python's default `SIGTERM` action ended
+  testudos at once -- a cancelled CI job, `docker stop`, a Kubernetes eviction
+  or `timeout(1)` left every running suite behind (#204). A signal that is
+  already ignored, such as `SIGHUP` under `nohup`, stays ignored.
+
+### Changed
+- testudos declares Linux and macOS as its supported platforms, in the README
+  and the package classifiers. Elsewhere a run starts with a warning that a
+  timeout or an interrupt stops `uv` but can leave the test process it started
+  running (#226).
+
 ## [0.35.0] - 2026-10-24
 
 ### Fixed

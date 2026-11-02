@@ -46,6 +46,7 @@ from testudos.output import (
     build_run_result_json,
 )
 from testudos.runner import RunOptions, RunPlan, TestRunner
+from testudos.tools import HAVE_PROCESS_GROUPS, interrupt_on_termination_signals
 from testudos.ui import (
     ParallelProgressDisplay,
     configure_console,
@@ -634,6 +635,15 @@ def run(
     if output is not None and not json_mode:
         fail("--output is only supported with --format json")
 
+    # testudos is supported on Linux and macOS. Elsewhere the tree under `uv`
+    # cannot be signalled as a group, so a timeout or an interrupt stops `uv`
+    # and can leave the interpreter it started still running the suite.
+    if not HAVE_PROCESS_GROUPS and not dry_run:
+        print_warning(
+            "testudos supports Linux and macOS. On this platform a timeout or an "
+            "interrupt stops uv but can leave the test process it started running."
+        )
+
     # Checked before anything runs. The config schema rejects an unknown
     # format at load time, but the flag was only read once reporting began --
     # after the whole suite had run -- and an unknown format then ended the
@@ -1039,6 +1049,7 @@ def versions(
 # Coverage subcommand group
 @app.callback()
 def main(
+    ctx: typer.Context,
     color: Annotated[
         bool | None,
         typer.Option(
@@ -1065,6 +1076,9 @@ def main(
     """
     configure_console(color=color)
     ui.set_debug(debug if debug is not None else _debug_from_env())
+    # Held for the whole command and released when it ends, so a SIGTERM from
+    # a cancelled CI job stops the test processes instead of orphaning them.
+    ctx.with_resource(interrupt_on_termination_signals())
 
 
 if __name__ == "__main__":

@@ -522,6 +522,22 @@ class TestRunCommand:
             assert result.exit_code == 1
             assert "uv not found" in result.stderr
 
+    def test_run_warns_without_process_groups(self, temp_project):
+        """Off Linux and macOS, a timeout cannot take the test process down (#226)."""
+        with (
+            patch("testudos.cli.HAVE_PROCESS_GROUPS", False),
+            patch("testudos.cli.check_uv_available", return_value=False),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project)])
+
+        assert "testudos supports Linux and macOS" in strip_ansi(result.stderr)
+
+    def test_run_does_not_warn_with_process_groups(self, temp_project):
+        with patch("testudos.cli.check_uv_available", return_value=False):
+            result = runner.invoke(app, ["run", str(temp_project)])
+
+        assert "supports Linux and macOS" not in strip_ansi(result.stderr)
+
     def test_run_version_resolution_error(self, temp_project):
         """Test error during version resolution."""
         with (
