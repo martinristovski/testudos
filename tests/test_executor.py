@@ -1775,3 +1775,68 @@ class TestSetupPlanning:
     )
     def test_the_probe_output_is_parsed(self, stdout, expected):
         assert testudos_executor._probed_python(stdout) == expected
+
+
+class TestCredentialsAreNeverRendered:
+    """An index URL's credentials stay out of every rendering (#252)."""
+
+    SECRET = "s3cr3t-token"
+
+    def _plan(self, tmp_path, **kwargs):
+        from testudos.executor import RunPlan
+
+        return RunPlan(versions=["3.12"], working_dir=tmp_path, setup=True, **kwargs)
+
+    def test_the_argv_keeps_them(self, tmp_path):
+        plan = self._plan(tmp_path, default_index=f"https://__token__:{self.SECRET}@pypi.x/simple")
+
+        assert f"https://__token__:{self.SECRET}@pypi.x/simple" in plan.command_args[0]
+
+    def test_the_renderings_do_not(self, tmp_path):
+        plan = self._plan(
+            tmp_path,
+            default_index=f"https://__token__:{self.SECRET}@pypi.x/simple",
+            index=[f"https://{self.SECRET}@extra.x/simple"],
+            test_dependencies=[f"pkg @ git+https://oauth2:{self.SECRET}@git.x/r.git@main"],
+            test_args=[f"--db=postgres://u:{self.SECRET}@db/x"],
+        )
+
+        rendered = " ".join([*plan.commands, *plan.setup_commands, *plan.unpinned_dependencies])
+        assert self.SECRET not in rendered
+        assert "https://****@pypi.x/simple" in rendered
+
+    def test_the_dry_run_json_does_not(self, tmp_path):
+        import json
+
+        from testudos.output import build_dry_run_json
+
+        plan = self._plan(
+            tmp_path,
+            default_index=f"https://__token__:{self.SECRET}@pypi.x/simple",
+            test_args=[f"--db=postgres://u:{self.SECRET}@db/x"],
+        )
+
+        assert self.SECRET not in json.dumps(build_dry_run_json(plan))
+
+    def test_a_validation_error_does_not(self, tmp_path):
+        from testudos.executor import CommandValidationError
+
+        with pytest.raises(CommandValidationError) as raised:
+            self._plan(tmp_path, default_index=f"ftp://u:{self.SECRET}@pypi.x/simple")
+
+        assert self.SECRET not in str(raised.value)
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("https://u:p@h/x", "https://****@h/x"),
+            ("git+https://tok@h/r.git@main", "git+https://****@h/r.git@main"),
+            ("https://github.com/org/repo.git@main", "https://github.com/org/repo.git@main"),
+            ("pkg @ https://h/x.whl", "pkg @ https://h/x.whl"),
+            ("a https://u:p@h b http://v@k", "a https://****@h b http://****@k"),
+        ],
+    )
+    def test_redaction(self, text, expected):
+        from testudos.executor import redact_credentials
+
+        assert redact_credentials(text) == expected

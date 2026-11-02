@@ -602,6 +602,13 @@ plan time. What is checked, and why:
 | index URLs, `--find-links` | yes | become values of uv flags |
 | `test-dependencies` | yes | become `--with` values, so they must look like requirements |
 
+Credentials in a URL never reach a rendering. `redact_credentials()` writes
+every `scheme://userinfo@` as `scheme://****@` in what is displayed or
+serialised -- `RunPlan.commands` and `setup_commands`, the dry-run table and
+JSON, validation errors -- while `command_args`, the argv that runs, keeps
+them (#252). GitHub masks a secret in the log, not in an uploaded JSON
+artifact, and not a value that reached the job some other way.
+
 Test arguments are not filtered for shell metacharacters. Nothing can reach a
 shell, and such a filter rejects every argument containing a `$` —
 `--ignore-glob='*$py.class'`, a `-W` filter whose message regex is anchored,

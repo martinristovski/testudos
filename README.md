@@ -372,6 +372,13 @@ testudos run --no-index --find-links /path/to/wheels
 testudos run --index-strategy first-index
 ```
 
+Keep credentials out of the URLs. uv reads them from the environment for an
+index the project names in `[[tool.uv.index]]` (`UV_INDEX_<NAME>_USERNAME`,
+`UV_INDEX_<NAME>_PASSWORD`), from `.netrc`, or from a keyring, and testudos
+passes the environment through. A URL with credentials in it still works, but
+anywhere testudos renders a command or a URL -- `--dry-run`, the JSON
+document, error messages -- its userinfo is written `****`.
+
 ### Colour
 
 ```bash

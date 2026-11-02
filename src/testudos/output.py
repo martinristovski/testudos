@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from testudos.coverage import CoverageResult
-from testudos.executor import TestResult
+from testudos.executor import TestResult, redact_credentials
 from testudos.python_version import version_sort_key
 from testudos.runner import RunPlan
 from testudos.versions import SupportedVersion, VersionSource
@@ -281,8 +281,8 @@ def build_dry_run_json(
         "schema": SCHEMA_VERSION,
         "dry_run": True,
         "versions": plan.versions,
-        "test_command": plan.test_command,
-        "test_args": plan.test_args,
+        "test_command": redact_credentials(plan.test_command),
+        "test_args": [redact_credentials(arg) for arg in plan.test_args],
         "working_dir": str(plan.working_dir),
         "parallel": plan.parallel,
         "max_jobs": plan.max_jobs,

@@ -214,6 +214,29 @@ def _names_a_file(program: str) -> bool:
 DANGEROUS_ARG_PATTERN = re.compile(r"[`$]|\$\(|;\s*[a-zA-Z]|&&|\|\|")
 
 
+# The userinfo of a URL: `https://user:token@host`, `git+https://token@host`.
+# A slash before the `@` means it is in the path (`repo.git@main`), not here.
+_URL_USERINFO = re.compile(r"(?P<scheme>\b[A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@")
+
+
+def redact_credentials(text: str) -> str:
+    """Replace the credentials in every URL in ``text`` with ``****``.
+
+    For whatever renders a command, a URL or an error about one: dry-run
+    output, the JSON payload, validation messages. The argv that runs is
+    never redacted. The whole userinfo goes, username included, since a
+    token is as often the username (``https://<token>@host``) as the
+    password.
+
+    Args:
+        text: A command line, URL or message
+
+    Returns:
+        The text with every ``scheme://userinfo@`` written ``scheme://****@``
+    """
+    return _URL_USERINFO.sub(r"\g<scheme>****@", text)
+
+
 def validate_version(version: str) -> str:
     """Validate a Python version request.
 
@@ -335,7 +358,8 @@ def validate_test_dependency(requirement: str) -> str:
     except InvalidRequirement as e:
         if not _looks_like_a_path_or_url(value):
             raise CommandValidationError(
-                f"Test dependency '{value}' is not a valid requirement: {e}. "
+                f"Test dependency '{redact_credentials(value)}' is not a valid requirement: "
+                f"{redact_credentials(str(e))}. "
                 "Expected something like 'pytest-asyncio', 'pytest-cov>=7', "
                 "'pkg @ git+https://host/repo.git@main#subdirectory=libs/pkg', "
                 "or a path to a wheel."
@@ -426,9 +450,13 @@ def validate_index_url(url: str) -> str:
         CommandValidationError: If the URL is invalid
     """
     if not url.startswith(("http://", "https://")):
-        raise CommandValidationError(f"Index URL must start with http:// or https://, got: {url}")
+        raise CommandValidationError(
+            f"Index URL must start with http:// or https://, got: {redact_credentials(url)}"
+        )
     if DANGEROUS_ARG_PATTERN.search(url):
-        raise CommandValidationError(f"Index URL contains potentially dangerous characters: {url}")
+        raise CommandValidationError(
+            f"Index URL contains potentially dangerous characters: {redact_credentials(url)}"
+        )
     return url
 
 
@@ -446,7 +474,7 @@ def validate_find_links(path: str) -> str:
     """
     if DANGEROUS_ARG_PATTERN.search(path):
         raise CommandValidationError(
-            f"Find-links path contains potentially dangerous characters: {path}"
+            f"Find-links path contains potentially dangerous characters: {redact_credentials(path)}"
         )
     return path
 
@@ -869,10 +897,13 @@ class RunPlan:
         # it to an absolute path once, here.
         self.working_dir = self.working_dir.resolve()
         self.command_args = [build_test_command(self, version) for version in self.versions]
-        self.commands = [shlex.join(args) for args in self.command_args]
+        # Renderings, for display and the JSON payload: an index URL with
+        # credentials in it is redacted here, and only here; the argv is not.
+        self.commands = [redact_credentials(shlex.join(args)) for args in self.command_args]
         if self.setup:
             self.setup_commands = [
-                shlex.join(build_setup_command(self, version)) for version in self.versions
+                redact_credentials(shlex.join(build_setup_command(self, version)))
+                for version in self.versions
             ]
 
     def setup_command_for(self, version: str) -> list[str]:
@@ -894,7 +925,7 @@ class RunPlan:
         program = validate_test_command(self.test_command)[0]
         if program not in PYTHON_COMMANDS and not _names_a_file(program):
             requirements.insert(0, program)
-        return [r for r in requirements if _is_unpinned(r)]
+        return [redact_credentials(r) for r in requirements if _is_unpinned(r)]
 
     def command_for(self, version: str) -> list[str]:
         """Return the argv to execute for one Python version.
