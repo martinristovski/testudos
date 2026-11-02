@@ -16,6 +16,7 @@ from testudos.executor import (
     TestResult,
     TestStatus,
     make_limiter,
+    resolve_flag,
     resolve_max_concurrency,
     resolve_timeout,
 )
@@ -403,6 +404,34 @@ class MultiPackageRunner:
         """
         return resolve_max_concurrency(options.max_concurrency)
 
+    def concurrent_demand(self, options: RunOptions) -> int:
+        """How many suites this workspace would run at once with no ceiling.
+
+        Each package overlaps its versions when it runs them in parallel
+        (bounded by its jobs) and runs one at a time otherwise; packages
+        overlap with each other up to the package jobs, the largest first.
+        The ceiling then caps this, and the result sizes pytest-xdist so the
+        suites share the CPUs rather than each claiming all of them.
+
+        Args:
+            options: The run options the workspace will be run with
+        """
+        self._ensure_initialized()
+        per_package = []
+        for ctx in self._contexts.values():
+            if ctx.runner is None or not ctx.versions:
+                continue
+            count = len(ctx.versions)
+            parallel = resolve_flag(options.parallel, ctx.config.parallel)
+            jobs = options.max_jobs if options.max_jobs is not None else ctx.config.max_jobs
+            per_package.append(min(count, jobs or count) if parallel else 1)
+        if not per_package:
+            return 1
+        if not self.config.parallel_packages:
+            return max(per_package)
+        overlapping = self.config.max_package_workers or len(per_package)
+        return sum(sorted(per_package, reverse=True)[:overlapping])
+
     async def run_all_async(
         self,
         options: RunOptions,
@@ -425,7 +454,8 @@ class MultiPackageRunner:
         # saw each other, so twenty packages of four versions asked for
         # eighty simultaneous environment builds. Every package runs under
         # this one, so the ceiling holds whatever the workspace looks like.
-        limiter = make_limiter(self.max_concurrency(options))
+        limit = self.max_concurrency(options)
+        limiter = make_limiter(limit, slots=self.concurrent_demand(options))
 
         if self.config.parallel_packages:
             return await self._run_packages_parallel(options, on_status_change, limiter)

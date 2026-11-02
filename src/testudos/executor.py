@@ -174,14 +174,67 @@ def resolve_max_concurrency(*values: int | None) -> int:
     return default_max_concurrency()
 
 
-def make_limiter(limit: int) -> asyncio.Semaphore:
+class Limiter(asyncio.Semaphore):
+    """The run's ceiling on concurrent ``uv`` processes.
+
+    Attributes:
+        slots: How many processes the run will really have in flight at once,
+            when the caller knows: the ceiling, or less when the run has
+            fewer versions to overlap. It sizes pytest-xdist (see
+            :func:`xdist_workers`); None leaves each executor to work it out
+            from its own plan.
+    """
+
+    def __init__(self, limit: int, slots: int | None = None) -> None:
+        super().__init__(limit)
+        self.slots = slots
+
+
+def make_limiter(limit: int, slots: int | None = None) -> Limiter:
     """Create the semaphore that bounds concurrent ``uv`` processes.
 
     One of these is shared by every level of a run — see
     :func:`run_tests_parallel_async` for why the per-level semaphores are
     not enough on their own.
+
+    Args:
+        limit: The ceiling
+        slots: How many processes the run will really overlap, if known
     """
-    return asyncio.Semaphore(limit)
+    return Limiter(limit, None if slots is None else max(1, min(limit, slots)))
+
+
+# The variable pytest-xdist reads for `-n auto` and `-n logical`.
+XDIST_WORKERS_ENV = "PYTEST_XDIST_AUTO_NUM_WORKERS"
+
+
+def xdist_workers(slots: int) -> int:
+    """How many pytest-xdist workers each of ``slots`` concurrent suites gets.
+
+    `-n auto` sizes the pool to every CPU, and testudos runs several suites at
+    once, so four versions on four CPUs ran sixteen busy workers: slower, and
+    timing-sensitive tests flake. The CPUs are shared out instead.
+    """
+    return max(1, (_usable_cpus() or FALLBACK_MAX_CONCURRENCY) // max(1, slots))
+
+
+def _child_environment(slots: int) -> dict[str, str]:
+    """The environment a test process runs in: this one, with xdist sized.
+
+    A value the user set is theirs and left alone.
+    """
+    env = dict(os.environ)
+    env.setdefault(XDIST_WORKERS_ENV, str(xdist_workers(slots)))
+    return env
+
+
+def plan_slots(plan: RunPlan) -> int:
+    """How many of a plan's versions run at once when it runs on its own."""
+    if not plan.parallel or not plan.versions:
+        return 1
+    return max(
+        1, min(plan.max_concurrency, plan.max_jobs or len(plan.versions), len(plan.versions))
+    )
 
 
 class CommandValidationError(ValueError):
@@ -1255,7 +1308,9 @@ def prepare_coverage_run(working_dir: Path) -> None:
     write_run_config(working_dir)
 
 
-def run_single_test(plan: RunPlan, version: str, *, capture_output: bool = False) -> TestResult:
+def run_single_test(
+    plan: RunPlan, version: str, *, capture_output: bool = False, slots: int = 1
+) -> TestResult:
     """Run tests for a single Python version.
 
     Args:
@@ -1265,6 +1320,8 @@ def run_single_test(plan: RunPlan, version: str, *, capture_output: bool = False
             the terminal. Only this path has the choice -- the async paths
             always capture, since concurrent runs would interleave -- so it is
             an argument here rather than a field of the plan.
+        slots: How many suites run at the same time as this one, counting
+            it, which sizes pytest-xdist (:func:`xdist_workers`)
 
     Returns:
         TestResult with the outcome
@@ -1288,7 +1345,11 @@ def run_single_test(plan: RunPlan, version: str, *, capture_output: bool = False
         python, setup_duration = _probed_python(setup.stdout), setup.duration
 
     outcome = _run_process(
-        plan.command_for(version), plan.working_dir, plan.timeout, capture=capture_output
+        plan.command_for(version),
+        plan.working_dir,
+        plan.timeout,
+        capture=capture_output,
+        env=_child_environment(slots),
     )
     return _test_result(
         version, outcome, plan.timeout, python=python, setup_duration=setup_duration
@@ -1308,7 +1369,14 @@ class _Outcome:
     missing: bool = False
 
 
-def _run_process(cmd: list[str], cwd: Path, timeout: float | None, *, capture: bool) -> _Outcome:
+def _run_process(
+    cmd: list[str],
+    cwd: Path,
+    timeout: float | None,
+    *,
+    capture: bool,
+    env: dict[str, str] | None = None,
+) -> _Outcome:
     """Run one command to completion, or until its timeout.
 
     The setup and the test run of a version both go through here, so they
@@ -1335,6 +1403,7 @@ def _run_process(cmd: list[str], cwd: Path, timeout: float | None, *, capture: b
             stdout=pipe,
             stderr=pipe,
             cwd=cwd,
+            env=env,
             start_new_session=START_NEW_SESSION,
         )
     except FileNotFoundError:
@@ -1593,7 +1662,7 @@ def _decoded(buf: bytes | bytearray | None) -> str | None:
     return capped.text()
 
 
-async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
+async def run_single_test_async(plan: RunPlan, version: str, *, slots: int = 1) -> TestResult:
     """Run tests for a single Python version asynchronously.
 
     Uses asyncio.create_subprocess_exec() for non-blocking subprocess execution.
@@ -1624,13 +1693,17 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
             return failed
         python, setup_duration = _probed_python(setup.stdout), setup.duration
 
-    outcome = await _run_process_async(plan.command_for(version), plan.working_dir, plan.timeout)
+    outcome = await _run_process_async(
+        plan.command_for(version), plan.working_dir, plan.timeout, env=_child_environment(slots)
+    )
     return _test_result(
         version, outcome, plan.timeout, python=python, setup_duration=setup_duration
     )
 
 
-async def _run_process_async(cmd: list[str], cwd: Path, timeout: float | None) -> _Outcome:
+async def _run_process_async(
+    cmd: list[str], cwd: Path, timeout: float | None, *, env: dict[str, str] | None = None
+) -> _Outcome:
     """:func:`_run_process`, awaited, with output always captured."""
     # monotonic, not wall clock: see _run_process.
     start_time = time.monotonic()
@@ -1647,6 +1720,7 @@ async def _run_process_async(cmd: list[str], cwd: Path, timeout: float | None) -
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=cwd,
+                env=env,
                 start_new_session=START_NEW_SESSION,
             )
         )
@@ -1808,12 +1882,14 @@ async def run_tests_sequential_async(
     """
     results: dict[str, TestResult] = {}
     limiter = limiter or make_limiter(plan.max_concurrency)
+    # One at a time within this package, but a workspace overlaps packages.
+    slots = getattr(limiter, "slots", None) or 1
     _prepare_coverage(plan)
 
     for index, version in enumerate(plan.versions):
         async with limiter:
             _notify(on_status_change, version, TestStatus.RUNNING)
-            result = await run_single_test_async(plan, version)
+            result = await run_single_test_async(plan, version, slots=slots)
         results[version] = result
 
         _notify(on_status_change, version, _completion_status(result), result)
@@ -1870,13 +1946,14 @@ async def run_tests_parallel_async(
     # Semaphore to limit concurrency within this package
     semaphore = asyncio.Semaphore(plan.max_jobs or len(plan.versions))
     limiter = limiter or make_limiter(plan.max_concurrency)
+    slots = getattr(limiter, "slots", None) or plan_slots(plan)
 
     async def run_with_semaphore(version: str) -> tuple[str, TestResult]:
         async with semaphore, limiter:
             _notify(on_status_change, version, TestStatus.RUNNING)
 
             try:
-                result = await run_single_test_async(plan, version)
+                result = await run_single_test_async(plan, version, slots=slots)
             except Exception as e:
                 # Handle unexpected errors
                 result = TestResult(

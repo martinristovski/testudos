@@ -309,6 +309,13 @@ A package's own `max-concurrency` setting applies when it is tested on its
 own. In a workspace the packages share one machine, so only `--max-concurrency`
 moves the limit.
 
+The suites share the CPUs too. pytest-xdist's `-n auto` sizes its pool to every
+CPU, so four versions on four CPUs would run sixteen busy workers. testudos sets
+`PYTEST_XDIST_AUTO_NUM_WORKERS` in each test process to the usable CPUs divided
+by the number of suites running at once -- in a workspace, all of them, capped
+by `--max-concurrency` -- so `-n auto` (and `-n logical`) gets a fair share. An
+explicit `-n 8` is untouched, and so is a value you set yourself.
+
 ### Coverage
 
 ```bash

@@ -657,7 +657,7 @@ class TestConcurrencyCeiling:
         in_flight = 0
         peak = 0
 
-        async def fake_run(_plan, version):
+        async def fake_run(_plan, version, **_kwargs):
             nonlocal in_flight, peak
             in_flight += 1
             peak = max(peak, in_flight)
@@ -807,7 +807,7 @@ class TestConcurrencyCeiling:
         in_flight = 0
         peak = 0
 
-        async def fake_run(_plan, version):
+        async def fake_run(_plan, version, **_kwargs):
             nonlocal in_flight, peak
             in_flight += 1
             peak = max(peak, in_flight)
@@ -828,7 +828,7 @@ class TestConcurrencyCeiling:
         in_flight = 0
         peak = 0
 
-        async def fake_run(_plan, version):
+        async def fake_run(_plan, version, **_kwargs):
             nonlocal in_flight, peak
             in_flight += 1
             peak = max(peak, in_flight)
@@ -852,7 +852,7 @@ class TestConcurrencyCeiling:
             max_concurrency=1,
         )
 
-        async def fake_run(_plan, version):
+        async def fake_run(_plan, version, **_kwargs):
             return TestResult(version=version, success=True, return_code=0)
 
         with patch("testudos.executor.run_single_test_async", fake_run):
@@ -1236,7 +1236,7 @@ class TestStaleCoverageDataIsCleared:
     async def test_parallel_clears_too(self, tmp_path):
         self._stale(tmp_path)
 
-        async def never_runs(plan, version):
+        async def never_runs(plan, version, **_kwargs):
             raise AssertionError("the subprocess should not be reached")
 
         with patch("testudos.executor.run_single_test_async", side_effect=never_runs):
@@ -1487,7 +1487,7 @@ class TestConcurrencyHasAFloor:
             options=RunOptions(max_concurrency=0, parallel=True),
         )
 
-        async def fake_run(_plan, version):
+        async def fake_run(_plan, version, **_kwargs):
             return TestResult(version=version, success=True, return_code=0)
 
         with patch("testudos.executor.run_single_test_async", fake_run):
@@ -1840,3 +1840,91 @@ class TestCredentialsAreNeverRendered:
         from testudos.executor import redact_credentials
 
         assert redact_credentials(text) == expected
+
+
+class TestXdistIsSizedToTheConcurrency:
+    """`-n auto` shares the CPUs among the suites running at once (#256)."""
+
+    def test_the_cpus_are_shared_out(self):
+        from testudos.executor import xdist_workers
+
+        with patch("testudos.executor._usable_cpus", return_value=8):
+            assert xdist_workers(1) == 8
+            assert xdist_workers(4) == 2
+            assert xdist_workers(16) == 1
+
+    def test_a_value_the_user_set_is_kept(self, monkeypatch):
+        from testudos.executor import XDIST_WORKERS_ENV, _child_environment
+
+        monkeypatch.setenv(XDIST_WORKERS_ENV, "3")
+
+        assert _child_environment(4)[XDIST_WORKERS_ENV] == "3"
+
+    def test_a_parallel_plan_counts_its_overlapping_versions(self, tmp_path):
+        from testudos.executor import plan_slots
+
+        versions = ["3.11", "3.12", "3.13", "3.14"]
+        assert plan_slots(RunPlan(versions=versions, working_dir=tmp_path)) == 1
+        assert (
+            plan_slots(
+                RunPlan(versions=versions, working_dir=tmp_path, parallel=True, max_concurrency=8)
+            )
+            == 4
+        )
+        assert (
+            plan_slots(
+                RunPlan(
+                    versions=versions,
+                    working_dir=tmp_path,
+                    parallel=True,
+                    max_jobs=2,
+                    max_concurrency=8,
+                )
+            )
+            == 2
+        )
+
+    async def test_the_child_gets_the_variable(self, tmp_path):
+        from testudos.executor import XDIST_WORKERS_ENV, run_tests_parallel_async
+
+        plan = RunPlan(
+            versions=["3.11", "3.12"], working_dir=tmp_path, parallel=True, max_concurrency=8
+        )
+        seen: list[str] = []
+
+        async def fake_process(cmd, cwd, timeout, *, env=None):
+            seen.append((env or {}).get(XDIST_WORKERS_ENV, ""))
+            from testudos.executor import _Outcome
+
+            return _Outcome(0, None, None, 0.1)
+
+        with (
+            patch("testudos.executor._usable_cpus", return_value=8),
+            patch("testudos.executor._run_process_async", fake_process),
+        ):
+            await run_tests_parallel_async(plan)
+
+        assert seen == ["4", "4"]
+
+
+class TestAWorkspaceSizesXdistFromItsWholeDemand:
+    def test_demand_counts_overlapping_packages(self, tmp_path):
+        from testudos.multi_runner import MultiPackageRunner
+        from testudos.workspace import WorkspaceConfig
+
+        paths = []
+        for name in ("a", "b", "c"):
+            (tmp_path / name).mkdir()
+            (tmp_path / name / "pyproject.toml").write_text(f'[project]\nname = "{name}"\n')
+            paths.append(tmp_path / name)
+
+        runner = MultiPackageRunner(
+            WorkspaceConfig.from_paths(paths), explicit_versions=["3.12", "3.13"]
+        )
+
+        assert runner.concurrent_demand(RunOptions(parallel=True)) == 6
+        assert runner.concurrent_demand(RunOptions(parallel=False)) == 3
+        limited = MultiPackageRunner(
+            WorkspaceConfig.from_paths(paths, max_workers=2), explicit_versions=["3.12", "3.13"]
+        )
+        assert limited.concurrent_demand(RunOptions(parallel=True)) == 4

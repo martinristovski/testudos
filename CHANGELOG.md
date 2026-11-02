@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.51.0] - 2026-11-02
+
+### Changed
+- Each test process gets `PYTEST_XDIST_AUTO_NUM_WORKERS`, the usable CPUs
+  divided by the suites running at once, so pytest-xdist's `-n auto` and
+  `-n logical` share the machine rather than each claiming all of it: four
+  parallel versions on four CPUs ran sixteen busy workers, slowly and with
+  timing-sensitive flakes. A workspace counts every package it overlaps, capped
+  by `--max-concurrency`. An explicit `-n N`, and a value already set in the
+  environment, are left alone (#256).
+
 ## [0.50.0] - 2026-11-02
 
 ### Added

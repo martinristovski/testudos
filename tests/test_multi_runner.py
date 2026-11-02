@@ -409,7 +409,7 @@ class TestWorkspaceConcurrencyCeiling:
         in_flight = 0
         peak = 0
 
-        async def fake_run(_plan: object, version: str) -> TestResult:
+        async def fake_run(_plan: object, version: str, **_kwargs: object) -> TestResult:
             nonlocal in_flight, peak
             in_flight += 1
             peak = max(peak, in_flight)
@@ -465,7 +465,7 @@ class TestWorkspaceConcurrencyCeiling:
         config = WorkspaceConfig.from_paths(sample_packages, parallel=True)
         options = RunOptions(parallel=True, max_concurrency=1)
 
-        async def fake_run(_plan: object, version: str) -> TestResult:
+        async def fake_run(_plan: object, version: str, **_kwargs: object) -> TestResult:
             return TestResult(version=version, success=True, return_code=0)
 
         runner = MultiPackageRunner(config=config, explicit_versions=["3.11", "3.12"])
