@@ -261,13 +261,12 @@ class WorkspaceResult:
 def _disambiguate_names(packages: list[PackageSpec]) -> None:
     """Give packages that share a name a distinguishable one.
 
-    Two packages declaring the same ``[project].name`` used to abort the
-    whole workspace -- "Duplicate package name: shared", exit 1, nothing
-    tested -- for packages ``--discover`` found on the user's behalf. The
-    guard was load-bearing rather than cosmetic: the runner's contexts, the
-    workspace results and the per-package coverage settings are all keyed by
-    display name, so simply dropping it would silently lose one of the two
-    from the run and from every count.
+    Two packages may declare the same ``[project].name`` -- ``--discover``
+    finds them on the user's behalf -- and aborting the workspace over it
+    would test nothing. The name cannot simply be shared either: the
+    runner's contexts, the workspace results and the per-package coverage
+    settings are all keyed by display name, so one of the two would drop out
+    of the run and of every count.
 
     Making the name unique keeps that key sound and puts the difference where
     a reader needs it: ``shared (libs/a)`` and ``shared (libs/b)``. Paths are
@@ -397,10 +396,8 @@ class WorkspaceConfig:
 
         packages: list[PackageSpec] = []
         # os.walk rather than rglob so an excluded directory is never
-        # descended into. rglob traversed every .git, .venv and node_modules
-        # in full and filtered the results afterwards, which on a monorepo
-        # with a few populated virtualenvs was the slowest part of
-        # --discover and bought nothing.
+        # descended into: a .venv or node_modules can hold more files than
+        # the rest of the repository.
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = [
                 name for name in dirnames if not name.startswith(".") and name not in exclude
@@ -409,11 +406,9 @@ class WorkspaceConfig:
                 continue
 
             pkg_dir = Path(dirpath)
-            # The root counts when it is itself a package. Skipping it
-            # unconditionally meant `--discover` failed with "No packages
-            # found" on a single-package repository -- testudos does this to
-            # its own -- and, in a monorepo whose root is also distributable,
-            # silently left that package untested behind a plausible count.
+            # The root counts when it is itself a package: a single-package
+            # repository has nothing else to find, and a monorepo whose root
+            # is also distributable would otherwise leave it untested.
             if pkg_dir == root and not _declares_a_package(pkg_dir / "pyproject.toml"):
                 continue
 

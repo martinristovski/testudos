@@ -1,8 +1,9 @@
 """GitHub Actions integration: log groups, annotations and the job summary.
 
-A run on GitHub Actions used to be one long log: every version's output back
-to back, failures visible only by scrolling, and nothing on the run's summary
-page. GitHub reads three things from a job, and this module writes them:
+Without help, a run on GitHub Actions is one long log: every version's output
+back to back, failures visible only by scrolling, and nothing on the run's
+summary page. GitHub reads three things from a job, and this module writes
+them:
 
 * ``::group::`` / ``::endgroup::`` lines around each version's output, so
   the log folds to one line per version;

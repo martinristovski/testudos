@@ -88,10 +88,9 @@ def resolve_coverage_settings(
     """Merge coverage CLI options over a package's configuration.
 
     The source directories are resolved here, defaults included, so the value
-    that is warned about is the value that will be measured. The default used
-    to be substituted inside the command builder instead -- downstream of the
-    only check against the filesystem -- so a flat-layout project silently
-    measured a ``src`` directory it did not have.
+    that is warned about is the value that will be measured: a default filled
+    in later, downstream of the filesystem check, could name a ``src``
+    directory a flat-layout project does not have.
 
     Args:
         config: The package's loaded configuration
@@ -132,14 +131,12 @@ def check_coverage_source(
 
     Coverage collects nothing at all from a source that is not there: the
     test run still exits 0, every report format then fails with "No data to
-    report", and nothing in that names the source. This used to be a
-    warning the run continued past, which meant the build's coverage verdict
-    was reached on no data. It stops the run instead.
+    report", and nothing in that names the source. So it stops the run
+    rather than let the build's coverage verdict be reached on no data.
 
-    Shared by the single-package and workspace paths so the two cannot drift
-    again -- the workspace had no such check at all, so a package whose
-    `coverage-source` pointed at a missing directory was warned when tested
-    on its own and not when tested alongside its neighbours.
+    Every package of a workspace is checked, so a missing
+    ``coverage-source`` is caught whether the package is tested on its own
+    or alongside its neighbours.
 
     Args:
         project_path: The package directory the sources are relative to
@@ -255,8 +252,7 @@ async def handle_coverage_reporting_async(
         if len(covered) > 1 and not quiet:
             # Reporting on one version out of several, without saying so,
             # reads as a report -- and a fail-under verdict -- on the whole
-            # run. `testudos coverage report` already says this; the run
-            # path did not.
+            # run. `testudos coverage report` says so too.
             print_warning(
                 f"coverage-combine is off: reporting on Python {covered[0]} only; "
                 f"data for {', '.join(covered[1:])} is also present"
@@ -301,9 +297,9 @@ def _warn_if_nothing_was_measured(summary: CoverageSummary | None) -> None:
     """Say so when a run measured none of the code it was pointed at.
 
     A passing suite that covers nothing is almost never real: the tests ran
-    somewhere coverage was not looking. A run passed with 0% and no word --
-    tests in pytest-xdist workers were the common case -- unless a threshold
-    happened to be set. Printed to stderr, so ``--format json`` gets it too.
+    somewhere coverage was not looking, pytest-xdist workers being the usual
+    case. Said whether or not a threshold is set. Printed to stderr, so
+    ``--format json`` gets it too.
     """
     if summary is None or summary.total_lines == 0 or summary.covered_lines > 0:
         return
@@ -450,9 +446,8 @@ def coverage_report_cmd(
         if not data_files:
             print_error("No coverage data found. Run tests with --coverage first.")
             raise typer.Exit(1) from None
-        # Genuinely the most recent. `data_files[-1]` was a lexicographic
-        # pick dressed up as one: sorted() on the names puts ".coverage.3.9"
-        # last of {3.9, 3.10, 3.13}, so the oldest version in the set won.
+        # Genuinely the most recent, not the last name: sorted() on the names
+        # puts ".coverage.3.9" last of {3.9, 3.10, 3.13}.
         # Versions of one run finish close enough together that their mtimes
         # can be identical, so the newest Python version breaks the tie
         # rather than leaving it to iteration order.

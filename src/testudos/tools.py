@@ -29,8 +29,7 @@ TERMINATE_GRACE_PERIOD = 5.0
 
 # Process groups are a POSIX concept. Windows would need
 # CREATE_NEW_PROCESS_GROUP plus taskkill; testudos is not tested there, so the
-# helpers below degrade to killing the direct child, which is what they did
-# before process groups existed.
+# helpers below degrade to killing the direct child.
 HAVE_PROCESS_GROUPS = hasattr(os, "killpg") and hasattr(os, "getpgid")
 
 
@@ -70,8 +69,8 @@ def group_of(pid: int) -> int | None:
 def first_signal(interrupted: bool) -> int:
     """What to send before SIGKILL.
 
-    An interrupted run forwards SIGINT, because that is what Ctrl-C used to
-    deliver before the child got its own session: pytest handles SIGINT by
+    An interrupted run forwards SIGINT, which is what Ctrl-C would deliver if
+    the child shared the terminal's process group: pytest handles SIGINT by
     running fixture teardown, flushing coverage and printing a summary, and
     dies silently on SIGTERM. A timeout is not a user interrupt, so it asks
     for a plain SIGTERM.
@@ -112,7 +111,7 @@ def _interrupt(signum: int, _frame: FrameType | None) -> None:
 
     Test processes lead their own sessions, so a signal sent to testudos never
     reaches them, and Python's default action for SIGTERM ends testudos on the
-    spot -- which left every running suite orphaned. Ctrl-C already stops a
+    spot, orphaning every running suite. Ctrl-C already stops a
     run cleanly on every path: the sync executor catches KeyboardInterrupt and
     the async ones are cancelled by asyncio.run()'s own SIGINT handler. Raising
     SIGINT puts a termination signal on that same path rather than a second
@@ -181,11 +180,10 @@ def tool_version(
     to turn a missing tool into a friendly message, so raising out of it
     defeats its only purpose.
 
-    ``FileNotFoundError`` alone used to be caught, which covered a tool that
-    is absent but not one that is present and unusable -- a `uv` without its
-    execute bit raises ``PermissionError``, and a bad ``PATH`` component
-    raises ``NotADirectoryError``. Both are ``OSError``, and both produced a
-    traceback. (Note that ``execvp`` skips a ``PATH`` entry that fails with
+    That means all of ``OSError``, not just ``FileNotFoundError``: a tool can
+    be present and unusable -- a `uv` without its execute bit raises
+    ``PermissionError``, and a bad ``PATH`` component raises
+    ``NotADirectoryError``. (Note that ``execvp`` skips a ``PATH`` entry that fails with
     EACCES and keeps searching, so this surfaces only when the unusable copy
     is the only one on ``PATH`` -- a broken install or a shim that lost its
     ``+x`` bit.)
@@ -206,9 +204,7 @@ def tool_version(
             stderr=subprocess.PIPE,
             # Its own process group, for the same reason the executor spawns
             # one: `subprocess.run(timeout=...)` kills the direct child only,
-            # so anything a hanging shim forked outlived the check. The check
-            # itself always returned promptly; the processes it left behind
-            # were the defect.
+            # and anything a hanging shim forked would outlive the check.
             start_new_session=START_NEW_SESSION,
         )
     except (OSError, subprocess.SubprocessError):

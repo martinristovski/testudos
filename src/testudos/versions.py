@@ -32,12 +32,10 @@ from testudos.python_version import (
 )
 from testudos.ui import print_warning
 
-# endoflife.date API v1, "Get a product": every release cycle of Python.
-#
-# This was API v0's /api/python.json, which endoflife.date has deprecated in
-# favour of v1 and will decommission. A fetch that starts failing does not
-# fail a run -- it falls back to the bundled list with a warning -- so the
-# day v0 went away, every run would have quietly tested a guess.
+# endoflife.date API v1, "Get a product": every release cycle of Python. Not
+# v0's /api/python.json, which is deprecated: a fetch that fails falls back to
+# the bundled list rather than failing the run, so a decommissioned endpoint
+# would quietly turn every run into a test of a guess.
 ENDOFLIFE_API = "https://endoflife.date/api/v1/products/python"
 
 # Fallback versions (updated with each release). All stable: a bundled list
@@ -81,9 +79,7 @@ class VersionSource(str, Enum):
     """Where a run's supported-version list came from.
 
     Recorded in the ``--format json`` payload so a CI job can assert its
-    matrix was really resolved rather than guessed: a network failure used
-    to leave nothing in the machine-readable output to tell a real matrix
-    from the bundled fallback.
+    matrix was really resolved rather than guessed.
     """
 
     ENV = "env"
@@ -183,8 +179,7 @@ def cache_config_context(config: CacheConfig) -> Generator[CacheConfig, None, No
 #
 # This runs before any test starts, and a stale cache or the bundled list is a
 # perfectly good answer, so the budget is deliberately small: two attempts at
-# API_TIMEOUT with one short pause between them, roughly 10s worst case rather
-# than the ~33s a 3x10s-plus-backoff schedule cost on every offline invocation.
+# API_TIMEOUT with one short pause between them, roughly 10s at worst.
 MAX_RETRIES = 2
 INITIAL_BACKOFF = 0.5  # seconds
 MAX_BACKOFF = 2.0  # seconds
@@ -214,9 +209,8 @@ def _ensure_cache_dir() -> None:
 def _cached_versions(data: dict[str, Any]) -> list[SupportedVersion]:
     """Read supported versions out of a cache payload.
 
-    Caches written before pre-release tracking existed hold only a list of
-    strings; treat those cycles as stable, which is what the old behaviour
-    assumed anyway.
+    Caches written by versions without pre-release tracking hold only a list
+    of strings; those cycles are treated as stable.
 
     The payload has already been shape-checked by :func:`_valid_cache`, so
     this cannot fail on a malformed file.
@@ -292,12 +286,11 @@ def _expired(timestamp: str) -> bool:
     A timestamp that cannot be read, or cannot be compared, counts as
     expired: nothing about the cache may fail a run, and an offset-bearing
     ISO timestamp is valid JSON of the right shape that
-    ``datetime.now() - cached_time`` raises TypeError on -- a traceback out
-    of ``testudos run`` for a file the chain is supposed to treat as a miss.
+    ``datetime.now() - cached_time`` raises TypeError on.
 
-    A future timestamp counts as expired too. Clock skew, or a machine whose
-    clock was later corrected, made the age negative, and a negative age is
-    never greater than the TTL: the cache would then never expire.
+    A future timestamp counts as expired too. Clock skew makes the age
+    negative, and a negative age is never greater than the TTL, so such a
+    cache would otherwise never expire.
 
     Args:
         timestamp: The ``timestamp`` field, as read from the cache
@@ -353,11 +346,10 @@ def _save_cache(versions: list[SupportedVersion]) -> None:
         )
         with os.fdopen(fd, "w") as f:
             json.dump(data, f)
-        # mkstemp() creates the file 0600, which is narrower than the 0644 an
-        # ordinary open() produced under a default umask. The payload is a
-        # list of Python versions -- nothing private -- and a cache directory
-        # shared between users (a CI cache mount) has to stay readable, so
-        # widen it back before the file goes into place.
+        # mkstemp() creates the file 0600. The payload is a list of Python
+        # versions -- nothing private -- and a cache directory shared between
+        # users (a CI cache mount) has to stay readable, so widen it to the
+        # 0644 an ordinary open() gives before the file goes into place.
         os.chmod(tmp_path, 0o644)
         os.replace(tmp_path, cache_file)
         tmp_path = None
@@ -398,9 +390,8 @@ def _is_eol(release: dict[str, Any]) -> bool:
     ``eolFrom`` is the date, and is what decides: ``isEol`` is computed when
     endoflife.date builds its site, so between a cycle's EOL date and the
     next build it still says false. It is the answer only when there is no
-    date to read. A cycle that offers neither is treated as EOL -- an
-    unknown support status is not a reason to test against it -- which is
-    what an unparseable ``eol`` meant under v0 too.
+    date to read. A cycle that offers neither is treated as EOL: an unknown
+    support status is not a reason to test against it.
     """
     eol_from = _parse_date(release.get("eolFrom"))
     if eol_from is not None:
@@ -468,13 +459,11 @@ def _get_json(url: str) -> Any:
     """GET a URL and parse its body as JSON.
 
     The standard library rather than an HTTP client package: this is the one
-    request testudos makes, and httpx brought anyio, certifi, httpcore, h11 and
-    idna into every environment testudos is installed in, two of which needed
-    floors raised for CVEs within a week. ``urllib`` also verifies TLS
-    against the operating system's trust store -- certifi's bundle ignored it,
-    so behind a TLS-inspecting corporate proxy every run fell back to the
-    bundled list -- and it honours ``HTTPS_PROXY`` / ``NO_PROXY`` and follows
-    redirects, a trailing-slash or host redirect included.
+    request testudos makes, and a client brings a dependency tree into every
+    environment testudos is installed in (#217). ``urllib`` verifies TLS
+    against the operating system's trust store, which a TLS-inspecting
+    corporate proxy relies on, honours ``HTTPS_PROXY`` / ``NO_PROXY``, and
+    follows redirects.
 
     Args:
         url: The URL to fetch
@@ -579,11 +568,9 @@ def get_supported_versions_with_source(
 
     Tries the endoflife.date API, then cached data, then the bundled
     fallback. Every degradation is reported through the project's own
-    ``print_warning`` rather than the ``warnings`` module: "each fallback
-    warns" is the whole safety story for a network failure, and a
-    ``warnings.warn`` is switched off by a ``PYTHONWARNINGS=ignore`` set in
-    the environment for unrelated reasons -- which left a run silently
-    testing the bundled guess instead of the project's real matrix.
+    ``print_warning`` rather than the ``warnings`` module: the warning is the
+    whole safety story for a network failure, and ``PYTHONWARNINGS=ignore``,
+    set for unrelated reasons, would silence ``warnings.warn``.
 
     Args:
         use_cache: Whether to use cached data (default: True)
@@ -624,10 +611,8 @@ def get_supported_versions_with_source(
 
     # Try to fetch from API. A response that yields no cycles at all -- an
     # empty release list, a CDN edge serving one, a schema change that makes
-    # every entry unparseable -- raises nothing, so it used to be taken as an
-    # answer: returned without a warning, and written to the cache, where it
-    # then poisoned every run for the full TTL. It is a failure, and it takes
-    # the same path as one.
+    # every entry unparseable -- raises nothing, but it is a failure and takes
+    # the same path as one: no warning-free answer, and nothing cached.
     #
     # TypeError belongs here too: nothing about the response may fail a run,
     # and comparing an aware datetime with a naive one is the classic way a
@@ -756,13 +741,10 @@ def _bad_specifier_message(requires_python: str) -> str:
 def _resolvable_release(version: SupportedVersion) -> str | None:
     """The release ``uv run --python=X.Y`` will actually install, as a string.
 
-    A cycle used to be admitted or rejected on whether its ``.0`` release
-    satisfied ``requires-python``, which answers a different question from
-    the one that matters: uv installs the *newest* release in the cycle. The
-    two disagree for every patch-level bound, and in both directions --
-    ``>=3.12.4`` dropped 3.12 although uv installs 3.12.11, and
-    ``<3.12.5`` tested 3.12 although uv installs a release the project
-    declares unsupported.
+    uv installs the *newest* release in a cycle, so that release, not the
+    cycle's ``.0``, is what ``requires-python`` is matched against. The two
+    disagree for every patch-level bound, in both directions: ``>=3.12.4``
+    admits 3.12 because uv installs 3.12.11, and ``<3.12.5`` excludes it.
 
     endoflife.date's ``latest`` is that newest release. ``X.Y.0`` remains the
     fallback for a cycle whose ``latest`` is unknown (a cache written before
@@ -885,9 +867,8 @@ def resolve_test_versions(
         except InvalidPythonVersionError as e:
             raise VersionResolutionError(f"Invalid Python version: {e}") from e
         # De-duplicated after truncation: `--python 3.11 --python 3.11.9`
-        # names one cycle twice, and both truncate to 3.11. Left in, the
-        # suite ran twice -- two identical `uv run` commands -- and was
-        # counted once, since results are keyed by version.
+        # names one cycle twice, and both truncate to 3.11; results are keyed
+        # by version, so a duplicate would run twice and count once.
         return [str(v) for v in sorted(set(validated))]
 
     # Get supported versions, unless the caller already fetched them

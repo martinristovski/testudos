@@ -5,11 +5,9 @@ test execution across multiple Python versions, abstracting the details
 of version resolution, execution strategy, and result collection.
 
 ``RunOptions`` and ``RunPlan`` are defined in ``executor.py`` and re-exported
-here. They used to live in this module, one layer above their only consumer:
-every executor entry point takes a ``RunPlan``, so ``executor`` had to import
-it back under ``if TYPE_CHECKING:`` -- a mutual dependency at the type level,
-correct but load-bearing. The plan is the executor's input contract and now
-sits with it. Importing either name from here keeps working.
+here. The plan is the executor's input contract -- every executor entry point
+takes one -- so it lives with its consumer, and neither module has to import
+the other back. Importing either name from here works.
 """
 
 from __future__ import annotations
@@ -122,11 +120,10 @@ class TestRunner:
         """Whether this run avoids the endoflife.date API.
 
         The caller's request wins where it was given; the project's
-        ``offline`` setting decides when it was not. They merged with ``or``
-        once, which made a configured ``true`` unturnoffable -- there was no
-        value the CLI could pass that meant no. Callers that need to report
-        or reuse the effective setting (``testudos versions`` fetches
-        supported versions itself) read it here rather than recomputing it.
+        ``offline`` setting decides when it was not, so the CLI can refuse a
+        configured ``true``. Callers that need to report or reuse the
+        effective setting (``testudos versions`` fetches supported versions
+        itself) read it here rather than recomputing it.
         """
         return resolve_flag(self._offline, self._config.offline)
 

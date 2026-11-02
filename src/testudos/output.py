@@ -240,10 +240,8 @@ def build_workspace_result_json(
 def build_error_json(message: str) -> dict[str, object]:
     """Build the payload for a run that failed before it could report results.
 
-    ``--format json`` promises stdout is one parseable document. Without
-    this, every error path broke that promise -- the consumer got prose on
-    stdout and nothing to parse, on exactly the runs it most needs to
-    understand.
+    ``--format json`` promises stdout is one parseable document, and keeps
+    that promise on exactly the runs a consumer most needs to understand.
 
     Args:
         message: The error, in the same words the terminal was given
