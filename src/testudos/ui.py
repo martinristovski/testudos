@@ -165,6 +165,8 @@ class PlainProgress:
                 outcome = Text("skipped", style="dim")
             elif status == TestStatus.PASSED:
                 outcome = Text("passed", style="green")
+            elif result is not None and result.setup_failed:
+                outcome = Text("SETUP FAILED", style="red")
             else:
                 outcome = Text("FAILED", style="red")
             duration = f" ({result.duration:.1f}s)" if result and result.duration else ""
@@ -513,12 +515,17 @@ def display_results(
         result = results[version]
         if result.skipped:
             status = "[dim]SKIPPED[/dim]"
+        elif result.setup_failed:
+            status = "[red]SETUP FAILED[/red]"
         elif result.success:
             status = "[green]PASSED[/green]"
         else:
             status = f"[red]FAILED[/red] (exit code: {result.return_code})"
         duration = f"{result.duration:.1f}s" if result.duration else "-"
-        table.add_row(version, status, duration)
+        # The exact interpreter, when the setup phase reported it: the patch
+        # release a cycle resolves to depends on the machine.
+        label = f"{version} ({result.python})" if result.python else version
+        table.add_row(label, status, duration)
 
     console.print(table)
 

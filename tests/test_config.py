@@ -295,3 +295,18 @@ class TestVersionPolicyKeys:
 
         with pytest.raises(ConfigValidationError, match="python-preference"):
             TestudosConfig.from_pyproject(path)
+
+
+class TestTimeoutZeroDisables:
+    def test_zero_is_accepted(self, tmp_path):
+        path = tmp_path / "pyproject.toml"
+        path.write_text("[tool.testudos]\ntimeout = 0\n")
+
+        assert TestudosConfig.from_pyproject(path).timeout == 0
+
+    def test_negative_is_rejected(self, tmp_path):
+        path = tmp_path / "pyproject.toml"
+        path.write_text("[tool.testudos]\ntimeout = -1\n")
+
+        with pytest.raises(ConfigValidationError, match="timeout"):
+            TestudosConfig.from_pyproject(path)

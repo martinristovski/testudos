@@ -246,7 +246,7 @@ class TestMultiPackageRouting:
     def test_discover_with_no_packages_is_an_error(self, tmp_path):
         result = runner.invoke(app, ["run", str(tmp_path), "--discover"])
 
-        assert result.exit_code == 1
+        assert result.exit_code == 4
         assert "No packages found" in strip_ansi(result.stderr)
 
     def test_cli_options_reach_the_request(self, packages):
@@ -319,13 +319,28 @@ class TestWorkspaceDryRun:
 
         assert "disabled" in strip_ansi(capsys.readouterr().out)
 
-    def test_says_none_when_nothing_configures_a_timeout(self, packages, capsys):
-        """No flag and no package setting is no timeout, not an unknown one."""
+    def test_says_the_default_when_nothing_configures_a_timeout(self, packages, capsys):
+        """No flag and no package setting is the default timeout (#219)."""
         request = WorkspaceRequest(paths=packages, options=RunOptions(dry_run=True))
 
         run_workspace(request)
 
-        assert "Timeout: none" in strip_ansi(capsys.readouterr().out)
+        assert "Timeout: 1800s per version" in strip_ansi(capsys.readouterr().out)
+
+    def test_says_disabled_when_every_package_disables_it(self, tmp_path, capsys):
+        paths = []
+        for name in ("a", "b"):
+            pkg = tmp_path / name
+            pkg.mkdir()
+            (pkg / "pyproject.toml").write_text(
+                f'[project]\nname = "{name}"\nversion = "0"\nrequires-python = ">=3.11"\n'
+                '[tool.testudos]\npython-versions = ["3.11"]\ntimeout = 0\n'
+            )
+            paths.append(pkg)
+
+        run_workspace(WorkspaceRequest(paths=paths, options=RunOptions(dry_run=True)))
+
+        assert "Timeout: disabled" in strip_ansi(capsys.readouterr().out)
 
 
 class TestWorkspaceDryRunShowsCommands:
@@ -431,7 +446,7 @@ python-versions = ["3.11"]
                 run_workspace(request)
 
         output = strip_ansi(capsys.readouterr().out).replace("\n", "")
-        assert exc.value.exit_code == 1
+        assert exc.value.exit_code == 4
         assert "Cannot be planned" in output
         assert "shell metacharacters" in output
 
@@ -550,11 +565,11 @@ class TestUnplannablePackage:
                 run_workspace(request)
         return exc.value.exit_code
 
-    def test_the_other_package_still_runs_and_the_run_exits_one(self, mixed, capsys):
+    def test_the_other_package_still_runs_and_the_run_exits_usage(self, mixed, capsys):
         exit_code = self._run(mixed)
 
         out = strip_ansi(capsys.readouterr().out)
-        assert exit_code == 1
+        assert exit_code == 4
         assert "1/2 packages passed" in out
         assert "1 could not be planned" in out
 
@@ -572,14 +587,14 @@ class TestUnplannablePackage:
         out = strip_ansi(capsys.readouterr().out)
         assert out.count("requires-python") == 1
 
-    def test_dry_run_names_the_package_and_exits_one(self, mixed, capsys):
+    def test_dry_run_names_the_package_and_exits_usage(self, mixed, capsys):
         request = WorkspaceRequest(paths=mixed, options=RunOptions(dry_run=True))
 
         with pytest.raises(typer.Exit) as exc:
             run_workspace(request)
 
         out = strip_ansi(capsys.readouterr().out)
-        assert exc.value.exit_code == 1
+        assert exc.value.exit_code == 4
         assert "Cannot be planned" in out
         assert "3.11" in out  # the good package's plan is still shown
 
@@ -690,7 +705,7 @@ coverage-source = ["missing-{name}"]
     def test_every_package_with_a_missing_source_is_named(self, packages_with_bad_source, capsys):
         output = self._dry_run(packages_with_bad_source, capsys)
 
-        assert self.exit_code == 1
+        assert self.exit_code == 4
         assert "pkg-a: Coverage source not found: missing-pkg-a" in output
         assert "pkg-b: Coverage source not found: missing-pkg-b" in output
 
@@ -759,7 +774,7 @@ class TestWorkspaceErrorsStayOffStdout:
             run_workspace(request)
 
         captured = capsys.readouterr()
-        assert exc.value.exit_code == 1
+        assert exc.value.exit_code == 3
         payload = json.loads(captured.out)
         assert payload["success"] is False
         assert "uv exploded" in payload["error"]
@@ -789,7 +804,7 @@ class TestWorkspaceOutputPathFailures:
         with pytest.raises(typer.Exit) as exc:
             run_workspace(request)
 
-        assert exc.value.exit_code == 1
+        assert exc.value.exit_code == 3
         assert "Cannot write --output" in strip_ansi(capsys.readouterr().err)
 
 
@@ -818,13 +833,13 @@ class TestWorkspaceOutputFileKeepsTheLog:
 class TestWorkspaceFailures:
     """The failure branches that decide the exit code."""
 
-    def test_an_unreadable_workspace_exits_one(self, tmp_path):
+    def test_an_unreadable_workspace_exits_usage(self, tmp_path):
         request = WorkspaceRequest(paths=[], options=RunOptions())
 
         with pytest.raises(typer.Exit) as exc:
             run_workspace(request)
 
-        assert exc.value.exit_code == 1
+        assert exc.value.exit_code == 4
 
     def test_a_failing_package_exits_one(self, packages):
         request = WorkspaceRequest(paths=packages, options=RunOptions())
@@ -901,7 +916,7 @@ class TestWorkspaceFailures:
             with pytest.raises(typer.Exit) as exc:
                 run_workspace(request)
 
-        assert exc.value.exit_code == 1
+        assert exc.value.exit_code == 3
         assert "uv exploded" in strip_ansi(capsys.readouterr().err)
 
     def test_a_passing_workspace_exits_zero(self, packages):
@@ -920,7 +935,7 @@ class TestWorkspaceFailures:
             with pytest.raises(typer.Exit) as exc:
                 run_workspace(request)
 
-        assert exc.value.exit_code == 1
+        assert exc.value.exit_code == 4
 
 
 class TestWorkspaceLiveDisplay:
@@ -1033,7 +1048,7 @@ class TestWorkspaceAnnouncesWhatItResolved:
             self._package(tmp_path, "b", "timeout = 120"),
         ]
 
-        assert "120s per version, from package configuration" in self._run(paths, capsys)
+        assert "120s per version" in self._run(paths, capsys)
 
     def test_disagreeing_timeouts_are_not_reported_as_one_number(self, tmp_path, capsys):
         paths = [

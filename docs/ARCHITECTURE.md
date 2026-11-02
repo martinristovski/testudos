@@ -30,7 +30,7 @@ The approach is drawn from:
 | `cli_common.py` | Ending a run: the error message, and the JSON error document; printing config warnings |
 | `runner.py` | `TestRunner`: version resolution and run orchestration |
 | `executor.py` | `RunOptions` → `RunPlan` resolution, command construction, validation, subprocess execution |
-| `versions.py` | endoflife.date fetch, caching, version resolution |
+| `versions.py` | endoflife.date fetch (standard library), caching, version resolution |
 | `python_version.py` | The validated `PythonVersion` type and sorting |
 | `config.py` | `[tool.testudos]` loading and schema validation |
 | `coverage.py` | Coverage collection, combining, reporting |
@@ -396,6 +396,23 @@ executor reads the two pipes into buffers it owns rather than calling
 `proc.communicate()`, because cancelling `communicate()` discards everything
 it had accumulated and leaves nothing in the reader to recover afterwards.
 
+### Setup, then tests
+
+With `RunPlan.setup` on (the default from options; off for a plan built
+directly), each version first runs `build_setup_command()`: the same `uv run`
+as the test command -- `_environment_command()` builds both up to
+`--directory` -- with `python -c` printing `platform.python_version()` in place
+of the suite. It downloads the interpreter and installs the environment into
+uv's cache under `setup_timeout`, so `timeout` measures the tests, and it reports
+the exact interpreter (`TestResult.python`), which the cycle alone does not
+say. A setup that fails or times out ends the version as `setup_failed`, with
+uv's output, and no test runs. Both phases go through `_run_process()` /
+`_run_process_async()`, so they stop the same way.
+
+The default `timeout` is 30 minutes (`DEFAULT_TIMEOUT`): a hung suite used to
+run until the CI job's own limit. TOML has no null, so `timeout = 0` in
+configuration disables it.
+
 Whether output is captured is the sequential path's argument, not a field of
 the plan. The async paths always pipe -- concurrent runs would interleave --
 so only `run_single_test()` has a choice to make, and only it takes the
@@ -595,6 +612,18 @@ Two conventions, one per kind of failure:
 There is no third, ornamental layer: an exception type that nothing raises is
 worse than no exception type.
 
+The exit code says which kind of thing stopped a run, so CI can route it
+(`cli_common`): 0 passed, 1 tests or coverage failed, 2 interrupted, 3 testudos
+could not run, 4 the command line or a configuration is wrong. Everything used
+to exit 1. `fail()` takes the code; an exception recorded rather than handled
+-- a package's error, kept as `PackageResult.cause` -- is classified by
+`exit_code_for()`: configuration, command and resolution errors are usage
+errors, except `VersionDataUnavailableError` (strict mode with no data), which
+nothing in a project fixes. A test failure wins over a setup failure.
+`cli.entrypoint()` is the console script: click exits 2 for a usage error, the
+code an interrupted run has, so it runs the app outside click's standalone
+mode and maps that to 4.
+
 ---
 
 ## Decision log
@@ -627,6 +656,10 @@ worse than no exception type.
 | 2026-10 | Python 3.11+ | 3.10 reached end of life on 2026-10-01, the reason for supporting it was that it had not, and testudos tests only supported cycles. Dropping it removed `tomli` and its import shims. Testing a project on 3.10 still works: uv supplies the interpreter. |
 | 2026-10 | Messages are plain text, never markup | `print_error`/`print_warning` are almost always handed an exception, a path or a tool's output. Rendered as markup, `[tool.testudos]` vanished as a style tag, and the markup that testudos itself wrote leaked into the JSON error document. |
 | 2026-10 | Config warnings are printed by the CLI | `warnings.warn` named a testudos source line instead of the pyproject.toml, printed once per typo however many packages shared it, and was silenced by `PYTHONWARNINGS=ignore`. `config` cannot print -- it sits below the presentation layer -- so it records them and the CLI reports them. |
+| 2026-11 | The standard library makes the one HTTP request | httpx brought five transitive packages for one GET, two of which needed CVE floors in a week, and it ignored the OS trust store that corporate TLS proxies rely on. |
+| 2026-11 | A setup phase before each version's tests | A timeout that counted interpreter downloads and environment builds had to be sized for a cold runner, and an install failure looked like a test failure. |
+| 2026-11 | A default timeout of 30 minutes | No default meant a hung suite ran until the CI job limit. |
+| 2026-11 | Exit codes say why a run ended | One code for every failure left CI unable to tell an outage from a failing suite or a broken configuration. pytest's numbering is the one Python developers know. |
 | 2026-11 | One run path, a single package included | Two copies of every step drifted for as long as both existed. A single package is a workspace of one that is rendered as a single package. |
 | 2026-11 | An environment variable can stand in for endoflife.date | Organisations decide their own matrix and need the same commit to test the same versions every day; one variable in a shared CI template sets it for every project without editing each `pyproject.toml`. |
 | 2026-11 | `strict-versions` refuses the bundled list | On ephemeral runners every network failure lands on the fallback, and a warning in a long log does not stop a green job testing a guess. |

@@ -530,7 +530,7 @@ class TestTerminationSignalsStopTheRun:
             if proc.poll() is None:
                 proc.kill()
 
-        assert returncode == 130
+        assert returncode == 2
         assert_tree_is_dead(marker)
 
     def test_handlers_are_restored(self):
@@ -549,3 +549,92 @@ class TestTerminationSignalsStopTheRun:
                 assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
         finally:
             signal.signal(signal.SIGHUP, previous)
+
+
+def _setup_stub(probe: str, run: str) -> str:
+    """A stub `uv` that answers the setup probe with one body and tests with another."""
+    return (
+        f'#!/bin/sh\ncase "$*" in\n  *platform.python_version*) {probe} ;;\n  *) {run} ;;\nesac\n'
+    )
+
+
+class TestSetupPhase:
+    """Setup installs the environment first, under its own timeout (#218, #222)."""
+
+    @staticmethod
+    def _plan(tmp_path: Path, **kwargs: object) -> RunPlan:
+        return RunPlan(versions=["3.12"], working_dir=tmp_path, setup=True, **kwargs)  # type: ignore[arg-type]
+
+    def test_the_interpreter_is_reported(self, tmp_path: Path, stub_uv: StubFactory):
+        stub_uv(_setup_stub('echo "3.12.7"; exit 0', "echo ran; exit 0"))
+
+        result = run_single_test(self._plan(tmp_path), "3.12", capture_output=True)
+
+        assert result.success is True
+        assert result.python == "3.12.7"
+        assert result.setup_duration is not None
+        assert "ran" in (result.output or "")
+
+    async def test_the_interpreter_is_reported_async(self, tmp_path: Path, stub_uv: StubFactory):
+        stub_uv(_setup_stub('echo "3.12.7"; exit 0', "echo ran; exit 0"))
+
+        result = await run_single_test_async(self._plan(tmp_path), "3.12")
+
+        assert result.success is True
+        assert result.python == "3.12.7"
+
+    def test_a_failed_setup_runs_no_test(self, tmp_path: Path, stub_uv: StubFactory):
+        marker = stub_uv(
+            _setup_stub("echo 'error: no index' >&2; exit 2", 'echo ran >> "{marker}"; exit 0')
+        )
+
+        result = run_single_test(self._plan(tmp_path), "3.12", capture_output=True)
+
+        assert result.success is False
+        assert result.setup_failed is True
+        assert "Setup failed" in (result.error or "")
+        assert "no index" in (result.error or "")
+        assert not marker.exists()
+
+    async def test_a_failed_setup_runs_no_test_async(self, tmp_path: Path, stub_uv: StubFactory):
+        stub_uv(_setup_stub("echo 'error: no index' >&2; exit 2", "exit 0"))
+
+        result = await run_single_test_async(self._plan(tmp_path), "3.12")
+
+        assert result.setup_failed is True
+        assert "no index" in (result.error or "")
+
+    def test_a_hung_setup_is_killed_with_its_tree(self, tmp_path: Path, stub_uv: StubFactory):
+        marker = stub_uv(
+            _setup_stub(
+                '( while true; do echo tick >> "{marker}"; sleep 0.05; done ) & sleep {lifetime}',
+                "exit 0",
+            )
+        )
+
+        result = run_single_test(
+            self._plan(tmp_path, setup_timeout=TIMEOUT), "3.12", capture_output=True
+        )
+
+        assert result.setup_failed is True
+        assert "Setup timed out" in (result.error or "")
+        assert_tree_is_dead(marker)
+
+    def test_the_test_timeout_does_not_count_the_setup(self, tmp_path: Path, stub_uv: StubFactory):
+        """A slow first install no longer eats into the suite's budget."""
+        stub_uv(_setup_stub('sleep 1.5; echo "3.12.7"', "echo ran; exit 0"))
+
+        result = run_single_test(self._plan(tmp_path, timeout=TIMEOUT), "3.12", capture_output=True)
+
+        assert result.success is True, result.error
+        assert (result.setup_duration or 0) >= 1.5
+        assert (result.duration or 0) < TIMEOUT
+
+    def test_a_plan_built_directly_runs_no_setup(self, tmp_path: Path, stub_uv: StubFactory):
+        marker = stub_uv(_setup_stub('echo probe >> "{marker}"', "exit 0"))
+
+        result = run_single_test(plan_for(tmp_path), "3.12", capture_output=True)
+
+        assert result.success is True
+        assert result.python is None
+        assert not marker.exists()

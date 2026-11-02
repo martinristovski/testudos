@@ -117,6 +117,9 @@ class PackageResult:
     package: PackageSpec
     results: dict[str, TestResult] = field(default_factory=dict)
     error: str | None = None
+    # The exception behind ``error``, which decides the run's exit code: a
+    # broken configuration is a usage error, anything else an error.
+    cause: BaseException | None = field(default=None, compare=False, repr=False)
 
     @property
     def errored(self) -> bool:

@@ -511,6 +511,12 @@ class TestResult:
         skipped: True when fail-fast stopped the run before this version
             was reached. Skipped versions are not successes, but they are
             not failures either, and reports distinguish the two.
+        python: The exact interpreter the tests ran on, e.g. "3.12.11", as
+            the setup phase reported it (None without one)
+        setup_duration: How long the setup phase took, in seconds -- not part
+            of ``duration``, which measures the tests
+        setup_failed: True when uv could not provide the interpreter or
+            install the environment, so no test ran
     """
 
     # Not a test class, whatever pytest makes of the name. See TestStatus.
@@ -523,6 +529,9 @@ class TestResult:
     error: str | None = None
     duration: float | None = None
     skipped: bool = False
+    python: str | None = None
+    setup_duration: float | None = None
+    setup_failed: bool = False
 
     @property
     def output_truncated(self) -> bool:
@@ -657,6 +666,9 @@ class RunOptions:
         index_strategy: Strategy for resolving across multiple indexes
         capture_output: Capture stdout/stderr instead of streaming to the
             terminal (sequential mode only; parallel mode always captures)
+        setup: Whether to run the setup phase before each version's tests,
+            or None to take whatever the configuration says
+        setup_timeout: Timeout in seconds for each version's setup phase
     """
 
     parallel: bool | None = None
@@ -682,6 +694,8 @@ class RunOptions:
     no_index: bool | None = None
     index_strategy: str | None = None
     capture_output: bool = False
+    setup: bool | None = None
+    setup_timeout: float | None = None
 
 
 def _copy_list(values: list[str] | None) -> list[str] | None:
@@ -712,7 +726,19 @@ def resolve_flag(requested: bool | None, configured: bool) -> bool:
     return configured if requested is None else requested
 
 
-def _resolve_timeout(options: RunOptions, config: TestudosConfig) -> float | None:
+# How long one version's setup may take: downloading an interpreter and
+# installing an environment on a cold cache, which no test timeout should be
+# sized for.
+DEFAULT_SETUP_TIMEOUT = 900.0
+
+# The per-version timeout when nothing says otherwise. Long enough that a real
+# suite is not cut short, short enough that a hung one stops well inside a CI
+# job's limit -- GitHub's default is six hours, all of it billed -- rather than
+# at it.
+DEFAULT_TIMEOUT = 1800.0
+
+
+def resolve_timeout(options: RunOptions, config: TestudosConfig) -> float | None:
     """Decide the per-version timeout from the options and the config.
 
     ``--no-timeout`` has to win over a configured timeout, and it arrives as
@@ -729,7 +755,11 @@ def _resolve_timeout(options: RunOptions, config: TestudosConfig) -> float | Non
         return None
     if options.timeout is not None:
         return options.timeout
-    return config.timeout
+    if config.timeout is None:
+        return DEFAULT_TIMEOUT
+    # `timeout = 0` is how a configuration says "no timeout": TOML has no
+    # null, and the default is no longer "none".
+    return config.timeout or None
 
 
 @dataclass
@@ -773,8 +803,15 @@ class RunPlan:
         find_links: List of local/remote directories for packages
         no_index: Whether to disable registry indexes
         index_strategy: Strategy for resolving across multiple indexes
+        setup: Whether each version first runs the setup phase: the same
+            ``uv run`` with a probe instead of the suite, which installs the
+            interpreter and environment and reports the exact interpreter.
+            Off for a plan built directly; on by default from options.
+        setup_timeout: Timeout in seconds for one version's setup phase
         command_args: The argv list that will be executed, per version
         commands: Shell-quoted rendering of ``command_args``, for display
+        setup_commands: Shell-quoted setup commands, per version, when
+            ``setup`` is on
     """
 
     versions: list[str] = field(default_factory=list)
@@ -800,8 +837,11 @@ class RunPlan:
     find_links: list[str] | None = None
     no_index: bool = False
     index_strategy: str | None = None
+    setup: bool = False
+    setup_timeout: float | None = None
     command_args: list[list[str]] = field(init=False, default_factory=list)
     commands: list[str] = field(init=False, default_factory=list)
+    setup_commands: list[str] = field(init=False, default_factory=list)
 
     def __post_init__(self) -> None:
         """Build the commands that will be executed.
@@ -818,6 +858,14 @@ class RunPlan:
         self.working_dir = self.working_dir.resolve()
         self.command_args = [build_test_command(self, version) for version in self.versions]
         self.commands = [shlex.join(args) for args in self.command_args]
+        if self.setup:
+            self.setup_commands = [
+                shlex.join(build_setup_command(self, version)) for version in self.versions
+            ]
+
+    def setup_command_for(self, version: str) -> list[str]:
+        """Return the setup argv for one Python version."""
+        return build_setup_command(self, version)
 
     @property
     def unpinned_dependencies(self) -> list[str]:
@@ -886,7 +934,7 @@ class RunPlan:
             max_concurrency=resolve_max_concurrency(
                 options.max_concurrency, config.max_concurrency
             ),
-            timeout=_resolve_timeout(options, config),
+            timeout=resolve_timeout(options, config),
             fail_fast=options.fail_fast,
             coverage=resolve_flag(options.coverage, config.coverage),
             coverage_source=_copy_list(options.coverage_source or config.coverage_source),
@@ -895,27 +943,27 @@ class RunPlan:
             find_links=_copy_list(options.find_links or config.find_links),
             no_index=resolve_flag(options.no_index, config.no_index),
             index_strategy=options.index_strategy or config.index_strategy,
+            setup=resolve_flag(options.setup, config.setup),
+            setup_timeout=options.setup_timeout or config.setup_timeout or DEFAULT_SETUP_TIMEOUT,
         )
 
 
-def build_test_command(plan: RunPlan, version: str) -> list[str]:
-    """Build the uv run command for one Python version of a plan.
+def _environment_command(plan: RunPlan, version: str) -> tuple[list[str], list[str]]:
+    """The ``uv run`` that builds one version's environment, up to the command.
 
-    This is the only place a `uv run` invocation is constructed. Both the
-    executor and the dry-run preview go through it, so what is printed is
-    always what would be run.
+    Everything that decides what the environment holds -- the interpreter,
+    the lockfile, groups, extras, indexes, ``--with`` packages -- and where it
+    runs. :func:`build_test_command` appends the test command to it, and
+    :func:`build_setup_command` a probe, so the setup phase builds exactly the
+    environment the tests then run in.
 
     Inputs are validated before the command is built, to catch values that
     would otherwise produce a confusing uv failure. That is not a security
     boundary: the argv runs with ``shell=False``, so there is no shell for a
     metacharacter to reach (see the module docstring).
 
-    Args:
-        plan: The execution plan supplying the command, args and uv options
-        version: Python version to build the command for (e.g., "3.11")
-
     Returns:
-        List of command arguments
+        The argv so far, and the test command split into its words
 
     Raises:
         CommandValidationError: If any input fails validation
@@ -1004,6 +1052,52 @@ def build_test_command(plan: RunPlan, version: str) -> list[str]:
 
     if plan.working_dir:
         cmd.extend(["--directory", str(plan.working_dir)])
+
+    return cmd, command_parts
+
+
+# What the setup phase runs in the environment: it reports the exact
+# interpreter uv picked, which no other step can see.
+SETUP_PROBE = "import platform; print(platform.python_version())"
+
+
+def build_setup_command(plan: RunPlan, version: str) -> list[str]:
+    """Build the setup command for one Python version of a plan.
+
+    The same ``uv run`` as the test command, so it downloads the interpreter
+    and installs the same environment into uv's cache, with a probe in place
+    of the suite. The test run that follows then builds its environment from
+    a warm cache, and its timeout measures the tests.
+
+    Args:
+        plan: The execution plan
+        version: Python version to build the command for
+
+    Returns:
+        List of command arguments
+    """
+    cmd, _ = _environment_command(plan, version)
+    return [*cmd, "python", "-c", SETUP_PROBE]
+
+
+def build_test_command(plan: RunPlan, version: str) -> list[str]:
+    """Build the uv run command for one Python version of a plan.
+
+    This is the only place a test command is constructed. Both the executor
+    and the dry-run preview go through it, so what is printed is always what
+    would be run.
+
+    Args:
+        plan: The execution plan supplying the command, args and uv options
+        version: Python version to build the command for (e.g., "3.11")
+
+    Returns:
+        List of command arguments
+
+    Raises:
+        CommandValidationError: If any input fails validation
+    """
+    cmd, command_parts = _environment_command(plan, version)
 
     if plan.coverage:
         # Run tests through coverage
@@ -1099,16 +1193,52 @@ def run_single_test(plan: RunPlan, version: str, *, capture_output: bool = False
     Returns:
         TestResult with the outcome
     """
-    cmd = plan.command_for(version)
     if plan.coverage:
         prepare_coverage_run(plan.working_dir or Path("."))
 
+    python: str | None = None
+    setup_duration: float | None = None
+    if plan.setup:
+        setup = _run_process(
+            plan.setup_command_for(version), plan.working_dir, plan.setup_timeout, capture=True
+        )
+        failed = _setup_failure(version, setup, plan.setup_timeout)
+        if failed is not None:
+            return failed
+        python, setup_duration = _probed_python(setup.stdout), setup.duration
+
+    outcome = _run_process(
+        plan.command_for(version), plan.working_dir, plan.timeout, capture=capture_output
+    )
+    return _test_result(
+        version, outcome, plan.timeout, python=python, setup_duration=setup_duration
+    )
+
+
+@dataclass
+class _Outcome:
+    """How one subprocess -- a setup or a test run -- ended."""
+
+    returncode: int
+    stdout: str | None
+    stderr: str | None
+    duration: float
+    timed_out: bool = False
+    # The program itself was not found: no uv on PATH.
+    missing: bool = False
+
+
+def _run_process(cmd: list[str], cwd: Path, timeout: float | None, *, capture: bool) -> _Outcome:
+    """Run one command to completion, or until its timeout.
+
+    The setup and the test run of a version both go through here, so they
+    stop the same way: as a process group, with whatever was printed kept.
+    """
     # monotonic, not wall clock: an NTP step during a long matrix run turns
     # a duration negative or wildly inflated, in the results table and in the
-    # JSON payload. Nothing reads these as absolute timestamps, and cli.py
-    # already measures its wall clock this way.
+    # JSON payload. Nothing reads these as absolute timestamps.
     start_time = time.monotonic()
-    pipe = subprocess.PIPE if capture_output else None
+    pipe = subprocess.PIPE if capture else None
 
     # Popen rather than subprocess.run: run() kills only the direct child on
     # timeout, which leaves the test process orphaned and still writing to the
@@ -1127,20 +1257,14 @@ def run_single_test(plan: RunPlan, version: str, *, capture_output: bool = False
             cmd,
             stdout=pipe,
             stderr=pipe,
-            cwd=plan.working_dir,
+            cwd=cwd,
             start_new_session=START_NEW_SESSION,
         )
     except FileNotFoundError:
-        return TestResult(
-            version=version,
-            success=False,
-            return_code=-1,
-            error=UV_MISSING_MESSAGE,
-            duration=time.monotonic() - start_time,
-        )
+        return _Outcome(-1, None, None, time.monotonic() - start_time, missing=True)
 
     try:
-        out_bytes, err_bytes = proc.communicate(timeout=plan.timeout)
+        out_bytes, err_bytes = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         # Measured before termination: the grace period is time spent stopping
         # the run, not running it, and reporting 310s against a 300s timeout
@@ -1162,17 +1286,7 @@ def run_single_test(plan: RunPlan, version: str, *, capture_output: bool = False
         except subprocess.TimeoutExpired as drain_timeout:
             out_bytes = drain_timeout.output or b""
             err_bytes = drain_timeout.stderr or b""
-
-        stdout, stderr = _decoded(out_bytes), _decoded(err_bytes)
-        timed_out = f"Test timed out after {format_seconds(plan.timeout or 0)} seconds"
-        return TestResult(
-            version=version,
-            success=False,
-            return_code=-1,
-            output=stdout,
-            error=f"{timed_out}\n{stderr}" if stderr else timed_out,
-            duration=duration,
-        )
+        return _Outcome(-1, _decoded(out_bytes), _decoded(err_bytes), duration, timed_out=True)
     except KeyboardInterrupt:
         # The child leads its own session, so Ctrl-C at the terminal no longer
         # reaches it. Forward the interrupt to the tree rather than orphaning
@@ -1180,14 +1294,96 @@ def run_single_test(plan: RunPlan, version: str, *, capture_output: bool = False
         _terminate_process_group(proc, interrupted=True)
         raise
 
+    return _Outcome(
+        proc.returncode,
+        _decoded(out_bytes),
+        _decoded(err_bytes),
+        time.monotonic() - start_time,
+    )
+
+
+def _test_result(
+    version: str,
+    outcome: _Outcome,
+    timeout: float | None,
+    *,
+    python: str | None = None,
+    setup_duration: float | None = None,
+) -> TestResult:
+    """The result of a version's test run."""
+    if outcome.missing:
+        return TestResult(
+            version=version,
+            success=False,
+            return_code=-1,
+            error=UV_MISSING_MESSAGE,
+            duration=outcome.duration,
+            python=python,
+            setup_duration=setup_duration,
+        )
+    if outcome.timed_out:
+        timed_out = f"Test timed out after {format_seconds(timeout or 0)} seconds"
+        return TestResult(
+            version=version,
+            success=False,
+            return_code=-1,
+            output=outcome.stdout,
+            error=f"{timed_out}\n{outcome.stderr}" if outcome.stderr else timed_out,
+            duration=outcome.duration,
+            python=python,
+            setup_duration=setup_duration,
+        )
     return TestResult(
         version=version,
-        success=proc.returncode == 0,
-        return_code=proc.returncode,
-        output=_decoded(out_bytes),
-        error=_decoded(err_bytes),
-        duration=time.monotonic() - start_time,
+        success=outcome.returncode == 0,
+        return_code=outcome.returncode,
+        output=outcome.stdout,
+        error=outcome.stderr,
+        duration=outcome.duration,
+        python=python,
+        setup_duration=setup_duration,
     )
+
+
+def _setup_failure(version: str, setup: _Outcome, timeout: float | None) -> TestResult | None:
+    """The result for a version whose setup failed, or None if it worked.
+
+    A setup failure is uv failing to provide the interpreter or install the
+    environment -- an unreachable index, a version uv cannot download, a
+    dependency that will not resolve -- before any test ran. It is reported
+    as that, not as a test failure, and with what uv printed.
+    """
+    if setup.missing:
+        reason = UV_MISSING_MESSAGE
+    elif setup.timed_out:
+        reason = (
+            f"Setup timed out after {format_seconds(timeout or 0)} seconds, downloading "
+            f"Python {version} or installing the environment; no test ran"
+        )
+    elif setup.returncode != 0:
+        reason = (
+            f"Setup failed: uv could not provide Python {version} or install the "
+            "environment, so no test ran"
+        )
+    else:
+        return None
+    return TestResult(
+        version=version,
+        success=False,
+        return_code=setup.returncode,
+        output=setup.stdout,
+        error=f"{reason}\n{setup.stderr}" if setup.stderr else reason,
+        setup_duration=setup.duration,
+        setup_failed=True,
+    )
+
+
+def _probed_python(stdout: str | None) -> str | None:
+    """The interpreter version the setup probe printed, if it printed one."""
+    lines = [line.strip() for line in (stdout or "").splitlines() if line.strip()]
+    if lines and re.fullmatch(r"\d+\.\d+\.\d+\S*", lines[-1]):
+        return lines[-1]
+    return None
 
 
 # How much of a pipe to take per read. Large enough that a chatty suite does
@@ -1335,14 +1531,29 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
     Returns:
         TestResult with the outcome
     """
-    cmd = plan.command_for(version)
     if plan.coverage:
         prepare_coverage_run(plan.working_dir or Path("."))
 
-    # monotonic, not wall clock: an NTP step during a long matrix run turns
-    # a duration negative or wildly inflated, in the results table and in the
-    # JSON payload. Nothing reads these as absolute timestamps, and cli.py
-    # already measures its wall clock this way.
+    python: str | None = None
+    setup_duration: float | None = None
+    if plan.setup:
+        setup = await _run_process_async(
+            plan.setup_command_for(version), plan.working_dir, plan.setup_timeout
+        )
+        failed = _setup_failure(version, setup, plan.setup_timeout)
+        if failed is not None:
+            return failed
+        python, setup_duration = _probed_python(setup.stdout), setup.duration
+
+    outcome = await _run_process_async(plan.command_for(version), plan.working_dir, plan.timeout)
+    return _test_result(
+        version, outcome, plan.timeout, python=python, setup_duration=setup_duration
+    )
+
+
+async def _run_process_async(cmd: list[str], cwd: Path, timeout: float | None) -> _Outcome:
+    """:func:`_run_process`, awaited, with output always captured."""
+    # monotonic, not wall clock: see _run_process.
     start_time = time.monotonic()
     stdout_buf, stderr_buf = CappedBuffer(), CappedBuffer()
     try:
@@ -1357,7 +1568,7 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                cwd=plan.working_dir,
+                cwd=cwd,
                 start_new_session=START_NEW_SESSION,
             )
         )
@@ -1367,10 +1578,7 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
             await _terminate_pending_creation(creation)
             raise
         try:
-            await asyncio.wait_for(
-                _communicate_into(proc, stdout_buf, stderr_buf),
-                timeout=plan.timeout,
-            )
+            await asyncio.wait_for(_communicate_into(proc, stdout_buf, stderr_buf), timeout=timeout)
         except TimeoutError:
             # Take down the whole tree, not just `uv`: a surviving grandchild
             # holds the pipes open, and waiting on the transport then never
@@ -1395,41 +1603,21 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
                     ),
                     timeout=TERMINATE_GRACE_PERIOD,
                 )
-            timed_out = f"Test timed out after {format_seconds(plan.timeout or 0)} seconds"
-            printed = stderr_buf.text()
-            return TestResult(
-                version=version,
-                success=False,
-                return_code=-1,
-                output=stdout_buf.text(),
-                error=f"{timed_out}\n{printed}" if printed else timed_out,
-                duration=duration,
-            )
+            return _Outcome(-1, stdout_buf.text(), stderr_buf.text(), duration, timed_out=True)
         except asyncio.CancelledError:
             # Ctrl-C, or a sibling package failing the gather. The child leads
             # its own session, so nothing else will stop it.
             await _terminate_process_group_async(proc, interrupted=True)
             raise
-
-        duration = time.monotonic() - start_time
-
-        return TestResult(
-            version=version,
-            success=proc.returncode == 0,
-            return_code=proc.returncode or 0,
-            output=stdout_buf.text(),
-            error=stderr_buf.text(),
-            duration=duration,
-        )
     except FileNotFoundError:
-        duration = time.monotonic() - start_time
-        return TestResult(
-            version=version,
-            success=False,
-            return_code=-1,
-            error=UV_MISSING_MESSAGE,
-            duration=duration,
-        )
+        return _Outcome(-1, None, None, time.monotonic() - start_time, missing=True)
+
+    return _Outcome(
+        proc.returncode or 0,
+        stdout_buf.text(),
+        stderr_buf.text(),
+        time.monotonic() - start_time,
+    )
 
 
 def _prepare_coverage(plan: RunPlan) -> None:

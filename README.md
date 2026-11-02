@@ -210,8 +210,10 @@ testudos run --parallel                     # concurrent across versions (-P)
 testudos run --parallel --jobs 4            # cap concurrency (-j; needs --parallel)
 testudos run --no-parallel                  # override a configured parallel
 testudos run --no-fail-fast                 # keep going after a failure (-F)
-testudos run --timeout 300                  # seconds per version (-t)
-testudos run --no-timeout                   # override a configured timeout
+testudos run --timeout 300                  # seconds per version (-t; default 1800)
+testudos run --no-timeout                   # no timeout at all
+testudos run --no-setup                     # skip the setup phase (below)
+testudos run --setup-timeout 1200           # seconds per version's setup (default 900)
 testudos run --verbose                      # more detail (-v)
 testudos run --quiet                        # suppress failed-test output (-q)
 testudos run --dry-run                      # print commands, run nothing (-n)
@@ -219,7 +221,7 @@ testudos run --dry-run                      # print commands, run nothing (-n)
 
 Ctrl-C, `SIGTERM` and `SIGHUP` all stop a run the same way: every running
 test process is interrupted, given five seconds to finish its teardown, and
-then killed. testudos exits with code 130. `SIGTERM` is what a cancelled CI
+then killed. testudos exits with code 2. `SIGTERM` is what a cancelled CI
 job, `docker stop` or `timeout(1)` sends, so cancelling a pipeline does not
 leave suites running behind it.
 
@@ -228,6 +230,21 @@ log, a pipe, a file -- testudos prints one line as each version starts and
 finishes, and a "still running" line every minute while nothing finishes, so a
 long run never looks hung. `FORCE_COLOR` and `--color` add colour to those
 lines; they do not turn the live table on.
+
+Every version runs under a timeout, 30 minutes unless you say otherwise
+(`timeout = 0` in config, or `--no-timeout`, turns it off), so a hung suite
+stops well inside a CI job's limit rather than at it.
+
+Before its tests, each version has a **setup** phase: the same `uv run`, with a
+one-line probe in place of the suite. It downloads the interpreter if needed
+and installs the environment into uv's cache, under its own timeout, so
+`--timeout` measures the tests and a slow first install never eats into it.
+The probe also reports the exact interpreter, shown in the results as
+`3.12 (3.12.11)` and in JSON as `"python"` -- which patch release a cycle
+resolves to depends on the machine. When uv cannot provide the interpreter or
+install the environment, the version is reported as `SETUP FAILED`, with what
+uv said, and its tests are not run. `--no-setup` (config `setup = false`)
+skips the phase.
 
 Fail-fast is on by default in sequential mode. Versions it skips are reported
 as `SKIPPED` rather than dropped, so the summary always accounts for every
@@ -359,6 +376,43 @@ testudos --no-color run   # disable it
 These are options on `testudos` itself, so they go **before** the subcommand.
 `NO_COLOR` and `FORCE_COLOR` are respected too.
 
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Every version passed, and coverage met its threshold |
+| 1 | Tests failed, or coverage missed `--coverage-fail-under` |
+| 2 | Interrupted: Ctrl-C, `SIGTERM` or `SIGHUP` |
+| 3 | testudos could not run: uv or coverage missing, no version data under `--strict-versions`, an environment uv could not install, an unwritable `--output` |
+| 4 | The command line or a configuration is wrong: an unknown option or value, an invalid `[tool.testudos]`, a `requires-python` nothing satisfies, a missing coverage source |
+
+A test failure wins over a setup failure in the same run. CI can retry on 3,
+send 4 to whoever owns the configuration, and treat 1 as the result.
+
+### Environment variables
+
+Most `run` options can be set from the environment, which is how shared CI
+templates are usually configured; a flag on the command line still wins.
+`testudos run --help` lists them: `TESTUDOS_TIMEOUT`, `TESTUDOS_PARALLEL`,
+`TESTUDOS_JOBS`, `TESTUDOS_MAX_CONCURRENCY`, `TESTUDOS_FAIL_FAST`,
+`TESTUDOS_COVERAGE`, `TESTUDOS_COVERAGE_REPORT`, `TESTUDOS_COVERAGE_FAIL_UNDER`,
+`TESTUDOS_WITH`, `TESTUDOS_GROUP`, `TESTUDOS_EXTRA`, `TESTUDOS_LOCKED`,
+`TESTUDOS_FROZEN`, `TESTUDOS_EXCLUDE_NEWER`, `TESTUDOS_PYTHON_PREFERENCE`,
+`TESTUDOS_SETUP`, `TESTUDOS_SETUP_TIMEOUT`, `TESTUDOS_DEFAULT_INDEX`,
+`TESTUDOS_INDEX`, `TESTUDOS_FORMAT`, `TESTUDOS_OUTPUT`, `TESTUDOS_PACKAGE_JOBS`.
+Repeatable options take a space-separated list (`TESTUDOS_GROUP="test lint"`).
+`TESTUDOS_OFFLINE`, `TESTUDOS_STRICT_VERSIONS`, `TESTUDOS_PYTHON_VERSIONS`,
+`TESTUDOS_ENDOFLIFE_URL` and `TESTUDOS_TRACEBACK` are described with their
+features above.
+
+### Proxies and certificates
+
+testudos makes one HTTP request, to endoflife.date, with Python's standard
+library: it honours `HTTPS_PROXY` and `NO_PROXY` and verifies TLS against the
+operating system's trust store, so a TLS-inspecting corporate proxy whose
+certificate the machine trusts works without extra configuration. uv has its
+own settings for the package index (`UV_NATIVE_TLS` / `UV_SYSTEM_CERTS`).
+
 ## Configuration
 
 Everything above can be set in `[tool.testudos]`:
@@ -381,7 +435,9 @@ test-args = ["-v", "--tb=short"]
 test-groups = ["test"]                        # [dependency-groups] to install
 test-extras = ["test"]                        # extras to install
 test-dependencies = ["pytest-asyncio"]        # extra packages per isolated env
-timeout = 300                                 # seconds per version
+timeout = 300                                 # seconds per version (0: none)
+setup = true                                  # install each environment first
+setup-timeout = 900                           # seconds per version's setup
 
 # The lockfile
 locked = true                                 # fail when uv.lock is stale

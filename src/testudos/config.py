@@ -67,6 +67,16 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
         False,
         "ignore packages released after this date (uv run --exclude-newer)",
     ),
+    "setup": (
+        bool,
+        False,
+        "whether to install each version's interpreter and environment before its tests",
+    ),
+    "setup-timeout": (
+        (int, float, type(None)),
+        False,
+        "timeout in seconds for each version's setup (default 900)",
+    ),
     "parallel": (bool, False, "whether to run tests in parallel"),
     "max-jobs": ((int, type(None)), False, "maximum number of parallel jobs"),
     "max-concurrency": (
@@ -87,7 +97,7 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
     "timeout": (
         (int, float, type(None)),
         False,
-        "timeout in seconds per Python version test run",
+        "timeout in seconds per Python version test run (0 disables it; default 1800)",
     ),
     # Package index options
     "default-index": ((str, type(None)), False, "URL of default package index (replaces PyPI)"),
@@ -250,9 +260,16 @@ def validate_config(config: dict[str, Any]) -> list[str]:
                 )
 
         if key == "timeout" and value is not None:
+            if value < 0:
+                raise ConfigValidationError(
+                    f"Configuration 'timeout' must be a positive number, or 0 to disable "
+                    f"it, got {value}"
+                )
+
+        if key == "setup-timeout" and value is not None:
             if value <= 0:
                 raise ConfigValidationError(
-                    f"Configuration 'timeout' must be a positive number, got {value}"
+                    f"Configuration 'setup-timeout' must be a positive number, got {value}"
                 )
 
         if key == "default-index" and value is not None:
@@ -363,7 +380,8 @@ class TestudosConfig:
     parallel = false                             # Run tests in parallel (default: false)
     max-jobs = 4                                 # Max parallel jobs (default: number of versions)
     max-concurrency = 8                          # Ceiling on uv processes at once (default: CPUs)
-    timeout = 300                                # Timeout per version in seconds (default: none)
+    timeout = 300                                # Timeout per version in seconds (default: 1800;
+                                                 # 0 disables it)
     coverage = false                             # Enable coverage collection (default: false)
     coverage-combine = true                      # Combine coverage from all versions
     coverage-report = ["term"]                   # Report formats to generate
@@ -394,6 +412,8 @@ class TestudosConfig:
     locked: bool = False
     frozen: bool = False
     exclude_newer: str | None = None
+    setup: bool = True
+    setup_timeout: float | None = None
     parallel: bool = False
     max_jobs: int | None = None
     max_concurrency: int | None = None
@@ -482,6 +502,8 @@ class TestudosConfig:
             locked=tool_config.get("locked", False),
             frozen=tool_config.get("frozen", False),
             exclude_newer=tool_config.get("exclude-newer"),
+            setup=tool_config.get("setup", True),
+            setup_timeout=tool_config.get("setup-timeout"),
             parallel=tool_config.get("parallel", False),
             max_jobs=tool_config.get("max-jobs"),
             max_concurrency=tool_config.get("max-concurrency"),

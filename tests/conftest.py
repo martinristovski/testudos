@@ -17,11 +17,15 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-import httpx
 import pytest
 
+from testudos import versions
 from testudos.coverage import _find_coverage
 from testudos.versions import CacheConfig, cache_config_context
+
+# The real fetch, before the autouse stub below replaces it, for the tests
+# that exercise it against a local server.
+REAL_GET_JSON = versions._get_json
 
 
 def endoflife_release(
@@ -94,40 +98,28 @@ STABLE_CYCLES = ["3.10", "3.11", "3.12", "3.13", "3.14"]
 PRERELEASE_CYCLES = ["3.15"]
 
 
-class _StubResponse:
-    """Minimal stand-in for httpx.Response."""
-
-    def __init__(self, payload: dict[str, Any]) -> None:
-        self._payload = payload
-
-    def json(self) -> dict[str, Any]:
-        return self._payload
-
-    def raise_for_status(self) -> None:
-        return None
-
-
 @pytest.fixture(autouse=True)
 def stub_endoflife_api(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """Serve a canned endoflife.date response instead of reaching the network.
 
     A test that wants a different response — or a failure — patches
-    ``httpx.get`` itself; that patch is applied later and wins. A test in the
+    ``testudos.versions._get_json`` itself; that patch is applied later and
+    wins. A test in the
     opt-in ``network`` suite gets the real API: checking the canned shape
     against the live one is the point of it.
     """
     if request.node.get_closest_marker("network"):
         return
 
-    def fake_get(url: str, **kwargs: Any) -> _StubResponse:
+    def fake_get_json(url: str) -> dict[str, Any]:
         if "endoflife.date" in url:
-            return _StubResponse(ENDOFLIFE_PYTHON_RESPONSE)
+            return ENDOFLIFE_PYTHON_RESPONSE
         raise AssertionError(
             f"Test attempted a real HTTP request to {url}. "
-            "Patch httpx.get in the test if this is intentional."
+            "Patch testudos.versions._get_json in the test if this is intentional."
         )
 
-    monkeypatch.setattr(httpx, "get", fake_get)
+    monkeypatch.setattr(versions, "_get_json", fake_get_json)
 
 
 @pytest.fixture(autouse=True)

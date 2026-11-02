@@ -6,11 +6,14 @@ This module handles:
 3. Computing the intersection to determine which versions to test
 """
 
+import http.client
 import json
 import os
 import tempfile
 import time
 import tomllib
+import urllib.error
+import urllib.request
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -19,7 +22,6 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-import httpx
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
@@ -193,6 +195,15 @@ class VersionResolutionError(Exception):
     """Raised when version resolution fails."""
 
     pass
+
+
+class VersionDataUnavailableError(VersionResolutionError):
+    """No version data could be fetched, and strict mode refused the fallback.
+
+    Its own type because it is the one resolution failure that is not about
+    the project: nothing in a pyproject.toml fixes an unreachable API, so CI
+    reports it as an error rather than a usage problem.
+    """
 
 
 def _ensure_cache_dir() -> None:
@@ -449,6 +460,41 @@ def _releases(data: Any) -> list[dict[str, Any]]:
     return releases
 
 
+class FetchError(Exception):
+    """The supported-version list could not be fetched."""
+
+
+def _get_json(url: str) -> Any:
+    """GET a URL and parse its body as JSON.
+
+    The standard library rather than an HTTP client package: this is the one
+    request testudos makes, and httpx brought anyio, certifi, httpcore, h11 and
+    idna into every environment testudos is installed in, two of which needed
+    floors raised for CVEs within a week. ``urllib`` also verifies TLS
+    against the operating system's trust store -- certifi's bundle ignored it,
+    so behind a TLS-inspecting corporate proxy every run fell back to the
+    bundled list -- and it honours ``HTTPS_PROXY`` / ``NO_PROXY`` and follows
+    redirects, a trailing-slash or host redirect included.
+
+    Args:
+        url: The URL to fetch
+
+    Returns:
+        The parsed JSON
+
+    Raises:
+        FetchError: If the request fails or the server answers with an error
+        ValueError: If the body is not JSON
+    """
+    request = urllib.request.Request(url, headers={"Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=API_TIMEOUT) as response:
+            body = response.read()
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+        raise FetchError(f"{url}: {e}") from e
+    return json.loads(body)
+
+
 def _fetch_from_api_once() -> list[SupportedVersion]:
     """Fetch currently supported Python versions from endoflife.date API (single attempt).
 
@@ -456,15 +502,10 @@ def _fetch_from_api_once() -> list[SupportedVersion]:
         List of supported cycles, each flagged as stable or pre-release
 
     Raises:
-        httpx.HTTPError: If the API request fails
+        FetchError: If the API request fails
         ValueError: If the response is not a v1 product response
     """
-    # Redirects are followed: httpx does not by default, and raise_for_status()
-    # treats a 3xx as an error -- so a trailing-slash or host redirect on the
-    # API's side would have sent every run to the bundled list.
-    url = os.environ.get(ENDOFLIFE_URL_ENV) or ENDOFLIFE_API
-    response = httpx.get(url, timeout=API_TIMEOUT, follow_redirects=True)
-    response.raise_for_status()
+    data = _get_json(os.environ.get(ENDOFLIFE_URL_ENV) or ENDOFLIFE_API)
 
     supported = [
         SupportedVersion(
@@ -472,7 +513,7 @@ def _fetch_from_api_once() -> list[SupportedVersion]:
             prerelease=_is_prerelease_cycle(release),
             latest=_latest_release(release),
         )
-        for release in _releases(response.json())
+        for release in _releases(data)
         if not _is_eol(release)
     ]
     return sorted(supported, key=lambda v: version_sort_key(v.cycle))
@@ -487,7 +528,7 @@ def _fetch_from_api() -> list[SupportedVersion]:
         List of supported cycles, each flagged as stable or pre-release
 
     Raises:
-        httpx.HTTPError: If all retry attempts fail
+        FetchError: If all retry attempts fail
     """
     last_exception: Exception | None = None
     backoff = INITIAL_BACKOFF
@@ -495,7 +536,7 @@ def _fetch_from_api() -> list[SupportedVersion]:
     for attempt in range(MAX_RETRIES):
         try:
             return _fetch_from_api_once()
-        except (httpx.HTTPError, httpx.TimeoutException, httpx.ConnectError) as e:
+        except FetchError as e:
             last_exception = e
             if attempt < MAX_RETRIES - 1:
                 # Wait before retrying with exponential backoff
@@ -595,7 +636,7 @@ def get_supported_versions_with_source(
     versions: list[SupportedVersion] = []
     try:
         versions = _fetch_from_api()
-    except (httpx.HTTPError, OSError, KeyError, TypeError, ValueError):
+    except (FetchError, OSError, KeyError, TypeError, ValueError):
         pass
 
     if versions:
