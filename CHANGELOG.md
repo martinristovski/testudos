@@ -5,6 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.42.0] - 2026-11-02
+
+### Added
+- A setup phase before each version's tests: the same `uv run` with a probe in
+  place of the suite, under its own timeout (`--setup-timeout`, config
+  `setup-timeout`, default 900s). It downloads the interpreter and installs the
+  environment first, so `--timeout` measures the tests and a slow first install
+  no longer eats into it; a failure to install is reported as `SETUP FAILED`,
+  with uv's output, instead of as a failing suite (#218). `--no-setup` (config
+  `setup = false`) skips it.
+- The exact interpreter each version ran on, from the setup probe: in the
+  results table (`3.12 (3.12.11)`) and as `"python"` in JSON, with
+  `"setup_duration"` and `"setup_failed"` alongside (#222).
+- Environment variables for the `run` options -- `TESTUDOS_TIMEOUT`,
+  `TESTUDOS_PARALLEL`, `TESTUDOS_GROUP` and the rest, listed in `--help` -- so
+  a shared CI template can configure runs through `env:` (#221).
+
+### Changed
+- Exit codes say why a run ended: 0 passed, 1 tests or coverage failed, 2
+  interrupted, 3 testudos could not run (uv or coverage missing, no version
+  data under `--strict-versions`, an environment uv could not install, an
+  unwritable `--output`), 4 the command line or a configuration is wrong.
+  Everything used to exit 1, and an interrupt exited 130 (#220). The console
+  script is now `testudos.cli:entrypoint`.
+- Every version runs under a 30-minute timeout unless configured otherwise; a
+  hung suite used to run until the CI job's own limit. `timeout = 0` in config
+  or `--no-timeout` disables it (#219).
+- The endoflife.date request uses Python's standard library instead of httpx.
+  httpx, anyio, certifi, httpcore, h11 and idna are no longer installed with
+  testudos, and the request verifies TLS against the operating system's trust
+  store, so a TLS-inspecting corporate proxy the machine trusts no longer sends
+  every run to the bundled fallback list (#217).
+
 ## [0.41.0] - 2026-11-02
 
 ### Changed

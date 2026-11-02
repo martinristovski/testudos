@@ -4,14 +4,25 @@ This module provides the command-line interface for testudos,
 built using typer with rich output formatting.
 """
 
+import functools
 import os
+import sys
+from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, ParamSpec
 
+import click
 import typer
 
 from testudos import ui
-from testudos.cli_common import fail, warn_about_config, write_json_or_exit
+from testudos.cli_common import (
+    EXIT_INTERRUPTED,
+    EXIT_USAGE,
+    exit_code_for,
+    fail,
+    warn_about_config,
+    write_json_or_exit,
+)
 from testudos.config import COVERAGE_REPORT_FORMATS
 from testudos.coverage_cli import (
     coverage_app,
@@ -29,7 +40,6 @@ from testudos.tools import HAVE_PROCESS_GROUPS, interrupt_on_termination_signals
 from testudos.ui import (
     configure_console,
     display_versions_table,
-    print_error,
     print_info,
     print_warning,
 )
@@ -53,6 +63,27 @@ app.add_typer(coverage_app, name="coverage")
 # short deny-list as "yes" meant TESTUDOS_OFFLINE=no turned offline mode ON --
 # silently, and in the direction opposite to what the user asked for.
 _FALSEY_ENV_VALUES = frozenset({"", "0", "false", "no", "off", "n", "f"})
+
+
+P = ParamSpec("P")
+
+
+def _interruptible(command: Callable[P, None]) -> Callable[P, None]:
+    """Exit with ``EXIT_INTERRUPTED`` when the command is interrupted.
+
+    Ctrl-C, and SIGTERM and SIGHUP through
+    ``interrupt_on_termination_signals()``, arrive as KeyboardInterrupt once
+    the executors have stopped every test process. typer would exit 130.
+    """
+
+    @functools.wraps(command)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> None:
+        try:
+            command(*args, **kwargs)
+        except KeyboardInterrupt:
+            raise typer.Exit(EXIT_INTERRUPTED) from None
+
+    return wrapper
 
 
 def _debug_from_env() -> bool:
@@ -173,6 +204,7 @@ def _workspace_request(
 
 
 @app.command()
+@_interruptible
 def run(
     path: Annotated[
         Path | None,
@@ -243,6 +275,7 @@ def run(
         str | None,
         typer.Option(
             "--python-preference",
+            envvar="TESTUDOS_PYTHON_PREFERENCE",
             help="Which interpreters uv may use: only-managed, managed, system, only-system "
             "(only-managed tests the same patch release on every machine)",
         ),
@@ -252,6 +285,7 @@ def run(
         typer.Option(
             "--fail-fast/--no-fail-fast",
             "-f/-F",
+            envvar="TESTUDOS_FAIL_FAST",
             help="Stop immediately when a test fails (sequential mode only)",
         ),
     ] = True,
@@ -260,6 +294,7 @@ def run(
         typer.Option(
             "--parallel/--no-parallel",
             "-P",
+            envvar="TESTUDOS_PARALLEL",
             help="Run tests in parallel across Python versions "
             "(--no-parallel overrides a configured parallel = true)",
             show_default=False,
@@ -270,6 +305,7 @@ def run(
         typer.Option(
             "--jobs",
             "-j",
+            envvar="TESTUDOS_JOBS",
             help="Maximum number of parallel jobs; requires --parallel "
             "(default: number of versions)",
             min=1,
@@ -287,6 +323,7 @@ def run(
         typer.Option(
             "--package-jobs",
             "-J",
+            envvar="TESTUDOS_PACKAGE_JOBS",
             help="Maximum number of packages to test in parallel",
             min=1,
         ),
@@ -296,6 +333,7 @@ def run(
         typer.Option(
             "--max-concurrency",
             "-C",
+            envvar="TESTUDOS_MAX_CONCURRENCY",
             help="Ceiling on uv processes running at once, packages and versions "
             "together (default: one per CPU)",
             min=1,
@@ -330,6 +368,7 @@ def run(
         typer.Option(
             "--coverage/--no-coverage",
             "-c",
+            envvar="TESTUDOS_COVERAGE",
             help="Collect test coverage data "
             "(--no-coverage overrides a configured coverage = true)",
             show_default=False,
@@ -339,6 +378,7 @@ def run(
         list[str] | None,
         typer.Option(
             "--coverage-report",
+            envvar="TESTUDOS_COVERAGE_REPORT",
             help="Coverage report format(s): term, term-missing, html, xml, json, lcov",
         ),
     ] = None,
@@ -346,6 +386,7 @@ def run(
         float | None,
         typer.Option(
             "--coverage-fail-under",
+            envvar="TESTUDOS_COVERAGE_FAIL_UNDER",
             help="Fail if coverage percentage is below this threshold",
             min=0,
             max=100,
@@ -355,6 +396,7 @@ def run(
         list[str] | None,
         typer.Option(
             "--with",
+            envvar="TESTUDOS_WITH",
             help="Extra package to install in each isolated environment "
             "(repeatable, e.g. --with pytest-asyncio)",
         ),
@@ -363,6 +405,7 @@ def run(
         list[str] | None,
         typer.Option(
             "--group",
+            envvar="TESTUDOS_GROUP",
             help="Dependency group ([dependency-groups]) to install in each isolated "
             "environment, from uv.lock when there is one (repeatable)",
         ),
@@ -371,6 +414,7 @@ def run(
         list[str] | None,
         typer.Option(
             "--extra",
+            envvar="TESTUDOS_EXTRA",
             help="Optional-dependency extra to install in each isolated environment (repeatable)",
         ),
     ] = None,
@@ -378,6 +422,7 @@ def run(
         bool | None,
         typer.Option(
             "--locked/--no-locked",
+            envvar="TESTUDOS_LOCKED",
             help="Fail when uv.lock is out of date instead of re-resolving "
             "(default: from [tool.testudos])",
             show_default=False,
@@ -387,6 +432,7 @@ def run(
         bool | None,
         typer.Option(
             "--frozen/--no-frozen",
+            envvar="TESTUDOS_FROZEN",
             help="Use uv.lock as it is, without checking it against pyproject.toml "
             "(default: from [tool.testudos])",
             show_default=False,
@@ -396,6 +442,7 @@ def run(
         str | None,
         typer.Option(
             "--exclude-newer",
+            envvar="TESTUDOS_EXCLUDE_NEWER",
             help="Ignore packages released after this date (e.g. 2026-10-01), so "
             "unpinned dependencies resolve the same way every run",
         ),
@@ -413,7 +460,28 @@ def run(
         typer.Option(
             "--timeout",
             "-t",
+            envvar="TESTUDOS_TIMEOUT",
             help="Timeout in seconds per Python version test run",
+            min=0.1,
+        ),
+    ] = None,
+    setup: Annotated[
+        bool | None,
+        typer.Option(
+            "--setup/--no-setup",
+            envvar="TESTUDOS_SETUP",
+            help="Install each version's interpreter and environment before its tests, so "
+            "--timeout measures the tests and a failure to install is reported as such "
+            "(default: on)",
+            show_default=False,
+        ),
+    ] = None,
+    setup_timeout: Annotated[
+        float | None,
+        typer.Option(
+            "--setup-timeout",
+            envvar="TESTUDOS_SETUP_TIMEOUT",
+            help="Timeout in seconds for each version's setup (default: 900)",
             min=0.1,
         ),
     ] = None,
@@ -421,6 +489,7 @@ def run(
         bool,
         typer.Option(
             "--no-timeout",
+            envvar="TESTUDOS_NO_TIMEOUT",
             help="Disable timeout (overrides config file setting)",
         ),
     ] = False,
@@ -428,6 +497,7 @@ def run(
         str | None,
         typer.Option(
             "--default-index",
+            envvar="TESTUDOS_DEFAULT_INDEX",
             help="URL of the default package index (replaces PyPI)",
         ),
     ] = None,
@@ -435,6 +505,7 @@ def run(
         list[str] | None,
         typer.Option(
             "--index",
+            envvar="TESTUDOS_INDEX",
             help="Additional package index URLs (can be repeated)",
         ),
     ] = None,
@@ -467,6 +538,7 @@ def run(
         str,
         typer.Option(
             "--format",
+            envvar="TESTUDOS_FORMAT",
             help="Output format: 'text' (Rich tables) or 'json' (machine-readable)",
         ),
     ] = "text",
@@ -475,6 +547,7 @@ def run(
         typer.Option(
             "--output",
             "-o",
+            envvar="TESTUDOS_OUTPUT",
             help="Write --format json output to this file instead of stdout",
         ),
     ] = None,
@@ -518,12 +591,11 @@ def run(
     path = path if path is not None else Path.cwd()
 
     if format not in ("text", "json"):
-        print_error(f"Invalid --format '{format}'. Must be 'text' or 'json'.")
-        raise typer.Exit(1) from None
+        fail(f"Invalid --format '{format}'. Must be 'text' or 'json'.", code=EXIT_USAGE)
     json_mode = format == "json"
 
     if output is not None and not json_mode:
-        fail("--output is only supported with --format json")
+        fail("--output is only supported with --format json", code=EXIT_USAGE)
 
     # testudos is supported on Linux and macOS. Elsewhere the tree under `uv`
     # cannot be signalled as a group, so a timeout or an interrupt stops `uv`
@@ -545,6 +617,7 @@ def run(
             f"Valid formats are: {', '.join(sorted(COVERAGE_REPORT_FORMATS))}",
             json_mode=json_mode,
             output=output,
+            code=EXIT_USAGE,
         )
 
     # Tri-state, all the way down: the flag if it was given, else the
@@ -588,6 +661,8 @@ def run(
         no_index=no_index,
         index_strategy=index_strategy,
         capture_output=json_mode,
+        setup=setup,
+        setup_timeout=setup_timeout,
     )
 
     # Every run takes the same path from here: --discover finds the
@@ -598,7 +673,12 @@ def run(
     if discover:
         discovered_config = WorkspaceConfig.auto_discover(path)
         if not discovered_config.packages:
-            fail(f"No packages found under {path}", json_mode=json_mode, output=output)
+            fail(
+                f"No packages found under {path}",
+                json_mode=json_mode,
+                output=output,
+                code=EXIT_USAGE,
+            )
         # --package is "additional package path(s)", under --discover too.
         paths = _unique_paths(
             [pkg.path for pkg in discovered_config.packages] + list(package or [])
@@ -637,6 +717,7 @@ def run(
 
 
 @app.command()
+@_interruptible
 def versions(
     path: Annotated[
         Path,
@@ -696,7 +777,7 @@ def versions(
         uv python install $(testudos versions --format plain)
     """
     if format not in ("text", "json", "plain"):
-        fail(f"Invalid --format '{format}'. Must be 'text', 'json' or 'plain'.")
+        fail(f"Invalid --format '{format}'. Must be 'text', 'json' or 'plain'.", code=EXIT_USAGE)
     json_mode = format == "json"
 
     # This command answers "what would `run` test?", so it has to resolve
@@ -717,7 +798,7 @@ def versions(
             ),
         )
     except Exception as e:
-        fail(f"Loading config: {e}", json_mode=json_mode)
+        fail(f"Loading config: {e}", json_mode=json_mode, code=exit_code_for(e))
     warn_about_config(runner.config)
 
     requested_offline = runner.offline
@@ -730,7 +811,7 @@ def versions(
     try:
         resolution = get_supported_versions_with_source(offline=requested_offline)
     except Exception as e:
-        fail(f"Fetching supported versions: {e}", json_mode=json_mode)
+        fail(f"Fetching supported versions: {e}", json_mode=json_mode, code=exit_code_for(e))
 
     runner.use_supported_versions(resolution.versions, resolution.source)
 
@@ -738,7 +819,7 @@ def versions(
     try:
         test_versions = runner.versions
     except VersionResolutionError as e:
-        fail(str(e), json_mode=json_mode)
+        fail(str(e), json_mode=json_mode, code=exit_code_for(e))
 
     compatible = compatibility_check(runner.pyproject_path, resolution.versions)
 
@@ -794,5 +875,25 @@ def main(
     ctx.with_resource(interrupt_on_termination_signals())
 
 
+def entrypoint() -> None:
+    """The ``testudos`` console script: ``app``, with usage errors exiting 4.
+
+    click exits 2 for a usage error -- an unknown option, a bad value --
+    which is the code testudos reports an interrupted run with. Running the
+    app outside click's standalone mode lets this give each its own.
+    """
+    try:
+        code = app(standalone_mode=False)
+    except click.UsageError as e:
+        e.show()
+        sys.exit(EXIT_USAGE)
+    except click.ClickException as e:
+        e.show()
+        sys.exit(e.exit_code)
+    except click.Abort:
+        sys.exit(EXIT_INTERRUPTED)
+    sys.exit(code if isinstance(code, int) else 0)
+
+
 if __name__ == "__main__":
-    app()
+    entrypoint()

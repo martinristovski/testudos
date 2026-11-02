@@ -5,10 +5,10 @@ import warnings
 from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock, patch
 
-import httpx
 import pytest
 from conftest import (
     PRERELEASE_CYCLES,
+    REAL_GET_JSON,
     STABLE_CYCLES,
     SUPPORTED_CYCLES,
     endoflife_release,
@@ -16,10 +16,12 @@ from conftest import (
 )
 from packaging.specifiers import SpecifierSet
 
+from testudos import versions as versions_module
 from testudos.python_version import PythonVersion
 from testudos.versions import (
     FALLBACK_VERSIONS,
     CacheConfig,
+    FetchError,
     SupportedVersion,
     VersionResolutionError,
     VersionSource,
@@ -95,12 +97,7 @@ class TestGetSupportedPythonVersions:
 
     def test_fetch_from_api(self, mock_api_response, temp_cache_config):
         """Test fetching versions from API."""
-        with patch("httpx.get") as mock_get:
-            mock_response = Mock()
-            mock_response.json.return_value = mock_api_response
-            mock_response.raise_for_status = Mock()
-            mock_get.return_value = mock_response
-
+        with patch("testudos.versions._get_json", return_value=mock_api_response):
             versions = get_supported_python_versions(use_cache=False)
 
             # 3.10 through 3.13 are not EOL; 3.9 and 3.8 are (dates in the past)
@@ -108,7 +105,7 @@ class TestGetSupportedPythonVersions:
 
     def test_fallback_on_api_failure(self, temp_cache_config, capsys):
         """Test fallback to bundled versions when API fails."""
-        with patch("httpx.get", side_effect=httpx.ConnectError("Network error")):
+        with patch("testudos.versions._get_json", side_effect=FetchError("Network error")):
             versions = get_supported_python_versions(use_cache=False)
 
         assert versions == FALLBACK_VERSIONS
@@ -116,12 +113,7 @@ class TestGetSupportedPythonVersions:
 
     def test_cache_saving(self, mock_api_response, temp_cache_config):
         """Test that successful API calls save to cache."""
-        with patch("httpx.get") as mock_get:
-            mock_response = Mock()
-            mock_response.json.return_value = mock_api_response
-            mock_response.raise_for_status = Mock()
-            mock_get.return_value = mock_response
-
+        with patch("testudos.versions._get_json", return_value=mock_api_response):
             versions = get_supported_python_versions(use_cache=False)
 
             # Check cache file was created
@@ -141,7 +133,7 @@ class TestGetSupportedPythonVersions:
         temp_cache_config.cache_file.write_text(json.dumps(cache_data))
 
         # Should load from cache without hitting API
-        with patch("httpx.get") as mock_get:
+        with patch("testudos.versions._get_json") as mock_get:
             versions = get_supported_python_versions(use_cache=True)
             assert versions == cached_versions
             mock_get.assert_not_called()
@@ -156,12 +148,7 @@ class TestGetSupportedPythonVersions:
         }
         temp_cache_config.cache_file.write_text(json.dumps(cache_data))
 
-        with patch("httpx.get") as mock_get:
-            mock_response = Mock()
-            mock_response.json.return_value = mock_api_response
-            mock_response.raise_for_status = Mock()
-            mock_get.return_value = mock_response
-
+        with patch("testudos.versions._get_json", return_value=mock_api_response) as mock_get:
             versions = get_supported_python_versions(use_cache=True)
 
             # Should have fetched from API (not returned cached ["3.10"])
@@ -177,7 +164,7 @@ class TestGetSupportedPythonVersions:
         }
         temp_cache_config.cache_file.write_text(json.dumps(cache_data))
 
-        with patch("httpx.get") as mock_get:
+        with patch("testudos.versions._get_json") as mock_get:
             versions = get_supported_python_versions(offline=True)
             assert versions == cached_versions
             mock_get.assert_not_called()
@@ -192,14 +179,14 @@ class TestGetSupportedPythonVersions:
         }
         temp_cache_config.cache_file.write_text(json.dumps(cache_data))
 
-        with patch("httpx.get") as mock_get:
+        with patch("testudos.versions._get_json") as mock_get:
             versions = get_supported_python_versions(offline=True)
             assert versions == cached_versions
             mock_get.assert_not_called()
 
     def test_offline_falls_back_without_cache(self, temp_cache_config, capsys):
         """Test that offline mode falls back to bundled versions with no cache."""
-        with patch("httpx.get") as mock_get:
+        with patch("testudos.versions._get_json") as mock_get:
             versions = get_supported_python_versions(offline=True)
 
         assert versions == FALLBACK_VERSIONS
@@ -885,11 +872,9 @@ class TestDegenerateApiResponse:
         judged by its other fields instead of raising out of the run."""
         entry = endoflife_release("3.13", eol=False, latest="3.13.7")
         entry[field] = "2090-01-01T00:00:00+00:00"
-        response = Mock()
-        response.json.return_value = endoflife_response([entry])
-        response.raise_for_status = Mock()
+        response = endoflife_response([entry])
 
-        with patch("httpx.get", return_value=response):
+        with patch("testudos.versions._get_json", return_value=response):
             resolution = get_supported_versions_with_source()
 
         assert resolution.source is VersionSource.API
@@ -915,11 +900,9 @@ class TestDegenerateApiResponse:
     ):
         """Regression: a JSON object was iterated as its keys, and `str.get`
         raised an AttributeError that escaped the fallback chain."""
-        response = Mock()
-        response.json.return_value = payload
-        response.raise_for_status = Mock()
+        response = payload
 
-        with patch("httpx.get", return_value=response):
+        with patch("testudos.versions._get_json", return_value=response):
             versions = get_supported_versions()
 
         assert [v.cycle for v in versions] == FALLBACK_VERSIONS
@@ -938,7 +921,7 @@ class TestDegradedResolutionIsAlwaysReported:
     """
 
     def test_the_warning_survives_a_warnings_filter(self, temp_cache_config, capsys):
-        with patch("httpx.get", side_effect=httpx.ConnectError("down")):
+        with patch("testudos.versions._get_json", side_effect=FetchError("down")):
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 get_supported_versions(use_cache=False)
@@ -947,7 +930,7 @@ class TestDegradedResolutionIsAlwaysReported:
 
     def test_the_warning_goes_to_stderr(self, temp_cache_config, capsys):
         """stdout is reserved for --format json, which must stay parseable."""
-        with patch("httpx.get", side_effect=httpx.ConnectError("down")):
+        with patch("testudos.versions._get_json", side_effect=FetchError("down")):
             get_supported_versions(use_cache=False)
 
         captured = capsys.readouterr()
@@ -955,7 +938,7 @@ class TestDegradedResolutionIsAlwaysReported:
         assert "endoflife.date" in captured.err
 
     def test_the_warning_names_the_guess(self, temp_cache_config, capsys):
-        with patch("httpx.get", side_effect=httpx.ConnectError("down")):
+        with patch("testudos.versions._get_json", side_effect=FetchError("down")):
             get_supported_versions(use_cache=False)
 
         assert ", ".join(FALLBACK_VERSIONS) in capsys.readouterr().err.replace("\n", "")
@@ -983,13 +966,13 @@ class TestVersionSourceIsReported:
             )
         )
 
-        with patch("httpx.get", side_effect=httpx.ConnectError("down")):
+        with patch("testudos.versions._get_json", side_effect=FetchError("down")):
             resolution = get_supported_versions_with_source()
 
         assert resolution.source is VersionSource.STALE_CACHE
 
     def test_fallback(self, temp_cache_config):
-        with patch("httpx.get", side_effect=httpx.ConnectError("down")):
+        with patch("testudos.versions._get_json", side_effect=FetchError("down")):
             resolution = get_supported_versions_with_source(use_cache=False)
 
         assert resolution.source is VersionSource.FALLBACK
@@ -1031,10 +1014,8 @@ class TestEndoflifeApiV1:
     """
 
     def _resolve(self, *releases):
-        response = Mock()
-        response.json.return_value = endoflife_response(list(releases))
-        response.raise_for_status = Mock()
-        with patch("httpx.get", return_value=response) as mock_get:
+        response = endoflife_response(list(releases))
+        with patch("testudos.versions._get_json", return_value=response) as mock_get:
             resolution = get_supported_versions_with_source(use_cache=False)
         return resolution, mock_get
 
@@ -1042,13 +1023,6 @@ class TestEndoflifeApiV1:
         _, mock_get = self._resolve(endoflife_release("3.13", eol=False))
 
         assert mock_get.call_args.args[0] == "https://endoflife.date/api/v1/products/python"
-
-    def test_redirects_are_followed(self, temp_cache_config):
-        """httpx does not follow them by default, and raise_for_status()
-        treats a 3xx as a failure -- a redirect would have meant fallback."""
-        _, mock_get = self._resolve(endoflife_release("3.13", eol=False))
-
-        assert mock_get.call_args.kwargs["follow_redirects"] is True
 
     def test_the_eol_date_decides_even_when_is_eol_is_stale(self, temp_cache_config):
         """isEol is computed at site build time, so it lags the date."""
@@ -1171,7 +1145,7 @@ class TestEndoflifeApiContract:
     def test_no_real_http_request_is_attempted(self, temp_cache_config):
         """The autouse stub fails loudly on any other host."""
         with pytest.raises(AssertionError, match="real HTTP request"):
-            httpx.get("https://example.com/whatever")
+            versions_module._get_json("https://example.com/whatever")
 
 
 class TestCacheAgeIsNeverFatalAndNeverNegative:
@@ -1269,7 +1243,9 @@ class TestOrganisationVersionList:
         from testudos.versions import VersionSource, get_supported_versions_with_source
 
         monkeypatch.setenv("TESTUDOS_PYTHON_VERSIONS", "3.13, 3.11 3.12.4")
-        monkeypatch.setattr(httpx, "get", Mock(side_effect=AssertionError("no network")))
+        monkeypatch.setattr(
+            versions_module, "_get_json", Mock(side_effect=AssertionError("no network"))
+        )
 
         resolution = get_supported_versions_with_source()
 
@@ -1327,14 +1303,14 @@ class TestEndoflifeMirror:
         from testudos.versions import get_supported_versions_with_source
 
         asked: list[str] = []
-        real_get = httpx.get
+        stubbed = versions_module._get_json
 
-        def recording_get(url, **kwargs):
+        def recording_get(url):
             asked.append(url)
-            return real_get("https://endoflife.date/api/v1/products/python", **kwargs)
+            return stubbed("https://endoflife.date/api/v1/products/python")
 
         monkeypatch.setenv("TESTUDOS_ENDOFLIFE_URL", "https://mirror.internal/python.json")
-        monkeypatch.setattr(httpx, "get", recording_get)
+        monkeypatch.setattr(versions_module, "_get_json", recording_get)
 
         get_supported_versions_with_source(use_cache=False)
 
@@ -1355,7 +1331,7 @@ class TestStrictVersions:
         from testudos.runner import TestRunner
         from testudos.versions import VersionResolutionError
 
-        monkeypatch.setattr(httpx, "get", Mock(side_effect=httpx.ConnectError("blocked")))
+        monkeypatch.setattr(versions_module, "_get_json", Mock(side_effect=FetchError("blocked")))
         monkeypatch.setattr("testudos.versions.time.sleep", lambda _s: None)
 
         runner = TestRunner(project_path=self._project(tmp_path), strict_versions=True)
@@ -1367,7 +1343,7 @@ class TestStrictVersions:
         from testudos.runner import TestRunner
         from testudos.versions import VersionResolutionError
 
-        monkeypatch.setattr(httpx, "get", Mock(side_effect=httpx.ConnectError("blocked")))
+        monkeypatch.setattr(versions_module, "_get_json", Mock(side_effect=FetchError("blocked")))
         monkeypatch.setattr("testudos.versions.time.sleep", lambda _s: None)
 
         runner = TestRunner(
@@ -1380,7 +1356,7 @@ class TestStrictVersions:
     def test_off_by_default(self, monkeypatch, tmp_path):
         from testudos.runner import TestRunner
 
-        monkeypatch.setattr(httpx, "get", Mock(side_effect=httpx.ConnectError("blocked")))
+        monkeypatch.setattr(versions_module, "_get_json", Mock(side_effect=FetchError("blocked")))
         monkeypatch.setattr("testudos.versions.time.sleep", lambda _s: None)
 
         assert TestRunner(project_path=self._project(tmp_path)).versions
@@ -1389,3 +1365,88 @@ class TestStrictVersions:
         from testudos.runner import TestRunner
 
         assert TestRunner(project_path=self._project(tmp_path), strict_versions=True).versions
+
+
+class _Handler:
+    """Routes for the local server the real fetch is exercised against."""
+
+    @staticmethod
+    def make():
+        from http.server import BaseHTTPRequestHandler
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path == "/redirect":
+                    self.send_response(301)
+                    self.send_header("Location", "/ok")
+                    self.end_headers()
+                elif self.path == "/ok":
+                    body = json.dumps({"result": {"releases": []}}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif self.path == "/html":
+                    body = b"<html>blocked by proxy</html>"
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(503)
+                    self.end_headers()
+
+        return Handler
+
+
+@pytest.fixture
+def local_server():
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler.make())
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+class TestTheStandardLibraryFetch:
+    """The real request, against a local server (#217).
+
+    httpx did not follow redirects by default; urllib does, and an error
+    status, a refused connection or a non-JSON body must each fall back
+    rather than escape the chain.
+    """
+
+    def test_redirects_are_followed(self, local_server):
+        assert REAL_GET_JSON(f"{local_server}/redirect") == {"result": {"releases": []}}
+
+    def test_an_error_status_is_a_fetch_error(self, local_server):
+        with pytest.raises(FetchError, match="503"):
+            REAL_GET_JSON(f"{local_server}/missing")
+
+    def test_a_refused_connection_is_a_fetch_error(self, local_server):
+        port = int(local_server.rsplit(":", 1)[1])
+        # The server is still up, so pick the port after it, which nothing
+        # in this test is listening on.
+        with pytest.raises(FetchError):
+            REAL_GET_JSON(f"http://127.0.0.1:{port + 1}/ok")
+
+    def test_a_body_that_is_not_json_is_a_value_error(self, local_server):
+        with pytest.raises(ValueError):
+            REAL_GET_JSON(f"{local_server}/html")
+
+    def test_the_chain_falls_back_on_each(self, local_server, monkeypatch, temp_cache_config):
+        monkeypatch.setattr(versions_module, "_get_json", REAL_GET_JSON)
+        monkeypatch.setattr("testudos.versions.time.sleep", lambda _s: None)
+        monkeypatch.setenv("TESTUDOS_ENDOFLIFE_URL", f"{local_server}/missing")
+
+        assert get_supported_versions_with_source(use_cache=False).source is VersionSource.FALLBACK

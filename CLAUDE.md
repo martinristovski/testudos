@@ -17,7 +17,6 @@
 - **Python 3.11+** (src-layout in `src/testudos/`)
 - **typer** - CLI framework
 - **rich** - Terminal formatting and progress displays
-- **httpx** - HTTP client for API requests
 - **pytest** + **pytest-asyncio** - Testing (dev only; not runtime dependencies)
 - **mypy** (strict mode) - Static type checking
 - **ruff** - Linting and formatting
@@ -85,7 +84,10 @@ docs/ARCHITECTURE.md  # Single design reference, with a decision log
 
 2. **Type Safety:** All code uses type hints; dataclasses for data structures; enums for states
 
-3. **Error Handling:** Two conventions, one per failure kind. Raise for
+3. **Error Handling:** Exit codes are `cli_common.EXIT_*` (0 ok, 1 failed,
+   2 interrupted, 3 could not run, 4 usage); pass `code=` to `fail()`, and
+   classify a recorded exception with `exit_code_for()`. Two conventions, one
+   per failure kind. Raise for
    problems that stop a run before it starts (`VersionResolutionError`,
    `ConfigValidationError`, `CommandValidationError`); return a result object
    (`TestResult`, `CoverageResult`) for problems that are part of the outcome.
@@ -131,7 +133,7 @@ docs/ARCHITECTURE.md  # Single design reference, with a decision log
 - Use `strip_ansi()` helper when testing Rich output
 - Use `CliRunner` from typer.testing for CLI tests
 - Async tests work automatically (asyncio_mode="auto")
-- Mock external dependencies (httpx, subprocess) in tests
+- Mock external dependencies (`versions._get_json`, subprocess) in tests
 
 ## CLI Commands
 
@@ -171,7 +173,9 @@ exclude-newer = "2026-10-01"                 # Ignore newer releases
 parallel = true
 max-jobs = 4
 coverage = true
-timeout = 300
+timeout = 300                                # default 1800; 0 disables it
+setup = true                                 # install each environment before its tests
+setup-timeout = 900
 ```
 
 `uv run --isolated` installs runtime dependencies plus the `dev` dependency

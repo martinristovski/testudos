@@ -1,6 +1,6 @@
 [project]
 name = "testudos"
-version = "0.41.0"
+version = "0.42.0"
 description = "A testing harness for Python packages using uv's isolated environments"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -26,14 +26,7 @@ classifiers = [
 dependencies = [
     "typer>=0.21.0",
     "rich>=14.0.0",
-    "httpx>=0.28.0",
     "packaging>=25.0",
-    # Transitive via httpx; pinned directly to pull in the fix for
-    # GHSA-82r6-8w77-94w6 and GHSA-5p39-cfhj-2xmp.
-    "anyio>=4.14.2",
-    # Transitive via httpx; pinned directly to pull in the fix for
-    # GHSA-6q48-6c7w-9gw2 (PYSEC-2026-4320).
-    "certifi>=2026.10.19",
 ]
 
 [project.optional-dependencies]
@@ -55,7 +48,7 @@ dev = [
 ]
 
 [project.scripts]
-testudos = "testudos.cli:app"
+testudos = "testudos.cli:entrypoint"
 
 [project.urls]
 Homepage = "https://github.com/martinristovski/testudos"

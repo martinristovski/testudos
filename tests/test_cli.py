@@ -6,7 +6,6 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import httpx
 import pytest
 from rich.console import Console
 from typer.testing import CliRunner
@@ -18,6 +17,7 @@ from testudos.coverage import CoverageResult, CoverageSummary
 from testudos.executor import TestResult
 from testudos.runner import RunPlan, TestRunner
 from testudos.versions import (
+    FetchError,
     SupportedVersion,
     VersionResolution,
     VersionResolutionError,
@@ -345,7 +345,7 @@ class TestRunCommand:
                 app, ["run", str(temp_project), "--coverage", "--coverage-report", "htlm"]
             )
 
-        assert result.exit_code == 1
+        assert result.exit_code == 4
         assert "Invalid --coverage-report format: htlm" in strip_ansi(result.stderr)
         mock_runner.run.assert_not_called()
 
@@ -354,7 +354,7 @@ class TestRunCommand:
             app, ["run", str(temp_project), "--format", "json", "--coverage-report", "htlm"]
         )
 
-        assert result.exit_code == 1
+        assert result.exit_code == 4
         payload = json.loads(result.stdout)
         assert payload["success"] is False
         assert "htlm" in payload["error"]
@@ -519,7 +519,7 @@ class TestRunCommand:
         with patch("testudos.cli.check_uv_available", return_value=False):
             result = runner.invoke(app, ["run", str(temp_project)])
 
-            assert result.exit_code == 1
+            assert result.exit_code == 3
             assert "uv not found" in result.stderr
 
     def test_run_warns_without_process_groups(self, temp_project):
@@ -549,7 +549,7 @@ class TestRunCommand:
         ):
             result = runner.invoke(app, ["run", str(temp_project)])
 
-            assert result.exit_code == 1
+            assert result.exit_code == 4
             assert "No compatible versions" in result.stderr
 
     def test_run_no_versions_to_test(self, temp_project):
@@ -564,7 +564,7 @@ class TestRunCommand:
         ):
             result = runner.invoke(app, ["run", str(temp_project)])
 
-            assert result.exit_code == 1
+            assert result.exit_code == 4
             assert "No Python versions to test" in result.stderr
 
     def test_run_fail_fast(self, temp_project, mock_runner):
@@ -742,7 +742,7 @@ class TestRunCommand:
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--format", "yaml"])
 
-        assert result.exit_code == 1
+        assert result.exit_code == 4
         assert "Invalid --format" in result.stderr
 
     def test_run_output_without_json_format_rejected(self, temp_project, mock_runner):
@@ -753,7 +753,7 @@ class TestRunCommand:
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--output", "results.json"])
 
-        assert result.exit_code == 1
+        assert result.exit_code == 4
         assert "--output is only supported with --format json" in result.stderr
 
     def test_run_json_format_supports_multi_package(self, tmp_path):
@@ -1010,7 +1010,7 @@ class TestInvalidRequiresPythonIsReported:
 
         result = runner.invoke(app, ["run", str(project), "--offline", "--dry-run"])
 
-        assert result.exit_code == 1
+        assert result.exit_code == 4
         assert result.exception is None or isinstance(result.exception, SystemExit)
         assert "Poetry" in strip_ansi(result.stderr)
 
@@ -1019,7 +1019,7 @@ class TestInvalidRequiresPythonIsReported:
 
         result = runner.invoke(app, ["versions", str(project), "--offline"])
 
-        assert result.exit_code == 1
+        assert result.exit_code == 4
         assert "needs an operator" in strip_ansi(result.stderr).replace("\n", "")
 
     def test_a_non_string_reports_it(self, tmp_path):
@@ -1027,7 +1027,7 @@ class TestInvalidRequiresPythonIsReported:
 
         result = runner.invoke(app, ["run", str(project), "--offline", "--dry-run"])
 
-        assert result.exit_code == 1
+        assert result.exit_code == 4
         assert "must be a string" in strip_ansi(result.stderr).replace("\n", "")
 
 
@@ -1051,7 +1051,7 @@ class TestErrorsStayOffStdout:
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--format", "json"])
 
-        assert result.exit_code == 1
+        assert result.exit_code == 4
         payload = json.loads(result.stdout)
         assert payload["success"] is False
         assert "no versions for you" in payload["error"]
@@ -1066,7 +1066,7 @@ class TestErrorsStayOffStdout:
                 app, ["run", str(temp_project), "--output", "plan.json", "--format", "text"]
             )
 
-        assert result.exit_code == 1
+        assert result.exit_code == 4
         assert result.stdout == ""
         assert "--output is only supported" in strip_ansi(result.stderr)
 
@@ -1085,7 +1085,7 @@ class TestErrorsStayOffStdout:
                 ["run", str(temp_project), "--format", "json", "--output", str(output)],
             )
 
-        assert result.exit_code == 1
+        assert result.exit_code == 4
         assert json.loads(output.read_text())["error"] == "nope"
 
 
@@ -1124,7 +1124,7 @@ class TestOutputPathFailures:
                 app, ["run", str(temp_project), "--format", "json", "--output", str(output)]
             )
 
-        assert result.exit_code == 1
+        assert result.exit_code == 3
         assert result.exception is None or isinstance(result.exception, SystemExit)
         assert "Cannot write --output" in strip_ansi(result.stderr)
 
@@ -1149,7 +1149,7 @@ class TestOutputPathFailures:
                 ],
             )
 
-        assert result.exit_code == 1
+        assert result.exit_code == 3
         assert "Cannot write --output" in strip_ansi(result.stderr)
 
 
@@ -1343,7 +1343,7 @@ class TestDebugFlag:
         with patch("testudos.multi_runner.TestRunner", side_effect=RuntimeError("boom")):
             result = runner.invoke(app, ["run", str(project), "--offline", "--dry-run"])
 
-        assert result.exit_code == 1
+        assert result.exit_code == 3
         assert "Traceback" not in result.stderr
 
     def test_debug_shows_the_traceback(self, tmp_path):
@@ -1352,7 +1352,7 @@ class TestDebugFlag:
         with patch("testudos.multi_runner.TestRunner", side_effect=RuntimeError("boom")):
             result = runner.invoke(app, ["--debug", "run", str(project), "--offline", "--dry-run"])
 
-        assert result.exit_code == 1
+        assert result.exit_code == 3
         assert "Traceback" in result.stderr
         assert "RuntimeError: boom" in result.stderr
 
@@ -1967,18 +1967,18 @@ class TestVersionsCommand:
         ):
             result = runner.invoke(app, ["versions", str(temp_project)])
 
-            assert result.exit_code == 1
+            assert result.exit_code == 4
             assert "Error resolving versions" in result.stderr
 
     def test_versions_api_error(self, temp_project):
         """Test versions command when API fetch fails."""
         with patch(
             "testudos.cli.get_supported_versions_with_source",
-            side_effect=httpx.ConnectError("API error"),
+            side_effect=FetchError("API error"),
         ):
             result = runner.invoke(app, ["versions", str(temp_project)])
 
-            assert result.exit_code == 1
+            assert result.exit_code == 3
             assert "Error fetching" in result.stderr or "API error" in result.stderr
 
     def test_versions_honours_configured_python_versions(self, tmp_path):
@@ -2094,7 +2094,7 @@ max-jobs = "many"
         )
         result = runner.invoke(app, ["versions", str(tmp_path)])
 
-        assert result.exit_code == 1
+        assert result.exit_code == 4
         assert "Loading config" in strip_ansi(result.stderr)
 
 
@@ -2269,14 +2269,14 @@ class TestErrorMessagesAreNotMarkup:
 
         result = runner.invoke(app, ["run", str(tmp_path), "--dry-run"])
 
-        assert result.exit_code == 1
+        assert result.exit_code == 4
         assert "[tool.testudos] must be a table" in strip_ansi(result.stderr)
 
     def test_the_json_error_document_carries_no_markup(self, temp_project):
         with patch("testudos.cli.check_uv_available", return_value=False):
             result = runner.invoke(app, ["run", str(temp_project), "--format", "json"])
 
-        assert result.exit_code == 1
+        assert result.exit_code == 3
         payload = json.loads(result.stdout)
         assert payload["error"] == "uv not found. Install from https://docs.astral.sh/uv/"
 
@@ -2368,7 +2368,7 @@ class TestDependencyFlagsReachThePlan:
 
         result = runner.invoke(app, ["run", str(project), "--dry-run", "--locked", "--frozen"])
 
-        assert result.exit_code == 1
+        assert result.exit_code == 4
         assert "cannot be combined" in strip_ansi(result.stderr)
 
 
@@ -2407,22 +2407,24 @@ class TestVersionsMachineFormats:
 
         result = runner.invoke(app, ["versions", str(self._project(tmp_path)), "--format", "json"])
 
-        assert result.exit_code == 1
+        assert result.exit_code == 4
         assert json.loads(result.stdout)["success"] is False
 
     def test_an_unknown_format_is_refused(self, tmp_path):
         result = runner.invoke(app, ["versions", str(self._project(tmp_path)), "--format", "xml"])
 
-        assert result.exit_code == 1
+        assert result.exit_code == 4
 
     def test_strict_versions_from_the_environment(self, tmp_path, monkeypatch):
         monkeypatch.setenv("TESTUDOS_STRICT_VERSIONS", "1")
-        monkeypatch.setattr(httpx, "get", MagicMock(side_effect=httpx.ConnectError("blocked")))
+        monkeypatch.setattr(
+            "testudos.versions._get_json", MagicMock(side_effect=FetchError("blocked"))
+        )
         monkeypatch.setattr("testudos.versions.time.sleep", lambda _s: None)
 
         result = runner.invoke(app, ["versions", str(self._project(tmp_path))])
 
-        assert result.exit_code == 1
+        assert result.exit_code == 3
         assert "strict-versions" in strip_ansi(result.stderr)
 
 
@@ -2464,5 +2466,121 @@ class TestPythonPreference:
             app, ["run", str(tmp_path), "-p", "3.12", "--python-preference", "any", "--dry-run"]
         )
 
-        assert result.exit_code == 1
+        assert result.exit_code == 4
         assert "python-preference" in strip_ansi(result.stderr)
+
+
+class TestOptionsFromTheEnvironment:
+    """Shared CI templates configure runs through `env:` (#221)."""
+
+    @staticmethod
+    def _plan(tmp_path, *args):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.11"\n'
+        )
+        result = runner.invoke(
+            app, ["run", str(tmp_path), "-p", "3.12", "--dry-run", "--format", "json", *args]
+        )
+        assert result.exit_code == 0, result.stderr
+        return json.loads(result.stdout)
+
+    def test_environment_values_reach_the_plan(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("TESTUDOS_TIMEOUT", "45")
+        monkeypatch.setenv("TESTUDOS_PARALLEL", "true")
+        monkeypatch.setenv("TESTUDOS_GROUP", "test lint")
+        monkeypatch.setenv("TESTUDOS_LOCKED", "1")
+
+        plan = self._plan(tmp_path)
+
+        assert plan["timeout"] == 45
+        assert plan["parallel"] is True
+        assert "--locked --group test --group lint" in plan["commands"][0]
+
+    def test_a_flag_wins_over_the_environment(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("TESTUDOS_TIMEOUT", "45")
+        monkeypatch.setenv("TESTUDOS_PARALLEL", "true")
+
+        plan = self._plan(tmp_path, "--timeout", "10", "--no-parallel")
+
+        assert plan["timeout"] == 10
+        assert plan["parallel"] is False
+
+    def test_the_help_names_the_variables(self):
+        result = runner.invoke(app, ["run", "--help"], env={"COLUMNS": "200"})
+
+        assert "TESTUDOS_TIMEOUT" in strip_ansi(result.stdout)
+
+
+class TestExitCodes:
+    """Each way a run can end has its own code (#220)."""
+
+    @staticmethod
+    def _entry(*args):
+        import subprocess
+        import sys
+
+        return subprocess.run(
+            [sys.executable, "-c", "from testudos.cli import entrypoint; entrypoint()", *args],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def test_a_usage_error_is_four_from_the_console_script(self):
+        assert self._entry("run", "--no-such-option").returncode == 4
+
+    def test_help_is_zero(self):
+        assert self._entry("--help").returncode == 0
+
+    def test_an_invalid_value_is_four(self, tmp_path):
+        assert self._entry("run", str(tmp_path), "--format", "xml").returncode == 4
+
+    def test_an_interrupt_is_two(self, temp_project, mock_runner):
+        mock_runner.run.side_effect = KeyboardInterrupt
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "-p", "3.11"])
+
+        assert result.exit_code == 2
+
+    def test_a_setup_failure_alone_is_three(self, temp_project, mock_runner):
+        mock_runner.run.return_value = {
+            "3.11": TestResult("3.11", success=True, return_code=0),
+            "3.12": TestResult("3.12", success=False, return_code=2, setup_failed=True),
+        }
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project)])
+
+        assert result.exit_code == 3
+
+    def test_a_test_failure_wins_over_a_setup_failure(self, temp_project, mock_runner):
+        mock_runner.run.return_value = {
+            "3.11": TestResult("3.11", success=False, return_code=1),
+            "3.12": TestResult("3.12", success=False, return_code=2, setup_failed=True),
+        }
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project)])
+
+        assert result.exit_code == 1
+
+    def test_the_classification(self):
+        from testudos.cli_common import exit_code_for
+        from testudos.config import ConfigValidationError
+        from testudos.versions import VersionDataUnavailableError, VersionResolutionError
+
+        assert exit_code_for(ConfigValidationError("x")) == 4
+        assert exit_code_for(VersionResolutionError("x")) == 4
+        assert exit_code_for(VersionDataUnavailableError("x")) == 3
+        assert exit_code_for(RuntimeError("x")) == 3
+        assert exit_code_for(None) == 3

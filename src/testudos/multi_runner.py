@@ -17,6 +17,7 @@ from testudos.executor import (
     TestStatus,
     make_limiter,
     resolve_max_concurrency,
+    resolve_timeout,
 )
 from testudos.runner import RunOptions, TestRunner
 from testudos.versions import (
@@ -368,17 +369,15 @@ class MultiPackageRunner:
         self._ensure_initialized()
         return any(ctx.runner is not None and ctx.runner.offline for ctx in self._contexts.values())
 
-    def configured_timeouts(self) -> set[float]:
-        """The per-version timeouts the packages configure for themselves.
+    def configured_timeouts(self) -> set[float | None]:
+        """The per-version timeout each package gets from its own configuration.
 
-        The CLI's ``--timeout`` overrides these, but when it was not given
-        they are what the run will actually use, and a display that reads
-        only the flag says nothing at all about them.
+        Resolved the way a plan resolves it, default included, with None for
+        a package that disables it. The CLI's ``--timeout`` overrides these,
+        but when it was not given they are what the run will actually use.
         """
         self._ensure_initialized()
-        return {
-            ctx.config.timeout for ctx in self._contexts.values() if ctx.config.timeout is not None
-        }
+        return {resolve_timeout(RunOptions(), ctx.config) for ctx in self._contexts.values()}
 
     def max_concurrency(self, options: RunOptions) -> int:
         """The ceiling on uv processes in flight at once for this workspace.
@@ -462,7 +461,7 @@ class MultiPackageRunner:
         for name, outcome in zip(names, gathered, strict=True):
             if isinstance(outcome, BaseException):
                 package_results[name] = PackageResult(
-                    package=self._contexts[name].package, error=_describe(outcome)
+                    package=self._contexts[name].package, error=_describe(outcome), cause=outcome
                 )
             else:
                 package_results[name] = outcome[1]
@@ -522,7 +521,7 @@ class MultiPackageRunner:
             # than raising a resolution failure.
             _ = ctx.versions
         if ctx.error is not None or ctx.runner is None:
-            return name, PackageResult(package=ctx.package, error=ctx.error)
+            return name, PackageResult(package=ctx.package, error=ctx.error, cause=ctx.cause)
 
         try:
             results = await ctx.runner.run_async(
@@ -531,7 +530,7 @@ class MultiPackageRunner:
                 limiter=limiter,
             )
         except Exception as e:  # noqa: BLE001 - recorded as this package's failure
-            return name, PackageResult(package=ctx.package, error=_describe(e))
+            return name, PackageResult(package=ctx.package, error=_describe(e), cause=e)
 
         return name, PackageResult(package=ctx.package, results=results)
 

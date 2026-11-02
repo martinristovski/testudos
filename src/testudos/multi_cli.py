@@ -19,7 +19,15 @@ from rich.table import Table
 from rich.text import Text
 
 from testudos import ui
-from testudos.cli_common import fail, warn_about_config, write_json_or_exit
+from testudos.cli_common import (
+    EXIT_ERROR,
+    EXIT_FAILED,
+    EXIT_USAGE,
+    exit_code_for,
+    fail,
+    warn_about_config,
+    write_json_or_exit,
+)
 from testudos.config import TestudosConfig
 from testudos.coverage import (
     COVERAGE_MISSING_MESSAGE,
@@ -139,7 +147,8 @@ def _timeout_label(multi_runner: MultiPackageRunner, options: RunOptions) -> str
     if not configured:
         return None
     if len(configured) == 1:
-        return f"{format_seconds(next(iter(configured)))}s per version, from package configuration"
+        timeout = next(iter(configured))
+        return "disabled" if timeout is None else f"{format_seconds(timeout)}s per version"
     return "per-package configuration"
 
 
@@ -215,8 +224,8 @@ def run_workspace(request: WorkspaceRequest) -> None:
     stdout_json = json_mode and request.output is None
     single = request.single
 
-    def stop(message: str, cause: BaseException | None = None) -> NoReturn:
-        fail(message, json_mode=json_mode, output=request.output, cause=cause)
+    def stop(message: str, cause: BaseException | None = None, code: int = EXIT_ERROR) -> NoReturn:
+        fail(message, json_mode=json_mode, output=request.output, cause=cause, code=code)
 
     # Create workspace config
     try:
@@ -226,7 +235,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
             max_workers=request.package_jobs,
         )
     except ValueError as e:
-        stop(str(e))
+        stop(str(e), code=EXIT_USAGE)
 
     # A single package may have no pyproject.toml at all -- explicit versions
     # and default settings are a complete run -- so only a workspace is held
@@ -236,7 +245,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
         if errors:
             for error in errors[:-1]:
                 print_error(error)
-            stop(errors[-1])
+            stop(errors[-1], code=EXIT_USAGE)
 
     # Create multi-package runner
     try:
@@ -269,11 +278,11 @@ def run_workspace(request: WorkspaceRequest) -> None:
         only_runner = multi_runner.get_package_runner(only.display_name)
         cause = multi_runner.get_package_cause(only.display_name)
         if only_runner is None:
-            stop(f"Loading config: {package_error}", cause)
+            stop(f"Loading config: {package_error}", cause, exit_code_for(cause))
         if package_error is not None:
-            stop(package_error, cause)
+            stop(package_error, cause, exit_code_for(cause))
         if not multi_runner.get_package_versions(only.display_name):
-            stop("No Python versions to test")
+            stop("No Python versions to test", code=EXIT_USAGE)
         solo = (only, only_runner)
 
     # Resolve coverage settings per package: CLI options win, and each
@@ -304,7 +313,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
         if (settings := package_coverage[pkg.display_name]).enabled
     ]
     if not all(checked):
-        stop("Coverage would measure nothing; see the source reported above")
+        stop("Coverage would measure nothing; see the source reported above", code=EXIT_USAGE)
 
     if any_coverage and not options.dry_run and not check_coverage_available():
         stop(COVERAGE_MISSING_MESSAGE)
@@ -320,7 +329,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
         try:
             plan = runner.plan(options)
         except CommandValidationError as e:
-            stop(str(e))
+            stop(str(e), code=EXIT_USAGE)
         single_run = (only, runner, plan)
         version_modes = {plan.parallel}
 
@@ -356,7 +365,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
             )
         # A plan that could not be built for every package is not a plan.
         if any(package_plan is None for package_plan, _ in plans.values()):
-            raise typer.Exit(1) from None
+            raise typer.Exit(_unplanned_exit_code(multi_runner, plans)) from None
         return
 
     if not stdout_json:
@@ -451,7 +460,52 @@ def run_workspace(request: WorkspaceRequest) -> None:
         write_json_or_exit(payload, request.output)
 
     if not workspace_result.all_passed or coverage_failed:
-        raise typer.Exit(1) from None
+        raise typer.Exit(_run_exit_code(workspace_result, coverage_failed)) from None
+
+
+def _unplanned_exit_code(multi_runner: MultiPackageRunner, plans: PackagePlans) -> int:
+    """The exit code for a dry run in which some package could not be planned."""
+    causes = []
+    for pkg in multi_runner.packages:
+        if multi_runner.get_package_error(pkg.display_name) is not None:
+            causes.append(multi_runner.get_package_cause(pkg.display_name))
+        elif plans[pkg.display_name][0] is None:
+            # The plan would not build: an invalid command or argument.
+            causes.append(CommandValidationError())
+    return _worst_exit_code(causes)
+
+
+def _worst_exit_code(causes: list[BaseException | None]) -> int:
+    """A usage error only when every cause is one; otherwise an error.
+
+    A broken configuration or a requires-python nothing satisfies is fixed by
+    editing a file; anything else that kept a package from running -- an
+    outage, a crash -- is not.
+    """
+    codes = {exit_code_for(cause) for cause in causes}
+    return EXIT_USAGE if codes == {EXIT_USAGE} else EXIT_ERROR
+
+
+def _run_exit_code(workspace_result: WorkspaceResult, coverage_failed: bool) -> int:
+    """The exit code for a run that did not pass.
+
+    A failing test or coverage threshold is the answer CI asked for, so it
+    wins; otherwise something kept versions from running -- a package that
+    could not be planned, an environment uv could not install.
+    """
+    results = [
+        result
+        for package in workspace_result.package_results.values()
+        for result in package.results.values()
+    ]
+    if coverage_failed or any(
+        not r.success and not r.skipped and not r.setup_failed for r in results
+    ):
+        return EXIT_FAILED
+    errored = [p for p in workspace_result.package_results.values() if p.errored]
+    if errored:
+        return _worst_exit_code([p.cause for p in errored])
+    return EXIT_ERROR
 
 
 def _announce_single(plan: RunPlan, coverage: bool, verbose: bool, config: TestudosConfig) -> None:
@@ -513,10 +567,15 @@ def _show_failed_output(
     vanished as a style tag while `[/tmp/x]` raised a MarkupError.
     """
     if plan is not None:
-        if not (plan.parallel or options.capture_output):
-            return
         results = next(iter(workspace_result.package_results.values())).results
-        failed = [r for r in results.values() if not r.success and not r.skipped]
+        # A setup is always captured, so its failure is shown even when the
+        # suite's own output was streamed.
+        captured = plan.parallel or options.capture_output
+        failed = [
+            r
+            for r in results.values()
+            if not r.success and not r.skipped and (captured or r.setup_failed)
+        ]
         if failed:
             ui.console.print("\n[bold red]Failed test output:[/bold red]")
         for result in failed:
@@ -780,6 +839,12 @@ def _display_dry_run(plan: RunPlan) -> None:
         "Timeout", f"{format_seconds(plan.timeout)}s per version" if plan.timeout else "disabled"
     )
     table.add_row("Coverage", "enabled" if plan.coverage else "disabled")
+    table.add_row(
+        "Setup",
+        f"enabled ({format_seconds(plan.setup_timeout or 0)}s per version)"
+        if plan.setup
+        else "disabled",
+    )
     if plan.unpinned_dependencies:
         table.add_row(
             "Unpinned --with",
@@ -890,6 +955,8 @@ def _run_sequential_with_display(
                 # A fail-fast skip is not a success, so it fell through to
                 # "Failed" -- one failure was announced as several.
                 marker = "[dim]- Skipped[/dim]"
+            elif result.setup_failed:
+                marker = "[red]✗ Setup failed[/red]"
             elif result.success:
                 marker = f"[green]✓ Passed{duration}[/green]"
             else:

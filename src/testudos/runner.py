@@ -31,8 +31,8 @@ from testudos.executor import (
 from testudos.versions import (
     PYTHON_VERSIONS_ENV,
     SupportedVersion,
+    VersionDataUnavailableError,
     VersionResolution,
-    VersionResolutionError,
     VersionSource,
     get_supported_versions_with_source,
     resolve_test_versions,
@@ -215,7 +215,7 @@ class TestRunner:
                 # Ephemeral CI runners have no cache, so a blocked or failed
                 # endoflife.date call lands here, and the run would otherwise
                 # pass on a guessed matrix with only a warning in the log.
-                raise VersionResolutionError(
+                raise VersionDataUnavailableError(
                     "No version data from endoflife.date or the cache, and strict-versions "
                     "is set, so the bundled fallback list was not used. Check network "
                     f"access to endoflife.date, set {PYTHON_VERSIONS_ENV}, or pin "

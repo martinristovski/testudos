@@ -1707,3 +1707,71 @@ class TestUnpinnedDependencies:
             == []
         )
         assert RunPlan(working_dir=tmp_path, test_command="./run-tests").unpinned_dependencies == []
+
+
+class TestDefaultTimeout:
+    """A hung suite stops well inside a CI job's limit (#219)."""
+
+    def test_nothing_said_is_the_default(self, tmp_path):
+        plan = RunPlan.from_options(["3.12"], tmp_path, TestudosConfig(), RunOptions())
+
+        assert plan.timeout == testudos_executor.DEFAULT_TIMEOUT == 1800
+
+    def test_zero_in_config_disables_it(self, tmp_path):
+        plan = RunPlan.from_options(["3.12"], tmp_path, TestudosConfig(timeout=0), RunOptions())
+
+        assert plan.timeout is None
+
+    def test_configured_and_requested_values_win(self, tmp_path):
+        config = TestudosConfig(timeout=300)
+
+        assert RunPlan.from_options(["3.12"], tmp_path, config, RunOptions()).timeout == 300
+        assert (
+            RunPlan.from_options(["3.12"], tmp_path, config, RunOptions(timeout=20)).timeout == 20
+        )
+        assert (
+            RunPlan.from_options(["3.12"], tmp_path, config, RunOptions(no_timeout=True)).timeout
+            is None
+        )
+
+
+class TestSetupPlanning:
+    """The setup command is the test command's environment with a probe (#218)."""
+
+    def test_on_by_default_from_options(self, tmp_path):
+        plan = RunPlan.from_options(["3.12"], tmp_path, TestudosConfig(), RunOptions())
+
+        assert plan.setup is True
+        assert plan.setup_timeout == testudos_executor.DEFAULT_SETUP_TIMEOUT
+        assert len(plan.setup_commands) == 1
+
+    def test_config_and_option_turn_it_off(self, tmp_path):
+        off = RunPlan.from_options(["3.12"], tmp_path, TestudosConfig(setup=False), RunOptions())
+        refused = RunPlan.from_options(
+            ["3.12"], tmp_path, TestudosConfig(), RunOptions(setup=False)
+        )
+
+        assert off.setup is False and off.setup_commands == []
+        assert refused.setup is False
+
+    def test_the_setup_command_shares_the_environment(self, tmp_path):
+        plan = RunPlan(
+            versions=["3.12"],
+            working_dir=tmp_path,
+            groups=["test"],
+            test_dependencies=["pytest-mock"],
+            setup=True,
+        )
+
+        setup = plan.setup_command_for("3.12")
+        test = plan.command_for("3.12")
+        directory = test.index("--directory")
+        assert setup[: directory + 2] == test[: directory + 2]
+        assert setup[directory + 2 :] == ["python", "-c", testudos_executor.SETUP_PROBE]
+
+    @pytest.mark.parametrize(
+        ("stdout", "expected"),
+        [("3.12.7\n", "3.12.7"), ("noise\n3.14.0rc1\n", "3.14.0rc1"), ("", None), ("x", None)],
+    )
+    def test_the_probe_output_is_parsed(self, stdout, expected):
+        assert testudos_executor._probed_python(stdout) == expected

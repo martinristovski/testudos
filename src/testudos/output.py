@@ -44,6 +44,12 @@ def _version_results_json(results: dict[str, TestResult]) -> dict[str, object]:
             entry["output"] = result.output
         if result.error:
             entry["error"] = result.error
+        if result.python is not None:
+            entry["python"] = result.python
+        if result.setup_duration is not None:
+            entry["setup_duration"] = result.setup_duration
+        if result.setup_failed:
+            entry["setup_failed"] = True
         if result.output_truncated:
             # The captured streams are capped, so a consumer is told when it
             # is not seeing everything the suite printed.
@@ -286,6 +292,9 @@ def build_dry_run_json(
         "commands": plan.commands,
         # Resolved fresh, outside any lockfile: see RunPlan.unpinned_dependencies.
         "unpinned_dependencies": plan.unpinned_dependencies,
+        "setup": plan.setup,
+        "setup_timeout": plan.setup_timeout,
+        "setup_commands": plan.setup_commands,
     }
     if version_source is not None:
         payload["version_source"] = version_source.value

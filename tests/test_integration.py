@@ -349,7 +349,7 @@ class TestCachingIntegration:
     def test_version_caching(self, tmp_path):
         """Test that version data is cached."""
         from datetime import timedelta
-        from unittest.mock import Mock, patch
+        from unittest.mock import patch
 
         from testudos.versions import (
             CacheConfig,
@@ -369,16 +369,14 @@ class TestCachingIntegration:
 
         try:
             # Mock API response
-            mock_response = Mock()
-            mock_response.json.return_value = endoflife_response(
+            mock_response = endoflife_response(
                 [
                     endoflife_release("3.12", eol=False),
                     endoflife_release("3.11", eol=False),
                 ]
             )
-            mock_response.raise_for_status = Mock()
 
-            with patch("httpx.get", return_value=mock_response) as mock_get:
+            with patch("testudos.versions._get_json", return_value=mock_response) as mock_get:
                 # First call hits the API and writes the cache
                 versions1 = get_supported_versions(use_cache=False)
                 assert mock_get.call_count == 1
@@ -397,10 +395,9 @@ class TestCachingIntegration:
         from datetime import timedelta
         from unittest.mock import patch
 
-        import httpx
-
         from testudos.versions import (
             CacheConfig,
+            FetchError,
             get_supported_python_versions,
             set_cache_config,
         )
@@ -417,7 +414,7 @@ class TestCachingIntegration:
 
         try:
             # Mock API failure
-            with patch("httpx.get", side_effect=httpx.NetworkError("Network error")):
+            with patch("testudos.versions._get_json", side_effect=FetchError("Network error")):
                 versions = get_supported_python_versions(use_cache=False)
 
             # Should return fallback versions, and say so on stderr
