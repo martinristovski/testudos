@@ -725,6 +725,7 @@ shipping.
 | 2026-11 | A package's own changes reach the packages nested in it | A root that is also a package contains every file, so its lockfile and CI changes stopped widening to the members it holds (#246). Conservative by design; `ignore` and `global` rules narrow or widen it (#258). |
 | 2026-11 | A setup failure exits 1 | It was 3, "could not run, retry", but a stale lock, unresolvable requirements and a broken build are the project's and no retry fixes them; it also made the code depend on `--no-setup` (#247). |
 | 2026-11 | An interrupt reports what finished | A cancelled or timed-out CI job left no JSON, summary or JUnit, so everything before the cancellation was lost (#248). |
+| 2026-11 | A workspace's JUnit is qualified by package | An absolute `--junit-xml` was keyed on the directory name, so `libs/core` and `services/core` overwrote -- and deleted -- each other's reports, and every package's suite was `python-3.12`. `RunPlan.package` (the unique display name, set only when there are several packages) names both (#253). |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---

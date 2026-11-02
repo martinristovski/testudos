@@ -501,9 +501,12 @@ def run_workspace(request: WorkspaceRequest) -> None:
             if not junit_dir:
                 continue
             for version, result in pkg_result.results.items():
-                report = junit_path(pkg_result.package.path, Path(junit_dir).expanduser(), version)
+                package = multi_runner.junit_package(pkg_name)
+                report = junit_path(
+                    pkg_result.package.path, Path(junit_dir).expanduser(), version, package
+                )
                 if not report.exists():
-                    write_fallback_report(report, result)
+                    write_fallback_report(report, result, package)
                 result.junit_xml = str(report)
 
         # GitHub Actions: annotations for what failed, and the summary table.
@@ -769,6 +772,7 @@ def _package_plans(
                 working_dir=pkg.path,
                 config=multi_runner.get_package_config(pkg.display_name),
                 options=options,
+                package=multi_runner.junit_package(pkg.display_name),
             )
         except Exception as e:  # noqa: BLE001 - recorded as this package's error
             plans[pkg.display_name] = (None, str(e))

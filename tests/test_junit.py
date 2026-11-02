@@ -123,3 +123,64 @@ class TestPytestWritesItsOwn:
         )
 
         assert not stale.exists()
+
+
+class TestWorkspacePackagesDoNotCollide:
+    """Two packages never share a report or a suite name (#253)."""
+
+    def test_an_absolute_directory_is_keyed_on_the_package_name(self, tmp_path):
+        from testudos.executor import junit_path
+
+        shared = tmp_path / "reports"
+        core_a = junit_path(tmp_path / "libs" / "core", shared, "3.12", "core")
+        core_b = junit_path(tmp_path / "services" / "core", shared, "3.12", "core (services)")
+
+        assert core_a != core_b
+        assert core_b == shared / "core-services" / "3.12.xml"
+
+    def test_one_package_keeps_its_directory_name(self, tmp_path):
+        from testudos.executor import junit_path
+
+        assert junit_path(tmp_path / "pkg", tmp_path / "r", "3.12") == tmp_path / "r" / "pkg" / (
+            "3.12.xml"
+        )
+
+    def test_a_relative_directory_is_inside_the_package(self, tmp_path):
+        from testudos.executor import junit_path
+
+        report = junit_path(tmp_path / "pkg", Path(".testudos/junit"), "3.12", "pkg")
+
+        assert report == tmp_path / "pkg" / ".testudos" / "junit" / "3.12.xml"
+
+    def test_pytest_is_told_the_qualified_suite_name(self, tmp_path):
+        from testudos.executor import RunPlan
+
+        plan = RunPlan(
+            versions=["3.12"], working_dir=tmp_path, junit_dir=Path(".j"), package="core"
+        )
+
+        assert "junit_suite_name=core/python-3.12" in plan.command_args[0]
+
+    def test_the_fallback_report_is_qualified_too(self, tmp_path):
+        report = tmp_path / "3.12.xml"
+        write_fallback_report(
+            report, TestResult("3.12", success=False, return_code=1, error="boom"), "core"
+        )
+
+        suite = ET.parse(report).getroot().find("testsuite")
+        assert suite is not None and suite.get("name") == "core/python-3.12"
+
+    def test_a_workspace_qualifies_and_a_single_package_does_not(self, tmp_path):
+        from testudos.multi_runner import MultiPackageRunner
+        from testudos.workspace import WorkspaceConfig
+
+        for name in ("a", "b"):
+            (tmp_path / name).mkdir()
+            (tmp_path / name / "pyproject.toml").write_text(f'[project]\nname = "{name}"\n')
+
+        two = MultiPackageRunner(WorkspaceConfig.from_paths([tmp_path / "a", tmp_path / "b"]))
+        one = MultiPackageRunner(WorkspaceConfig.from_paths([tmp_path / "a"]))
+
+        assert two.junit_package("a") == "a"
+        assert two.get_package_runner("a").package_name == "a"
+        assert one.junit_package("a") is None
