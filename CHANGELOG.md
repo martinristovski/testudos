@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.46.0] - 2026-11-02
+
+### Fixed
+- `--changed-since` skipped every member package when the repository root was
+  itself a package: every file is inside the root, so a change to its
+  `uv.lock`, to CI or to a shared `conftest.py` was attributed to the root
+  alone. A change a package owns now also affects the packages nested inside
+  it (#246).
+
+### Added
+- `[tool.testudos.changed-since]` in the repository root's `pyproject.toml`:
+  `ignore` globs for changes that affect no package (`*.md`, `docs/**`) and
+  `global` globs for changes that affect all of them, written the way
+  `.gitignore` writes them (#258).
+- Why each package was picked -- the file that changed, or the package it
+  depends on -- in `--verbose` output and as `affected_by` in the JSON (#258).
+
 ## [0.45.0] - 2026-11-02
 
 ### Added

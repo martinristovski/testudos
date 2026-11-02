@@ -106,6 +106,8 @@ class WorkspaceRequest:
         changed_since: The git ref --changed-since measured changes from
         not_affected: Packages left out because no change since that ref
             reaches them
+        affected_by: Why each package that was kept is affected: the file
+            that changed, or the package it depends on
     """
 
     paths: list[Path]
@@ -125,6 +127,7 @@ class WorkspaceRequest:
     single: bool = False
     changed_since: str | None = None
     not_affected: list[Path] = field(default_factory=list)
+    affected_by: dict[Path, str] = field(default_factory=dict)
 
 
 def _timeout_label(multi_runner: MultiPackageRunner, options: RunOptions) -> str | None:
@@ -376,6 +379,9 @@ def run_workspace(request: WorkspaceRequest) -> None:
                 f"[bold]Not affected by changes since {escape(request.changed_since or '')}:"
                 f"[/bold] {escape(', '.join(p.name for p in request.not_affected))}"
             )
+        if request.verbose:
+            for path, why in request.affected_by.items():
+                print_info(f"[dim]{escape(path.name)}: {escape(why)}[/dim]")
         if single_run is not None:
             _, runner, plan = single_run
             _announce_single(plan, any_coverage, request.verbose, runner.config)
@@ -502,9 +508,11 @@ def run_workspace(request: WorkspaceRequest) -> None:
 
 
 def _with_not_affected(payload: dict[str, object], request: WorkspaceRequest) -> dict[str, object]:
-    """Add the packages --changed-since left out, when it was given."""
+    """Add what --changed-since decided, when it was given: what it left out, and why
+    each package it kept is affected."""
     if request.changed_since:
         payload["not_affected"] = [str(p) for p in request.not_affected]
+        payload["affected_by"] = {str(p): why for p, why in request.affected_by.items()}
     return payload
 
 
