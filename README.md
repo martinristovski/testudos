@@ -207,6 +207,13 @@ coverage would measure nothing. The `--coverage-fail-under` threshold is checked
 against exact totals, so it gives the same verdict whichever report formats
 you asked for.
 
+Tests that run in subprocesses -- pytest-xdist workers, `multiprocessing` --
+are measured too, when testudos is installed with the `coverage` extra: the
+run is given your project's coverage configuration plus coverage's
+`patch = ["subprocess"]`, written to `.testudos/coverage/coveragerc` (edit your
+project's own config, not that file). Without the extra only the top process is
+measured. Either way, a run that measures 0% of its source says so on stderr.
+
 Coverage is reported whenever data was collected, including when a version
 failed its tests. The two verdicts are independent and both feed the exit
 code, so a coverage regression cannot hide behind an unrelated test failure.
@@ -361,7 +368,7 @@ The default test suite is hermetic: the endoflife.date API is stubbed and the
 version cache is redirected per test, so no test touches the network or your
 real `~/.cache/testudos`.
 
-Six tests do reach the network: five exercise the real `uv` boundary, and so
+Seven tests do reach the network: six exercise the real `uv` boundary, and so
 resolve packages from PyPI, and one checks the canned endoflife.date response
 against the live API. They are marked `network` and deselected by default; run
 them with `pytest -m network`. CI runs them as their own step, so an index or

@@ -307,6 +307,22 @@ inputs are unreadable, naming them and carrying on, so trusting the exit code
 let a version vanish from the combined report while the threshold was checked
 against what was left.
 
+`coverage run` measures its own process and nothing it starts, so a suite whose
+tests run in pytest-xdist workers reported 0% from a passing run. coverage
+measures subprocesses with `[run] patch = ["subprocess"]`, which is only a
+config-file setting, and `--rcfile` replaces the project's configuration rather
+than adding to it. So `coverage.write_run_config()` reads the project's config
+with coverage's own reader -- the same files, in the same order -- and writes
+it to `.testudos/coverage/coveragerc` with `patch` extended; the command passes
+`--rcfile` to it, and coverage hands the merged configuration, CLI options
+included, to every subprocess. That needs coverage importable in testudos'
+interpreter (the `coverage` extra, whose version the environment is pinned to);
+without it the command is unchanged and only the top process is measured. A
+config that will not read still produces the file, with subprocess measurement
+alone, since the command names it; combine and report then report the project's
+error in coverage's words. A report that covers none of its lines warns either
+way (`_warn_if_nothing_was_measured()`).
+
 `--source` matters more than it looks: coverage collects nothing at all from a
 source that does not exist, the test run still exits 0, and every report format
 then fails with "No data to report" — naming nothing that would point at the
@@ -577,6 +593,7 @@ worse than no exception type.
 | 2026-10 | Python 3.11+ | 3.10 reached end of life on 2026-10-01, the reason for supporting it was that it had not, and testudos tests only supported cycles. Dropping it removed `tomli` and its import shims. Testing a project on 3.10 still works: uv supplies the interpreter. |
 | 2026-10 | Messages are plain text, never markup | `print_error`/`print_warning` are almost always handed an exception, a path or a tool's output. Rendered as markup, `[tool.testudos]` vanished as a style tag, and the markup that testudos itself wrote leaked into the JSON error document. |
 | 2026-10 | Config warnings are printed by the CLI | `warnings.warn` named a testudos source line instead of the pyproject.toml, printed once per typo however many packages shared it, and was silenced by `PYTHONWARNINGS=ignore`. `config` cannot print -- it sits below the presentation layer -- so it records them and the CLI reports them. |
+| 2026-11 | Subprocesses are measured through a generated rcfile | `patch = ["subprocess"]` has no command-line form, and `--rcfile` replaces the project's config; reading that config with coverage's own reader and writing it back with the patch keeps every project setting while measuring pytest-xdist workers. |
 | 2026-11 | Live progress only on a real TTY | Colour and animation are separate. A colour-forced pipe got every redraw written into it, and a plain pipe got nothing until the run ended; a line per event serves logs. |
 | 2026-11 | `--output` keeps the human-readable run | The JSON document and the log a person reads in CI are both wanted; stdout is reserved for the document only when it is the document's destination. |
 | 2026-11 | SIGTERM and SIGHUP stop a run like Ctrl-C | Test processes lead their own sessions, so a signal to testudos never reaches them; Python's default SIGTERM action orphaned every running suite. Translating to SIGINT reuses the cleanup Ctrl-C already has on every path. |
@@ -594,9 +611,9 @@ exercise the real parsing path against that response.
 
 That stub only covers this process. `tests/test_dependency_installation.py`
 really runs `uv run --isolated`, which resolves hatchling, httpx, packaging and
-pytest from PyPI in a subprocess no in-process stub can see — the five tests
-that were quietly non-hermetic, fast enough on a warm cache to look like the
-rest. They are worth keeping (they are the only tests that exercise the real
+pytest from PyPI in a subprocess no in-process stub can see — five tests that
+were quietly non-hermetic, fast enough on a warm cache to look like the rest,
+plus one that checks coverage measures a pytest-xdist run. They are worth keeping (they are the only tests that exercise the real
 `uv` boundary at all) but their cost is now declared: the `network` marker,
 `addopts = -m 'not network'`, a CI step of their own so an index outage names
 itself, and an explicit timeout on every run so an unreachable index fails

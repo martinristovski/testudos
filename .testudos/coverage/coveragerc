@@ -1,0 +1,8 @@
+# Written by testudos for each coverage run: the project's coverage
+# configuration, plus subprocess measurement. Edit the project's own.
+[run]
+patch = 
+	subprocess
+disable_warnings = 
+	no-data-collected
+

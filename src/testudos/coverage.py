@@ -11,7 +11,10 @@ The coverage workflow:
 """
 
 import asyncio
+import configparser
+import io
 import json
+import os
 import re
 import shutil
 import sys
@@ -464,6 +467,136 @@ def coverage_data_files(working_dir: Path, version: str) -> list[Path]:
     base = get_coverage_data_path(working_dir, version)
     files = [base] if base.exists() else []
     return files + sorted(base.parent.glob(f"{base.name}.*"))
+
+
+# coverage 7.10 is the first with ``[run] patch = ["subprocess"]``.
+_SUBPROCESS_PATCH_VERSION = (7, 10)
+
+
+@lru_cache(maxsize=1)
+def subprocess_measurement_supported() -> bool:
+    """Whether a run can measure the processes the suite starts.
+
+    ``coverage run`` measures its own process only, so a suite whose tests run
+    in workers -- pytest-xdist above all -- recorded almost nothing: 0% with a
+    passing run. coverage's ``patch = ["subprocess"]`` fixes that, but only as
+    a config-file setting, so testudos writes one (:func:`write_run_config`).
+    Writing it faithfully needs coverage's own config reader, which is here
+    when coverage is importable in testudos' interpreter -- the
+    ``testudos[coverage]`` install, whose version the environment is pinned
+    to. Otherwise the run measures the top process only, as it always did.
+    """
+    try:
+        import coverage
+    except ImportError:
+        return False
+    match = re.match(r"(\d+)\.(\d+)", coverage.__version__)
+    return match is not None and (int(match[1]), int(match[2])) >= _SUBPROCESS_PATCH_VERSION
+
+
+def run_config_path(working_dir: Path) -> Path:
+    """Where the config handed to ``coverage run --rcfile`` lives."""
+    return working_dir / COVERAGE_DIR / "coveragerc"
+
+
+def _ini_value(value: object) -> str:
+    """One coverage config value, as its INI reader reads it back.
+
+    coverage expands ``$VAR`` in every value it reads, and the values here
+    were expanded already, so a literal ``$`` is written as ``$$``.
+    """
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, list | tuple):
+        return "".join(f"\n{str(item).replace('$', '$$')}" for item in value)
+    return str(value).replace("$", "$$")
+
+
+def write_run_config(working_dir: Path) -> Path | None:
+    """Write the project's coverage config, plus subprocess measurement.
+
+    ``--rcfile`` replaces the project's own configuration rather than adding
+    to it, so the project's settings -- omit patterns, exclusions, plugins,
+    path remapping -- are read with coverage's own reader, from the files it
+    would read in the project, and written back out with ``patch`` extended.
+    coverage then hands the merged configuration, ``--data-file``,
+    ``--source`` and ``--branch`` included, to every subprocess it starts.
+
+    Args:
+        working_dir: Project working directory
+
+    Returns:
+        The file written, or None when coverage is not importable here
+    """
+    if not subprocess_measurement_supported():
+        return None
+    from coverage.config import CoverageConfig, config_files_to_try
+    from coverage.exceptions import CoverageException
+
+    config = CoverageConfig()
+    unreadable = None
+    try:
+        for name, our_file, specified in config_files_to_try(True):
+            path = Path(name) if os.path.isabs(name) else working_dir / name
+            if config.from_file(str(path), lambda _msg: None, our_file=our_file):
+                break
+            if specified:
+                unreadable = f"{path} could not be read"
+                break
+    except (CoverageException, OSError, ValueError) as e:
+        unreadable = str(e)
+    if unreadable is not None:
+        # Still written, with subprocess measurement alone: the command names
+        # this file, and a missing one fails every version with a message
+        # about testudos' file. combine and report read the project's config
+        # themselves, and say what is wrong with it in coverage's words.
+        config = CoverageConfig()
+
+    defaults = CoverageConfig()
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.optionxform = str  # type: ignore[assignment,method-assign]
+    for attr, where, *_type in CoverageConfig.CONFIG_FILE_OPTIONS:
+        value = getattr(config, attr)
+        if attr.startswith("_") or value is None or value == getattr(defaults, attr):
+            continue
+        section, option = where.split(":")
+        if not parser.has_section(section):
+            parser.add_section(section)
+        parser.set(section, option, _ini_value(value))
+
+    if not parser.has_section("run"):
+        parser.add_section("run")
+    parser.set("run", "patch", _ini_value([*config.patch, "subprocess"]))
+    # The top process of a pytest-xdist run collects nothing -- its workers
+    # do -- and coverage warns about that on every run. testudos warns about
+    # a run that measured nothing at all, which is the case that matters.
+    parser.set(
+        "run",
+        "disable_warnings",
+        _ini_value([*config.disable_warnings, "no-data-collected"]),
+    )
+    if config.paths:
+        parser.add_section("paths")
+        for alias, locations in config.paths.items():
+            parser.set("paths", alias, _ini_value(locations))
+    for plugin, options in config.plugin_options.items():
+        if not parser.has_section(plugin):
+            parser.add_section(plugin)
+        for option, value in options.items():
+            parser.set(plugin, option, _ini_value(value))
+
+    buffer = io.StringIO()
+    if unreadable is not None:
+        buffer.write(f"# The project's coverage config was not used: {unreadable}\n")
+    parser.write(buffer)
+    target = run_config_path(working_dir)
+    ensure_coverage_dir(working_dir)
+    target.write_text(
+        "# Written by testudos for each coverage run: the project's coverage\n"
+        "# configuration, plus subprocess measurement. Edit the project's own.\n"
+        + buffer.getvalue()
+    )
+    return target
 
 
 def get_combined_coverage_path(working_dir: Path) -> Path:

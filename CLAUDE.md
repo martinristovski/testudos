@@ -122,7 +122,7 @@ docs/ARCHITECTURE.md  # Single design reference, with a decision log
   host. A test that reaches the network belongs in the opt-in `network` suite
   and nowhere else — the stub only covers this process, so anything that
   really runs `uv` resolves from a package index where it cannot see.
-- `pytest -m network` runs that suite (five tests exercising the real `uv`
+- `pytest -m network` runs that suite (six tests exercising the real `uv`
   boundary, and one checking the canned endoflife.date response against the
   live API, which the stub steps aside for); `addopts = -m 'not network'`
   deselects it by default, and CI runs it as its own step. Every run in it

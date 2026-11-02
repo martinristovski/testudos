@@ -1026,3 +1026,141 @@ class TestCoverageConfigValidation:
             pyproject = temp_pyproject(config_content)
             config = TestudosConfig.from_pyproject(pyproject)
             assert config.coverage_report == [fmt]
+
+
+class TestSubprocessMeasurementConfig:
+    """`coverage run` measured its own process only (#212).
+
+    A suite whose tests run in pytest-xdist workers reported 0% with a passing
+    run. testudos now hands coverage a config with ``patch = ["subprocess"]``,
+    built from the project's own settings so none of them are lost.
+    """
+
+    @staticmethod
+    def _read_back(rcfile: Path):
+        from coverage.config import CoverageConfig
+
+        config = CoverageConfig()
+        assert config.from_file(str(rcfile), lambda _msg: None, our_file=True)
+        return config
+
+    def test_project_settings_survive(self, tmp_path):
+        from testudos.coverage import write_run_config
+
+        (tmp_path / "pyproject.toml").write_text(
+            "[tool.coverage.run]\n"
+            'omit = ["*/generated/*", "*/$$literal/*"]\n'
+            'concurrency = ["thread"]\n'
+            "[tool.coverage.report]\n"
+            'exclude_also = ["if TYPE_CHECKING:"]\n'
+            "precision = 2\n"
+            "[tool.coverage.paths]\n"
+            'source = ["src/", "*/site-packages/"]\n'
+        )
+
+        rcfile = write_run_config(tmp_path)
+
+        assert rcfile is not None
+        config = self._read_back(rcfile)
+        assert config.run_omit == ["*/generated/*", "*/$literal/*"]
+        assert config.concurrency == ["thread"]
+        assert config.exclude_also == ["if TYPE_CHECKING:"]
+        assert config.precision == 2
+        assert config.paths == {"source": ["src/", "*/site-packages/"]}
+        assert "subprocess" in config.patch
+        assert "no-data-collected" in config.disable_warnings
+
+    def test_coveragerc_is_read_too(self, tmp_path):
+        from testudos.coverage import write_run_config
+
+        (tmp_path / ".coveragerc").write_text("[run]\nomit = */vendored/*\n")
+
+        rcfile = write_run_config(tmp_path)
+
+        assert rcfile is not None
+        assert self._read_back(rcfile).run_omit == ["*/vendored/*"]
+
+    def test_existing_patches_are_kept(self, tmp_path):
+        from testudos.coverage import write_run_config
+
+        (tmp_path / "pyproject.toml").write_text('[tool.coverage.run]\npatch = ["_exit"]\n')
+
+        rcfile = write_run_config(tmp_path)
+
+        assert rcfile is not None
+        assert self._read_back(rcfile).patch == ["_exit", "subprocess"]
+
+    def test_an_unreadable_project_config_still_gets_a_file(self, tmp_path):
+        """The command names the file, so it must exist; combine reports the error."""
+        from testudos.coverage import write_run_config
+
+        (tmp_path / "pyproject.toml").write_text('[tool.coverage.report]\nexclude_also = ["("]\n')
+
+        rcfile = write_run_config(tmp_path)
+
+        assert rcfile is not None
+        assert "was not used" in rcfile.read_text()
+        assert self._read_back(rcfile).patch == ["subprocess"]
+
+    def test_unsupported_writes_nothing(self, tmp_path):
+        from testudos import coverage
+
+        with patch.object(coverage, "subprocess_measurement_supported", return_value=False):
+            assert coverage.write_run_config(tmp_path) is None
+        assert not coverage.run_config_path(tmp_path).exists()
+
+    def test_the_command_names_the_config(self, tmp_path):
+        from testudos.runner import RunPlan
+
+        plan = RunPlan(versions=["3.12"], working_dir=tmp_path, coverage=True)
+
+        rcfile = f"--rcfile={tmp_path.resolve() / '.testudos/coverage/coveragerc'}"
+        assert rcfile in plan.command_args[0]
+        run = plan.command_args[0].index("run", 2)
+        assert plan.command_args[0][run - 1 : run + 2] == ["coverage", "run", rcfile]
+
+    def test_without_support_the_command_is_unchanged(self, tmp_path):
+        from testudos.runner import RunPlan
+
+        with patch("testudos.executor.subprocess_measurement_supported", return_value=False):
+            plan = RunPlan(versions=["3.12"], working_dir=tmp_path, coverage=True)
+
+        assert not any(arg.startswith("--rcfile") for arg in plan.command_args[0])
+
+
+class TestNothingMeasuredWarning:
+    """A passing run that measured 0% says so, threshold or not (#212)."""
+
+    def test_zero_covered_warns(self, capsys):
+        from testudos.coverage_cli import _warn_if_nothing_was_measured
+
+        _warn_if_nothing_was_measured(
+            CoverageSummary(covered_lines=0, total_lines=12, percent_covered=0.0)
+        )
+
+        assert "Coverage measured none of the 12 lines" in capsys.readouterr().err
+
+    def test_the_hint_names_the_extra_when_subprocesses_are_not_measured(self, capsys):
+        from testudos.coverage_cli import _warn_if_nothing_was_measured
+
+        with patch("testudos.coverage_cli.subprocess_measurement_supported", return_value=False):
+            _warn_if_nothing_was_measured(
+                CoverageSummary(covered_lines=0, total_lines=3, percent_covered=0.0)
+            )
+
+        assert "coverage extra" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "summary",
+        [
+            None,
+            CoverageSummary(covered_lines=1, total_lines=12, percent_covered=8.3),
+            CoverageSummary(covered_lines=0, total_lines=0, percent_covered=100.0),
+        ],
+    )
+    def test_anything_measured_is_quiet(self, summary, capsys):
+        from testudos.coverage_cli import _warn_if_nothing_was_measured
+
+        _warn_if_nothing_was_measured(summary)
+
+        assert capsys.readouterr().err == ""

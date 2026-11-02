@@ -70,7 +70,7 @@ jobs:
       # resolves packages from PyPI in a subprocess, or call the live
       # endoflife.date API. Kept as their own step so an index or API outage
       # fails a step that names the cause, rather than looking like a test
-      # regression. Not run under xdist -- six tests, ~5s.
+      # regression. Not run under xdist -- seven tests, ~10s.
       - name: Run tests that reach the network
         run: uv run pytest -m network -v
 
