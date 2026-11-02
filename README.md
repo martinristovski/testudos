@@ -463,9 +463,8 @@ The shortest setup is the reusable workflow this repository publishes:
 ```yaml
 jobs:
   test:
-    uses: martinristovski/testudos/.github/workflows/testudos.yml@v0.49.0
+    uses: martinristovski/testudos/.github/workflows/testudos.yml@<release-sha>  # v0.60.0
     with:
-      testudos-version: "0.49.0"
       args: --no-fail-fast
       coverage-fail-under: "80"     # measured, combined and checked across every version
       # fan-out: package-version  # one job, and one check, per package and version
@@ -518,18 +517,29 @@ and any coverage reports; the `artifact-prefix` output names it. Inputs worth kn
   `coverage-fail-under`), and `--coverage-fail-under` in `args` is refused.
   The combined reports are kept as `<artifact-prefix>-coverage`.
 
-testudos' own dependencies are pinned too: each release publishes a
-`constraints.txt` (its `uv.lock`, with hashes) that the workflow installs
-with, so a new release of typer or rich cannot change what runs.
+**One pin.** Pin the workflow by commit SHA, which pins testudos too:
+`testudos-version` defaults to the release the workflow ships with (set it only
+to run a different one). testudos' own dependencies come pinned with it: each
+release publishes a `constraints.txt` (its `uv.lock`, with hashes) that the
+workflow installs with, so a new release of typer or rich cannot change what
+runs, and the workflow checks that file against the sha256 it was released
+with. Dependabot or Renovate bumping the `uses:` SHA is the whole upgrade.
+
+**The cache.** uv's cache -- wheels and the managed interpreters -- is restored
+from the GitHub Actions cache, one entry per Python version shared by every job
+testing it, and saved from the default branch only (`save-cache: auto`): an
+entry a pull request saves is visible to that pull request alone but counts
+against the repository's 10 GB and evicts the default branch's. `cache: false`
+turns it off, `save-cache: true` saves from every branch -- for self-hosted
+runners with their own policy, say.
 
 With a private index and a central matrix:
 
 ```yaml
 jobs:
   test:
-    uses: martinristovski/testudos/.github/workflows/testudos.yml@<sha>  # v0.49.0
+    uses: martinristovski/testudos/.github/workflows/testudos.yml@<sha>  # v0.60.0
     with:
-      testudos-version: "0.49.0"
       python-versions: ${{ vars.PYTHON_MATRIX }}
       index-name: internal
       env: |
@@ -648,8 +658,9 @@ What each line buys, and the rest of the baseline:
 - **One matrix.** `PYTHON_MATRIX` as an organisation variable, read by every
   repository; each project's `requires-python` still narrows it. Bump it once a
   year, when a cycle ships and one reaches end of life.
-- **Reproducible runs.** Pin the reusable workflow and actions by commit SHA,
-  `testudos-version` (its dependencies come pinned with it), and uv's version.
+- **Reproducible runs.** Pin the reusable workflow and actions by commit SHA --
+  the workflow's SHA pins testudos and its dependencies with it -- and uv's
+  version.
   Keep test dependencies in a locked group or extra (`--group test`) rather
   than `--with`; a project without a `uv.lock` resolves fresh every run, so
   give it `exclude-newer`.

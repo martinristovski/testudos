@@ -201,7 +201,10 @@ group (uv's default). Anything else the suite needs comes from `test-groups` /
 
 ## CI/CD
 
-- **Version Check:** PRs must bump version in pyproject.toml and update CHANGELOG.md
+- **Version Check:** PRs must bump version in pyproject.toml and update CHANGELOG.md.
+  The reusable workflow ships with its release: bump the two `# testudos-release`
+  lines in `.github/workflows/testudos.yml` too, and run `just constraints` when
+  `uv.lock` changes (`tests/test_release_pins.py` fails otherwise)
 - **Test Matrix:** the suite runs on 3.11 with an 80% coverage gate; dogfood
   covers every version endoflife.date supports that `requires-python` admits.
   Both run on PRs as well as main

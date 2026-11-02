@@ -4,8 +4,8 @@
 # reusable workflow, so the settings live in one place.
 #
 # Before publishing, set:
-#   - the SHA below to a testudos release commit (tags can be moved), and
-#     testudos-version to that release;
+#   - the SHA below to a testudos release commit (tags can be moved); it
+#     pins testudos and its dependencies too;
 #   - an organisation variable PYTHON_MATRIX ("3.11 3.12 3.13 3.14"), the
 #     supported Python cycles every project is tested on;
 #   - organisation secrets INDEX_USER / INDEX_TOKEN and index-name, if
@@ -28,9 +28,8 @@ permissions:
 
 jobs:
   test:
-    uses: martinristovski/testudos/.github/workflows/testudos.yml@<release-sha> # v0.56.1
+    uses: martinristovski/testudos/.github/workflows/testudos.yml@<release-sha> # v0.60.0
     with:
-      testudos-version: "0.56.1"
       python-versions: ${{ vars.PYTHON_MATRIX }}
       # Monorepos: every package, one job each, only what a change reaches.
       # discover: true

@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.60.0] - 2026-11-02
+
+### Changed
+- Reusable workflow: `testudos-version` defaults to the release the workflow
+  ships with, so pinning the workflow's ref pins testudos too -- one pin, which
+  Dependabot or Renovate can bump. Empty still means the newest release (#302).
+- Reusable workflow: the uv cache is one entry per Python version, shared by
+  every job testing it, and saved from the default branch only; new `cache`
+  and `save-cache` inputs change that. It was one entry per matrix job, saved
+  on every pull request. The plan and coverage jobs no longer cache (#301).
+- `constraints.txt` is committed (`just constraints` regenerates it from
+  `uv.lock`). The release attaches it after checking it against `uv.lock`, and
+  the workflow verifies the file it downloads for its own release against the
+  sha256 it records (#302).
+- `scripts/update_fallback_versions.py` bumps the workflow's default along
+  with `pyproject.toml` and `uv.lock`.
+
 ## [0.59.0] - 2026-11-02
 
 ### Added

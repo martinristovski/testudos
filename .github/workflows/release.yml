@@ -19,6 +19,10 @@
 # actions/checkout persists GITHUB_TOKEN credentials, so the tag push below is
 # suppressed for the same reason as (1).
 
+# Turn on immutable releases in the repository's settings: a published
+# release's tag and assets -- constraints.txt among them -- then cannot be
+# changed, which is what callers of the reusable workflow rely on (#302).
+
 name: Release
 
 on:
@@ -63,11 +67,15 @@ jobs:
       # attached to the release. The reusable workflow installs with it, so
       # a new release of typer or rich cannot change what an organisation's
       # CI runs (#260); `uvx --constraints <its URL>` does the same by hand.
-      - name: Export the constraints file
+      # The file is committed, and the workflow carries its sha256, so it is
+      # checked against uv.lock here rather than generated: what is attached
+      # is what the workflow will verify (#302).
+      - name: Check the constraints file
         if: steps.check_tag.outputs.exists == 'false'
-        run: >-
-          uv export --frozen --no-dev --extra coverage --no-emit-project
-          --format requirements.txt -o constraints.txt
+        run: |
+          uv export --quiet --frozen --no-dev --extra coverage --no-emit-project \
+            --no-header --no-annotate --format requirements.txt -o "$RUNNER_TEMP/constraints.txt"
+          diff -u constraints.txt "$RUNNER_TEMP/constraints.txt"
 
       - name: Create tag and release
         if: steps.check_tag.outputs.exists == 'false'
