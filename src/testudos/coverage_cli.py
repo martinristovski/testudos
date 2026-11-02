@@ -24,6 +24,7 @@ from testudos.config import TestudosConfig
 from testudos.coverage import (
     COVERAGE_MISSING_MESSAGE,
     CoverageResult,
+    CoverageSummary,
     check_coverage_available,
     clean_coverage_data,
     coverage_data_files,
@@ -35,6 +36,7 @@ from testudos.coverage import (
     list_coverage_data_files,
     missing_coverage_sources,
     run_coverage_combine,
+    subprocess_measurement_supported,
 )
 from testudos.python_version import version_sort_key
 from testudos.ui import (
@@ -271,6 +273,7 @@ async def handle_coverage_reporting_async(
     report_result = await generate_coverage_report(
         working_dir, data_file, report_formats, fail_under
     )
+    _warn_if_nothing_was_measured(report_result.summary)
 
     if not quiet:
         # coverage's own table, for the formats that write to stdout. This is
@@ -292,6 +295,29 @@ async def handle_coverage_reporting_async(
             print_error(report_result.error or "Coverage check failed")
 
     return report_result
+
+
+def _warn_if_nothing_was_measured(summary: CoverageSummary | None) -> None:
+    """Say so when a run measured none of the code it was pointed at.
+
+    A passing suite that covers nothing is almost never real: the tests ran
+    somewhere coverage was not looking. A run passed with 0% and no word --
+    tests in pytest-xdist workers were the common case -- unless a threshold
+    happened to be set. Printed to stderr, so ``--format json`` gets it too.
+    """
+    if summary is None or summary.total_lines == 0 or summary.covered_lines > 0:
+        return
+    if subprocess_measurement_supported():
+        hint = "check that --coverage-source names the code the tests import"
+    else:
+        hint = (
+            "if the tests run in subprocesses (pytest-xdist, multiprocessing), install "
+            "testudos with the coverage extra so those are measured too; otherwise check "
+            "--coverage-source"
+        )
+    print_warning(
+        f"Coverage measured none of the {summary.total_lines} lines in its source: {hint}."
+    )
 
 
 def handle_coverage_reporting(

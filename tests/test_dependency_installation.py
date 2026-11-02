@@ -409,3 +409,56 @@ def test_certifi_available():
             print(f"STDERR:\n{result.error}")
 
         assert result.success is True, f"Transitive dependency test failed.\nError: {result.error}"
+
+
+class TestCoverageMeasuresSubprocesses:
+    """Tests run in pytest-xdist workers are measured (#212).
+
+    `coverage run` measures only its own process, so this reported 0% with a
+    passing run before testudos handed coverage `patch = ["subprocess"]`.
+    """
+
+    def test_xdist_workers_are_measured(self, tmp_path):
+        from testudos.coverage_cli import handle_coverage_reporting
+        from testudos.executor import run_tests_sequential
+
+        project = tmp_path / "xdistproj"
+        (project / "src" / "xdistproj").mkdir(parents=True)
+        (project / "tests").mkdir()
+        (project / "pyproject.toml").write_text(
+            "[build-system]\n"
+            'requires = ["hatchling"]\n'
+            'build-backend = "hatchling.build"\n'
+            "[project]\n"
+            'name = "xdistproj"\n'
+            'version = "0.1.0"\n'
+            'requires-python = ">=3.11"\n'
+        )
+        (project / "src" / "xdistproj" / "__init__.py").write_text(
+            "def pick(flag):\n    if flag:\n        return 1\n    return 2\n"
+        )
+        (project / "tests" / "test_pick.py").write_text(
+            "from xdistproj import pick\n\n"
+            "def test_true():\n    assert pick(True) == 1\n\n"
+            "def test_false():\n    assert pick(False) == 2\n"
+        )
+        version = f"3.{sys.version_info.minor}"
+
+        results = run_tests_sequential(
+            RunPlan(
+                versions=[version],
+                working_dir=project,
+                test_args=["-n", "2"],
+                test_dependencies=["pytest-xdist"],
+                coverage=True,
+                coverage_source=["src"],
+                timeout=NETWORK_TIMEOUT,
+            ),
+            capture_output=True,
+        )
+        assert results[version].success, results[version].error
+
+        report = handle_coverage_reporting(project, [version], ["json"], None, True, quiet=True)
+
+        assert report.summary is not None, report.error
+        assert report.summary.percent_covered == 100.0

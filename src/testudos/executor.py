@@ -40,6 +40,9 @@ from testudos.coverage import (
     ensure_coverage_dir,
     get_coverage_data_path,
     host_coverage_pin,
+    run_config_path,
+    subprocess_measurement_supported,
+    write_run_config,
 )
 from testudos.python_version import InvalidPythonVersionError, PythonVersion
 from testudos.tools import (
@@ -868,10 +871,15 @@ def build_test_command(plan: RunPlan, version: str) -> list[str]:
         # exist. This stays only as a backstop for a plan built directly.
         source_dirs = plan.coverage_source or detect_coverage_source(plan.working_dir or Path("."))
 
+        cmd.extend(["coverage", "run"])
+        if subprocess_measurement_supported():
+            # The project's config plus `patch = ["subprocess"]`, written by
+            # prepare_coverage_run(): without it, tests run in pytest-xdist
+            # workers, or any subprocess, were not measured, and a fully
+            # tested project reported 0%.
+            cmd.append(f"--rcfile={run_config_path(plan.working_dir or Path('.'))}")
         cmd.extend(
             [
-                "coverage",
-                "run",
                 f"--data-file={coverage_data_file}",
                 f"--source={','.join(source_dirs)}",
                 "--branch",
@@ -920,6 +928,17 @@ def _coverage_target(command_parts: list[str]) -> list[str]:
     return ["-m", *command_parts]
 
 
+def prepare_coverage_run(working_dir: Path) -> None:
+    """Make what a coverage run's command refers to exist.
+
+    The data directory, and the config ``--rcfile`` names when subprocesses
+    are measured. Rewritten for every version, so it always reflects the
+    project's coverage settings as they are now; nothing else writes it.
+    """
+    ensure_coverage_dir(working_dir)
+    write_run_config(working_dir)
+
+
 def run_single_test(plan: RunPlan, version: str, *, capture_output: bool = False) -> TestResult:
     """Run tests for a single Python version.
 
@@ -940,7 +959,7 @@ def run_single_test(plan: RunPlan, version: str, *, capture_output: bool = False
     """
     cmd = plan.command_for(version)
     if plan.coverage:
-        ensure_coverage_dir(plan.working_dir or Path("."))
+        prepare_coverage_run(plan.working_dir or Path("."))
 
     # monotonic, not wall clock: an NTP step during a long matrix run turns
     # a duration negative or wildly inflated, in the results table and in the
@@ -1176,7 +1195,7 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
     """
     cmd = plan.command_for(version)
     if plan.coverage:
-        ensure_coverage_dir(plan.working_dir or Path("."))
+        prepare_coverage_run(plan.working_dir or Path("."))
 
     # monotonic, not wall clock: an NTP step during a long matrix run turns
     # a duration negative or wildly inflated, in the results table and in the

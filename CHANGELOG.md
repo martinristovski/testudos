@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.38.0] - 2026-11-02
+
+### Fixed
+- `--coverage` measures tests that run in subprocesses, pytest-xdist workers
+  above all. `coverage run` measured only its own process, so a fully tested
+  project run with `-n 2` reported 0% from a passing run -- testudos' own
+  configuration included (#212). With the `coverage` extra installed, the run
+  is given the project's coverage configuration plus `patch = ["subprocess"]`,
+  in `.testudos/coverage/coveragerc`; every setting of the project's own is
+  kept. Without the extra, only the top process is measured, as before.
+- A coverage report that measured none of its source's lines warns, with or
+  without `--coverage-fail-under`. Such a run used to pass silently.
+
 ## [0.37.0] - 2026-11-02
 
 ### Fixed
