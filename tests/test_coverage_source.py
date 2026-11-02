@@ -591,8 +591,8 @@ test-command = "pytest"
         """Test that --coverage-source is forwarded to RunOptions via plan()."""
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.cli.check_coverage_available", return_value=True),
-            patch("testudos.cli.TestRunner", return_value=mock_runner),
+            patch("testudos.multi_cli.check_coverage_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = cli_runner.invoke(
                 app,
@@ -614,8 +614,8 @@ test-command = "pytest"
         """Test that --coverage-source can be repeated for multiple directories."""
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.cli.check_coverage_available", return_value=True),
-            patch("testudos.cli.TestRunner", return_value=mock_runner),
+            patch("testudos.multi_cli.check_coverage_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = cli_runner.invoke(
                 app,
@@ -639,8 +639,8 @@ test-command = "pytest"
         """Nothing would be measured, so the run does not start."""
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.cli.check_coverage_available", return_value=True),
-            patch("testudos.cli.TestRunner", return_value=mock_runner),
+            patch("testudos.multi_cli.check_coverage_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = cli_runner.invoke(
                 app,
@@ -661,8 +661,8 @@ test-command = "pytest"
         """Test that no warning is printed when the coverage source directory exists."""
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.cli.check_coverage_available", return_value=True),
-            patch("testudos.cli.TestRunner", return_value=mock_runner),
+            patch("testudos.multi_cli.check_coverage_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = cli_runner.invoke(
                 app,

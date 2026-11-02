@@ -50,7 +50,7 @@ uv run testudos run               # Run testudos
 ```
 src/testudos/
 ├── cli.py            # Typer CLI entry point
-├── multi_cli.py      # The workspace half of the CLI (WorkspaceRequest, display)
+├── multi_cli.py      # The run path for one package or many (run_workspace, display)
 ├── coverage_cli.py   # Coverage settings, report rendering, `coverage` subcommands
 ├── runner.py         # High-level TestRunner orchestration (re-exports RunOptions/RunPlan)
 ├── executor.py       # RunOptions/RunPlan, and the execution engine (sequential/parallel)

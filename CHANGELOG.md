@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.41.0] - 2026-11-02
+
+### Changed
+- A single-package run goes through the same path as a workspace run
+  (`multi_cli.run_workspace()`, with `WorkspaceRequest.single`), instead of a
+  copy of every step in `cli.run()`. Configuration, version resolution,
+  coverage settings and their checks, the dry run, coverage reporting, the
+  JSON document and the exit code now exist once, so a fix to one mode can no
+  longer miss the other -- the drift behind #196, #197, #201 and earlier
+  fixes (#216). Output, JSON shape and exit codes are unchanged: a single
+  package still streams its output and renders its own table and payload.
+- `MultiPackageRunner` records a package whose `TestRunner` cannot be built
+  as that package's error, like one whose configuration will not load, and
+  keeps the exception (`get_package_cause()`) so `--debug` can show it.
+  `get_package_runner()` returns a package's runner.
+- `cli_common.fail()` takes the exception behind a recorded error as `cause`.
+
 ## [0.40.0] - 2026-11-02
 
 ### Added

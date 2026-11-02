@@ -1,24 +1,26 @@
-"""The multi-package half of the CLI.
+"""The run path of the CLI, for one package or many.
 
-``cli.py`` owns the typer signatures; once more than one package is named,
-everything from building the workspace to reporting its coverage happens
-here. It is CLI-layer code — it prints, and it raises ``typer.Exit`` — which
+``cli.py`` owns the typer signatures; everything from building the workspace
+to reporting its coverage happens here, whether one package was named or
+twenty. It is CLI-layer code — it prints, and it raises ``typer.Exit`` — which
 is why it does not live in ``multi_runner.py``: that module orchestrates
 runs and knows nothing about how they are displayed.
 """
 
 import asyncio
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TypeAlias
+from typing import NoReturn, TypeAlias
 
 import typer
 from rich.markup import escape
+from rich.table import Table
 from rich.text import Text
 
 from testudos import ui
 from testudos.cli_common import fail, warn_about_config, write_json_or_exit
+from testudos.config import TestudosConfig
 from testudos.coverage import (
     COVERAGE_MISSING_MESSAGE,
     CoverageResult,
@@ -30,6 +32,7 @@ from testudos.coverage_cli import (
     resolve_coverage_settings,
 )
 from testudos.executor import (
+    CommandValidationError,
     TestResult,
     TestStatus,
     executed_versions,
@@ -40,20 +43,23 @@ from testudos.multi_runner import MultiPackageRunner
 from testudos.output import (
     SCHEMA_VERSION,
     build_dry_run_json,
+    build_run_result_json,
     build_workspace_result_json,
 )
-from testudos.runner import RunOptions, RunPlan
+from testudos.runner import RunOptions, RunPlan, TestRunner
 from testudos.ui import (
     MultiPackageProgressDisplay,
+    ParallelProgressDisplay,
     PlainProgress,
     display_multi_package_results,
+    display_results,
     print_debug,
     print_error,
     print_info,
     print_warning,
     run_with_progress,
 )
-from testudos.workspace import WorkspaceConfig, WorkspaceResult
+from testudos.workspace import PackageResult, PackageSpec, WorkspaceConfig, WorkspaceResult
 
 # Package display name -> (plan, error); exactly one of the two is not None.
 # Built once per dry run and passed to whichever renderer runs, so the text
@@ -86,6 +92,9 @@ class WorkspaceRequest:
         quiet: Suppress captured output from failed packages
         format: 'text' (Rich tables) or 'json' (machine-readable)
         output: Write --format json output to this file instead of stdout
+        single: Show and drive the run as one package rather than a
+            workspace -- the CLI sets it when one package was named and
+            --discover was not passed
     """
 
     paths: list[Path]
@@ -102,6 +111,7 @@ class WorkspaceRequest:
     quiet: bool = False
     format: str = "text"
     output: Path | None = None
+    single: bool = False
 
 
 def _timeout_label(multi_runner: MultiPackageRunner, options: RunOptions) -> str | None:
@@ -179,20 +189,34 @@ def _version_mode_label(modes: set[bool]) -> str:
 
 
 def run_workspace(request: WorkspaceRequest) -> None:
-    """Run tests for every package in a workspace.
+    """Run tests for one package or many: the only run path there is.
+
+    A single package used to have a path of its own in ``cli.run()``, a
+    second copy of every step here -- configuration, version resolution,
+    coverage settings and their checks, the dry run, coverage reporting, the
+    JSON document and the exit code -- and fixes kept landing in one copy and
+    not the other. Now every run goes through here. ``request.single`` only
+    changes how a one-package run is shown and driven: its own header,
+    output streamed to the terminal in sequential mode, a per-version table,
+    and the single-package JSON shape.
 
     Args:
-        request: Everything the workspace run needs, assembled by the CLI
+        request: Everything the run needs, assembled by the CLI
 
     Raises:
-        typer.Exit: If the workspace is invalid, a package fails, or the
-            coverage gate fails
+        typer.Exit: If the run is invalid, a package fails, or the coverage
+            gate fails
     """
     options = request.options
     json_mode = request.format == "json"
     # stdout carries the JSON document only without --output; with it, the
-    # terminal gets the human-readable run as well. See cli.run().
+    # terminal gets the human-readable run as well. Treating the two as one
+    # left `--format json --output results.json` printing nothing at all.
     stdout_json = json_mode and request.output is None
+    single = request.single
+
+    def stop(message: str, cause: BaseException | None = None) -> NoReturn:
+        fail(message, json_mode=json_mode, output=request.output, cause=cause)
 
     # Create workspace config
     try:
@@ -202,14 +226,17 @@ def run_workspace(request: WorkspaceRequest) -> None:
             max_workers=request.package_jobs,
         )
     except ValueError as e:
-        fail(str(e), json_mode=json_mode, output=request.output)
+        stop(str(e))
 
-    # Validate workspace
-    errors = workspace_config.validate()
-    if errors:
-        for error in errors[:-1]:
-            print_error(error)
-        fail(errors[-1], json_mode=json_mode, output=request.output)
+    # A single package may have no pyproject.toml at all -- explicit versions
+    # and default settings are a complete run -- so only a workspace is held
+    # to the checks that make its packages distinguishable.
+    if not single:
+        errors = workspace_config.validate()
+        if errors:
+            for error in errors[:-1]:
+                print_error(error)
+            stop(errors[-1])
 
     # Create multi-package runner
     try:
@@ -220,15 +247,37 @@ def run_workspace(request: WorkspaceRequest) -> None:
             offline=request.offline,
             strict_versions=request.strict_versions,
         )
+        for pkg in workspace_config.packages:
+            warn_about_config(multi_runner.get_package_config(pkg.display_name))
     except Exception as e:
-        fail(f"Initializing multi-package runner: {e}", json_mode=json_mode, output=request.output)
-    for pkg in workspace_config.packages:
-        warn_about_config(multi_runner.get_package_config(pkg.display_name))
+        stop(f"Initializing multi-package runner: {e}")
     version_modes = _version_modes(multi_runner, options)
 
+    # Read from the packages, not from the request: offline can come from a
+    # package's own [tool.testudos], and the run was silent about it while
+    # `testudos versions`, which reads the resolved setting, said so.
+    if multi_runner.offline and not stdout_json:
+        print_info("[bold]Offline mode:[/bold] using cached/bundled Python versions")
+
+    # A package that cannot be planned is that package's failure in a
+    # workspace, recorded so the rest still runs. On its own there is no
+    # "rest": it stops the run, before anything else is checked.
+    solo: tuple[PackageSpec, TestRunner] | None = None
+    if single:
+        only = workspace_config.packages[0]
+        package_error = multi_runner.get_package_error(only.display_name)
+        only_runner = multi_runner.get_package_runner(only.display_name)
+        cause = multi_runner.get_package_cause(only.display_name)
+        if only_runner is None:
+            stop(f"Loading config: {package_error}", cause)
+        if package_error is not None:
+            stop(package_error, cause)
+        if not multi_runner.get_package_versions(only.display_name):
+            stop("No Python versions to test")
+        solo = (only, only_runner)
+
     # Resolve coverage settings per package: CLI options win, and each
-    # package's own [tool.testudos] supplies the rest, exactly as the
-    # single-package path does.
+    # package's own [tool.testudos] supplies the rest.
     package_coverage = {
         pkg.display_name: resolve_coverage_settings(
             config=multi_runner.get_package_config(pkg.display_name),
@@ -236,68 +285,68 @@ def run_workspace(request: WorkspaceRequest) -> None:
             coverage_report=request.coverage_report,
             coverage_fail_under=request.coverage_fail_under,
             # Resolved with the same inputs the plan builder uses, so these
-            # settings describe what will really be measured. Omitted, the
-            # source came out None and nothing checked it -- the executed
-            # command was right, which is exactly why the gap was invisible.
+            # settings describe what will really be measured.
             coverage_source=options.coverage_source,
             project_path=pkg.path,
         )
         for pkg in workspace_config.packages
     }
-
-    # Check coverage availability if any package will collect it
     any_coverage = any(s.enabled for s in package_coverage.values())
 
-    # The same check the single-package path runs. Without it, a package
-    # whose coverage-source pointed at a missing directory collected nothing
-    # and reported "No data to report" -- warned when tested on its own, and
-    # silent when tested alongside its neighbours. Every package is checked
-    # before any is failed, so one run names all of them.
+    # A source that does not exist would measure nothing and reach a coverage
+    # verdict on no data. Every package is checked before any is failed, so
+    # one run names all of them.
     checked = [
-        check_coverage_source(pkg.path, settings.source, package_name=pkg.display_name)
+        check_coverage_source(
+            pkg.path, settings.source, package_name=None if single else pkg.display_name
+        )
         for pkg in workspace_config.packages
         if (settings := package_coverage[pkg.display_name]).enabled
     ]
     if not all(checked):
-        fail(
-            "Coverage would measure nothing; see the sources reported above",
-            json_mode=json_mode,
-            output=request.output,
-        )
+        stop("Coverage would measure nothing; see the source reported above")
 
     if any_coverage and not options.dry_run and not check_coverage_available():
-        fail(
-            COVERAGE_MISSING_MESSAGE,
-            json_mode=json_mode,
-            output=request.output,
+        stop(COVERAGE_MISSING_MESSAGE)
+
+    # The plan a single package runs from, built now so that an invalid
+    # command stops the run before it starts. Coverage is passed resolved:
+    # the detected default is what will be measured.
+    single_run: tuple[PackageSpec, TestRunner, RunPlan] | None = None
+    if solo is not None:
+        only, runner = solo
+        settings = package_coverage[only.display_name]
+        options = replace(options, coverage=settings.enabled, coverage_source=settings.source)
+        try:
+            plan = runner.plan(options)
+        except CommandValidationError as e:
+            stop(str(e))
+        single_run = (only, runner, plan)
+        version_modes = {plan.parallel}
+
+    # --jobs caps concurrency within the parallel executor and does nothing on
+    # a sequential run. Any package whose own [tool.testudos] turns
+    # parallelism on makes it meaningful, so the warning asks every package.
+    if options.max_jobs is not None and not stdout_json and True not in version_modes:
+        print_warning(
+            "--jobs has no effect without --parallel; the run is sequential"
+            if single
+            else "--jobs has no effect without --parallel; every package runs its "
+            "versions sequentially"
         )
 
-    # Same check the single-package path makes: --jobs caps concurrency
-    # within the parallel executor and does nothing on a sequential run. Any
-    # package whose own [tool.testudos] turns parallelism on makes it
-    # meaningful, so the warning asks every package rather than the flag.
-    if options.max_jobs is not None and not stdout_json:
-        if True not in version_modes:
-            print_warning(
-                "--jobs has no effect without --parallel; every package runs its "
-                "versions sequentially"
-            )
-
-    # Read from the packages, not from the request: offline can come from a
-    # package's own [tool.testudos], and the run was silent about it while
-    # `testudos versions`, which reads the resolved setting, said so. Before
-    # the dry-run branch, since a dry run resolves versions the same way.
-    if multi_runner.offline and not stdout_json:
-        print_info("[bold]Offline mode:[/bold] using cached/bundled Python versions")
-
-    # Handle dry-run mode
     if options.dry_run:
-        # Built once and handed to both the renderer and the exit-code
-        # check. Calling _package_plans() again for the check rebuilt every
-        # package's plan, and RunPlan.__post_init__ renders and validates the
-        # argv for every version -- so the whole workspace was planned twice,
-        # and any future side effect in plan construction would have run
-        # twice with it.
+        if single_run is not None:
+            _, runner, plan = single_run
+            if not stdout_json:
+                _display_dry_run(plan)
+            if json_mode:
+                write_json_or_exit(
+                    build_dry_run_json(plan, version_source=runner.version_source),
+                    request.output,
+                )
+            return
+        # Built once and handed to both renderers and the exit-code check.
         plans = _package_plans(multi_runner, options)
         if not stdout_json:
             _display_multi_package_dry_run(multi_runner, options, plans, version_modes)
@@ -306,109 +355,91 @@ def run_workspace(request: WorkspaceRequest) -> None:
                 _build_multi_package_dry_run_json(multi_runner, options, plans), request.output
             )
         # A plan that could not be built for every package is not a plan.
-        # This used to leave the command through an unhandled exception,
-        # which also exited non-zero; now the whole workspace is shown
-        # first and every unplannable package is named.
-        if any(plan is None for plan, _ in plans.values()):
+        if any(package_plan is None for package_plan, _ in plans.values()):
             raise typer.Exit(1) from None
         return
 
     if not stdout_json:
-        # Display packages being tested
-        pkg_names = [pkg.display_name for pkg in workspace_config.packages]
-        pkg_mode = "parallel" if request.parallel_packages else "sequential"
-        version_mode = _version_mode_label(version_modes)
-
-        print_info(
-            f"[bold]Testing {len(pkg_names)} packages:[/bold] {escape(', '.join(pkg_names))}"
-        )
-        print_info(f"[bold]Mode:[/bold] packages={pkg_mode}, versions={version_mode}")
-        if any_coverage:
-            print_info("[bold]Coverage:[/bold] enabled")
-        timeout_label = _timeout_label(multi_runner, options)
-        if timeout_label:
-            print_info(f"[bold]Timeout:[/bold] {timeout_label}")
-        print_info(
-            f"[bold]Max concurrent uv processes:[/bold] {multi_runner.max_concurrency(options)}"
-        )
-        if request.verbose:
-            if request.parallel_packages and request.package_jobs:
-                print_info(f"[dim]Max parallel packages:[/dim] {request.package_jobs}")
-            if options.max_jobs and True in version_modes:
-                print_info(f"[dim]Max parallel versions per package:[/dim] {options.max_jobs}")
-        print_info("")
-
-    # Run tests. JSON mode skips the Rich Live display entirely, the same
-    # way the single-package path does, so stdout stays clean JSON.
-    start_time = time.monotonic()
-    try:
-        if stdout_json:
-            workspace_result = multi_runner.run_all(options)
+        if single_run is not None:
+            _, runner, plan = single_run
+            _announce_single(plan, any_coverage, request.verbose, runner.config)
         else:
-            workspace_result = _run_multi_package_with_display(
-                multi_runner, options, show_versions=request.verbose
-            )
-    except Exception as e:
-        fail(f"Test execution failed: {e}", json_mode=json_mode, output=request.output)
+            _announce_workspace(multi_runner, options, request, version_modes, any_coverage)
+
+    start_time = time.monotonic()
+    if single_run is not None:
+        only, runner, plan = single_run
+        # One package runs through its own TestRunner: sequential output is
+        # streamed to the terminal, which the shared async path cannot do,
+        # and the package's own max-concurrency applies.
+        if stdout_json:
+            results = runner.run(options)
+        elif plan.parallel:
+            results = _run_parallel_with_display(runner, options)
+        else:
+            results = _run_sequential_with_display(runner, options, plan.versions, request.quiet)
+        workspace_result = WorkspaceResult(
+            package_results={only.display_name: PackageResult(package=only, results=results)}
+        )
+    else:
+        try:
+            if stdout_json:
+                workspace_result = multi_runner.run_all(options)
+            else:
+                workspace_result = _run_multi_package_with_display(
+                    multi_runner, options, show_versions=request.verbose
+                )
+        except Exception as e:
+            stop(f"Test execution failed: {e}")
     wall_clock_time = time.monotonic() - start_time
 
     if not stdout_json:
-        # Display results
         print_info("")
-        display_multi_package_results(workspace_result, wall_clock_time=wall_clock_time)
-
-        # Show captured output for failed tests (unless --quiet)
+        if single_run is not None:
+            display_results(results, wall_clock_time=wall_clock_time)
+        else:
+            display_multi_package_results(workspace_result, wall_clock_time=wall_clock_time)
         if not request.quiet:
-            for pkg_name, pkg_result in workspace_result.package_results.items():
-                if not pkg_result.success:
-                    failed_output = pkg_result.get_failed_output()
-                    if failed_output:
-                        ui.console.print(
-                            f"\n[bold red]Failed output for {escape(pkg_name)}:[/bold red]"
-                        )
-                        # As Text: test output is not markup. See cli.run().
-                        ui.console.print(Text(failed_output))
+            _show_failed_output(workspace_result, single_run[2] if single_run else None, options)
 
-    # Handle per-package coverage reporting. Reported whether or not every
-    # package passed, so --coverage-fail-under is not silently skipped by an
-    # unrelated test failure elsewhere in the workspace.
+    # Coverage is reported whether or not every package passed, so
+    # --coverage-fail-under is not silently skipped by an unrelated failure.
     coverage_failed = False
     package_coverage_results: dict[str, CoverageResult] = {}
-    if any_coverage:
-        if not stdout_json:
-            print_info("\n[bold]Coverage Reports:[/bold]")
-        for pkg_name, pkg_result in workspace_result.package_results.items():
-            settings = package_coverage[pkg_name]
-            if not settings.enabled:
-                continue
-            # A package that could not be planned never ran, so it has no
-            # coverage data and reporting on it produced "No coverage data
-            # files found" plus a second, misleading failure for a package
-            # whose real failure is already recorded.
-            if pkg_result.errored:
-                continue
-            pkg_path = pkg_result.package.path
-            # Only the versions this package actually ran: a fail-fast
-            # skipped version has no coverage data of its own.
-            versions = executed_versions(pkg_result.results)
-
-            if not stdout_json:
-                print_info(f"\n[cyan]{escape(pkg_name)}:[/cyan]")
-            coverage_result = handle_coverage_reporting(
-                pkg_path,
-                versions,
-                settings.report_formats,
-                settings.fail_under,
-                settings.combine,
-                quiet=stdout_json,
-            )
-            package_coverage_results[pkg_name] = coverage_result
-            if not coverage_result.success:
-                coverage_failed = True
+    if any_coverage and not stdout_json:
+        print_info("" if single else "\n[bold]Coverage Reports:[/bold]")
+    for pkg_name, pkg_result in workspace_result.package_results.items():
+        settings = package_coverage[pkg_name]
+        # A package that could not be planned never ran and has no data.
+        if not settings.enabled or pkg_result.errored:
+            continue
+        if not single and not stdout_json:
+            print_info(f"\n[cyan]{escape(pkg_name)}:[/cyan]")
+        coverage_result = handle_coverage_reporting(
+            pkg_result.package.path,
+            # Only the versions that ran: a fail-fast skip measured nothing.
+            executed_versions(pkg_result.results),
+            settings.report_formats,
+            settings.fail_under,
+            settings.combine,
+            quiet=stdout_json,
+        )
+        package_coverage_results[pkg_name] = coverage_result
+        if not coverage_result.success:
+            coverage_failed = True
 
     if json_mode:
-        write_json_or_exit(
-            build_workspace_result_json(
+        if single_run is not None:
+            only, runner, _ = single_run
+            payload = build_run_result_json(
+                results,
+                wall_clock_time=wall_clock_time,
+                coverage=package_coverage_results.get(only.display_name),
+                coverage_fail_under=package_coverage[only.display_name].fail_under,
+                version_source=runner.version_source,
+            )
+        else:
+            payload = build_workspace_result_json(
                 workspace_result,
                 wall_clock_time=wall_clock_time,
                 version_source=multi_runner.version_source,
@@ -416,13 +447,93 @@ def run_workspace(request: WorkspaceRequest) -> None:
                 package_fail_under={
                     name: settings.fail_under for name, settings in package_coverage.items()
                 },
-            ),
-            request.output,
-        )
+            )
+        write_json_or_exit(payload, request.output)
 
-    # Exit with error if any tests failed or coverage check failed
     if not workspace_result.all_passed or coverage_failed:
         raise typer.Exit(1) from None
+
+
+def _announce_single(plan: RunPlan, coverage: bool, verbose: bool, config: TestudosConfig) -> None:
+    """The header of a one-package run."""
+    mode = "parallel" if plan.parallel else "sequential"
+    print_info(f"[bold]Testing Python versions:[/bold] {', '.join(plan.versions)} ({mode})")
+    if coverage:
+        print_info("[bold]Coverage:[/bold] enabled")
+    if plan.timeout:
+        print_info(f"[bold]Timeout:[/bold] {format_seconds(plan.timeout)}s per version")
+    if verbose:
+        command_line = escape(f"{config.test_command} {' '.join(config.test_args)}")
+        print_info(f"[dim]Test command:[/dim] {command_line}")
+        print_info(f"[dim]Working directory:[/dim] {escape(str(plan.working_dir))}")
+        if plan.parallel and plan.max_jobs:
+            print_info(f"[dim]Max parallel jobs:[/dim] {plan.max_jobs}")
+        if plan.parallel:
+            print_info(f"[dim]Max concurrent uv processes:[/dim] {plan.max_concurrency}")
+    print_info("")
+
+
+def _announce_workspace(
+    multi_runner: MultiPackageRunner,
+    options: RunOptions,
+    request: WorkspaceRequest,
+    version_modes: set[bool],
+    coverage: bool,
+) -> None:
+    """The header of a workspace run."""
+    pkg_names = [pkg.display_name for pkg in multi_runner.packages]
+    pkg_mode = "parallel" if request.parallel_packages else "sequential"
+    print_info(f"[bold]Testing {len(pkg_names)} packages:[/bold] {escape(', '.join(pkg_names))}")
+    print_info(
+        f"[bold]Mode:[/bold] packages={pkg_mode}, versions={_version_mode_label(version_modes)}"
+    )
+    if coverage:
+        print_info("[bold]Coverage:[/bold] enabled")
+    timeout_label = _timeout_label(multi_runner, options)
+    if timeout_label:
+        print_info(f"[bold]Timeout:[/bold] {timeout_label}")
+    print_info(f"[bold]Max concurrent uv processes:[/bold] {multi_runner.max_concurrency(options)}")
+    if request.verbose:
+        if request.parallel_packages and request.package_jobs:
+            print_info(f"[dim]Max parallel packages:[/dim] {request.package_jobs}")
+        if options.max_jobs and True in version_modes:
+            print_info(f"[dim]Max parallel versions per package:[/dim] {options.max_jobs}")
+    print_info("")
+
+
+def _show_failed_output(
+    workspace_result: WorkspaceResult, plan: RunPlan | None, options: RunOptions
+) -> None:
+    """Print what the failing runs printed, when it was captured.
+
+    A workspace captures every package's output, and so do the parallel
+    executor and a sequential run writing JSON to --output; a plain
+    sequential run of one package streamed it already. Printed as Text,
+    never as markup: pytest's parametrize ids are bracketed, and `[param1]`
+    vanished as a style tag while `[/tmp/x]` raised a MarkupError.
+    """
+    if plan is not None:
+        if not (plan.parallel or options.capture_output):
+            return
+        results = next(iter(workspace_result.package_results.values())).results
+        failed = [r for r in results.values() if not r.success and not r.skipped]
+        if failed:
+            ui.console.print("\n[bold red]Failed test output:[/bold red]")
+        for result in failed:
+            ui.console.print(f"\n[bold]Python {result.version}:[/bold]")
+            if result.output:
+                ui.console.print(Text(result.output))
+            if result.error:
+                ui.console.print(Text(result.error, style="red"))
+        return
+
+    for pkg_name, pkg_result in workspace_result.package_results.items():
+        if pkg_result.success:
+            continue
+        failed_output = pkg_result.get_failed_output()
+        if failed_output:
+            ui.console.print(f"\n[bold red]Failed output for {escape(pkg_name)}:[/bold red]")
+            ui.console.print(Text(failed_output))
 
 
 def _package_plans(
@@ -639,3 +750,150 @@ def _run_multi_package_with_display(
         WorkspaceResult with all package results
     """
     return asyncio.run(_run_multi_package_with_display_async(multi_runner, options, show_versions))
+
+
+def _display_dry_run(plan: RunPlan) -> None:
+    """Display what would be executed in dry-run mode.
+
+    Args:
+        plan: The run plan to display
+    """
+    ui.console.print("[bold]Dry run mode - no tests will be executed[/bold]\n")
+
+    # Summary table
+    table = Table(title="Test Plan")
+    table.add_column("Setting", style="cyan")
+    table.add_column("Value")
+
+    # Escaped: a table cell given a str is rendered as markup, so a test
+    # argument like `test_a[param1]` lost its brackets here too.
+    table.add_row("Python versions", ", ".join(plan.versions))
+    table.add_row("Test command", escape(plan.test_command))
+    table.add_row("Test args", escape(" ".join(plan.test_args)) if plan.test_args else "(none)")
+    table.add_row("Working directory", escape(str(plan.working_dir)))
+    table.add_row("Execution mode", "parallel" if plan.parallel else "sequential")
+    if plan.parallel and plan.max_jobs:
+        table.add_row("Max parallel jobs", str(plan.max_jobs))
+    if plan.parallel:
+        table.add_row("Max concurrent uv processes", str(plan.max_concurrency))
+    table.add_row(
+        "Timeout", f"{format_seconds(plan.timeout)}s per version" if plan.timeout else "disabled"
+    )
+    table.add_row("Coverage", "enabled" if plan.coverage else "disabled")
+    if plan.unpinned_dependencies:
+        table.add_row(
+            "Unpinned --with",
+            escape(", ".join(plan.unpinned_dependencies))
+            + " (newest release each run, unless uv.lock provides it)",
+        )
+
+    ui.console.print(table)
+
+    # Commands that would be executed.
+    #
+    # soft_wrap: these are data, not prose. The console wraps at its width,
+    # which defaults to 80 whenever stdout is not a terminal, so a moderately
+    # long project path came back broken mid-token -- `--dry-run > plan.txt`
+    # produced a command that will not run, which is the one thing --dry-run
+    # exists to show.
+    #
+    # Escaped, because a command is not markup: `--with 'pkg[extra]'` was
+    # printed as `--with 'pkg'`, Rich having taken `[extra]` for a style tag.
+    ui.console.print("\n[bold]Commands that would be executed:[/bold]")
+    for cmd in plan.commands:
+        ui.console.print(f"  [dim]$[/dim] {escape(cmd)}", soft_wrap=True)
+
+
+async def _run_parallel_with_display_async(
+    runner: TestRunner,
+    options: RunOptions,
+) -> dict[str, TestResult]:
+    """Run tests in parallel, showing progress as they go.
+
+    A live table on a terminal; one line per started or finished version, with
+    a heartbeat, anywhere else -- a CI log cannot be redrawn in place.
+
+    Args:
+        runner: The test runner instance
+        options: Run options
+
+    Returns:
+        Dictionary of test results
+    """
+    progress = ParallelProgressDisplay(runner.versions)
+    plain = None if ui.live_display_supported() else PlainProgress(len(runner.versions))
+
+    def on_status_change(version: str, status: TestStatus, result: TestResult | None) -> None:
+        progress.update(version, status, result)
+        if plain is not None:
+            plain.update(f"Python {version}", status, result)
+
+    return await run_with_progress(
+        runner.run_async(options=options, on_status_change=on_status_change),
+        progress.render,
+        plain,
+    )
+
+
+def _run_parallel_with_display(
+    runner: TestRunner,
+    options: RunOptions,
+) -> dict[str, TestResult]:
+    """Run tests in parallel with a live progress display.
+
+    This is a synchronous wrapper around the async implementation.
+
+    Args:
+        runner: The test runner instance
+        options: Run options
+
+    Returns:
+        Dictionary of test results
+    """
+    return asyncio.run(_run_parallel_with_display_async(runner, options))
+
+
+def _run_sequential_with_display(
+    runner: TestRunner,
+    options: RunOptions,
+    test_versions: list[str],
+    quiet: bool,
+) -> dict[str, TestResult]:
+    """Run tests sequentially, printing progress before/after each version.
+
+    Test output for sequential mode streams directly to the terminal
+    (capture_output=False), so a live-updating table isn't usable here.
+    Instead, a status line is printed before each version starts and a
+    result line (with running progress count) is printed after it finishes.
+
+    Args:
+        runner: The test runner instance
+        options: Run options
+        test_versions: The Python versions being tested (for progress totals)
+        quiet: Suppress the "Testing Python X..." header lines
+
+    Returns:
+        Dictionary of test results
+    """
+    total = len(test_versions)
+    completed = 0
+
+    def on_status_change(version: str, status: TestStatus, result: TestResult | None) -> None:
+        nonlocal completed
+        if status == TestStatus.RUNNING:
+            if not quiet:
+                ui.console.print(f"[bold]Testing Python {version}...[/bold]")
+        elif result is not None:
+            completed += 1
+            duration = f" ({result.duration:.1f}s)" if result.duration else ""
+            if result.skipped:
+                # A fail-fast skip is not a success, so it fell through to
+                # "Failed" -- one failure was announced as several.
+                marker = "[dim]- Skipped[/dim]"
+            elif result.success:
+                marker = f"[green]✓ Passed{duration}[/green]"
+            else:
+                marker = f"[red]✗ Failed{duration}[/red]"
+            ui.console.print(f"{marker}  [dim]({completed}/{total} completed)[/dim]")
+
+    return runner.run(options, on_status_change=on_status_change)
