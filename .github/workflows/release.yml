@@ -55,6 +55,20 @@ jobs:
             echo "Tag v${{ steps.version.outputs.version }} does not exist"
           fi
 
+      - name: Install uv
+        if: steps.check_tag.outputs.exists == 'false'
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+
+      # testudos' runtime dependencies as uv.lock pins them, with hashes,
+      # attached to the release. The reusable workflow installs with it, so
+      # a new release of typer or rich cannot change what an organisation's
+      # CI runs (#260); `uvx --constraints <its URL>` does the same by hand.
+      - name: Export the constraints file
+        if: steps.check_tag.outputs.exists == 'false'
+        run: >-
+          uv export --frozen --no-dev --extra coverage --no-emit-project
+          --format requirements.txt -o constraints.txt
+
       - name: Create tag and release
         if: steps.check_tag.outputs.exists == 'false'
         env:
@@ -69,7 +83,8 @@ jobs:
           # Create the release
           gh release create "$VERSION" \
             --title "$VERSION" \
-            --generate-notes
+            --generate-notes \
+            constraints.txt
 
       - name: Publish to PyPI
         if: steps.check_tag.outputs.exists == 'false'

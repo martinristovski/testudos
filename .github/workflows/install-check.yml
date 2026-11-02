@@ -4,7 +4,8 @@
 # Everything else in CI installs from the lockfile, so it cannot see a new
 # release of a dependency breaking testudos (typer 0.26 dropping click, #243)
 # or a floor in pyproject.toml that no longer works. `highest` catches the
-# first, `lowest-direct` the second. It runs weekly as well because upstream
+# first, `lowest-direct` the second, and `locked` installs through the
+# constraints file a release publishes, as the reusable workflow does. It runs weekly as well because upstream
 # drift needs no commit here, and python-publish.yml calls it before anything
 # reaches PyPI.
 
@@ -34,11 +35,15 @@ jobs:
             python: "3.13"
           - resolution: lowest-direct
             python: "3.11"
+          # What the reusable workflow installs: uv.lock's pins, through the
+          # constraints file each release publishes.
+          - resolution: locked
+            python: "3.12"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install uv
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
 
       - name: Build the wheel
         run: >-
@@ -59,8 +64,14 @@ jobs:
           for r in project["dependencies"] + project["optional-dependencies"]["coverage"]:
               print("--with=" + r)
           ')
-          uv tool install --python "$PYTHON" --resolution "$RESOLUTION" \
-            "${requirements[@]}" "testudos[coverage] @ file://$PWD/$wheel"
+          if [ "$RESOLUTION" = locked ]; then
+            uv export --frozen --no-dev --extra coverage --no-emit-project -o constraints.txt
+            uv tool install --python "$PYTHON" --constraints constraints.txt \
+              "testudos[coverage] @ file://$PWD/$wheel"
+          else
+            uv tool install --python "$PYTHON" --resolution "$RESOLUTION" \
+              "${requirements[@]}" "testudos[coverage] @ file://$PWD/$wheel"
+          fi
           # What was resolved, for the log: the point of this job.
           uv pip list --python "$(uv tool dir)/testudos/bin/python"
 

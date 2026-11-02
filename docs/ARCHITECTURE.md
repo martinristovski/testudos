@@ -689,6 +689,8 @@ shipping.
 | 2026-11 | The wheel is installed fresh before every release | Everything else in CI installs from `uv.lock` and could not see that. `install-check.yml` resolves the declared ranges at their highest and lowest, runs the result end to end, gates `python-publish.yml` and runs weekly, since upstream drift needs no commit here (#244). |
 | 2026-11 | A crash exits 3 | Python's own exit code for an uncaught exception is 1, which CI reads as failing tests (#249). |
 | 2026-11 | CI calls the reusable workflow on itself | `testudos-from: "."` installs the commit under test, and `.github/smoke-project` gives it a suite to run with coverage, so a broken workflow fails here before it fails a caller -- the `--coverage` example had never worked (#245). |
+| 2026-11 | Releases publish their dependency pins | `uvx testudos==X` pins testudos and nothing under it; #243 was a new typer release breaking every pipeline at once. `constraints.txt` (uv.lock, hashed) is attached to each release and the reusable workflow installs through it (#260). |
+| 2026-11 | The reusable workflow takes environment as inputs | A caller's `env:` does not reach a reusable workflow, so the central matrix and private-index credentials could not get in (#259). |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---

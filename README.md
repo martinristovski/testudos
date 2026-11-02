@@ -385,9 +385,9 @@ The shortest setup is the reusable workflow this repository publishes:
 ```yaml
 jobs:
   test:
-    uses: martinristovski/testudos/.github/workflows/testudos.yml@v0.44.3
+    uses: martinristovski/testudos/.github/workflows/testudos.yml@v0.45.0
     with:
-      testudos-version: "0.44.3"
+      testudos-version: "0.45.0"
       args: --no-fail-fast --coverage --coverage-fail-under 80
       # per-version-jobs: true    # one job, and one check, per Python version
 ```
@@ -415,6 +415,39 @@ enforces `uv.lock` when the repository has one, and installs testudos with the
 - `name`: tells this call's artifacts apart when a workflow calls the reusable
   workflow more than once, say once per directory. Defaults to a form of
   `working-directory`.
+- `python-versions`: the organisation's matrix (`TESTUDOS_PYTHON_VERSIONS`),
+  typically `${{ vars.PYTHON_MATRIX }}` from an organisation variable.
+- `env` (input) and `env-secrets` (secret): extra environment for every job,
+  one `KEY=VALUE` per line; each `env-secrets` value is masked. A caller's own
+  `env:` does not reach a reusable workflow, so this is how it gets there.
+- `index-name` with the `index-username` / `index-password` secrets: the
+  credentials for a private index the project names in `[[tool.uv.index]]`,
+  set as `UV_INDEX_<NAME>_USERNAME` / `_PASSWORD`.
+- `uv-version`: defaults to the uv this release of the workflow was tested
+  with; empty means the caller's `[tool.uv] required-version`, else the newest.
+
+testudos' own dependencies are pinned too: each release publishes a
+`constraints.txt` (its `uv.lock`, with hashes) that the workflow installs
+with, so a new release of typer or rich cannot change what runs.
+
+With a private index and a central matrix:
+
+```yaml
+jobs:
+  test:
+    uses: martinristovski/testudos/.github/workflows/testudos.yml@<sha>  # v0.45.0
+    with:
+      testudos-version: "0.45.0"
+      python-versions: ${{ vars.PYTHON_MATRIX }}
+      index-name: internal
+      env: |
+        PYTHONWARNINGS=error::DeprecationWarning
+    secrets:
+      index-username: ${{ secrets.INDEX_USER }}
+      index-password: ${{ secrets.INDEX_TOKEN }}
+```
+
+Pin the workflow by commit SHA rather than tag: a tag can be moved.
 
 For a monorepo:
 
@@ -440,7 +473,7 @@ test:
     - uses: actions/checkout@<sha>
     - uses: astral-sh/setup-uv@<sha>
       with: { enable-cache: true }
-    - run: uvx testudos@0.44.3 run --parallel --no-fail-fast --junit-xml .testudos/junit
+    - run: uvx testudos@0.45.0 run --parallel --no-fail-fast --junit-xml .testudos/junit
 ```
 
 Or one job per Python version, so each is its own check and can be re-run on
@@ -454,7 +487,7 @@ plan:
     - uses: actions/checkout@<sha>
     - uses: astral-sh/setup-uv@<sha>
     - id: p
-      run: echo "versions=$(uvx testudos@0.44.3 versions --format json --strict-versions | jq -c .versions)" >> "$GITHUB_OUTPUT"
+      run: echo "versions=$(uvx testudos@0.45.0 versions --format json --strict-versions | jq -c .versions)" >> "$GITHUB_OUTPUT"
 test:
   needs: plan
   runs-on: ubuntu-latest
@@ -465,16 +498,22 @@ test:
     - uses: actions/checkout@<sha>
     - uses: astral-sh/setup-uv@<sha>
       with: { enable-cache: true }
-    - run: uvx testudos@0.44.3 run --python ${{ matrix.python }} --locked
+    - run: uvx testudos@0.45.0 run --python ${{ matrix.python }} --locked
 ```
 
 Whatever the CI system:
 
-- **Pin testudos** (`uvx testudos@0.44.3`): every change merged here is
-  published, so an unpinned install changes under you. With `--coverage`,
-  install the extra too: `uvx --from 'testudos[coverage]==0.44.3' testudos run
-  --coverage`, or the run stops before it starts because nothing can combine
-  the data.
+- **Pin testudos** (`uvx testudos@0.45.0`): every change merged here is
+  published, so an unpinned install changes under you. Pin its dependencies
+  as well, with the constraints file the release publishes:
+  `uvx --constraints
+  https://github.com/martinristovski/testudos/releases/download/v0.45.0/constraints.txt
+  --from 'testudos[coverage]==0.45.0' testudos`. The `coverage` extra is
+  needed for `--coverage`, or the run stops before it starts because nothing
+  can combine the data.
+- **Pin uv** (`astral-sh/setup-uv` with `version:`, or `[tool.uv]
+  required-version`): uv is still 0.x, and its behaviour changes between
+  releases.
 - `--no-fail-fast`, so one run reports every failing version.
 - `--locked` when `uv.lock` is committed, and test dependencies in a
   dependency group or extra (`--group test`) rather than `--with`, so they come
