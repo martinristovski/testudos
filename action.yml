@@ -1,0 +1,146 @@
+# testudos for a job of your own: installs uv and testudos -- pinned, with
+# its dependencies pinned by the release's checked constraints file -- and,
+# given args, runs `testudos run`. For what the reusable workflow cannot
+# host: `services:` (a database for integration tests), a `container:`,
+# steps before the run (system packages, a cloud login for a private index),
+# or runner groups.
+#
+#   - uses: martinristovski/testudos@<release-sha>  # v0.61.0
+#     with:
+#       args: --parallel --no-fail-fast
+#
+# The ref pins testudos: testudos-version defaults to the release this action
+# ships with. The install step is the reusable workflow's, verbatim -- a
+# reusable workflow cannot `uses:` this action at its own ref -- and
+# tests/test_release_pins.py keeps the two identical.
+
+name: testudos
+description: Run a Python test suite on every supported Python version, with uv
+author: Martin Ristovski
+branding:
+  icon: check-circle
+  color: green
+
+inputs:
+  testudos-version:
+    description: >-
+      testudos version to run. The default is the release this action ships
+      with; empty means the newest release.
+    default: "0.61.0"  # testudos-release
+  testudos-from:
+    description: >-
+      Install testudos from here instead of PyPI: a path inside the checkout,
+      or any URL uv accepts. Overrides testudos-version.
+    default: ""
+  uv-version:
+    description: "uv version to install; empty means [tool.uv] required-version, else the newest"
+    default: "0.13.6"
+  cache:
+    description: "Restore and save uv's cache, interpreters included, with the GitHub Actions cache"
+    default: "true"
+  args:
+    description: >-
+      Arguments for `testudos run`; empty installs testudos and runs nothing,
+      leaving `testudos` on PATH for later steps. Split on whitespace, or one
+      argument per line.
+    default: ""
+  working-directory:
+    description: "Directory to run in"
+    default: "."
+
+runs:
+  using: composite
+  steps:
+    - name: Install uv
+      uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      with:
+        version: ${{ inputs.uv-version }}
+        enable-cache: ${{ inputs.cache }}
+        cache-python: true
+
+    - name: Install testudos
+      shell: bash
+      env:
+        TESTUDOS_VERSION: ${{ inputs.testudos-version }}
+        TESTUDOS_FROM: ${{ inputs.testudos-from }}
+        # The release this action ships with, and the sha256 of its
+        # constraints.txt, so the file downloaded for it is checked rather
+        # than trusted (tests/test_release_pins.py keeps both current).
+        OWN_VERSION: "0.61.0"  # testudos-release
+        CONSTRAINTS_SHA256: "48b5a048c05b4ac5a5aa0c124676c95ee67f6c173e36eba04747579d2036c220"
+      run: |
+        # testudos at the given version, with its own dependencies pinned to
+        # the constraints published with that release (uv.lock, with
+        # hashes), so a new upstream release cannot change -- or break --
+        # what runs. From a path, the constraints come from its uv.lock.
+        # The coverage extra: releases before 0.55.0 need it for --coverage;
+        # from 0.55.0 it is empty, since coverage runs through uv.
+        constraints=()
+        if [ -n "$TESTUDOS_FROM" ]; then
+          case "$TESTUDOS_FROM" in
+            *://*) source=$TESTUDOS_FROM ;;
+            *)
+              path=$(realpath "$GITHUB_WORKSPACE/$TESTUDOS_FROM")
+              source="file://$path"
+              if [ -f "$path/uv.lock" ]; then
+                uv export --quiet --frozen --no-dev --extra coverage --no-emit-project \
+                  --directory "$path" -o "$RUNNER_TEMP/testudos-constraints.txt"
+                constraints=(--constraints "$RUNNER_TEMP/testudos-constraints.txt")
+              fi
+              ;;
+          esac
+          spec="testudos[coverage] @ $source"
+        else
+          spec="testudos[coverage]${TESTUDOS_VERSION:+==$TESTUDOS_VERSION}"
+          if [ -n "$TESTUDOS_VERSION" ]; then
+            url="https://github.com/martinristovski/testudos/releases/download/v$TESTUDOS_VERSION/constraints.txt"
+            if curl -fsSL --retry 3 -o "$RUNNER_TEMP/testudos-constraints.txt" "$url"; then
+              if [ "$TESTUDOS_VERSION" = "$OWN_VERSION" ]; then
+                if ! echo "$CONSTRAINTS_SHA256  $RUNNER_TEMP/testudos-constraints.txt" | sha256sum --check --quiet; then
+                  echo "::error::The constraints file published for testudos $TESTUDOS_VERSION does not match the one this workflow was released with"
+                  exit 1
+                fi
+              else
+                echo "::notice::testudos-version $TESTUDOS_VERSION is not the release this workflow ships with ($OWN_VERSION), so its constraints file is not checked against a known hash"
+              fi
+              constraints=(--constraints "$RUNNER_TEMP/testudos-constraints.txt")
+            else
+              echo "::warning::testudos $TESTUDOS_VERSION publishes no constraints file; its dependencies resolve to the newest releases"
+            fi
+          else
+            echo "::warning::testudos-version is not set, so testudos and its dependencies are whatever is newest today"
+          fi
+        fi
+        # A `testudos` on PATH for the steps that follow.
+        bin="$RUNNER_TEMP/testudos-bin"
+        mkdir -p "$bin"
+        {
+          printf '#!/usr/bin/env bash\nexec'
+          printf ' %q' uvx "${constraints[@]}" --from "$spec" testudos
+          printf ' "$@"\n'
+        } > "$bin/testudos"
+        chmod +x "$bin/testudos"
+        echo "$bin" >> "$GITHUB_PATH"
+        # testudos has no --version; --help proves the install, on every release.
+        "$bin/testudos" --help > /dev/null
+
+    - name: Run testudos
+      if: inputs.args != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ARGS: ${{ inputs.args }}
+      run: |
+        # The reusable workflow's defaults, unless the job's own env says
+        # otherwise: the same interpreters on every runner, never a guessed
+        # matrix, and uv.lock enforced when it is committed.
+        : "${TESTUDOS_PYTHON_PREFERENCE:=only-managed}"
+        : "${TESTUDOS_STRICT_VERSIONS:=1}"
+        export TESTUDOS_PYTHON_PREFERENCE TESTUDOS_STRICT_VERSIONS
+        if [ -f uv.lock ] && [ -z "${TESTUDOS_LOCKED:-}" ]; then export TESTUDOS_LOCKED=1; fi
+        if [[ "$ARGS" == *$'\n'* ]]; then
+          mapfile -t argv < <(printf '%s\n' "$ARGS" | sed '/^[[:space:]]*$/d')
+        else
+          read -r -a argv <<< "$ARGS"
+        fi
+        testudos run "${argv[@]}"

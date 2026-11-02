@@ -43,10 +43,10 @@ fix:
 check-version:
     uv run scripts/check_version_bump.py
 
-# Regenerate constraints.txt from uv.lock, and the hash the reusable workflow checks it by
+# Regenerate constraints.txt from uv.lock, and the hash the workflow and action check it by
 constraints:
     uv export --quiet --frozen --no-dev --extra coverage --no-emit-project --no-header --no-annotate --format requirements.txt -o constraints.txt
-    sed -i.bak -E "s/(CONSTRAINTS_SHA256: \")[0-9a-f]+/\1$(shasum -a 256 constraints.txt | cut -d' ' -f1)/" .github/workflows/testudos.yml && rm .github/workflows/testudos.yml.bak
+    sed -i.bak -E "s/(CONSTRAINTS_SHA256: \")[0-9a-f]+/\1$(shasum -a 256 constraints.txt | cut -d' ' -f1)/" .github/workflows/testudos.yml action.yml && rm .github/workflows/testudos.yml.bak action.yml.bak
 
 # Install dev dependencies
 install:
