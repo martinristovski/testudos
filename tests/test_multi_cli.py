@@ -96,7 +96,18 @@ def failing_result(packages, version="3.11"):
 
 
 class TestMultiPackageRouting:
-    """More than one package, or --discover, routes into the workspace path."""
+    """Every run goes through run_workspace; one named package is `single` (#216)."""
+
+    def test_a_discovered_single_package_is_still_a_workspace(self, packages, tmp_path):
+        """--discover reports as a workspace however many packages it finds."""
+        packages[1].rename(tmp_path / "elsewhere-b")
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.run_workspace") as mock_run,
+        ):
+            runner.invoke(app, ["run", str(tmp_path), "--discover"])
+
+        assert mock_run.call_args.args[0].single is False
 
     def test_two_explicit_packages_route_to_the_workspace(self, packages):
         with (
@@ -153,8 +164,9 @@ class TestMultiPackageRouting:
             result = runner.invoke(app, ["run", "--package", str(packages[1]), "--dry-run"])
 
         assert result.exit_code == 0
-        mock_run.assert_not_called()
-        assert str(packages[1]) in strip_ansi(result.stdout).replace("\n", "")
+        request = mock_run.call_args.args[0]
+        assert request.paths == [packages[1].resolve()]
+        assert request.single is True
 
     def test_bare_run_still_tests_the_current_directory(self, packages, monkeypatch):
         """No positional and no --package still means "test where I am"."""
@@ -167,8 +179,9 @@ class TestMultiPackageRouting:
             result = runner.invoke(app, ["run", "--dry-run"])
 
         assert result.exit_code == 0
-        mock_run.assert_not_called()
-        assert str(packages[0]) in strip_ansi(result.stdout).replace("\n", "")
+        request = mock_run.call_args.args[0]
+        assert request.paths == [packages[0].resolve()]
+        assert request.single is True
 
     def test_discover_routes_to_the_workspace(self, packages, tmp_path):
         with (
@@ -226,8 +239,9 @@ class TestMultiPackageRouting:
             result = runner.invoke(app, ["run", ".", "--package", ".", "--dry-run"])
 
         assert result.exit_code == 0
-        mock_run.assert_not_called()
-        assert str(packages[0]) in strip_ansi(result.stdout).replace("\n", "")
+        request = mock_run.call_args.args[0]
+        assert request.paths == [packages[0].resolve()]
+        assert request.single is True
 
     def test_discover_with_no_packages_is_an_error(self, tmp_path):
         result = runner.invoke(app, ["run", str(tmp_path), "--discover"])

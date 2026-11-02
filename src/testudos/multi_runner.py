@@ -54,6 +54,8 @@ class PackageRunContext:
     package: PackageSpec
     runner: TestRunner | None = None
     error: str | None = None
+    # The exception behind ``error``, for --debug to show the stack of.
+    cause: BaseException | None = None
     _versions: list[str] | None = field(default=None, init=False, repr=False)
 
     @property
@@ -72,6 +74,7 @@ class PackageRunContext:
                     self._versions = self.runner.versions
                 except Exception as e:  # noqa: BLE001 - recorded, not swallowed
                     self.error = _describe(e)
+                    self.cause = e
                     self._versions = []
         return self._versions
 
@@ -164,28 +167,35 @@ class MultiPackageRunner:
         # failure. Recording it here keeps the rest of the workspace
         # runnable; the error surfaces as that package's result.
         configs: dict[str, TestudosConfig] = {}
-        config_errors: dict[str, str] = {}
+        config_errors: dict[str, Exception] = {}
         for pkg in self.config.packages:
             try:
                 configs[pkg.display_name] = TestudosConfig.from_pyproject(pkg.pyproject_path)
             except Exception as e:  # noqa: BLE001 - recorded, not swallowed
-                config_errors[pkg.display_name] = _describe(e)
+                config_errors[pkg.display_name] = e
 
         for pkg in self.config.packages:
             if pkg.display_name in config_errors:
                 self._contexts[pkg.display_name] = PackageRunContext(
                     package=pkg,
-                    error=config_errors[pkg.display_name],
+                    error=_describe(config_errors[pkg.display_name]),
+                    cause=config_errors[pkg.display_name],
                 )
                 continue
-            runner = TestRunner(
-                project_path=pkg.path,
-                config=configs[pkg.display_name],
-                explicit_versions=self._explicit_versions,
-                include_prerelease=self._include_prerelease,
-                offline=self._offline,
-                strict_versions=self._strict_versions,
-            )
+            try:
+                runner = TestRunner(
+                    project_path=pkg.path,
+                    config=configs[pkg.display_name],
+                    explicit_versions=self._explicit_versions,
+                    include_prerelease=self._include_prerelease,
+                    offline=self._offline,
+                    strict_versions=self._strict_versions,
+                )
+            except Exception as e:  # noqa: BLE001 - recorded, not swallowed
+                self._contexts[pkg.display_name] = PackageRunContext(
+                    package=pkg, error=_describe(e), cause=e
+                )
+                continue
             self._contexts[pkg.display_name] = PackageRunContext(
                 package=pkg,
                 runner=runner,
@@ -289,6 +299,32 @@ class MultiPackageRunner:
         """
         self._ensure_initialized()
         return self._contexts[package_name].config
+
+    def get_package_runner(self, package_name: str) -> TestRunner | None:
+        """The package's TestRunner, or None if its configuration did not load.
+
+        Args:
+            package_name: Name of the package
+
+        Raises:
+            KeyError: If package is not found
+        """
+        self._ensure_initialized()
+        return self._contexts[package_name].runner
+
+    def get_package_cause(self, package_name: str) -> BaseException | None:
+        """The exception behind a package's error, if one was raised.
+
+        Args:
+            package_name: Name of the package
+
+        Raises:
+            KeyError: If package is not found
+        """
+        self._ensure_initialized()
+        ctx = self._contexts[package_name]
+        _ = ctx.versions
+        return ctx.cause
 
     def get_package_error(self, package_name: str) -> str | None:
         """Why a package cannot be planned, or None if it can.

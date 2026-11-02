@@ -25,7 +25,7 @@ The approach is drawn from:
 | Module | Responsibility |
 |---|---|
 | `cli.py` | Typer commands, option parsing, output routing |
-| `multi_cli.py` | The workspace half of the CLI: `WorkspaceRequest`, display |
+| `multi_cli.py` | The run path, for one package or many: `WorkspaceRequest`, `run_workspace()`, display |
 | `coverage_cli.py` | Coverage settings, report rendering, `coverage` subcommands |
 | `cli_common.py` | Ending a run: the error message, and the JSON error document; printing config warnings |
 | `runner.py` | `TestRunner`: version resolution and run orchestration |
@@ -496,12 +496,25 @@ runs and still reports. The parallel gather passes `return_exceptions=True`
 as a backstop, and the workspace summary counts the packages that could not
 be planned and names them. Such a run exits non-zero, dry runs included.
 
-The CLI routes to this path whenever more than one package is named, or
-`--discover` is passed. Both branches take the same `RunOptions`, built once
-in `run()` straight from the parsed arguments; `_workspace_request()` adds
-only what is workspace-scoped. Hand-forwarding them instead gave that packer
-28 parameters and produced a third `RunOptions` inline, and the paths drifted
-apart -- `capture_output` reached one of them only.
+Every run takes this path, a single package included: `cli.run()` collects
+the packages and calls `multi_cli.run_workspace()`, with
+`WorkspaceRequest.single` set when one package was named and `--discover` was
+not passed. A single package used to have a path of its own in `cli.py`, a
+second copy of every step -- configuration, version resolution, coverage
+settings and their checks, the dry run, coverage reporting, the JSON document,
+the exit code -- and fixes kept landing in one copy only (#196, #197, #201 and a
+dozen before them). `single` now changes only how a run is shown and driven:
+
+- a package that cannot be planned stops the run, since there is no rest of the
+  workspace to keep running, and `--debug` shows the exception recorded behind
+  the error (`MultiPackageRunner.get_package_cause()`);
+- the package runs through its own `TestRunner.run()`, so sequential output is
+  streamed to the terminal and its own `max-concurrency` applies;
+- the header, the results table, the failed-output section and the JSON payload
+  are the single-package ones.
+
+`RunOptions` is built once in `run()` straight from the parsed arguments;
+`_workspace_request()` adds only what is workspace-scoped.
 
 `--discover` walks with `os.walk` and prunes the noise directories out of
 `dirnames` in place, so an excluded tree is never descended into rather than
@@ -614,6 +627,7 @@ worse than no exception type.
 | 2026-10 | Python 3.11+ | 3.10 reached end of life on 2026-10-01, the reason for supporting it was that it had not, and testudos tests only supported cycles. Dropping it removed `tomli` and its import shims. Testing a project on 3.10 still works: uv supplies the interpreter. |
 | 2026-10 | Messages are plain text, never markup | `print_error`/`print_warning` are almost always handed an exception, a path or a tool's output. Rendered as markup, `[tool.testudos]` vanished as a style tag, and the markup that testudos itself wrote leaked into the JSON error document. |
 | 2026-10 | Config warnings are printed by the CLI | `warnings.warn` named a testudos source line instead of the pyproject.toml, printed once per typo however many packages shared it, and was silenced by `PYTHONWARNINGS=ignore`. `config` cannot print -- it sits below the presentation layer -- so it records them and the CLI reports them. |
+| 2026-11 | One run path, a single package included | Two copies of every step drifted for as long as both existed. A single package is a workspace of one that is rendered as a single package. |
 | 2026-11 | An environment variable can stand in for endoflife.date | Organisations decide their own matrix and need the same commit to test the same versions every day; one variable in a shared CI template sets it for every project without editing each `pyproject.toml`. |
 | 2026-11 | `strict-versions` refuses the bundled list | On ephemeral runners every network failure lands on the fallback, and a warning in a long log does not stop a green job testing a guess. |
 | 2026-11 | Test dependencies come from the lockfile where they can | `--with` resolves outside `uv.lock`, to the newest release; `--group` / `--extra` install the project's own declared, locked test dependencies. Unpinned `--with` requirements are named in the dry-run, and `--locked` makes a stale lock fail instead of being re-resolved in silence. |

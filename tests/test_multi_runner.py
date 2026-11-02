@@ -684,3 +684,21 @@ class TestWorkspaceVersionPolicy:
             for pkg in workspace_config.packages:
                 assert runner.get_package_versions(pkg.display_name) == []
                 assert "strict-versions" in (runner.get_package_error(pkg.display_name) or "")
+
+
+class TestARunnerThatCannotBeBuiltIsThatPackagesError:
+    """Construction failures are recorded like config failures (#216).
+
+    A single-package run goes through MultiPackageRunner too, and it reports
+    the recorded error -- and, under --debug, the exception behind it.
+    """
+
+    def test_recorded_with_its_cause(self, workspace_config):
+        boom = RuntimeError("boom")
+        with patch("testudos.multi_runner.TestRunner", side_effect=boom):
+            runner = MultiPackageRunner(config=workspace_config)
+            name = workspace_config.packages[0].display_name
+
+            assert runner.get_package_runner(name) is None
+            assert runner.get_package_error(name) == "boom"
+            assert runner.get_package_cause(name) is boom
