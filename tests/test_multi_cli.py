@@ -779,6 +779,28 @@ class TestWorkspaceOutputPathFailures:
         assert "Cannot write --output" in strip_ansi(capsys.readouterr().err)
 
 
+class TestWorkspaceOutputFileKeepsTheLog:
+    """With --output, a workspace run is readable on the terminal too (#207)."""
+
+    def test_results_table_and_file(self, packages, tmp_path, capsys):
+        output = tmp_path / "results.json"
+        request = WorkspaceRequest(
+            paths=packages, options=RunOptions(capture_output=True), format="json", output=output
+        )
+
+        # The display path, not the bare run: the terminal shows progress.
+        with patch(
+            "testudos.multi_cli._run_multi_package_with_display",
+            return_value=passing_result(packages),
+        ):
+            run_workspace(request)
+
+        assert json.loads(output.read_text())["success"] is True
+        out = strip_ansi(capsys.readouterr().out)
+        assert "pkg-a" in out
+        assert "pkg-b" in out
+
+
 class TestWorkspaceFailures:
     """The failure branches that decide the exit code."""
 

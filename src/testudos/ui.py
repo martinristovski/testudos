@@ -6,11 +6,15 @@ including Rich-based tables and live progress displays.
 
 from __future__ import annotations
 
+import asyncio
 import threading
+import time
+from collections.abc import Callable, Coroutine
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, TypeVar
 
-from rich.console import Console
+from rich.console import Console, RenderableType
+from rich.live import Live
 from rich.table import Table
 from rich.text import Text
 
@@ -19,9 +23,9 @@ from testudos.executor import TestResult, TestStatus
 from testudos.python_version import version_sort_key
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from testudos.workspace import PackageSpec, WorkspaceResult
+
+T = TypeVar("T")
 
 # Rich console for formatted output.
 #
@@ -99,6 +103,145 @@ def configure_console(*, color: bool | None = None) -> None:
         # Auto-detect (default)
         console = Console()
         err_console = Console(stderr=True)
+
+
+def live_display_supported() -> bool:
+    """Whether the run's output can be redrawn in place.
+
+    Colour and animation are separate questions. ``FORCE_COLOR`` (which CI
+    setups set for coloured logs) and ``--color`` make Rich treat any stream as
+    a terminal, and a live display then wrote every redraw into the log -- ten
+    copies of the table a second, since a log viewer cannot move the cursor
+    back. Only a stream that really is a TTY can be redrawn.
+    """
+    if not console.is_terminal or console.is_dumb_terminal:
+        return False
+    try:
+        return console.file.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
+# How often a non-interactive run says which versions are still going, when
+# nothing has finished. A version can run for many minutes, and a log with no
+# new line in that time is indistinguishable from a hung job.
+HEARTBEAT_INTERVAL = 60.0
+
+
+def _elapsed(seconds: float) -> str:
+    """A duration as ``4m05s``, or ``12s`` under a minute."""
+    minutes, secs = divmod(int(seconds), 60)
+    return f"{minutes}m{secs:02d}s" if minutes else f"{secs}s"
+
+
+class PlainProgress:
+    """Progress as one line per state change, for output that cannot redraw.
+
+    The live table renders only its final frame when stdout is not a
+    terminal, so a parallel or workspace run in CI printed nothing between
+    its header and its results -- for as long as the slowest version took.
+    This says when each version starts and finishes, as it happens.
+    """
+
+    def __init__(self, total: int | None = None) -> None:
+        self.total = total
+        self.done = 0
+        self.started_at = time.monotonic()
+        self._running: dict[str, None] = {}
+        self._lock = threading.Lock()
+
+    def update(self, label: str, status: TestStatus, result: TestResult | None) -> None:
+        """Print a line for a version that started or finished."""
+        with self._lock:
+            if status == TestStatus.RUNNING:
+                self._running[label] = None
+                console.print(Text.assemble((label, "cyan"), " started"), soft_wrap=True)
+                return
+            if status == TestStatus.PENDING:
+                return
+            self._running.pop(label, None)
+            self.done += 1
+            if status == TestStatus.SKIPPED:
+                outcome = Text("skipped", style="dim")
+            elif status == TestStatus.PASSED:
+                outcome = Text("passed", style="green")
+            else:
+                outcome = Text("FAILED", style="red")
+            duration = f" ({result.duration:.1f}s)" if result and result.duration else ""
+            count = f"  {self.done}/{self.total}" if self.total else ""
+            console.print(
+                Text.assemble((label, "cyan"), " ", outcome, duration, (count, "dim")),
+                soft_wrap=True,
+            )
+
+    def heartbeat(self) -> None:
+        """Say what is still running, if anything is."""
+        with self._lock:
+            running = list(self._running)
+        if running:
+            console.print(
+                Text(
+                    f"Still running after {_elapsed(time.monotonic() - self.started_at)}: "
+                    + ", ".join(running),
+                    style="dim",
+                ),
+                soft_wrap=True,
+            )
+
+
+async def run_with_progress(
+    work: Coroutine[Any, Any, T],
+    render: Callable[[], RenderableType],
+    plain: PlainProgress | None,
+) -> T:
+    """Await a run while showing its progress.
+
+    With ``plain`` None the progress is a live table, redrawn ten times a
+    second; otherwise the caller routes status changes to ``plain`` and this
+    adds a heartbeat while nothing finishes.
+
+    Args:
+        work: The run itself
+        render: Builds the live table from the current state
+        plain: The line-per-event reporter, when the output cannot redraw
+
+    Returns:
+        Whatever the run returns
+    """
+    finished = asyncio.Event()
+
+    if plain is not None:
+
+        async def beat() -> None:
+            while True:
+                try:
+                    await asyncio.wait_for(finished.wait(), timeout=HEARTBEAT_INTERVAL)
+                    return
+                except TimeoutError:
+                    plain.heartbeat()
+
+        beating = asyncio.create_task(beat())
+        try:
+            return await work
+        finally:
+            finished.set()
+            await beating
+
+    with Live(render(), console=console, refresh_per_second=10) as live:
+
+        async def redraw() -> None:
+            while not finished.is_set():
+                live.update(render())
+                await asyncio.sleep(0.1)
+
+        drawing = asyncio.create_task(redraw())
+        try:
+            result = await work
+        finally:
+            finished.set()
+            await drawing
+        live.update(render())
+    return result
 
 
 class ParallelProgressDisplay:

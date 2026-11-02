@@ -1,5 +1,6 @@
 """Tests for the single-package UI components in testudos.ui."""
 
+import asyncio
 import re
 from io import StringIO
 
@@ -173,3 +174,99 @@ class TestStderrMessagesArePlainText:
         monkeypatch.setattr(ui_module, "_debug", True)
         text = self._stderr_of(func, "[tool.testudos] in /tmp/[x]/pyproject.toml [/bold]")
         assert "[tool.testudos] in /tmp/[x]/pyproject.toml [/bold]" in text
+
+
+class _Tty(StringIO):
+    """A buffer that says it is a terminal."""
+
+    def isatty(self) -> bool:
+        return True
+
+
+class TestLiveDisplayNeedsARealTerminal:
+    """Colour and animation are separate questions (#205)."""
+
+    def test_forced_colour_on_a_pipe_is_not_live(self, monkeypatch):
+        """FORCE_COLOR in CI made every redraw land in the log."""
+        monkeypatch.setattr(ui_module, "console", Console(file=StringIO(), force_terminal=True))
+
+        assert ui_module.live_display_supported() is False
+
+    def test_a_terminal_is_live(self, monkeypatch):
+        monkeypatch.setattr(ui_module, "console", Console(file=_Tty(), force_terminal=True))
+
+        assert ui_module.live_display_supported() is True
+
+    def test_a_dumb_terminal_is_not_live(self, monkeypatch):
+        monkeypatch.setenv("TERM", "dumb")
+        monkeypatch.setattr(ui_module, "console", Console(file=_Tty(), force_terminal=True))
+
+        assert ui_module.live_display_supported() is False
+
+
+class TestPlainProgress:
+    """A line per state change, for output that cannot redraw (#206)."""
+
+    def test_a_line_per_start_and_finish(self):
+        plain = ui_module.PlainProgress(total=2)
+        passed = TestResult("3.11", success=True, return_code=0, duration=1.5)
+        failed = TestResult("3.12", success=False, return_code=1, duration=2.0)
+
+        output = capture_console_output(
+            lambda: (
+                plain.update("Python 3.11", TestStatus.PENDING, None),
+                plain.update("Python 3.11", TestStatus.RUNNING, None),
+                plain.update("Python 3.12", TestStatus.RUNNING, None),
+                plain.update("Python 3.11", TestStatus.PASSED, passed),
+                plain.update("Python 3.12", TestStatus.FAILED, failed),
+            )
+        )
+
+        assert output.splitlines() == [
+            "Python 3.11 started",
+            "Python 3.12 started",
+            "Python 3.11 passed (1.5s)  1/2",
+            "Python 3.12 FAILED (2.0s)  2/2",
+        ]
+
+    def test_a_skip_counts_as_done(self):
+        plain = ui_module.PlainProgress(total=1)
+        skipped = TestResult("3.13", success=False, return_code=-2, skipped=True)
+
+        output = capture_console_output(plain.update, "Python 3.13", TestStatus.SKIPPED, skipped)
+
+        assert output.strip() == "Python 3.13 skipped  1/1"
+
+    def test_heartbeat_names_what_is_still_running(self, monkeypatch):
+        monkeypatch.setattr(ui_module, "HEARTBEAT_INTERVAL", 0.05)
+        plain = ui_module.PlainProgress()
+
+        async def run() -> str:
+            plain.update("Python 3.12", TestStatus.RUNNING, None)
+            await asyncio.sleep(0.2)
+            return "done"
+
+        result: list[str] = []
+        output = capture_console_output(
+            lambda: result.append(
+                asyncio.run(ui_module.run_with_progress(run(), lambda: "table", plain))
+            )
+        )
+
+        assert result == ["done"]
+        assert "Still running after 0s: Python 3.12" in output
+        assert "table" not in output
+
+    def test_heartbeat_is_silent_when_nothing_runs(self):
+        plain = ui_module.PlainProgress()
+
+        assert capture_console_output(plain.heartbeat) == ""
+
+    def test_live_path_returns_the_result(self, monkeypatch):
+        monkeypatch.setattr(ui_module, "console", Console(file=_Tty(), force_terminal=True))
+
+        async def run() -> int:
+            await asyncio.sleep(0.15)
+            return 7
+
+        assert asyncio.run(ui_module.run_with_progress(run(), lambda: "table", None)) == 7

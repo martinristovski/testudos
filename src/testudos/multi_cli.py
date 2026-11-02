@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import TypeAlias
 
 import typer
-from rich.live import Live
 from rich.markup import escape
 from rich.text import Text
 
@@ -46,11 +45,13 @@ from testudos.output import (
 from testudos.runner import RunOptions, RunPlan
 from testudos.ui import (
     MultiPackageProgressDisplay,
+    PlainProgress,
     display_multi_package_results,
     print_debug,
     print_error,
     print_info,
     print_warning,
+    run_with_progress,
 )
 from testudos.workspace import WorkspaceConfig, WorkspaceResult
 
@@ -187,6 +188,9 @@ def run_workspace(request: WorkspaceRequest) -> None:
     """
     options = request.options
     json_mode = request.format == "json"
+    # stdout carries the JSON document only without --output; with it, the
+    # terminal gets the human-readable run as well. See cli.run().
+    stdout_json = json_mode and request.output is None
 
     # Create workspace config
     try:
@@ -269,7 +273,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
     # within the parallel executor and does nothing on a sequential run. Any
     # package whose own [tool.testudos] turns parallelism on makes it
     # meaningful, so the warning asks every package rather than the flag.
-    if options.max_jobs is not None and not json_mode:
+    if options.max_jobs is not None and not stdout_json:
         if True not in version_modes:
             print_warning(
                 "--jobs has no effect without --parallel; every package runs its "
@@ -280,7 +284,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
     # package's own [tool.testudos], and the run was silent about it while
     # `testudos versions`, which reads the resolved setting, said so. Before
     # the dry-run branch, since a dry run resolves versions the same way.
-    if multi_runner.offline and not json_mode:
+    if multi_runner.offline and not stdout_json:
         print_info("[bold]Offline mode:[/bold] using cached/bundled Python versions")
 
     # Handle dry-run mode
@@ -292,12 +296,12 @@ def run_workspace(request: WorkspaceRequest) -> None:
         # and any future side effect in plan construction would have run
         # twice with it.
         plans = _package_plans(multi_runner, options)
+        if not stdout_json:
+            _display_multi_package_dry_run(multi_runner, options, plans, version_modes)
         if json_mode:
             write_json_or_exit(
                 _build_multi_package_dry_run_json(multi_runner, options, plans), request.output
             )
-        else:
-            _display_multi_package_dry_run(multi_runner, options, plans, version_modes)
         # A plan that could not be built for every package is not a plan.
         # This used to leave the command through an unhandled exception,
         # which also exited non-zero; now the whole workspace is shown
@@ -306,7 +310,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
             raise typer.Exit(1) from None
         return
 
-    if not json_mode:
+    if not stdout_json:
         # Display packages being tested
         pkg_names = [pkg.display_name for pkg in workspace_config.packages]
         pkg_mode = "parallel" if request.parallel_packages else "sequential"
@@ -335,7 +339,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
     # way the single-package path does, so stdout stays clean JSON.
     start_time = time.monotonic()
     try:
-        if json_mode:
+        if stdout_json:
             workspace_result = multi_runner.run_all(options)
         else:
             workspace_result = _run_multi_package_with_display(
@@ -345,7 +349,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
         fail(f"Test execution failed: {e}", json_mode=json_mode, output=request.output)
     wall_clock_time = time.monotonic() - start_time
 
-    if not json_mode:
+    if not stdout_json:
         # Display results
         print_info("")
         display_multi_package_results(workspace_result, wall_clock_time=wall_clock_time)
@@ -368,7 +372,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
     coverage_failed = False
     package_coverage_results: dict[str, CoverageResult] = {}
     if any_coverage:
-        if not json_mode:
+        if not stdout_json:
             print_info("\n[bold]Coverage Reports:[/bold]")
         for pkg_name, pkg_result in workspace_result.package_results.items():
             settings = package_coverage[pkg_name]
@@ -385,7 +389,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
             # skipped version has no coverage data of its own.
             versions = executed_versions(pkg_result.results)
 
-            if not json_mode:
+            if not stdout_json:
                 print_info(f"\n[cyan]{escape(pkg_name)}:[/cyan]")
             coverage_result = handle_coverage_reporting(
                 pkg_path,
@@ -393,7 +397,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
                 settings.report_formats,
                 settings.fail_under,
                 settings.combine,
-                quiet=json_mode,
+                quiet=stdout_json,
             )
             package_coverage_results[pkg_name] = coverage_result
             if not coverage_result.success:
@@ -583,6 +587,14 @@ async def _run_multi_package_with_display_async(
             # Pre-registering it here is only for the live display.
             print_debug(f"{pkg.display_name}: not registered in the display: {e}")
 
+    # One line per started or finished version when the output cannot be
+    # redrawn: the live table showed nothing in a CI log until every package
+    # had finished.
+    plain = None
+    if not ui.live_display_supported():
+        known = [len(versions) for versions in progress.statuses.values()]
+        plain = PlainProgress(sum(known) or None)
+
     def on_status_change(
         package_name: str,
         version: str,
@@ -590,36 +602,14 @@ async def _run_multi_package_with_display_async(
         result: TestResult | None,
     ) -> None:
         progress.update(package_name, version, status, result)
+        if plain is not None:
+            plain.update(f"{package_name} {version}", status, result)
 
-    # Run with live display
-    with Live(progress.render(), console=ui.console, refresh_per_second=10) as live:
-        # Flag to signal when tests are complete
-        tests_complete = asyncio.Event()
-
-        async def update_display() -> None:
-            """Background task to update the display periodically."""
-            while not tests_complete.is_set():
-                live.update(progress.render())
-                await asyncio.sleep(0.1)
-
-        # Start display updates in background
-        display_task = asyncio.create_task(update_display())
-
-        try:
-            # Run tests asynchronously
-            results = await multi_runner.run_all_async(
-                options=options,
-                on_status_change=on_status_change,
-            )
-        finally:
-            # Signal display task to stop and wait for it
-            tests_complete.set()
-            await display_task
-
-        # Final update
-        live.update(progress.render())
-
-    return results
+    return await run_with_progress(
+        multi_runner.run_all_async(options=options, on_status_change=on_status_change),
+        progress.render,
+        plain,
+    )
 
 
 def _run_multi_package_with_display(
