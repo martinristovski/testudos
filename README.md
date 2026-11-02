@@ -378,6 +378,84 @@ These are options on `testudos` itself, so they go **before** the subcommand.
 
 ### Running in CI
 
+#### GitHub Actions
+
+The shortest setup is the reusable workflow this repository publishes:
+
+```yaml
+jobs:
+  test:
+    uses: martinristovski/testudos/.github/workflows/testudos.yml@v0.44.0
+    with:
+      testudos-version: "0.44.0"
+      args: --no-fail-fast --coverage --coverage-fail-under 80
+      # per-version-jobs: true    # one job, and one check, per Python version
+```
+
+It resolves the matrix with `--strict-versions`, uses uv-managed interpreters,
+enforces `uv.lock` when the repository has one, writes JUnit XML and keeps it
+as an artifact. For a monorepo, pass `args: --discover --changed-since
+origin/${{ github.base_ref }} --no-fail-fast`.
+
+The same in a job of your own:
+
+```yaml
+test:
+  runs-on: ubuntu-latest
+  timeout-minutes: 60
+  env:
+    TESTUDOS_LOCKED: "1"                       # fail on a stale uv.lock
+    TESTUDOS_PYTHON_PREFERENCE: only-managed   # the same interpreters on every runner
+    TESTUDOS_STRICT_VERSIONS: "1"              # never test a guessed matrix
+  steps:
+    - uses: actions/checkout@<sha>
+    - uses: astral-sh/setup-uv@<sha>
+      with: { enable-cache: true }
+    - run: uvx testudos@0.44.0 run --parallel --no-fail-fast --junit-xml .testudos/junit
+```
+
+Or one job per Python version, so each is its own check and can be re-run on
+its own:
+
+```yaml
+plan:
+  runs-on: ubuntu-latest
+  outputs: { versions: "${{ steps.p.outputs.versions }}" }
+  steps:
+    - uses: actions/checkout@<sha>
+    - uses: astral-sh/setup-uv@<sha>
+    - id: p
+      run: echo "versions=$(uvx testudos@0.44.0 versions --format json --strict-versions | jq -c .versions)" >> "$GITHUB_OUTPUT"
+test:
+  needs: plan
+  runs-on: ubuntu-latest
+  strategy:
+    fail-fast: false
+    matrix: { python: "${{ fromJSON(needs.plan.outputs.versions) }}" }
+  steps:
+    - uses: actions/checkout@<sha>
+    - uses: astral-sh/setup-uv@<sha>
+      with: { enable-cache: true }
+    - run: uvx testudos@0.44.0 run --python ${{ matrix.python }} --locked
+```
+
+Whatever the CI system:
+
+- **Pin testudos** (`uvx testudos@0.44.0`): every change merged here is
+  published, so an unpinned install changes under you.
+- `--no-fail-fast`, so one run reports every failing version.
+- `--locked` when `uv.lock` is committed, and test dependencies in a
+  dependency group or extra (`--group test`) rather than `--with`, so they come
+  from the lockfile.
+- `--strict-versions`, or a central `TESTUDOS_PYTHON_VERSIONS`, so the matrix
+  is never the bundled guess.
+- `--python-preference only-managed` for the same interpreter everywhere.
+- The default 30-minute timeout, or a `--timeout` sized for your suite; the
+  setup phase keeps interpreter downloads out of it.
+- `--format json --output results.json` for a machine-readable record next to
+  the readable log, and the exit code (below) to tell a failing suite from an
+  outage.
+
 On GitHub Actions (`GITHUB_ACTIONS=true`, which the runner sets) testudos also
 writes what GitHub reads from a job:
 

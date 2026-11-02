@@ -1,6 +1,6 @@
 [project]
 name = "testudos"
-version = "0.43.0"
+version = "0.44.0"
 description = "A testing harness for Python packages using uv's isolated environments"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -57,7 +57,7 @@ Repository = "https://github.com/martinristovski/testudos"
 Issues = "https://github.com/martinristovski/testudos/issues"
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
@@ -89,6 +89,8 @@ ignore = []
 # environment gets the versions uv.lock pins rather than whatever is newest on
 # PyPI that day.
 test-extras = ["dev"]
+# The same lockfile CI syncs from, enforced in every isolated environment too.
+locked = true
 # The suite spends most of its wall time asleep -- the timeout and
 # process-tree tests wait on real clocks -- so it parallelises far past the
 # core count. Eight workers per version, with versions already running

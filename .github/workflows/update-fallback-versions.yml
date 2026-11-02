@@ -55,7 +55,7 @@ jobs:
         run: uv python install 3.13
 
       - name: Install testudos
-        run: uv sync
+        run: uv sync --locked
 
       - name: Update the fallback list
         id: update

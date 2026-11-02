@@ -162,13 +162,9 @@ def resolve_max_concurrency(*values: int | None) -> int:
     Both the plan builder and the multi-package runner resolve through here,
     so what a dry-run prints is the ceiling that will be enforced.
 
-    The result is at least 1. ``--max-concurrency`` declares ``min=1`` and
-    the config schema rejects anything below 1, so this is unreachable from
-    the CLI -- but ``RunOptions`` is a public export, and
-    ``RunOptions(max_concurrency=0)`` produced ``Semaphore(0)``, which never
-    admits anyone: the run never completed and never spawned a single
-    process. A negative value raised ValueError from the Semaphore
-    constructor mid-run rather than at plan time.
+    The result is at least 1, whatever a library caller passes:
+    ``Semaphore(0)`` would admit nobody and hang the run, and a negative
+    value would raise mid-run rather than at plan time.
     """
     for value in values:
         if value is not None:
@@ -306,19 +302,13 @@ def _looks_like_a_path_or_url(value: str) -> bool:
 def validate_test_dependency(requirement: str) -> str:
     """Validate an extra dependency to install into the isolated environment.
 
-    Validated by parsing it as PEP 508 rather than by matching a character
-    class. The class omitted ``#``, so the standard way to install from a
-    monorepo subdirectory (``pkg @ git+https://host/r.git@main#subdirectory=libs/pkg``)
-    and the standard way to pin a wheel by hash (``...whl#sha256=...``) were
-    both rejected at plan time, with no workaround. It omitted ``\\`` too, so
-    a Windows path could not be passed either.
-
-    The class was never a security boundary: the value becomes one element of
-    an argv list and never reaches a shell, which is the same reasoning the
-    decision log records for removing the test-args filter. What is worth
-    catching is a value uv would misread -- a leading ``-`` is an option, not
-    a package -- and a value that is not a requirement at all, which is
-    almost always a missing comma.
+    Parsed as PEP 508, so direct references with fragments
+    (``pkg @ git+https://host/r.git@main#subdirectory=libs/pkg``, a wheel
+    pinned by ``#sha256=``) and paths, Windows ones included, are accepted.
+    This is not a security boundary -- the value is one argv element and never
+    reaches a shell. What is caught is a value uv would misread: a leading
+    ``-``, or something that is not a requirement at all, which is almost
+    always a missing comma.
 
     Args:
         requirement: A PEP 508 requirement, e.g. "pytest-asyncio>=1.3", or a
@@ -770,13 +760,8 @@ def resolve_timeout(options: RunOptions, config: TestudosConfig) -> float | None
 
     ``--no-timeout`` has to win over a configured timeout, and it arrives as
     the absence of a value, so it needs its own flag to be distinguishable
-    from a user who simply did not ask for one.
-
-    Regression: this merge used to run twice — once in ``cli.py``, which
-    resolved ``--no-timeout`` to None correctly, and again here, which read
-    that None as "unset" and substituted ``config.timeout``. A project with
-    ``timeout = 300`` configured therefore ignored ``--no-timeout``
-    completely.
+    from a user who simply did not ask for one. This is the only place the
+    merge happens; a second copy could not tell the two apart.
     """
     if options.no_timeout:
         return None
@@ -937,13 +922,9 @@ class RunPlan:
 
         CLI options win where they were given; the config supplies the rest.
 
-        Every list is copied on the way in. Storing the config's own list
-        object would leave the plan and the ``TestudosConfig`` it came from
-        sharing mutable state -- and in a workspace that config is held for
-        the whole run and re-read afterwards for coverage settings, so one
-        ``plan.test_args.append(...)`` would quietly rewrite the package's
-        configuration for every later reader. ``test_dependencies`` already
-        copied; the rest now match it.
+        Every list is copied on the way in, so the plan never shares mutable
+        state with the ``TestudosConfig`` it came from -- a workspace holds
+        that config for the whole run and reads it again for coverage.
         """
         return cls(
             versions=list(versions),
@@ -1220,13 +1201,9 @@ def run_single_test(plan: RunPlan, version: str, *, capture_output: bool = False
         plan: The execution plan
         version: Python version to test (e.g., "3.11")
         capture_output: Capture stdout/stderr rather than streaming it to
-            the terminal. This is the only executor path with a choice to
-            make, so it is the only one that takes the argument. It used to
-            be a ``RunPlan`` field, which read as a property of the plan
-            while the async paths ignored it entirely and always piped --
-            a field that meant "maybe" on one path and nothing on the other
-            two, in an object that `--dry-run` renders and that is exported
-            publicly.
+            the terminal. Only this path has the choice -- the async paths
+            always capture, since concurrent runs would interleave -- so it is
+            an argument here rather than a field of the plan.
 
     Returns:
         TestResult with the outcome
@@ -1434,12 +1411,11 @@ def _probed_python(stdout: str | None) -> str | None:
 _READ_CHUNK = 65536
 
 
-# How much of one captured stream is kept. Every byte a suite writes used to
-# be accumulated with no cap, held in the result until the process exited and
-# then serialised into the --format json payload -- and concurrency multiplies
-# it, since a workspace of twenty packages across four versions holds eighty
-# of these at once. A head and a tail is what a reader wants anyway: the first
-# failure, and how it ended.
+# How much of one captured stream is kept. Results are held for the whole run
+# and serialised into the JSON payload, and concurrency multiplies them -- a
+# workspace of twenty packages on four versions holds eighty -- so capture is
+# bounded. A head and a tail is what a reader wants anyway: the first failure,
+# and how it ended.
 CAPTURE_HEAD_BYTES = 512 * 1024
 CAPTURE_TAIL_BYTES = 512 * 1024
 

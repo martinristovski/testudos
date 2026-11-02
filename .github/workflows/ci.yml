@@ -55,7 +55,9 @@ jobs:
         run: uv python install 3.13
 
       - name: Install dependencies
-        run: uv sync --extra dev
+        # --locked: a uv.lock that no longer matches pyproject.toml fails here,
+        # rather than being re-resolved in silence and tested as if committed.
+        run: uv sync --locked --extra dev
 
       - name: Run ruff check
         run: uv run ruff check src tests
@@ -115,7 +117,9 @@ jobs:
         run: uv python install ${{ matrix.python-version }}
 
       - name: Install dependencies
-        run: uv sync --extra dev
+        # --locked: a uv.lock that no longer matches pyproject.toml fails here,
+        # rather than being re-resolved in silence and tested as if committed.
+        run: uv sync --locked --extra dev
 
       # Fewer workers *because* of coverage, not despite it: pytest-cov writes
       # one data file per worker and combines them at the end, so 24 of them
@@ -151,20 +155,27 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Set up Python versions
-        # Must cover what the run resolves, or testudos downloads the missing
-        # interpreter mid-run -- which is exactly what was happening: 3.10
-        # went EOL on 2026-10-01 and 3.15 shipped on 2026-10-09, so the run
-        # resolves 3.11 through 3.15 and was fetching 3.15 in the middle of
-        # the timed step while installing a 3.10 it no longer used. The live
-        # matrix moves with endoflife.date; this list has to follow it.
-        run: uv python install 3.11 3.12 3.13 3.14 3.15
-
       - name: Install testudos
-        run: uv sync --extra dev
+        run: uv sync --locked --extra dev
+
+      - name: Set up Python versions
+        # Whatever the run will resolve, asked of testudos itself: this list
+        # was hard-coded, and went stale every October as cycles shipped and
+        # reached end of life. --strict-versions fails the job rather than
+        # install the bundled guess.
+        run: uv python install $(uv run testudos versions --format plain --strict-versions)
 
       - name: Run testudos on itself
-        run: uv run testudos run --parallel
+        run: uv run testudos run --parallel --no-fail-fast --strict-versions --junit-xml .testudos/junit
+
+      - name: Keep the JUnit reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dogfood-junit
+          path: .testudos/junit/
+          if-no-files-found: ignore
+          include-hidden-files: true
 
   status-check:
     name: Status Check
