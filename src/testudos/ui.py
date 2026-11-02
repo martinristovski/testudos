@@ -32,9 +32,8 @@ T = TypeVar("T")
 #
 # Read it as ``ui.console`` — through the module — never
 # ``from testudos.ui import console``. configure_console() rebinds this name,
-# and a by-value import keeps whichever console existed at import time:
-# `--no-color` used to reach only the half of the output that went through
-# ui.py, while everything cli.py printed itself stayed coloured.
+# and a by-value import keeps whichever console existed at import time, which
+# `--no-color` would then never reach.
 console = Console()
 
 # Rich console for anything that is not the run's output. Errors and warnings
@@ -68,9 +67,8 @@ def print_debug(message: str) -> None:
     """Print a debug message to stderr, if debug output is on.
 
     For the things a run decides not to fail on: a package name that would
-    not parse, a display registration that did not apply. Each was an
-    ``except Exception: pass``, which is the right behaviour and the wrong
-    amount of information -- there was no way to ask what had been skipped.
+    not parse, a display registration that did not apply. Carrying on is
+    right; ``--debug`` is how to ask what was skipped.
 
     Args:
         message: What was skipped, and why
@@ -407,8 +405,7 @@ class MultiPackageProgressDisplay:
                 # Calculate aggregate status. SKIPPED is a terminal state
                 # like the other two: a package that fail-fasted on its first
                 # version has finished, and leaving its skips out of `done`
-                # pinned it at "1/3" for the rest of the run. The single-
-                # package table already accounts for them; this did not.
+                # would pin it at "1/3" for the rest of the run.
                 total = len(pkg_statuses)
                 running = sum(1 for s in pkg_statuses.values() if s == TestStatus.RUNNING)
                 passed = sum(1 for s in pkg_statuses.values() if s == TestStatus.PASSED)
@@ -610,16 +607,13 @@ def display_versions_table(
 def print_error(message: str) -> None:
     """Print an error message, to stderr.
 
-    Not stdout: the tool takes real care to keep stdout pure JSON under
-    ``--format json`` -- skipping Rich displays, passing ``quiet=json_mode``,
-    gating every info print -- and every error path used to defeat that by
-    emitting wrapped, styled prose where a parser expects a document.
+    Not stdout: under ``--format json`` stdout carries nothing but the
+    document, and an error must not land where a parser expects it.
 
     The message is plain text, never markup. It is almost always built from
     something testudos did not write -- an exception, a path, coverage's own
-    output -- and rendered as markup, ``[tool.testudos] must be a table``
-    came out as ``must be a table``, with the one word that said where to
-    look taken for a style tag.
+    output -- and as markup, ``[tool.testudos] must be a table`` would lose
+    the one word that says where to look to a style tag.
 
     Args:
         message: Error message to display
@@ -724,9 +718,8 @@ def display_multi_package_results(
     table.add_column("Passed", justify="center")
     table.add_column("Failed", justify="center")
     # Without this column a package that fail-fast stopped on its first
-    # version rendered a row whose numbers do not reconcile: 4 versions, 0
-    # passed, 1 failed, and nothing saying where the other three went. The
-    # live display got it right and the final table then contradicted it.
+    # version would render a row whose numbers do not reconcile: 4 versions,
+    # 0 passed, 1 failed, and nothing saying where the other three went.
     table.add_column("Skipped", justify="center")
     table.add_column("Duration", justify="right")
     table.add_column("Status")

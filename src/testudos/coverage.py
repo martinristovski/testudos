@@ -135,8 +135,8 @@ def _table(parent: object, *keys: str) -> dict[str, object]:
 def _hatch_packages(tool: dict[str, object]) -> list[str]:
     """Hatchling's declared packages, from the wheel target or the global table.
 
-    ``[tool.hatch.build] packages`` applies to every target, so a project
-    that sets it there and nothing under ``targets.wheel`` was invisible.
+    ``[tool.hatch.build] packages`` applies to every target, so a project may
+    set it there and nothing under ``targets.wheel``.
     """
     declared = _str_list(_table(tool, "hatch", "build", "targets", "wheel").get("packages"))
     return declared + _str_list(_table(tool, "hatch", "build").get("packages"))
@@ -187,10 +187,9 @@ def _declared_packages(pyproject: dict[str, object]) -> list[str]:
 
     A project that spells out where its code lives is the most reliable
     signal there is, so it is consulted before guessing from the layout.
-    Every backend the ecosystem actually uses is read: reading only
-    hatchling's wheel target and setuptools left Poetry, flit and PDM
-    projects falling through to a ``src/`` that does not exist in those
-    layouts, which is the exact failure this function exists to prevent.
+    Every backend the ecosystem actually uses is read -- hatchling,
+    setuptools, Poetry, flit and PDM -- since a project whose backend is
+    skipped falls through to a ``src/`` its layout may not have.
 
     The project root is never a source. ``[tool.setuptools.packages.find]
     where = ["."]`` is the documented default, and ``--source=.`` measures
@@ -224,8 +223,8 @@ def _source_exists(project_path: Path, source: str) -> bool:
     """Whether a ``--source`` entry names something that is actually there.
 
     A ``py-modules`` entry is an importable name rather than a path, so
-    ``mymod`` is on disk as ``mymod.py``. Checking the bare path alone meant
-    such an entry could never survive the existence filter.
+    ``mymod`` is on disk as ``mymod.py``, and the bare path alone would
+    never exist.
     """
     target = project_path / source
     return target.exists() or (target.parent / f"{target.name}.py").exists()
@@ -245,11 +244,10 @@ def _top_level_modules(project_path: Path) -> list[str]:
         if entry.is_dir():
             if entry.name in _NON_SOURCE_DIRS or entry.name.endswith(".egg-info"):
                 continue
-            # A PEP 420 namespace package has no __init__.py at its root, so
-            # requiring one made "myns/sub/__init__.py" invisible and sent
-            # detection to a src/ that was not there. A child package is the
-            # signal, not any .py file: a directory of loose scripts is not a
-            # package, and measuring it would dilute the total.
+            # A PEP 420 namespace package has no __init__.py at its root, so a
+            # child package counts as the signal too. Not any .py file: a
+            # directory of loose scripts is not a package, and measuring it
+            # would dilute the total.
             if (entry / "__init__.py").exists() or next(
                 entry.glob("*/__init__.py"), None
             ) is not None:
@@ -264,10 +262,9 @@ def _top_level_modules(project_path: Path) -> list[str]:
 def detect_coverage_source(project_path: Path) -> list[str]:
     """Work out what to measure when no coverage source is configured.
 
-    ``["src"]`` used to be assumed unconditionally, which measured nothing at
-    all on a flat-layout project: coverage collected no data, every report
-    format then failed, and nothing in the output mentioned ``src``. The
-    layout is knowable, so it is read rather than assumed:
+    A source that does not exist measures nothing at all -- coverage collects
+    no data and every report fails without naming the source -- so the
+    layout is read rather than assumed:
 
     1. what the build backend has been told the packages are
     2. ``src/``, if it exists
@@ -309,8 +306,8 @@ def detect_coverage_source(project_path: Path) -> list[str]:
 # testudos' own interpreter running coverage. ``-P`` keeps the working
 # directory off ``sys.path``: ``-m`` puts it first, and combine and report run
 # in the project being tested, so a project with its own ``coverage.py`` or
-# ``coverage/`` at the root (coverage.py's own repository, for one) had that
-# imported instead.
+# ``coverage/`` at the root (coverage.py's own repository, for one) would have
+# that imported instead.
 _INTERPRETER_COVERAGE = (sys.executable, "-P", "-m", "coverage")
 _PATH_COVERAGE = ("coverage",)
 
@@ -319,14 +316,13 @@ _PATH_COVERAGE = ("coverage",)
 def _find_coverage() -> tuple[tuple[str, ...], str | None]:
     """The first coverage that runs, and what it said to ``--version``.
 
-    testudos' own interpreter comes first. ``uv tool install
+    testudos' own interpreter comes first: ``uv tool install
     'testudos[coverage]'`` -- the install the README recommends -- puts
     coverage in the tool's environment and exposes only testudos' own entry
-    point, so a bare ``coverage`` looked up on PATH was not found and the
-    extra did nothing. ``coverage`` on PATH is the fallback, both for an
-    install without the extra and for one whose copy is importable but does
-    not run: asking ``find_spec()`` instead only knew the module was there,
-    and never tried PATH once it was.
+    point, so a bare ``coverage`` is not on PATH. ``coverage`` on PATH is the
+    fallback, both for an install without the extra and for one whose copy
+    is importable but does not run -- which is why the probe runs it rather
+    than asking ``find_spec()``.
 
     Cached: every combine, report and summary asks, and the answer cannot
     change while the process lives. Tests reset it with ``cache_clear()``.
@@ -367,12 +363,10 @@ def host_coverage_version() -> str | None:
     """The version of the coverage that ``coverage_command()`` runs, if known.
 
     Coverage data files carry a schema version, and a newer writer and an
-    older reader do not interoperate. The isolated environment used to get
-    ``coverage`` unpinned, so it resolved to whatever was newest on PyPI at
-    run time, while ``combine`` and ``report`` shell out to the host's copy.
-    The first time a machine's pinned coverage fell behind, every project on
-    it started failing to combine -- with coverage's own message, which names
-    the data file and not the skew.
+    older reader do not interoperate. The isolated environment writes the
+    data and ``combine`` and ``report`` read it with the host's copy, so the
+    environment is pinned to this version rather than to whatever is newest
+    on PyPI.
 
     Returns:
         A version like "7.13.0", or None if coverage is missing or its output
@@ -391,9 +385,9 @@ def host_coverage_pin() -> str | None:
 
     Only a plain release is pinnable. A host running a pre-release, a dev
     build or a locally patched coverage would otherwise have the isolated
-    environment ask PyPI for a version that is not there, turning a run that
-    used to work into a resolution failure -- a worse outcome than the skew
-    this pin exists to prevent, which at least only affects combining.
+    environment ask PyPI for a version that is not there: a resolution
+    failure, which is worse than the skew this pin prevents, since that at
+    least only affects combining.
 
     Returns:
         A version like "7.13.0", or None to leave coverage unpinned.
@@ -452,10 +446,9 @@ def coverage_data_files(working_dir: Path, version: str) -> list[Path]:
 
     A project whose own ``[tool.coverage.run] parallel = true`` is set turns
     ``--data-file=X`` into a *base* name: coverage appends a
-    machine/pid/random suffix, so nothing is ever written to X itself.
-    Testudos looked for X alone, so a run reported "No coverage data files
-    found" and exited 1 with the data sitting right there, and the suffixed
-    files -- never overwritten -- grew without bound.
+    machine/pid/random suffix, so nothing is ever written to X itself. Both
+    have to be found: the base name alone reports no data with the data
+    sitting right there, and suffixed files nobody clears grow without bound.
 
     Args:
         working_dir: Project working directory
@@ -484,7 +477,7 @@ def subprocess_measurement_supported() -> bool:
     Writing it faithfully needs coverage's own config reader, which is here
     when coverage is importable in testudos' interpreter -- the
     ``testudos[coverage]`` install, whose version the environment is pinned
-    to. Otherwise the run measures the top process only, as it always did.
+    to. Otherwise the run measures the top process only.
     """
     try:
         import coverage
@@ -661,10 +654,10 @@ async def run_coverage_combine(
     """Combine multiple coverage data files into one.
 
     This uses coverage combine to merge data from multiple Python versions.
-    The per-version inputs are kept by default: ``coverage combine`` deletes
-    what it reads unless told otherwise, which made this callable exactly
-    once and threw away the per-version detail the run was collected for.
-    ``testudos coverage clean`` is the only thing that removes coverage data.
+    The per-version inputs are kept: ``coverage combine`` deletes what it
+    reads unless told otherwise, which would make this callable only once and
+    lose the per-version detail. ``testudos coverage clean`` is the only thing
+    that removes coverage data.
 
     Args:
         working_dir: Project working directory
@@ -716,8 +709,7 @@ async def run_coverage_combine(
         stdout, stderr = await proc.communicate()
         # Both streams: combine reports a skipped input on stdout and warns
         # about it on stderr, and a failure with `disable_warnings` set has
-        # nothing on stderr at all -- which used to be reported as the
-        # entirely uninformative "Unknown error".
+        # nothing on stderr at all.
         output = "\n".join(part for part in (stdout.decode(), stderr.decode()) if part)
 
         if proc.returncode != 0:
@@ -728,10 +720,9 @@ async def run_coverage_combine(
             )
 
         # `coverage combine` exits 0 when only *some* inputs are unreadable:
-        # it names them and moves on. Trusting the exit code alone meant a
-        # version silently vanished from the combined report -- and
-        # --coverage-fail-under was then checked against the versions that
-        # were left, and reported green.
+        # it names them and moves on. Trusting the exit code would let a
+        # version vanish from the combined report and --coverage-fail-under
+        # judge only the versions that were left.
         skipped = _uncombinable(output)
         if skipped:
             reported = "\n".join(skipped)
@@ -790,9 +781,8 @@ async def generate_coverage_report(
     terminal_report = "\n".join(terminal_reports) if terminal_reports else None
 
     # Always read the summary from the JSON report. The terminal report rounds
-    # its percentage to a whole number, so scraping it made the fail-under
-    # check depend on which report formats happened to be requested: at 79.6%
-    # coverage a term report says 80% and --coverage-fail-under 80 passed.
+    # its percentage to a whole number -- 79.6% reads as 80% -- so the
+    # fail-under verdict must not depend on which formats were requested.
     summary = await _get_coverage_summary(working_dir, data_file)
 
     # Check fail-under threshold
@@ -899,9 +889,7 @@ async def _generate_single_report(
             )
 
         # term/term-missing print to stdout and produce no file, so the
-        # captured output is the whole report. Dropping it made both formats
-        # no-ops -- and made them indistinguishable from each other, which
-        # is the entire difference term-missing exists for.
+        # captured output is the whole report.
         return CoverageResult(
             success=True,
             report_paths=report_paths,
@@ -920,9 +908,8 @@ def _leading_json(text: str) -> dict[str, Any] | None:
 
     ``coverage json -o -`` writes the payload to stdout and then, when the
     project's own ``fail_under`` is not met, appends its ``Coverage failure:
-    ...`` line to the same stream. ``json.loads`` rejects the whole thing
-    over that trailing line, which is how an unmet project threshold used to
-    make testudos' own threshold unevaluable.
+    ...`` line to the same stream, and ``json.loads`` rejects the whole thing
+    over that trailing line.
     """
     try:
         data, _ = json.JSONDecoder().raw_decode(text.lstrip())
@@ -964,8 +951,7 @@ async def _get_coverage_summary(working_dir: Path, data_file: Path) -> CoverageS
             return None
         totals = data.get("totals", {})
 
-        # The per-file missing lines are already in this payload, so the
-        # field that documented them stops being one nothing ever assigned.
+        # The per-file missing lines are already in this payload.
         missing_lines: dict[str, list[int]] = {}
         files = data.get("files")
         if isinstance(files, dict):

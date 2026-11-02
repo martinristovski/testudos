@@ -26,7 +26,7 @@ from testudos.versions import VersionDataUnavailableError, VersionResolutionErro
 # What a run's exit code says, following pytest's numbering, so CI can tell a
 # failing suite from a run that never got going and route each one: retry an
 # outage, page whoever owns the configuration, mark a job errored rather than
-# failed. Everything used to exit 1.
+# failed.
 EXIT_OK = 0
 # Tests failed, or the coverage threshold was missed.
 EXIT_FAILED = 1
@@ -110,10 +110,6 @@ def write_json_or_exit(payload: dict[str, object], output: Path | None) -> None:
 
     The run has already finished by the time this is reached, so a traceback
     here loses its results to a message about a directory.
-
-    This was defined identically in ``cli.py`` and ``multi_cli.py`` -- same
-    body, same docstring, same handling -- which is one copy too many for
-    something both paths end every JSON run with.
 
     Args:
         payload: The document to write

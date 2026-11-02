@@ -54,8 +54,8 @@ before the split every error path emitted styled, hard-wrapped prose there
 instead. Under `--format json --output FILE` stdout is not reserved for the document,
 so the run prints exactly what it prints in text mode and writes the document
 to the file as well: `json_mode` (a document is produced) and `stdout_json`
-(stdout carries nothing else) are separate flags in both CLI paths. Treating
-them as one made `--output` print nothing at all.
+(stdout carries nothing else) are separate flags, or `--output` would print
+nothing at all.
 
 Progress has two renderings, chosen by `ui.live_display_supported()`: a Rich
 `Live` table when stdout is really a TTY, and `ui.PlainProgress` -- one line
@@ -107,12 +107,10 @@ drawn here, so read the source (or `tests/test_import_graph.py`) for coupling
 and this for shape.
 
 `RunOptions` and `RunPlan` live in `executor.py`, with the code that
-consumes them, and `runner.py` re-exports both. They used to sit in
-`runner.py`: every executor entry point takes a plan, so `executor` imported
-it back under `if TYPE_CHECKING:` -- correct, and there was never a runtime
-cycle, but the guard was load-bearing rather than incidental, and the
-executor's own input contract sat one layer above it. `runner.py` is left
-owning what it is for: resolving versions and orchestrating a run.
+consumes them, and `runner.py` re-exports both. The plan is the executor's
+input contract -- every executor entry point takes one -- so it sits with its
+consumer and neither module imports the other back. `runner.py` owns what it
+is for: resolving versions and orchestrating a run.
 
 ### Layers
 
@@ -149,10 +147,10 @@ rather than a drift.
    `/api/v1/products/python`. A cycle is supported until its `eolFrom` date;
    `isEol` decides only when there is no date, because endoflife.date computes
    it when it builds the site and it lags the date in between. A cycle with
-   neither is not tested. This was API v0's `/api/python.json` until v0 was
-   deprecated: a fetch that fails falls back rather than failing the run, so
-   the day v0 was decommissioned every run would have tested the bundled
-   list, with only a warning to say so.
+   neither is not tested. API v0 (`/api/python.json`) is deprecated; stay off
+   it: a fetch that fails falls back rather than failing the run, so a
+   decommissioned endpoint would quietly test the bundled list, with only a
+   warning to say so.
 2. **Cycles `requires-python` admits.** Each cycle is matched against the
    `SpecifierSet` as the release `uv run --python=X.Y` would install — the
    cycle's `latest` from endoflife.date (`3.12` → `3.12.11`), falling back to
@@ -216,8 +214,8 @@ so a CI job can assert its matrix was resolved rather than guessed. A step
 that yields *no cycles*
 counts as a failure and moves to the next one — an empty API response, or a
 cache holding an empty list, is never an answer, and an empty result is never
-written to the cache. Taken as one, it was returned silently and cached,
-serving "no Python is supported" for the whole TTL. The API gets two attempts at a
+written to the cache, where it would serve "no Python is supported" for the
+whole TTL. The API gets two attempts at a
 5-second timeout with a short pause between them; the budget is deliberately
 small because this runs before any test starts and a stale cache is a
 perfectly good answer.
@@ -226,12 +224,11 @@ perfectly good answer.
 expired cache. All three sources are tri-state and read in that order —
 `--offline/--no-offline`, then the environment variable, then
 `[tool.testudos] offline` — so a configured `true` can be refused;
-`include-prerelease` works the same way. Merging with `or` left no value the
-CLI could pass that meant "no". The environment variable reads the usual
-falsey set — `0`, `false`, `no`, `off`, `n`, `f`, empty — as off, anything
-else as on, and *unset* as "said nothing", which is the case that defers to
-the configuration. A deny-list of only `{"", "0", "false"}` meant
-`TESTUDOS_OFFLINE=no` turned offline mode on, silently and in the direction
+`include-prerelease` works the same way. The environment variable reads the
+usual falsey set — `0`, `false`, `no`, `off`, `n`, `f`, empty — as off,
+anything else as on, and *unset* as "said nothing", which is the case that
+defers to the configuration. A shorter deny-list would turn
+`TESTUDOS_OFFLINE=no` into offline mode *on*, silently and in the direction
 opposite to the one asked for.
 
 Nothing about the cache can fail a run. A cache that cannot be read — no
@@ -256,20 +253,18 @@ previous configuration on exit.
 executor takes a plan and nothing else, so there is one description of a run
 rather than one per layer.
 
-`from_options()` is the *only* place that merge happens. It ran in two places
-once, and the second copy could not tell an option that was deliberately
-turned off from one that was never given: `cli.py` resolved `--no-timeout` to
-`None`, and `from_options()` read that `None` as "unset" and substituted
-`config.timeout`, so a project with a configured timeout ignored the flag.
-That is why `RunOptions` carries `no_timeout` alongside `timeout` — an
-absence and a refusal are different pieces of intent, and only the merge point
-may collapse them.
+`from_options()` is the *only* place that merge happens, because only it can
+tell an option that was deliberately turned off from one that was never given.
+That is why `RunOptions` carries `no_timeout` alongside `timeout`: collapsed to
+`None` any earlier, `--no-timeout` would read as "unset" and the configured
+timeout would win. An absence and a refusal are different pieces of intent, and
+only the merge point may collapse them.
 
 The boolean settings say the same thing with a tri-state instead of a second
 field: `parallel`, `coverage` and `no_index` are `bool | None`, `None`
-meaning "the user said nothing". They merged with `or` once, which made a
-configured `true` unturnoffable — there was no value the CLI could pass that
-meant no. `resolve_flag()` collapses them at the merge point, and the CLI
+meaning "the user said nothing", so a configured `true` can still be refused
+(merged with `or`, no value the CLI passed could mean no). `resolve_flag()`
+collapses them at the merge point, and the CLI
 spells the refusal `--no-parallel`, `--no-coverage` and `--use-index` (the
 last because `--index` already names an extra index URL).
 
@@ -315,8 +310,9 @@ added to the environment too — pinned to the host's version, because that is
 the copy that will `combine` and `report` the data. The host's copy is
 `coverage_command()`: testudos' own interpreter (`python -P -m coverage`) when
 that runs, else `coverage` on `PATH` -- the first of the two that answers
-`--version`, asked once per process. A bare `PATH` lookup alone made the extra
-useless under `uv tool install`, which exposes only testudos' own entry point.
+`--version`, asked once per process. A bare `PATH` lookup alone would make the
+extra useless under `uv tool install`, which exposes only testudos' own entry
+point.
 `-P` matters because `combine` and `report` run in the project: `-m` alone puts
 the working directory first on `sys.path`, and a project with its own
 `coverage/` would have had that run instead. Data files
@@ -326,12 +322,12 @@ host copy that has fallen behind. When the host copy cannot be interrogated the
 pin is dropped, and `combine` names the skew in its error rather than leaving
 coverage's message, which names only the data file. That check reads combine's
 *output*, not just its exit code: `coverage combine` exits 0 when only some
-inputs are unreadable, naming them and carrying on, so trusting the exit code
-let a version vanish from the combined report while the threshold was checked
-against what was left.
+inputs are unreadable, naming them and carrying on, and trusting the exit code
+would let a version vanish from the combined report while the threshold was
+checked against what was left.
 
 `coverage run` measures its own process and nothing it starts, so a suite whose
-tests run in pytest-xdist workers reported 0% from a passing run. coverage
+tests run in pytest-xdist workers would report 0% from a passing run. coverage
 measures subprocesses with `[run] patch = ["subprocess"]`, which is only a
 config-file setting, and `--rcfile` replaces the project's configuration rather
 than adding to it. So `coverage.write_run_config()` reads the project's config
@@ -373,9 +369,9 @@ letting it reach a coverage verdict on no data.
 Every test process is spawned as its own process-group leader
 (`start_new_session=True`), and a timeout signals the whole group rather than
 the process testudos started. `uv run` forks the interpreter that runs the
-tests, so killing only the direct child left the suite alive holding the
-inherited pipes — which made `await proc.wait()` block forever and turned the
-timeout into the hang it was meant to prevent. Every wait on that path is
+tests, so killing only the direct child would leave the suite alive holding
+the inherited pipes — `await proc.wait()` would block forever, and the timeout
+would become the hang it is meant to prevent. Every wait on that path is
 bounded for the same reason.
 
 The same session that makes the tree signallable also hides it from signals
@@ -411,8 +407,8 @@ say. A setup that fails or times out ends the version as `setup_failed`, with
 uv's output, and no test runs. Both phases go through `_run_process()` /
 `_run_process_async()`, so they stop the same way.
 
-The default `timeout` is 30 minutes (`DEFAULT_TIMEOUT`): a hung suite used to
-run until the CI job's own limit. TOML has no null, so `timeout = 0` in
+The default `timeout` is 30 minutes (`DEFAULT_TIMEOUT`), so a hung suite fails
+well before the CI job's own limit. TOML has no null, so `timeout = 0` in
 configuration disables it.
 
 Whether output is captured is the sequential path's argument, not a field of
@@ -518,11 +514,10 @@ be planned and names them. Such a run exits non-zero, dry runs included.
 Every run takes this path, a single package included: `cli.run()` collects
 the packages and calls `multi_cli.run_workspace()`, with
 `WorkspaceRequest.single` set when one package was named and `--discover` was
-not passed. A single package used to have a path of its own in `cli.py`, a
-second copy of every step -- configuration, version resolution, coverage
-settings and their checks, the dry run, coverage reporting, the JSON document,
-the exit code -- and fixes kept landing in one copy only (#196, #197, #201 and a
-dozen before them). `single` now changes only how a run is shown and driven:
+not passed. Every step -- configuration, version resolution, coverage settings
+and their checks, the dry run, coverage reporting, the JSON document, the exit
+code -- exists once, so a fix cannot land in one mode only (#216). `single`
+changes only how a run is shown and driven:
 
 - a package that cannot be planned stops the run, since there is no rest of the
   workspace to keep running, and `--debug` shows the exception recorded behind
@@ -550,17 +545,16 @@ walked in full and filtered afterwards.
 
 The root is included when its own `pyproject.toml` declares a
 package -- a `[project]` or `[tool.poetry]` table -- and skipped when it
-holds only tool configuration with the real packages underneath. Skipping it
-unconditionally made `--discover` fail with "No packages found" on a
-single-package repository, testudos' own included, and silently left a
-distributable root untested in a monorepo.
+holds only tool configuration with the real packages underneath: a
+single-package repository has nothing else to find, and a distributable root in
+a monorepo must not go untested.
 
 Display names are made unique at construction. Two packages declaring the
-same `[project].name` used to abort the whole workspace -- exit 1, nothing
-tested, for packages `--discover` found on the user's behalf. The guard was
-load-bearing rather than cosmetic: `_contexts`, `WorkspaceResult.package_results`
-and `multi_cli.package_coverage` are all keyed by display name, so dropping
-it would have silently lost one of the two from the run and from every count.
+same `[project].name` -- which `--discover` can find on the user's behalf --
+must not abort the workspace, and cannot simply share a name either:
+`_contexts`, `WorkspaceResult.package_results` and `multi_cli.package_coverage`
+are all keyed by display name, so one of the two would drop out of the run and
+of every count.
 `WorkspaceConfig.__post_init__` renames a collision to `shared (libs/a)`
 instead, relative to what the colliding packages have in common, and
 `validate()` keeps the duplicate check as a backstop.
@@ -586,23 +580,22 @@ plan time. What is checked, and why:
 | index URLs, `--find-links` | yes | become values of uv flags |
 | `test-dependencies` | yes | become `--with` values, so they must look like requirements |
 
-Test arguments used to be filtered for shell metacharacters. Nothing could
-reach a shell, and the filter rejected every argument containing a `$` —
+Test arguments are not filtered for shell metacharacters. Nothing can reach a
+shell, and such a filter rejects every argument containing a `$` —
 `--ignore-glob='*$py.class'`, a `-W` filter whose message regex is anchored,
-any path with a `$` in it — with no workaround but rewriting the value. It
-was removed rather than narrowed: a check that stops nothing real is worse
-than no check, because it reads as protection. Narrowing it to `` ` `` and
-`$(` would have kept that appearance while still letting `--rootdir=$PWD`
-through un-expanded, which is the mistake such a check would supposedly
-catch.
+any path with a `$` in it — with no workaround but rewriting the value. A
+check that stops nothing real is worse than no check, because it reads as
+protection; narrowed to `` ` `` and `$(` it would keep that appearance while
+still letting `--rootdir=$PWD` through un-expanded, which is the mistake such a
+check would supposedly catch.
 
 `test-command` is `shlex.split`, so `"python -m unittest discover"` is a
 single setting rather than a command plus hand-split `test-args`. Only the
 first word is a package name for `--with`; an interpreter is never installed,
 and a suite run as `python -m pytest` names pytest in `test-dependencies`.
 Nor is a program named by path (`./run-tests`): by `execvp`'s own rule a name
-containing a slash is a file, and handing it to `--with` made uv try to parse
-the script as a wheel. Under `--coverage` the command is rewritten for
+containing a slash is a file, and handed to `--with` uv would try to parse the
+script as a wheel. Under `--coverage` the command is rewritten for
 `coverage run`, which is itself the interpreter: `python -m unittest` becomes
 `-m unittest`, `python script.py` becomes `script.py`, a script named by path
 is run as that script, and a console script becomes `-m <script>`.

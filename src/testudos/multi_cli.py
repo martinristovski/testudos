@@ -81,11 +81,9 @@ PackagePlans: TypeAlias = dict[str, "tuple[RunPlan | None, str | None]"]
 class WorkspaceRequest:
     """One workspace run, as the command line asked for it.
 
-    The multi-package path used to be reached through twenty-four separate
-    parameters forwarded by hand, which is how ``--no-timeout`` came to be
-    collapsed into ``timeout=None`` on the way and silently lost. Grouping
-    them means a new option is added in one place, and ``options`` is the
-    same ``RunOptions`` every package is planned from.
+    One object rather than a parameter per option, so a new option is added
+    in one place and cannot be lost on the way, and ``options`` is the same
+    ``RunOptions`` every package is planned from.
 
     Attributes:
         paths: The packages to test
@@ -133,10 +131,8 @@ def _timeout_label(multi_runner: MultiPackageRunner, options: RunOptions) -> str
     """How to describe the per-version timeout a workspace run will use.
 
     ``--timeout`` overrides every package, so it is reported as the number it
-    is. Without it the packages decide for themselves, and reading only the
-    flag said nothing at all about a workspace that configures one -- a
-    single number would be a lie when they disagree, so the count is named
-    instead.
+    is. Without it the packages decide for themselves: one number when they
+    agree, and a note that it varies when they do not.
 
     Args:
         multi_runner: The workspace runner, asked what its packages configure
@@ -164,10 +160,9 @@ def _version_modes(multi_runner: MultiPackageRunner, options: RunOptions) -> set
 
     Merged per package the way the plan builder merges it: ``--parallel`` or
     ``--no-parallel`` decides when given, the package's own ``parallel``
-    when not. Combining the two with ``or`` let a configured ``parallel =
-    true`` outvote an explicit ``--no-parallel``, so ``--no-parallel --jobs
-    2`` ran sequentially without the warning the single-package path gives.
-    Asked once, so the warning and the labels cannot disagree about it.
+    when not, so a configured ``parallel = true`` never outvotes an explicit
+    ``--no-parallel``. Asked once, so the warning and the labels cannot
+    disagree about it.
 
     Args:
         multi_runner: The workspace runner, asked what its packages configure
@@ -186,9 +181,8 @@ def _version_modes(multi_runner: MultiPackageRunner, options: RunOptions) -> set
 def _version_mode_label(modes: set[bool]) -> str:
     """How a workspace run will schedule each package's versions.
 
-    Reading only the flag reported "sequential" for a workspace whose
-    packages all configure ``parallel = true``, which is the mistake the
-    single-package path fixed by reading its plan.
+    Read from the packages, not the flag: a workspace whose packages all
+    configure ``parallel = true`` runs in parallel without ``--parallel``.
 
     Args:
         modes: What :func:`_version_modes` returned
@@ -207,14 +201,12 @@ def _version_mode_label(modes: set[bool]) -> str:
 def run_workspace(request: WorkspaceRequest) -> None:
     """Run tests for one package or many: the only run path there is.
 
-    A single package used to have a path of its own in ``cli.run()``, a
-    second copy of every step here -- configuration, version resolution,
-    coverage settings and their checks, the dry run, coverage reporting, the
-    JSON document and the exit code -- and fixes kept landing in one copy and
-    not the other. Now every run goes through here. ``request.single`` only
-    changes how a one-package run is shown and driven: its own header,
-    output streamed to the terminal in sequential mode, a per-version table,
-    and the single-package JSON shape.
+    Every step -- configuration, version resolution, coverage settings and
+    their checks, the dry run, coverage reporting, the JSON document and the
+    exit code -- exists once, here, so the two modes cannot drift apart
+    (#216). ``request.single`` only changes how a one-package run is shown
+    and driven: its own header, output streamed to the terminal in sequential
+    mode, a per-version table, and the single-package JSON shape.
 
     Args:
         request: Everything the run needs, assembled by the CLI
@@ -226,8 +218,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
     options = request.options
     json_mode = request.format == "json"
     # stdout carries the JSON document only without --output; with it, the
-    # terminal gets the human-readable run as well. Treating the two as one
-    # left `--format json --output results.json` printing nothing at all.
+    # terminal gets the human-readable run as well.
     stdout_json = json_mode and request.output is None
     single = request.single
 
@@ -270,8 +261,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
     version_modes = _version_modes(multi_runner, options)
 
     # Read from the packages, not from the request: offline can come from a
-    # package's own [tool.testudos], and the run was silent about it while
-    # `testudos versions`, which reads the resolved setting, said so.
+    # package's own [tool.testudos].
     if multi_runner.offline and not stdout_json:
         print_info("[bold]Offline mode:[/bold] using cached/bundled Python versions")
 
@@ -428,8 +418,8 @@ def run_workspace(request: WorkspaceRequest) -> None:
         if not request.quiet:
             _show_failed_output(workspace_result, single_run[2] if single_run else None, options)
 
-    # Coverage is reported whether or not every package passed, so
-    # --coverage-fail-under is not silently skipped by an unrelated failure.
+    # Coverage is reported whether or not every package passed, so an
+    # unrelated failure never hides a --coverage-fail-under miss.
     coverage_failed = False
     package_coverage_results: dict[str, CoverageResult] = {}
     if any_coverage and not stdout_json:
@@ -618,8 +608,8 @@ def _show_failed_output(
     A workspace captures every package's output, and so do the parallel
     executor and a sequential run writing JSON to --output; a plain
     sequential run of one package streamed it already. Printed as Text,
-    never as markup: pytest's parametrize ids are bracketed, and `[param1]`
-    vanished as a style tag while `[/tmp/x]` raised a MarkupError.
+    never as markup: pytest's parametrize ids are bracketed, and Rich would
+    read ``[param1]`` as a style tag.
     """
     if plan is not None:
         results = next(iter(workspace_result.package_results.values())).results
@@ -773,8 +763,7 @@ def _display_multi_package_dry_run(
     # Per-package details. The commands matter most here: per-package
     # configuration -- a differing test-command, test-dependencies or index
     # setting -- is exactly what a workspace dry-run is for, and it is
-    # invisible in the settings above. The JSON rendering carried them all
-    # along; only this one did not show them.
+    # invisible in the settings above. The JSON rendering carries them too.
     for pkg in packages:
         plan, error = plans[pkg.display_name]
         ui.console.print(f"[bold cyan]{escape(pkg.display_name)}[/bold cyan]")
@@ -826,8 +815,8 @@ async def _run_multi_package_with_display_async(
             print_debug(f"{pkg.display_name}: not registered in the display: {e}")
 
     # One line per started or finished version when the output cannot be
-    # redrawn: the live table showed nothing in a CI log until every package
-    # had finished.
+    # redrawn: a live table shows nothing in a CI log until every package has
+    # finished.
     plain = None
     if not ui.live_display_supported():
         known = [len(versions) for versions in progress.statuses.values()]
@@ -916,13 +905,12 @@ def _display_dry_run(plan: RunPlan) -> None:
     # Commands that would be executed.
     #
     # soft_wrap: these are data, not prose. The console wraps at its width,
-    # which defaults to 80 whenever stdout is not a terminal, so a moderately
-    # long project path came back broken mid-token -- `--dry-run > plan.txt`
-    # produced a command that will not run, which is the one thing --dry-run
-    # exists to show.
+    # which defaults to 80 whenever stdout is not a terminal, and a command
+    # broken mid-token by `--dry-run > plan.txt` will not run, which is the
+    # one thing --dry-run exists to show.
     #
-    # Escaped, because a command is not markup: `--with 'pkg[extra]'` was
-    # printed as `--with 'pkg'`, Rich having taken `[extra]` for a style tag.
+    # Escaped, because a command is not markup: Rich would take the
+    # `[extra]` of `--with 'pkg[extra]'` for a style tag.
     ui.console.print("\n[bold]Commands that would be executed:[/bold]")
     for cmd in plan.commands:
         ui.console.print(f"  [dim]$[/dim] {escape(cmd)}", soft_wrap=True)
@@ -1016,8 +1004,8 @@ def _run_sequential_with_display(
             completed += 1
             duration = f" ({result.duration:.1f}s)" if result.duration else ""
             if result.skipped:
-                # A fail-fast skip is not a success, so it fell through to
-                # "Failed" -- one failure was announced as several.
+                # A fail-fast skip is not a success, and not a failure either:
+                # one failure must not be announced as several.
                 marker = "[dim]- Skipped[/dim]"
             elif result.setup_failed:
                 marker = "[red]✗ Setup failed[/red]"

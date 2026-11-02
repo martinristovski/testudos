@@ -60,9 +60,8 @@ app = typer.Typer(
 app.add_typer(coverage_app, name="coverage")
 
 
-# Values of TESTUDOS_OFFLINE that mean "no". Treating everything outside a
-# short deny-list as "yes" meant TESTUDOS_OFFLINE=no turned offline mode ON --
-# silently, and in the direction opposite to what the user asked for.
+# Values of TESTUDOS_OFFLINE that mean "no", so TESTUDOS_OFFLINE=no turns
+# offline mode off rather than on.
 _FALSEY_ENV_VALUES = frozenset({"", "0", "false", "no", "off", "n", "f"})
 
 
@@ -155,15 +154,9 @@ def _workspace_request(
 ) -> WorkspaceRequest:
     """Wrap already-built run options in the workspace-scoped ones.
 
-    ``RunOptions`` exists so that a new option is added in one place. This
-    function used to take 28 parameters and re-pack the very fields that
-    object already groups, with ``run()`` forwarding every one of them by
-    hand at two call sites and building a third ``RunOptions`` inline for
-    single-package mode. Adding ``--index-strategy`` touched six places in
-    this file alone, and the two paths had already drifted apart:
-    ``capture_output`` was set in the inline construction only.
-
-    What is left here is what is genuinely workspace-scoped -- the packages,
+    ``RunOptions`` exists so that a new option is added in one place, so
+    this function takes it whole rather than re-packing its fields. What is
+    left here is what is genuinely workspace-scoped -- the packages,
     how they are scheduled against each other, and how the run reports
     itself. Everything about a single package's run travels in ``options``.
 
@@ -645,10 +638,10 @@ def run(
             "interrupt stops uv but can leave the test process it started running."
         )
 
-    # Checked before anything runs. The config schema rejects an unknown
-    # format at load time, but the flag was only read once reporting began --
-    # after the whole suite had run -- and an unknown format then ended the
-    # report before the summary and the --coverage-fail-under check.
+    # Checked before anything runs, as the config schema checks the setting
+    # at load time: found at reporting time, after the whole suite, an
+    # unknown format would end the report before the summary and the
+    # --coverage-fail-under check.
     unknown_formats = [f for f in coverage_report or [] if f not in COVERAGE_REPORT_FORMATS]
     if unknown_formats:
         fail(
@@ -670,12 +663,8 @@ def run(
     )
 
     # One RunOptions, built once from what the user asked for and handed to
-    # whichever branch runs. Forwarding these by hand gave run() 29
-    # parameters, a 28-parameter packer that re-packed the fields this object
-    # already groups, and a third construction inline for single-package
-    # mode -- and the paths had drifted: capture_output was set in the inline
-    # one only. A new flag now touches the typer signature and the RunOptions
-    # field, which is what the design promised.
+    # the run. A new flag touches the typer signature and the RunOptions
+    # field, and nothing else.
     options = RunOptions(
         parallel=parallel,
         max_jobs=jobs,
@@ -854,10 +843,8 @@ def versions(
 
     # This command answers "what would `run` test?", so it has to resolve
     # versions the way `run` does: through a TestRunner, which folds in
-    # [tool.testudos] (python-versions, offline, include-prerelease). Asking
-    # resolve_test_versions() directly used to ignore all three, so a pinned
-    # matrix was reported wrong and a project configured offline still hit
-    # the network.
+    # [tool.testudos] (python-versions, offline, include-prerelease), which
+    # resolve_test_versions() alone would ignore.
     try:
         runner = TestRunner(
             project_path=path,

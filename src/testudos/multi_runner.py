@@ -101,9 +101,8 @@ def _describe(error: BaseException) -> str:
 
     ``str(outcome)`` is ``""`` for an exception raised with no arguments --
     ``raise RuntimeError`` -- and an empty error is falsy everywhere it is
-    read: the package was counted as errored and rendered NOT PLANNED, and
-    then no reason appeared in the table, the summary or the JSON. The type
-    name is the least a reader needs to start looking.
+    read, so the table, the summary and the JSON would show no reason. The
+    type name is the least a reader needs to start looking.
 
     Args:
         error: The exception that escaped a package's own handling
@@ -213,15 +212,12 @@ class MultiPackageRunner:
         # specifier match instead of blocking I/O.
         #
         # The effective setting is the runner's own, so it is merged the way
-        # the runner merges it. Merged with ``or``, a configured ``offline =
-        # true`` could not be turned off: --no-offline (or TESTUDOS_OFFLINE=0)
-        # left the runner saying it was online while the list it was handed
-        # had been fetched offline.
+        # the runner merges it, and --no-offline can refuse a configured
+        # `offline = true`.
         #
         # Only for runners that auto-detect. One whose versions were named
-        # never reads the list, and fetching it anyway printed a fallback
-        # warning about a matrix nothing used -- and reported that fallback
-        # as the workspace's version_source.
+        # never reads the list, so fetching it would only print a fallback
+        # warning about a matrix nothing uses.
         resolutions: dict[bool, VersionResolution] = {}
         for ctx in self._contexts.values():
             if ctx.runner is None or not ctx.runner.auto_detects_versions:
@@ -361,10 +357,8 @@ class MultiPackageRunner:
         """Whether any package in this workspace resolves versions offline.
 
         Offline can come from the request or from a package's own
-        ``[tool.testudos]``, and the run announces it. Asking the packages is
-        what makes a configured setting visible: the CLI's own flag is only
-        half the answer, which is why `run` used to stay silent about a
-        workspace it was resolving offline.
+        ``[tool.testudos]``, and the run announces it, so the packages are
+        asked rather than the CLI's flag.
         """
         self._ensure_initialized()
         return any(ctx.runner is not None and ctx.runner.offline for ctx in self._contexts.values())

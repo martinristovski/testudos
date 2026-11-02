@@ -169,10 +169,9 @@ def validate_config(config: dict[str, Any]) -> list[str]:
                 f"Configuration '{key}' cannot be null. Expected {description}"
             )
 
-        # bool is a subclass of int, so isinstance(True, int) is True and
-        # every numeric setting accepted a TOML boolean. The range checks
-        # below did not catch it either (True < 1 is False), so `max-jobs =
-        # true` validated and became 1, and `timeout = true` became a
+        # bool is a subclass of int, so isinstance(True, int) is True and a
+        # TOML boolean would pass for a number. The range checks below do not
+        # catch it either (True < 1 is False): `timeout = true` would be a
         # one-second timeout that fails a real suite for reasons that look
         # nothing like a config typo.
         expected_types = expected_type if isinstance(expected_type, tuple) else (expected_type,)
@@ -437,10 +436,10 @@ class TestudosConfig:
     no_index: bool = False
     index_strategy: str | None = None
     # What loading noticed but did not fail on (an unknown key), each naming
-    # the file it is about. Printed by the CLI through print_warning():
-    # `warnings.warn` said neither which file nor which package, appeared
-    # once however many packages shared a typo, and vanished entirely under
-    # PYTHONWARNINGS=ignore -- the same reason versions.py stopped using it.
+    # the file it is about. Printed by the CLI through print_warning() rather
+    # than `warnings.warn`, which would say neither which file nor which
+    # package, appear once however many packages shared a typo, and vanish
+    # under PYTHONWARNINGS=ignore.
     warnings: list[str] = field(default_factory=list, compare=False)
 
     @classmethod
@@ -465,9 +464,8 @@ class TestudosConfig:
             If pyproject.toml doesn't exist or doesn't have [tool.testudos],
             returns a config with default values. Unknown keys do not fail
             the load; they are recorded in ``warnings``, and this method does
-            not report them. They used to be raised as ``UserWarning``; a
-            library caller that wants to know about a typo must now read
-            ``warnings``, the way the CLI does before printing them.
+            not report them; a library caller that wants to know about a typo
+            reads ``warnings``, the way the CLI does before printing them.
         """
         path = Path(path)
 
@@ -480,7 +478,7 @@ class TestudosConfig:
 
         # Get [tool.testudos] section, or empty dict if not present. Checked
         # for shape first: `testudos = "x"` under [tool] is valid TOML, and
-        # used to surface as "'str' object has no attribute 'get'".
+        # deserves a better error than an AttributeError.
         tool = data.get("tool", {})
         tool_config = tool.get("testudos", {}) if isinstance(tool, dict) else {}
         if not isinstance(tool_config, dict):

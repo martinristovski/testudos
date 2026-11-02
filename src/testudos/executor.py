@@ -30,7 +30,6 @@ from enum import Enum
 from pathlib import Path
 from typing import TypeAlias
 
-# Import coverage utilities
 from packaging.requirements import InvalidRequirement, Requirement
 
 from testudos.config import PYTHON_PREFERENCES, TestudosConfig, is_valid_dependency_name
@@ -198,10 +197,9 @@ def _names_a_file(program: str) -> bool:
 
     The rule ``execvp`` itself applies: a name containing a slash is run as
     the file it names, not looked up on ``PATH``. Such a program is part of
-    the project, not a package, so there is nothing to install for it --
-    ``--with ./run-tests`` made uv try to parse the script as a wheel or
-    sdist path and fail every run, for a ``test-command`` the README
-    documents. A backslash counts too, for a Windows path.
+    the project, not a package, so there is nothing to install for it: given
+    ``--with ./run-tests``, uv tries to read the script as a wheel or sdist.
+    A backslash counts too, for a Windows path.
     """
     return "/" in program or "\\" in program
 
@@ -287,9 +285,8 @@ def _looks_like_a_path_or_url(value: str) -> bool:
     """Whether a value uv would accept is a path or URL rather than a name.
 
     ``uv run --with`` takes a local wheel, a directory or a URL as readily as
-    it takes a requirement, and none of those parse as PEP 508. A Windows
-    path (``C:\\wheels\\pkg.whl``) is included deliberately: the character
-    class this replaced rejected it outright.
+    it takes a requirement, and none of those parse as PEP 508. Windows paths
+    (``C:\\wheels\\pkg.whl``) count too.
     """
     return (
         "/" in value
@@ -476,8 +473,8 @@ def validate_index_strategy(strategy: str) -> str:
 class TestStatus(Enum):
     """Status of a test run."""
 
-    # Named Test*, so pytest tried to collect it from every test module that
-    # imports it, with a PytestCollectionWarning each time.
+    # Named Test*, so pytest would try to collect it from every test module
+    # that imports it.
     __test__ = False
 
     PENDING = "pending"
@@ -559,9 +556,8 @@ async def _terminate_process_group_async(
 ) -> None:
     """Async counterpart of :func:`_terminate_process_group`.
 
-    Every wait here is bounded. The bug this exists for was an unbounded
-    ``await proc.wait()`` that a surviving grandchild could block forever, so
-    no path through this function may be able to do that again.
+    Every wait here is bounded: a grandchild that survives holding the pipes
+    can otherwise block ``await proc.wait()`` forever.
     """
     pgid = group_of(proc.pid)
     if pgid is None:
@@ -583,9 +579,8 @@ async def _terminate_process_group_async(
 def format_seconds(seconds: float) -> str:
     """A duration in seconds as a person would write it: 300, not 300.0.
 
-    ``--timeout`` is a float, so the flag's ``300`` arrived as ``300.0`` and
-    was printed that way, while the same value from ``timeout = 300`` in
-    config printed as ``300``.
+    ``--timeout`` arrives as a float and ``timeout = 300`` as an int; both
+    should read the same.
 
     Args:
         seconds: The duration
@@ -597,10 +592,8 @@ def format_seconds(seconds: float) -> str:
 
 
 # What to tell someone whose machine has no uv: the pre-flight check and the
-# result of a run that found it missing say the same thing. Plain text: it
-# reaches the terminal through print_error() and, under --format json, the
-# error document, so Rich markup in it ended up in the JSON as a literal
-# "[link]...[/link]".
+# result of a run that found it missing say the same thing. Plain text, not
+# markup: it also goes into the --format json error document.
 UV_MISSING_MESSAGE = "uv not found. Install from https://docs.astral.sh/uv/"
 
 
@@ -736,9 +729,8 @@ def resolve_flag(requested: bool | None, configured: bool) -> bool:
     ``include_prerelease`` the same way, and one merge rule beats two.
 
     ``None`` means the user said nothing, so the configuration decides;
-    ``True`` and ``False`` are both explicit and both win. Merging with
-    ``or`` instead made a configured ``true`` unturnoffable: there was no
-    value the CLI could pass that meant "no".
+    ``True`` and ``False`` are both explicit and both win, so a configured
+    ``true`` can be refused from the command line.
     """
     return configured if requested is None else requested
 
@@ -761,7 +753,7 @@ def resolve_timeout(options: RunOptions, config: TestudosConfig) -> float | None
     ``--no-timeout`` has to win over a configured timeout, and it arrives as
     the absence of a value, so it needs its own flag to be distinguishable
     from a user who simply did not ask for one. This is the only place the
-    merge happens; a second copy could not tell the two apart.
+    merge happens, since only here are both pieces of intent still visible.
     """
     if options.no_timeout:
         return None
@@ -769,8 +761,7 @@ def resolve_timeout(options: RunOptions, config: TestudosConfig) -> float | None
         return options.timeout
     if config.timeout is None:
         return DEFAULT_TIMEOUT
-    # `timeout = 0` is how a configuration says "no timeout": TOML has no
-    # null, and the default is no longer "none".
+    # `timeout = 0` is how a configuration says "no timeout": TOML has no null.
     return config.timeout or None
 
 
@@ -1050,9 +1041,8 @@ def _environment_command(plan: RunPlan, version: str) -> tuple[list[str], list[s
         # version, and a newer writer and an older reader do not
         # interoperate, so the environment gets the host's version rather
         # than whatever is newest on PyPI today. Unpinned when the host copy
-        # cannot be interrogated, or is not a plain release PyPI would have
-        # -- that is the old behaviour, and the combine step names the skew
-        # if it bites.
+        # cannot be interrogated, or is not a plain release PyPI would have;
+        # the combine step names a version skew if one then occurs.
         coverage_version = host_coverage_pin()
         cmd.extend(["--with", f"coverage=={coverage_version}" if coverage_version else "coverage"])
 
@@ -1122,9 +1112,8 @@ def build_test_command(plan: RunPlan, version: str) -> list[str]:
         cmd.extend(["coverage", "run"])
         if subprocess_measurement_supported():
             # The project's config plus `patch = ["subprocess"]`, written by
-            # prepare_coverage_run(): without it, tests run in pytest-xdist
-            # workers, or any subprocess, were not measured, and a fully
-            # tested project reported 0%.
+            # prepare_coverage_run(), so tests run in subprocesses -- pytest-
+            # xdist workers -- are measured too.
             cmd.append(f"--rcfile={run_config_path(plan.working_dir or Path('.'))}")
         cmd.extend(
             [
@@ -1253,9 +1242,8 @@ def _run_process(cmd: list[str], cwd: Path, timeout: float | None, *, capture: b
     The setup and the test run of a version both go through here, so they
     stop the same way: as a process group, with whatever was printed kept.
     """
-    # monotonic, not wall clock: an NTP step during a long matrix run turns
-    # a duration negative or wildly inflated, in the results table and in the
-    # JSON payload. Nothing reads these as absolute timestamps.
+    # monotonic, not wall clock: an NTP step during a long run would turn a
+    # duration negative or inflate it. Nothing reads these as timestamps.
     start_time = time.monotonic()
     pipe = subprocess.PIPE if capture else None
 
@@ -1263,14 +1251,12 @@ def _run_process(cmd: list[str], cwd: Path, timeout: float | None, *, capture: b
     # timeout, which leaves the test process orphaned and still writing to the
     # project (and, on Windows, still holding the pipes run() then waits on).
     #
-    # Bytes rather than text=True: that wraps the pipes in a TextIOWrapper
-    # with errors="strict", so one undecodable byte -- a check mark in a
-    # plugin's summary line under LC_ALL=C is enough -- raised
-    # UnicodeDecodeError out of communicate() and killed the whole run,
-    # losing the versions that had already passed. _decoded() replaces those
-    # bytes, as the async path always did. It also keeps pytest's \r progress
-    # rewrites intact instead of translating them to \n, so the same run no
-    # longer reports different captured text depending on --parallel.
+    # Bytes rather than text=True: text mode decodes with errors="strict",
+    # and one undecodable byte -- a check mark in a plugin's summary under
+    # LC_ALL=C -- would raise out of communicate() and end the whole run.
+    # _decoded() replaces such bytes, as the async path does, and keeps
+    # pytest's \r progress rewrites intact, so captured text is the same
+    # with or without --parallel.
     try:
         proc = subprocess.Popen(
             cmd,
@@ -1297,9 +1283,8 @@ def _run_process(cmd: list[str], cwd: Path, timeout: float | None, *, capture: b
         # "Usually": a suite that left a process outside the group -- a
         # double-forking daemon, a fixture using start_new_session -- still
         # holds the inherited write ends, so this drain can time out in turn.
-        # TimeoutExpired carries every byte read before it gave up, so it is
-        # read off the exception rather than left at None, which threw away
-        # exactly the diagnostic this drain exists to produce.
+        # TimeoutExpired carries every byte read before it gave up, so the
+        # output is read off the exception.
         try:
             out_bytes, err_bytes = proc.communicate(timeout=TERMINATE_GRACE_PERIOD)
         except subprocess.TimeoutExpired as drain_timeout:
@@ -1307,9 +1292,9 @@ def _run_process(cmd: list[str], cwd: Path, timeout: float | None, *, capture: b
             err_bytes = drain_timeout.stderr or b""
         return _Outcome(-1, _decoded(out_bytes), _decoded(err_bytes), duration, timed_out=True)
     except KeyboardInterrupt:
-        # The child leads its own session, so Ctrl-C at the terminal no longer
-        # reaches it. Forward the interrupt to the tree rather than orphaning
-        # it, and let the suite shut itself down the way it always did.
+        # The child leads its own session, so Ctrl-C at the terminal does not
+        # reach it. Forward the interrupt to the tree, so the suite shuts
+        # itself down as it would on Ctrl-C.
         _terminate_process_group(proc, interrupted=True)
         raise
 
@@ -1580,11 +1565,10 @@ async def _run_process_async(cmd: list[str], cwd: Path, timeout: float | None) -
     stdout_buf, stderr_buf = CappedBuffer(), CappedBuffer()
     try:
         # Kept as a future rather than awaited directly: asyncio forks the
-        # child well before it hands the transport back, so a cancellation
-        # landing in that window left `proc` unbound -- the handler below
-        # could not reach the child, and nothing killed it. Shielding keeps
-        # the creation alive so the cancellation path can still find what it
-        # made. Ctrl-C during startup used to leak the whole tree here.
+        # child well before it hands the transport back, so a cancellation in
+        # that window would leave `proc` unbound and the child unkillable.
+        # Shielding keeps the creation alive so the cancellation path can
+        # still find what it made.
         creation = asyncio.ensure_future(
             asyncio.create_subprocess_exec(
                 *cmd,
@@ -1603,8 +1587,8 @@ async def _run_process_async(cmd: list[str], cwd: Path, timeout: float | None) -
             await asyncio.wait_for(_communicate_into(proc, stdout_buf, stderr_buf), timeout=timeout)
         except TimeoutError:
             # Take down the whole tree, not just `uv`: a surviving grandchild
-            # holds the pipes open, and waiting on the transport then never
-            # returns -- which is how a timeout used to hang the run.
+            # holds the pipes open, and waiting on the transport would then
+            # never return.
             duration = time.monotonic() - start_time
             await _terminate_process_group_async(proc)
             # The buffers are ours, so cancelling the read above did not take
@@ -1612,9 +1596,8 @@ async def _run_process_async(cmd: list[str], cwd: Path, timeout: float | None) -
             # ``read(n)`` leaves the reader's buffer intact. Now that the tree
             # is gone the pipes are at EOF, so this picks up the last chunk it
             # managed to write, and returns at once rather than blocking.
-            # Bounded anyway: an unbounded wait here is the bug this path
-            # exists to avoid. It is usually the only clue to where the suite
-            # hung.
+            # Bounded anyway, like every wait on this path. It is usually the
+            # only clue to where the suite hung.
             # CancelledError is not suppressed: the tree is already dead, so a
             # Ctrl-C landing here should end the run rather than be swallowed
             # into a timeout result.
@@ -1783,9 +1766,9 @@ async def run_tests_parallel_async(
     Two semaphores are held, in this order for every version everywhere:
     ``max_jobs``, which caps versions within this package, and the run's
     ``limiter``, which caps uv processes across the whole run. The per-level
-    cap alone bounds nothing useful in a workspace — twenty packages of four
-    versions each asked for eighty simultaneous environment builds, because
-    the package-level and version-level semaphores never saw each other.
+    cap alone does not bound a workspace: package-level and version-level
+    concurrency multiply, so twenty packages of four versions would be eighty
+    environment builds at once.
 
     Fail-fast does not apply here: every version is already in flight by the
     time the first failure is known.
