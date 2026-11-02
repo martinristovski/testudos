@@ -219,6 +219,21 @@ testudos run --setup-timeout 1200           # seconds per version's setup (defau
 testudos run --verbose                      # more detail (-v)
 testudos run --quiet                        # suppress failed-test output (-q)
 testudos run --dry-run                      # print commands, run nothing (-n)
+testudos run -- -m "not slow" -x            # extra arguments for the test command
+```
+
+Everything after `--` goes to the test command, after the configured
+`test-args`; `--test-arg` is the same one argument at a time, and
+`TESTUDOS_TEST_ARGS` sets them in a shared CI template (split the way a shell
+would, so `-m "not slow"` is two arguments). The command line wins over the
+variable. Through the reusable workflow, end `args` with them:
+
+```yaml
+      args: |
+        --no-fail-fast
+        --
+        -m
+        not slow
 ```
 
 Ctrl-C, `SIGTERM` and `SIGHUP` all stop a run the same way: every running
@@ -649,7 +664,7 @@ templates are usually configured; a flag on the command line still wins.
 `TESTUDOS_WITH`, `TESTUDOS_GROUP`, `TESTUDOS_EXTRA`, `TESTUDOS_LOCKED`,
 `TESTUDOS_FROZEN`, `TESTUDOS_EXCLUDE_NEWER`, `TESTUDOS_PYTHON_PREFERENCE`,
 `TESTUDOS_SETUP`, `TESTUDOS_SETUP_TIMEOUT`, `TESTUDOS_DEFAULT_INDEX`,
-`TESTUDOS_INDEX`, `TESTUDOS_FORMAT`, `TESTUDOS_OUTPUT`, `TESTUDOS_PACKAGE_JOBS`.
+`TESTUDOS_INDEX`, `TESTUDOS_TEST_ARGS`, `TESTUDOS_FORMAT`, `TESTUDOS_OUTPUT`, `TESTUDOS_PACKAGE_JOBS`.
 Repeatable options take a space-separated list (`TESTUDOS_GROUP="test lint"`).
 `TESTUDOS_OFFLINE`, `TESTUDOS_STRICT_VERSIONS`, `TESTUDOS_PYTHON_VERSIONS`,
 `TESTUDOS_ENDOFLIFE_URL` and `TESTUDOS_TRACEBACK` are described with their

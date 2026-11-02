@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.50.0] - 2026-11-02
+
+### Added
+- Test arguments from the command line, appended to the configured
+  `test-args`: everything after `--` (`testudos run -- -m "not slow" -x`),
+  `--test-arg` one at a time, or `TESTUDOS_TEST_ARGS` for a shared CI
+  template, split the way a shell would. The command line wins over the
+  variable; `--` after any other command is a usage error (#265).
+
+### Fixed
+- The reusable workflow put its own options after the caller's `args`, so
+  `args` ending in `-- <test arguments>` would have handed `--format json` to
+  pytest. Its options now come first.
+
 ## [0.49.1] - 2026-11-02
 
 ### Security

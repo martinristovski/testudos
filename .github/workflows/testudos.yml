@@ -397,18 +397,20 @@ jobs:
           else
             read -r -a argv <<< "$ARGS"
           fi
-          argv+=(--format json --output .testudos/results.json)
+          # The workflow's own options go before the caller's args, which may
+          # end in `-- <test arguments>`.
+          own=(--format json --output .testudos/results.json)
 
           if [ "$PACKAGE" = all ]; then
             # One job for everything: the run selects its own packages.
-            if [ "$DISCOVER" = true ]; then argv+=(--discover); fi
-            if [ -n "$CHANGED_SINCE" ]; then argv+=(--changed-since "$CHANGED_SINCE"); fi
-            "${testudos[@]}" run --parallel "${argv[@]}"
+            if [ "$DISCOVER" = true ]; then own+=(--discover); fi
+            if [ -n "$CHANGED_SINCE" ]; then own+=(--changed-since "$CHANGED_SINCE"); fi
+            "${testudos[@]}" run --parallel "${own[@]}" "${argv[@]}"
           elif [ "$PYTHON" = all ]; then
             # One package, already selected by the plan.
-            "${testudos[@]}" run "$PACKAGE_PATH" --parallel "${argv[@]}"
+            "${testudos[@]}" run "$PACKAGE_PATH" --parallel "${own[@]}" "${argv[@]}"
           else
-            "${testudos[@]}" run "$PACKAGE_PATH" --python "$PYTHON" "${argv[@]}"
+            "${testudos[@]}" run "$PACKAGE_PATH" --python "$PYTHON" "${own[@]}" "${argv[@]}"
           fi
 
       - name: Keep the results
