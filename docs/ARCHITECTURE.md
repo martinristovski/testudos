@@ -688,6 +688,7 @@ shipping.
 | 2026-11 | click is reached through typer, never imported | typer 0.26 vendored click and dropped the dependency, so `import click` crashed every fresh install of 0.42.0–0.44.1 (#243). |
 | 2026-11 | The wheel is installed fresh before every release | Everything else in CI installs from `uv.lock` and could not see that. `install-check.yml` resolves the declared ranges at their highest and lowest, runs the result end to end, gates `python-publish.yml` and runs weekly, since upstream drift needs no commit here (#244). |
 | 2026-11 | A crash exits 3 | Python's own exit code for an uncaught exception is 1, which CI reads as failing tests (#249). |
+| 2026-11 | CI calls the reusable workflow on itself | `testudos-from: "."` installs the commit under test, and `.github/smoke-project` gives it a suite to run with coverage, so a broken workflow fails here before it fails a caller -- the `--coverage` example had never worked (#245). |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---
@@ -723,6 +724,10 @@ of every executor entry point: does the call return promptly, does the result
 name the timeout, and does the tree actually die. Both stub shapes are covered
 (`uv` waiting on the interpreter, and `uv` exiting straight after forking,
 which is what the real one does).
+
+`ci.yml` also calls the reusable workflow, `testudos.yml`, the way another
+repository would, with `testudos-from: "."` so it runs this commit's testudos
+against `.github/smoke-project` under `--coverage --coverage-fail-under 100`.
 
 `install-check.yml` covers what the lockfile hides: it builds the wheel,
 installs it with the declared dependency ranges resolved at their highest and
