@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.45.0] - 2026-11-02
+
+### Added
+- Reusable-workflow inputs for what a caller's `env:` cannot pass into a
+  reusable workflow (#259):
+  - `python-versions`, the organisation's matrix, as `TESTUDOS_PYTHON_VERSIONS`;
+  - `env` and the `env-secrets` secret, extra environment one `KEY=VALUE` per
+    line, secret values masked;
+  - `index-name` with the `index-username` / `index-password` secrets, set as
+    `UV_INDEX_<NAME>_USERNAME` / `_PASSWORD` for a private index.
+- Each release publishes `constraints.txt`: testudos' runtime dependencies as
+  `uv.lock` pins them, with hashes. The reusable workflow installs with it,
+  and `uvx --constraints <its URL>` does the same by hand, so a new upstream
+  release cannot change or break what runs (#260).
+- A `uv-version` input on the reusable workflow, defaulting to the uv it was
+  tested with (0.13.6) rather than whatever is newest (#260).
+- `install-check.yml` gains a third leg, installing through the constraints
+  file the way the reusable workflow does.
+- `.github/dependabot.yml` keeps the SHA-pinned actions current.
+
+### Changed
+- `astral-sh/setup-uv` is v10.3.3 everywhere (was v4); the reusable workflow
+  also caches uv-managed interpreters, which `only-managed` otherwise
+  downloads in every job (#260).
+
 ## [0.44.3] - 2026-11-02
 
 ### Fixed

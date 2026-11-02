@@ -1,0 +1,11 @@
+# Action pins are commit SHAs, which nothing bumps by hand reliably: this
+# opens a weekly PR when a pinned action has a newer release (#260).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

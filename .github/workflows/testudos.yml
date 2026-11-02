@@ -2,9 +2,9 @@
 #
 #   jobs:
 #     test:
-#       uses: martinristovski/testudos/.github/workflows/testudos.yml@v0.44.3
+#       uses: martinristovski/testudos/.github/workflows/testudos.yml@v0.45.0
 #       with:
-#         testudos-version: "0.44.3"
+#         testudos-version: "0.45.0"
 #
 # It resolves the Python matrix once (`testudos versions --format json`) and,
 # with `per-version-jobs: true`, fans it out to one job per version, so each
@@ -21,7 +21,7 @@ on:
   workflow_call:
     inputs:
       testudos-version:
-        description: "testudos version to run, e.g. 0.44.3 (empty: the newest release)"
+        description: "testudos version to run, e.g. 0.45.0 (empty: the newest release)"
         type: string
         default: ""
       testudos-from:
@@ -29,6 +29,35 @@ on:
           Install testudos from here instead of PyPI: a path inside the
           checkout, or any URL uv accepts (git+https://...@<sha>). Overrides
           testudos-version.
+        type: string
+        default: ""
+      uv-version:
+        description: >-
+          uv version to install. The default is the one this release of the
+          workflow was tested with; empty means the caller's
+          `[tool.uv] required-version`, else the newest uv.
+        type: string
+        default: "0.13.6"
+      python-versions:
+        description: >-
+          The supported Python cycles, space-separated (TESTUDOS_PYTHON_VERSIONS),
+          in place of endoflife.date: an organisation's matrix, e.g.
+          an organisation variable such as vars.PYTHON_MATRIX. Each project's requires-python still
+          applies.
+        type: string
+        default: ""
+      env:
+        description: >-
+          Extra environment for every job, one KEY=VALUE per line (blank lines
+          and lines starting with # are skipped). For secrets, use the
+          env-secrets secret instead.
+        type: string
+        default: ""
+      index-name:
+        description: >-
+          The name of a package index the index-username and index-password
+          secrets authenticate, as the project names it in [[tool.uv.index]]:
+          they become UV_INDEX_<NAME>_USERNAME / _PASSWORD.
         type: string
         default: ""
       working-directory:
@@ -69,6 +98,18 @@ on:
       timeout-minutes:
         type: number
         default: 60
+    secrets:
+      index-username:
+        description: Username for the index named by index-name
+        required: false
+      index-password:
+        description: Password or token for the index named by index-name
+        required: false
+      env-secrets:
+        description: >-
+          Secret environment for every job, one KEY=VALUE per line; each value
+          is masked in the log
+        required: false
     outputs:
       artifact-prefix:
         description: >-
@@ -90,7 +131,49 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install uv
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ inputs.uv-version }}
+
+      - name: Set the caller's environment
+        env:
+          EXTRA_ENV: ${{ inputs.env }}
+          ENV_SECRETS: ${{ secrets.env-secrets }}
+          INDEX_NAME: ${{ inputs.index-name }}
+          INDEX_USERNAME: ${{ secrets.index-username }}
+          INDEX_PASSWORD: ${{ secrets.index-password }}
+          PYTHON_VERSIONS: ${{ inputs.python-versions }}
+        run: |
+          # A caller's own `env:` does not reach a reusable workflow, so
+          # everything a run needs from it arrives as inputs and secrets.
+          add() {  # NAME VALUE [secret]
+            if [[ ! "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+              echo "::error::Not an environment variable name: '$1'"
+              exit 1
+            fi
+            if [ "${3:-}" = secret ] && [ -n "$2" ]; then echo "::add-mask::$2"; fi
+            printf '%s=%s\n' "$1" "$2" >> "$GITHUB_ENV"
+          }
+          read_lines() {  # TEXT [secret]
+            while IFS= read -r line; do
+              line=${line%$'\r'}
+              [[ -z "${line//[[:space:]]/}" || "$line" == \#* ]] && continue
+              if [[ "$line" != *=* ]]; then
+                echo "::error::Expected KEY=VALUE, got a line without '='"
+                exit 1
+              fi
+              add "${line%%=*}" "${line#*=}" "${2:-}"
+            done <<< "$1"
+          }
+          read_lines "$EXTRA_ENV"
+          read_lines "$ENV_SECRETS" secret
+          if [ -n "$INDEX_NAME" ]; then
+            # uv's own rule: upper case, anything else an underscore.
+            name=$(printf '%s' "$INDEX_NAME" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9' '_')
+            add "UV_INDEX_${name}_USERNAME" "$INDEX_USERNAME"
+            add "UV_INDEX_${name}_PASSWORD" "$INDEX_PASSWORD" secret
+          fi
+          if [ -n "$PYTHON_VERSIONS" ]; then add TESTUDOS_PYTHON_VERSIONS "$PYTHON_VERSIONS"; fi
 
       - name: Resolve the Python matrix
         id: plan
@@ -103,16 +186,40 @@ jobs:
           NAME: ${{ inputs.name }}
           WORKING_DIRECTORY: ${{ inputs.working-directory }}
         run: |
-          if [ -n "$TESTUDOS_FROM" ]; then
-            case "$TESTUDOS_FROM" in
-              *://*) source=$TESTUDOS_FROM ;;
-              *) source="file://$(realpath "$GITHUB_WORKSPACE/$TESTUDOS_FROM")" ;;
-            esac
-            testudos=(uvx --from "testudos @ $source" testudos)
-          else
-            testudos=(uvx "testudos${TESTUDOS_VERSION:+@$TESTUDOS_VERSION}")
-          fi
           if [ "$PER_VERSION_JOBS" = "true" ]; then
+            # testudos at the given version, with its own dependencies pinned to
+            # the constraints published with that release (uv.lock, with
+            # hashes), so a new upstream release cannot change -- or break --
+            # what runs. From a path, the constraints come from its uv.lock.
+            constraints=()
+            if [ -n "$TESTUDOS_FROM" ]; then
+              case "$TESTUDOS_FROM" in
+                *://*) source=$TESTUDOS_FROM ;;
+                *)
+                  path=$(realpath "$GITHUB_WORKSPACE/$TESTUDOS_FROM")
+                  source="file://$path"
+                  if [ -f "$path/uv.lock" ]; then
+                    uv export --quiet --frozen --no-dev --extra coverage --no-emit-project \
+                      --directory "$path" -o "$RUNNER_TEMP/testudos-constraints.txt"
+                    constraints=(--constraints "$RUNNER_TEMP/testudos-constraints.txt")
+                  fi
+                  ;;
+              esac
+              spec="testudos[coverage] @ $source"
+            else
+              spec="testudos[coverage]${TESTUDOS_VERSION:+==$TESTUDOS_VERSION}"
+              if [ -n "$TESTUDOS_VERSION" ]; then
+                url="https://github.com/martinristovski/testudos/releases/download/v$TESTUDOS_VERSION/constraints.txt"
+                if curl -fsSL --retry 3 -o "$RUNNER_TEMP/testudos-constraints.txt" "$url"; then
+                  constraints=(--constraints "$RUNNER_TEMP/testudos-constraints.txt")
+                else
+                  echo "::warning::testudos $TESTUDOS_VERSION publishes no constraints file; its dependencies resolve to the newest releases"
+                fi
+              else
+                echo "::warning::testudos-version is not set, so testudos and its dependencies are whatever is newest today"
+              fi
+            fi
+            testudos=(uvx "${constraints[@]}" --from "$spec" testudos)
             matrix=$("${testudos[@]}" versions --format json | jq -c .versions)
           else
             matrix='["all"]'
@@ -154,25 +261,93 @@ jobs:
           filter: ${{ (inputs.changed-since != '' || contains(inputs.args, '--changed-since')) && 'blob:none' || '' }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
+          version: ${{ inputs.uv-version }}
           enable-cache: true
           # One key per matrix job: with a shared key they race to save it.
           cache-suffix: ${{ matrix.python }}
+          # TESTUDOS_PYTHON_PREFERENCE is only-managed, so every job would
+          # download its interpreters again.
+          cache-python: true
+
+      - name: Set the caller's environment
+        env:
+          EXTRA_ENV: ${{ inputs.env }}
+          ENV_SECRETS: ${{ secrets.env-secrets }}
+          INDEX_NAME: ${{ inputs.index-name }}
+          INDEX_USERNAME: ${{ secrets.index-username }}
+          INDEX_PASSWORD: ${{ secrets.index-password }}
+          PYTHON_VERSIONS: ${{ inputs.python-versions }}
+        run: |
+          # A caller's own `env:` does not reach a reusable workflow, so
+          # everything a run needs from it arrives as inputs and secrets.
+          add() {  # NAME VALUE [secret]
+            if [[ ! "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+              echo "::error::Not an environment variable name: '$1'"
+              exit 1
+            fi
+            if [ "${3:-}" = secret ] && [ -n "$2" ]; then echo "::add-mask::$2"; fi
+            printf '%s=%s\n' "$1" "$2" >> "$GITHUB_ENV"
+          }
+          read_lines() {  # TEXT [secret]
+            while IFS= read -r line; do
+              line=${line%$'\r'}
+              [[ -z "${line//[[:space:]]/}" || "$line" == \#* ]] && continue
+              if [[ "$line" != *=* ]]; then
+                echo "::error::Expected KEY=VALUE, got a line without '='"
+                exit 1
+              fi
+              add "${line%%=*}" "${line#*=}" "${2:-}"
+            done <<< "$1"
+          }
+          read_lines "$EXTRA_ENV"
+          read_lines "$ENV_SECRETS" secret
+          if [ -n "$INDEX_NAME" ]; then
+            # uv's own rule: upper case, anything else an underscore.
+            name=$(printf '%s' "$INDEX_NAME" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9' '_')
+            add "UV_INDEX_${name}_USERNAME" "$INDEX_USERNAME"
+            add "UV_INDEX_${name}_PASSWORD" "$INDEX_PASSWORD" secret
+          fi
+          if [ -n "$PYTHON_VERSIONS" ]; then add TESTUDOS_PYTHON_VERSIONS "$PYTHON_VERSIONS"; fi
 
       - name: Run testudos
         working-directory: ${{ inputs.working-directory }}
         run: |
           # The coverage extra, so --coverage can combine and report the data.
+          # testudos at the given version, with its own dependencies pinned to
+          # the constraints published with that release (uv.lock, with
+          # hashes), so a new upstream release cannot change -- or break --
+          # what runs. From a path, the constraints come from its uv.lock.
+          constraints=()
           if [ -n "$TESTUDOS_FROM" ]; then
             case "$TESTUDOS_FROM" in
               *://*) source=$TESTUDOS_FROM ;;
-              *) source="file://$(realpath "$GITHUB_WORKSPACE/$TESTUDOS_FROM")" ;;
+              *)
+                path=$(realpath "$GITHUB_WORKSPACE/$TESTUDOS_FROM")
+                source="file://$path"
+                if [ -f "$path/uv.lock" ]; then
+                  uv export --quiet --frozen --no-dev --extra coverage --no-emit-project \
+                    --directory "$path" -o "$RUNNER_TEMP/testudos-constraints.txt"
+                  constraints=(--constraints "$RUNNER_TEMP/testudos-constraints.txt")
+                fi
+                ;;
             esac
-            testudos=(uvx --from "testudos[coverage] @ $source" testudos)
+            spec="testudos[coverage] @ $source"
           else
-            testudos=(uvx --from "testudos[coverage]${TESTUDOS_VERSION:+==$TESTUDOS_VERSION}" testudos)
+            spec="testudos[coverage]${TESTUDOS_VERSION:+==$TESTUDOS_VERSION}"
+            if [ -n "$TESTUDOS_VERSION" ]; then
+              url="https://github.com/martinristovski/testudos/releases/download/v$TESTUDOS_VERSION/constraints.txt"
+              if curl -fsSL --retry 3 -o "$RUNNER_TEMP/testudos-constraints.txt" "$url"; then
+                constraints=(--constraints "$RUNNER_TEMP/testudos-constraints.txt")
+              else
+                echo "::warning::testudos $TESTUDOS_VERSION publishes no constraints file; its dependencies resolve to the newest releases"
+              fi
+            else
+              echo "::warning::testudos-version is not set, so testudos and its dependencies are whatever is newest today"
+            fi
           fi
+          testudos=(uvx "${constraints[@]}" --from "$spec" testudos)
           # uv.lock, when committed, is enforced in every environment.
           if [ -f uv.lock ]; then export TESTUDOS_LOCKED=1; fi
 
