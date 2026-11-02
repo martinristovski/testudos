@@ -692,7 +692,47 @@ class TestRunCommand:
         assert output_file.exists()
         payload = json.loads(output_file.read_text())
         assert payload["success"] is True
-        assert "3.11" in result.stdout or result.stdout == ""
+        # With the document in a file, the terminal -- the CI log -- still
+        # gets the human-readable run (#207).
+        assert "Test Results" in strip_ansi(result.stdout)
+        assert "Summary: 1/1 passed" in strip_ansi(result.stdout)
+
+    def test_output_file_run_shows_failed_output(self, temp_project, mock_runner, tmp_path):
+        """A sequential run captures for the JSON, so failures are shown after it."""
+        mock_runner.run.return_value = {
+            "3.11": TestResult(
+                version="3.11", success=False, return_code=1, output="assert 1 == 2"
+            ),
+        }
+        mock_runner.versions = ["3.11"]
+        output_file = tmp_path / "results.json"
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(
+                app,
+                ["run", str(temp_project), "--format", "json", "--output", str(output_file)],
+            )
+
+        assert result.exit_code == 1
+        assert "assert 1 == 2" in strip_ansi(result.stdout)
+        assert json.loads(output_file.read_text())["success"] is False
+
+    def test_json_to_stdout_prints_only_the_document(self, temp_project, mock_runner):
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+        }
+        mock_runner.versions = ["3.11"]
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--format", "json"])
+
+        assert json.loads(result.stdout)["success"] is True
 
     def test_run_invalid_format(self, temp_project, mock_runner):
         """Test an invalid --format value is rejected."""

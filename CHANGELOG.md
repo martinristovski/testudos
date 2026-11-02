@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.37.0] - 2026-11-02
+
+### Fixed
+- `FORCE_COLOR` or `--color` no longer floods CI logs during a parallel or
+  workspace run. Either made Rich treat the log as a terminal, and the live
+  progress table was redrawn into it ten times a second: a 3-second run wrote
+  58 copies of the table (29 KB). The live table is now used only when stdout
+  is really a terminal (#205).
+- A parallel or workspace run whose output is not a terminal prints a line as
+  each version starts and finishes (`Python 3.12 passed (41.2s)  2/5`) and,
+  while nothing finishes, a `Still running after 5m00s: ...` line every
+  minute. It printed nothing between its header and its results, however long
+  the slowest version took, so a long CI job looked hung (#206).
+- `--format json --output FILE` prints the same readable run as text mode --
+  progress, the results table, and the output of failed versions -- and writes
+  the document to the file. It printed nothing at all, so a CI job could keep
+  a JSON artifact or a readable log, not both (#207). Without `--output`,
+  stdout is still exactly one JSON document.
+
 ## [0.36.0] - 2026-11-02
 
 ### Fixed

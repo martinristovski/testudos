@@ -49,7 +49,20 @@ Two consoles, not one: `ui.console` writes the run's output to stdout, and
 `ui.err_console` writes everything else — `print_error` and `print_warning` —
 to stderr. `--format json` promises stdout is one parseable document, and
 before the split every error path emitted styled, hard-wrapped prose there
-instead. In JSON mode `cli_common.fail()` also writes an error document
+instead. Under `--format json --output FILE` stdout is not reserved for the document,
+so the run prints exactly what it prints in text mode and writes the document
+to the file as well: `json_mode` (a document is produced) and `stdout_json`
+(stdout carries nothing else) are separate flags in both CLI paths. Treating
+them as one made `--output` print nothing at all.
+
+Progress has two renderings, chosen by `ui.live_display_supported()`: a Rich
+`Live` table when stdout is really a TTY, and `ui.PlainProgress` -- one line
+per started or finished version, plus a heartbeat -- otherwise.
+`ui.run_with_progress()` drives either. The check is the stream's `isatty()`,
+not Rich's `is_terminal`: `FORCE_COLOR` and `--color` make Rich treat a pipe as
+a terminal, and a live display then wrote ten redraws a second into CI logs.
+
+In JSON mode `cli_common.fail()` also writes an error document
 (`{"schema", "success": false, "error"}`) so a consumer receives an object on
 the runs it most needs to understand, not just on the ones that worked.
 
@@ -564,6 +577,8 @@ worse than no exception type.
 | 2026-10 | Python 3.11+ | 3.10 reached end of life on 2026-10-01, the reason for supporting it was that it had not, and testudos tests only supported cycles. Dropping it removed `tomli` and its import shims. Testing a project on 3.10 still works: uv supplies the interpreter. |
 | 2026-10 | Messages are plain text, never markup | `print_error`/`print_warning` are almost always handed an exception, a path or a tool's output. Rendered as markup, `[tool.testudos]` vanished as a style tag, and the markup that testudos itself wrote leaked into the JSON error document. |
 | 2026-10 | Config warnings are printed by the CLI | `warnings.warn` named a testudos source line instead of the pyproject.toml, printed once per typo however many packages shared it, and was silenced by `PYTHONWARNINGS=ignore`. `config` cannot print -- it sits below the presentation layer -- so it records them and the CLI reports them. |
+| 2026-11 | Live progress only on a real TTY | Colour and animation are separate. A colour-forced pipe got every redraw written into it, and a plain pipe got nothing until the run ended; a line per event serves logs. |
+| 2026-11 | `--output` keeps the human-readable run | The JSON document and the log a person reads in CI are both wanted; stdout is reserved for the document only when it is the document's destination. |
 | 2026-11 | SIGTERM and SIGHUP stop a run like Ctrl-C | Test processes lead their own sessions, so a signal to testudos never reaches them; Python's default SIGTERM action orphaned every running suite. Translating to SIGINT reuses the cleanup Ctrl-C already has on every path. |
 | 2026-11 | Linux and macOS only | Process-group termination is POSIX. On Windows a timeout stops `uv` but not the interpreter it forks, so the platform is declared unsupported and a run there warns, rather than shipping a partial tree-kill. |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |

@@ -140,6 +140,12 @@ then killed. testudos exits with code 130. `SIGTERM` is what a cancelled CI
 job, `docker stop` or `timeout(1)` sends, so cancelling a pipeline does not
 leave suites running behind it.
 
+Progress is a live table when stdout is a terminal. Anywhere else -- a CI
+log, a pipe, a file -- testudos prints one line as each version starts and
+finishes, and a "still running" line every minute while nothing finishes, so a
+long run never looks hung. `FORCE_COLOR` and `--color` add colour to those
+lines; they do not turn the live table on.
+
 Fail-fast is on by default in sequential mode. Versions it skips are reported
 as `SKIPPED` rather than dropped, so the summary always accounts for every
 version you asked for. It does not apply in parallel mode, where every version
@@ -237,6 +243,11 @@ has one entry per package under `packages`, each shaped like the
 single-package payload. Errors and warnings go to stderr, so stdout is always
 one JSON document -- including on failure, when it carries `"success": false`
 and an `error`.
+
+With `--output`, the document goes to the file and the terminal gets the same
+readable run as without `--format json` -- progress, the results table and the
+output of failed versions -- so a CI job can keep a JSON artifact and a log a
+person can read.
 
 ### Private indexes
 

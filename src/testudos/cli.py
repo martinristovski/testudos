@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
-from rich.live import Live
 from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
@@ -49,12 +48,14 @@ from testudos.runner import RunOptions, RunPlan, TestRunner
 from testudos.tools import HAVE_PROCESS_GROUPS, interrupt_on_termination_signals
 from testudos.ui import (
     ParallelProgressDisplay,
+    PlainProgress,
     configure_console,
     display_results,
     display_versions_table,
     print_error,
     print_info,
     print_warning,
+    run_with_progress,
 )
 from testudos.versions import (
     VersionResolutionError,
@@ -155,10 +156,10 @@ async def _run_parallel_with_display_async(
     runner: TestRunner,
     options: RunOptions,
 ) -> dict[str, TestResult]:
-    """Run tests in parallel with a live progress display using asyncio.
+    """Run tests in parallel, showing progress as they go.
 
-    Uses asyncio for test execution and a background task for display updates,
-    eliminating the nested threading model used in the sync version.
+    A live table on a terminal; one line per started or finished version, with
+    a heartbeat, anywhere else -- a CI log cannot be redrawn in place.
 
     Args:
         runner: The test runner instance
@@ -168,39 +169,18 @@ async def _run_parallel_with_display_async(
         Dictionary of test results
     """
     progress = ParallelProgressDisplay(runner.versions)
+    plain = None if ui.live_display_supported() else PlainProgress(len(runner.versions))
 
     def on_status_change(version: str, status: TestStatus, result: TestResult | None) -> None:
         progress.update(version, status, result)
+        if plain is not None:
+            plain.update(f"Python {version}", status, result)
 
-    # Run with live display
-    with Live(progress.render(), console=ui.console, refresh_per_second=10) as live:
-        # Flag to signal when tests are complete
-        tests_complete = asyncio.Event()
-
-        async def update_display() -> None:
-            """Background task to update the display periodically."""
-            while not tests_complete.is_set():
-                live.update(progress.render())
-                await asyncio.sleep(0.1)
-
-        # Start display updates in background
-        display_task = asyncio.create_task(update_display())
-
-        try:
-            # Run tests asynchronously
-            results = await runner.run_async(
-                options=options,
-                on_status_change=on_status_change,
-            )
-        finally:
-            # Signal display task to stop and wait for it
-            tests_complete.set()
-            await display_task
-
-        # Final update
-        live.update(progress.render())
-
-    return results
+    return await run_with_progress(
+        runner.run_async(options=options, on_status_change=on_status_change),
+        progress.render,
+        plain,
+    )
 
 
 def _run_parallel_with_display(
@@ -631,6 +611,12 @@ def run(
         print_error(f"Invalid --format '{format}'. Must be 'text' or 'json'.")
         raise typer.Exit(1) from None
     json_mode = format == "json"
+    # Whether stdout is reserved for the JSON document. With --output it goes
+    # to a file instead, and the terminal -- the CI log -- gets the same
+    # human-readable run it would get without --format json. Treating the
+    # two as one left `--format json --output results.json` printing nothing
+    # at all, so a job could keep a JSON artifact or a readable log, not both.
+    stdout_json = json_mode and output is None
 
     if output is not None and not json_mode:
         fail("--output is only supported with --format json")
@@ -792,7 +778,7 @@ def run(
     # `[tool.testudos]` alone, and reading the request meant `run` stayed
     # silent about a run it was resolving offline while `versions`, which
     # reads the runner, said so.
-    if runner.offline and not json_mode:
+    if runner.offline and not stdout_json:
         print_info("[bold]Offline mode:[/bold] using cached/bundled Python versions")
 
     # Resolve versions
@@ -855,20 +841,20 @@ def run(
     # nowhere else, so on a sequential run it does nothing. Checked against
     # the plan rather than the flag, because [tool.testudos] can turn
     # parallelism on without --parallel being passed.
-    if jobs is not None and not plan.parallel and not json_mode:
+    if jobs is not None and not plan.parallel and not stdout_json:
         print_warning("--jobs has no effect without --parallel; the run is sequential")
 
     # Handle dry-run mode
     if dry_run:
+        if not stdout_json:
+            _display_dry_run(plan)
         if json_mode:
             write_json_or_exit(
                 build_dry_run_json(plan, version_source=runner.version_source), output
             )
-        else:
-            _display_dry_run(plan)
         return
 
-    if not json_mode:
+    if not stdout_json:
         # Display versions being tested
         mode = "parallel" if plan.parallel else "sequential"
         print_info(f"[bold]Testing Python versions:[/bold] {', '.join(test_versions)} ({mode})")
@@ -889,7 +875,7 @@ def run(
 
     # Run tests
     start_time = time.monotonic()
-    if json_mode:
+    if stdout_json:
         # Skip Rich progress displays entirely so stdout stays clean JSON
         results = runner.run(options)
     elif plan.parallel:
@@ -898,16 +884,17 @@ def run(
         results = _run_sequential_with_display(runner, options, test_versions, quiet)
     wall_clock_time = time.monotonic() - start_time
 
-    if not json_mode:
+    if not stdout_json:
         # Display results
         print_info("")
         display_results(results, wall_clock_time=wall_clock_time)
 
-    # Show captured output for failed tests in parallel mode (unless --quiet).
-    # Read the plan, not the flag: parallelism can come from [tool.testudos]
-    # alone, and the parallel executor always captures, so gating this on the
-    # raw flag would swallow the output of a failing run entirely.
-    if plan.parallel and not quiet and not json_mode:
+    # Show captured output for failed tests (unless --quiet): the parallel
+    # executor always captures, and so does a sequential run writing JSON to
+    # --output, since the document carries each version's output. Read the
+    # plan, not the flag: parallelism can come from [tool.testudos] alone, and
+    # gating this on the raw flag would swallow a failing run's output.
+    if (plan.parallel or options.capture_output) and not quiet and not stdout_json:
         failed_results = [r for r in results.values() if not r.success and not r.skipped]
         if failed_results:
             ui.console.print("\n[bold red]Failed test output:[/bold red]")
@@ -930,7 +917,7 @@ def run(
     # The two verdicts are independent, and both feed the exit code.
     coverage_result: CoverageResult | None = None
     if enable_coverage:
-        if not json_mode:
+        if not stdout_json:
             print_info("")
         # The versions that ran, not the versions that were requested: a
         # fail-fast skipped version measured nothing this run, and asking for
@@ -942,7 +929,7 @@ def run(
             coverage_settings.report_formats,
             coverage_settings.fail_under,
             coverage_settings.combine,
-            quiet=json_mode,
+            quiet=stdout_json,
         )
 
     if json_mode:
