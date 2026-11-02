@@ -310,3 +310,27 @@ class TestTimeoutZeroDisables:
 
         with pytest.raises(ConfigValidationError, match="timeout"):
             TestudosConfig.from_pyproject(path)
+
+
+class TestChangedSinceRules:
+    """[tool.testudos.changed-since] is a known table with a checked shape (#258)."""
+
+    def test_a_valid_table_loads_without_warnings(self, tmp_path):
+        path = tmp_path / "pyproject.toml"
+        path.write_text('[tool.testudos.changed-since]\nignore = ["*.md"]\nglobal = ["uv.lock"]\n')
+
+        assert TestudosConfig.from_pyproject(path).warnings == []
+
+    def test_an_unknown_rule_is_an_error(self, tmp_path):
+        path = tmp_path / "pyproject.toml"
+        path.write_text('[tool.testudos.changed-since]\nexclude = ["*.md"]\n')
+
+        with pytest.raises(ConfigValidationError, match="Unknown key.*exclude"):
+            TestudosConfig.from_pyproject(path)
+
+    def test_a_rule_must_be_a_list_of_strings(self, tmp_path):
+        path = tmp_path / "pyproject.toml"
+        path.write_text("[tool.testudos.changed-since]\nglobal = [1]\n")
+
+        with pytest.raises(ConfigValidationError, match="list of path globs"):
+            TestudosConfig.from_pyproject(path)

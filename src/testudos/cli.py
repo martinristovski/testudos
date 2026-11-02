@@ -50,7 +50,7 @@ from testudos.versions import (
     compatibility_check,
     get_supported_versions_with_source,
 )
-from testudos.workspace import ChangeDetectionError, WorkspaceConfig, changed_packages
+from testudos.workspace import ChangeDetectionError, WorkspaceConfig, change_impact
 
 
 def _click_exception(name: str) -> type[Exception]:
@@ -170,6 +170,7 @@ def _workspace_request(
     single: bool,
     changed_since: str | None = None,
     not_affected: list[Path] | None = None,
+    affected_by: dict[Path, str] | None = None,
 ) -> WorkspaceRequest:
     """Wrap already-built run options in the workspace-scoped ones.
 
@@ -217,6 +218,7 @@ def _workspace_request(
         single=single,
         changed_since=changed_since,
         not_affected=not_affected or [],
+        affected_by=affected_by or {},
     )
 
 
@@ -741,9 +743,10 @@ def run(
     # re-testing every package on every Python for every pull request is most
     # of what CI spends.
     not_affected: list[Path] = []
+    affected_by: dict[Path, str] = {}
     if changed_since:
         try:
-            paths, not_affected = changed_packages(paths, changed_since)
+            impact = change_impact(paths, changed_since)
         except ChangeDetectionError as e:
             fail(
                 f"{e}. A shallow clone may not have {changed_since}: fetch it first "
@@ -752,6 +755,7 @@ def run(
                 output=output,
                 code=EXIT_USAGE,
             )
+        paths, not_affected, affected_by = impact.affected, impact.not_affected, impact.reasons
         if not paths:
             names = ", ".join(p.name for p in not_affected)
             if json_mode:
@@ -793,6 +797,7 @@ def run(
             single=len(paths) == 1 and not discover and not not_affected,
             changed_since=changed_since,
             not_affected=not_affected,
+            affected_by=affected_by,
         )
     )
 

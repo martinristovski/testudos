@@ -15,7 +15,9 @@ from testudos.workspace import (
     PackageSpec,
     WorkspaceConfig,
     WorkspaceResult,
+    change_impact,
     changed_packages,
+    glob_regex,
 )
 
 
@@ -674,3 +676,140 @@ class TestChangedPackages:
     def test_outside_a_repository_is_an_error(self, tmp_path):
         with pytest.raises(ChangeDetectionError):
             changed_packages([tmp_path], "main")
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+class TestChangesUnderAPackageThatContainsOthers:
+    """A package that contains others owns what none of them does (#246).
+
+    With a distributable root, every file was inside some package, so a change
+    to the root's uv.lock or to CI was attributed to the root alone and its
+    members went untested.
+    """
+
+    @staticmethod
+    def _git(root, *args):
+        subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+
+    @pytest.fixture
+    def repo(self, tmp_path):
+        root = tmp_path / "repo"
+        for rel, name in [(".", "root"), ("libs/a", "a"), ("libs/b", "b"), ("tools", "tools")]:
+            (root / rel).mkdir(parents=True, exist_ok=True)
+            (root / rel / "pyproject.toml").write_text(f'[project]\nname = "{name}"\n')
+        (root / "libs" / "conftest.py").write_text("")
+        (root / "uv.lock").write_text("x")
+        self._git(tmp_path, "init", "-q", "-b", "main", str(root))
+        self._git(root, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+        self._git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
+        self._git(root, "checkout", "-qb", "feature")
+        return root, [root, root / "libs" / "a", root / "libs" / "b", root / "tools"]
+
+    def test_a_root_lockfile_change_tests_every_member(self, repo):
+        root, packages = repo
+        (root / "uv.lock").write_text("y")
+
+        affected, rest = changed_packages(packages, "main")
+
+        assert affected == packages and rest == []
+
+    def test_a_ci_change_tests_every_member(self, repo):
+        root, packages = repo
+        (root / ".github").mkdir()
+        (root / ".github" / "ci.yml").write_text("on: push")
+
+        affected, _ = changed_packages(packages, "main")
+
+        assert affected == packages
+
+    def test_a_member_change_is_still_only_that_member(self, repo):
+        root, packages = repo
+        (root / "libs" / "a" / "mod.py").write_text("")
+
+        affected, _ = changed_packages(packages, "main")
+
+        assert affected == [root / "libs" / "a"]
+
+    def test_the_reasons_say_why(self, repo):
+        root, packages = repo
+        (root / "uv.lock").write_text("y")
+
+        impact = change_impact(packages, "main")
+
+        assert impact.reasons[root.resolve()] == "uv.lock changed"
+        assert impact.reasons[(root / "tools").resolve()] == (
+            "uv.lock changed in ., which contains it"
+        )
+
+    def test_ignored_files_affect_nothing(self, repo):
+        root, packages = repo
+        (root / "pyproject.toml").write_text(
+            '[project]\nname = "root"\n'
+            '[tool.testudos.changed-since]\nignore = ["*.md", "docs/**"]\n'
+        )
+        self._git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "rules")
+        self._git(root, "branch", "-f", "main")
+        (root / "README.md").write_text("typo")
+        (root / "docs").mkdir()
+        (root / "docs" / "guide.txt").write_text("x")
+        (root / "libs" / "a" / "NOTES.md").write_text("x")
+
+        affected, rest = changed_packages(packages, "main")
+
+        assert affected == [] and rest == packages
+
+    def test_a_global_rule_widens_to_everything(self, tmp_path):
+        root = tmp_path / "repo"
+        for rel, name in [("libs/a", "a"), ("libs/b", "b")]:
+            (root / rel).mkdir(parents=True)
+            (root / rel / "pyproject.toml").write_text(f'[project]\nname = "{name}"\n')
+        (root / "pyproject.toml").write_text(
+            '[tool.testudos.changed-since]\nglobal = ["libs/a/shared/**"]\n'
+        )
+        self._git(tmp_path, "init", "-q", "-b", "main", str(root))
+        self._git(root, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+        self._git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
+        (root / "libs" / "a" / "shared").mkdir()
+        (root / "libs" / "a" / "shared" / "fixtures.py").write_text("")
+        packages = [root / "libs" / "a", root / "libs" / "b"]
+
+        impact = change_impact(packages, "main")
+
+        assert impact.affected == packages
+        assert "global" in impact.reasons[(root / "libs" / "b").resolve()]
+
+    def test_a_malformed_rule_is_an_error(self, repo):
+        root, packages = repo
+        (root / "pyproject.toml").write_text(
+            '[project]\nname = "root"\n[tool.testudos.changed-since]\nignore = "*.md"\n'
+        )
+
+        with pytest.raises(ChangeDetectionError, match="list of path globs"):
+            changed_packages(packages, "main")
+
+
+class TestGlobs:
+    """gitignore's conventions, which are what maintainers already write."""
+
+    @pytest.mark.parametrize(
+        ("pattern", "path", "matches"),
+        [
+            ("*.md", "README.md", True),
+            ("*.md", "docs/deep/x.md", True),
+            ("*.md", "README.mdx", False),
+            ("docs/**", "docs/a/b.txt", True),
+            ("docs/**", "src/docs/a.txt", False),
+            ("docs/", "docs/a.txt", True),
+            ("/uv.lock", "uv.lock", True),
+            ("/uv.lock", "libs/a/uv.lock", False),
+            ("uv.lock", "libs/a/uv.lock", True),
+            (".github/**/*.yml", ".github/workflows/ci.yml", True),
+            ("**/conftest.py", "conftest.py", True),
+            ("**/conftest.py", "a/b/conftest.py", True),
+            ("src/*.py", "src/a/b.py", False),
+            ("file?.txt", "file1.txt", True),
+            ("file?.txt", "file/.txt", False),
+        ],
+    )
+    def test_matching(self, pattern, path, matches):
+        assert bool(glob_regex(pattern).fullmatch(path)) is matches

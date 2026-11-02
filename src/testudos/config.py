@@ -77,6 +77,11 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
         False,
         "timeout in seconds for each version's setup (default 900)",
     ),
+    "changed-since": (
+        dict,
+        False,
+        "a table of --changed-since rules: 'ignore' and 'global', lists of path globs",
+    ),
     "junit-xml": (
         (str, type(None)),
         False,
@@ -315,6 +320,9 @@ def validate_config(config: dict[str, Any]) -> list[str]:
                     f"Valid strategies are: {', '.join(sorted(valid_strategies))}"
                 )
 
+        if key == "changed-since":
+            change_rules(value)
+
     if config.get("locked") and config.get("frozen"):
         raise ConfigValidationError(
             "Configuration 'locked' and 'frozen' cannot both be true: 'locked' checks "
@@ -322,6 +330,45 @@ def validate_config(config: dict[str, Any]) -> list[str]:
         )
 
     return warnings
+
+
+# What [tool.testudos.changed-since] may hold: path globs, relative to the
+# repository root, for changes that affect no package and changes that affect
+# every package.
+CHANGE_RULE_KEYS = ("ignore", "global")
+
+
+def change_rules(table: object) -> dict[str, list[str]]:
+    """Validate ``[tool.testudos.changed-since]`` and return its rules.
+
+    Args:
+        table: The table as TOML parsed it
+
+    Returns:
+        ``{"ignore": [...], "global": [...]}``, each empty when not given
+
+    Raises:
+        ConfigValidationError: If the table or a rule has the wrong shape
+    """
+    if not isinstance(table, dict):
+        raise ConfigValidationError(
+            f"[tool.testudos.changed-since] must be a table, got {type(table).__name__}"
+        )
+    unknown = sorted(set(table) - set(CHANGE_RULE_KEYS))
+    if unknown:
+        raise ConfigValidationError(
+            f"Unknown key in [tool.testudos.changed-since]: {', '.join(unknown)}. "
+            f"Valid keys are: {', '.join(CHANGE_RULE_KEYS)}"
+        )
+    rules: dict[str, list[str]] = {}
+    for key in CHANGE_RULE_KEYS:
+        value = table.get(key, [])
+        if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+            raise ConfigValidationError(
+                f"[tool.testudos.changed-since] {key} must be a list of path globs, got {value!r}"
+            )
+        rules[key] = list(value)
+    return rules
 
 
 # PEP 735 group names and PEP 685 extra names share PEP 508's name rule.

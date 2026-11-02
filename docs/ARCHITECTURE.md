@@ -533,10 +533,17 @@ changes only how a run is shown and driven:
 `--changed-since REF` narrows the packages before the run
 (`workspace.changed_packages()`): git's changes since the merge base with REF,
 uncommitted and untracked files included, mapped to the deepest package
-containing each, then widened to every package that depends on an affected one
--- read from `[project]` dependencies, optional dependencies, dependency groups
-and `[tool.uv.sources]` -- until nothing changes. A change outside every
-package affects all of them. The packages left out travel in
+containing each and to every package nested inside that one, then widened to
+every package that depends on an affected one -- read from `[project]`
+dependencies, optional dependencies, dependency groups and
+`[tool.uv.sources]` -- until nothing changes. A change outside every package
+affects all of them. The nesting rule is what keeps a distributable root
+honest: every file is inside the root, so without it a change to the root's
+`uv.lock` or to CI reached the root alone (#246).
+`[tool.testudos.changed-since]` in the repository root's `pyproject.toml`
+adds `ignore` and `global` globs, gitignore-flavoured (`glob_regex()`), and
+`change_impact()` records why each package was picked, for `--verbose` and
+the JSON's `affected_by`. The packages left out travel in
 `WorkspaceRequest.not_affected` to the header and the JSON.
 
 `--discover` walks with `os.walk` and prunes the noise directories out of
@@ -691,6 +698,7 @@ shipping.
 | 2026-11 | CI calls the reusable workflow on itself | `testudos-from: "."` installs the commit under test, and `.github/smoke-project` gives it a suite to run with coverage, so a broken workflow fails here before it fails a caller -- the `--coverage` example had never worked (#245). |
 | 2026-11 | Releases publish their dependency pins | `uvx testudos==X` pins testudos and nothing under it; #243 was a new typer release breaking every pipeline at once. `constraints.txt` (uv.lock, hashed) is attached to each release and the reusable workflow installs through it (#260). |
 | 2026-11 | The reusable workflow takes environment as inputs | A caller's `env:` does not reach a reusable workflow, so the central matrix and private-index credentials could not get in (#259). |
+| 2026-11 | A package's own changes reach the packages nested in it | A root that is also a package contains every file, so its lockfile and CI changes stopped widening to the members it holds (#246). Conservative by design; `ignore` and `global` rules narrow or widen it (#258). |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---

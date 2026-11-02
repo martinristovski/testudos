@@ -562,9 +562,21 @@ A package is tested when a file inside it changed since the branch left
 `origin/main` (committed, uncommitted or untracked), or when it depends on one
 that did -- through `[project].dependencies`, optional dependencies, dependency
 groups or `[tool.uv.sources]` -- directly or through other packages. A change
-outside every package (a root lockfile, CI configuration) tests all of them.
-The rest are listed as not affected, and as `"not_affected"` in JSON; with
-nothing affected the run exits 0. It needs the ref's history:
+outside every package (CI configuration, say) tests all of them, and so does a
+change a package owns that none of the packages nested inside it does: when the
+repository root is itself a package, its `uv.lock` or `conftest.py` reaches
+every member. The rest are listed as not affected, and as `"not_affected"` in
+JSON, with the reason each tested package was picked in `"affected_by"` (and in
+`--verbose` output); with nothing affected the run exits 0.
+
+Rules in the repository root's `pyproject.toml` refine that, as globs written
+the way `.gitignore` writes them:
+
+```toml
+[tool.testudos.changed-since]
+ignore = ["*.md", "docs/**"]        # these changes affect no package
+global = ["libs/shared/fixtures/**"] # these affect every package
+``` It needs the ref's history:
 `actions/checkout` with `fetch-depth: 0`. `github.base_ref` is empty on a
 `push`, so a workflow that runs on both compares a push against
 `github.event.before`, the commit the branch pointed at before it.
@@ -656,6 +668,11 @@ index = ["https://extra.example.com/simple"]
 find-links = ["/path/to/wheels"]
 no-index = false
 index-strategy = "first-index"
+
+# --changed-since rules (read from the repository root's pyproject.toml)
+[tool.testudos.changed-since]
+ignore = ["*.md", "docs/**"]                  # changes that affect no package
+global = []                                   # changes that affect every package
 ```
 
 CLI options win over configuration. Values are validated on load: a wrong

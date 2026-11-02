@@ -24,6 +24,7 @@ from testudos.versions import (
     VersionResolutionError,
     VersionSource,
 )
+from testudos.workspace import ChangeImpact
 
 
 def strip_ansi(text: str) -> str:
@@ -2678,14 +2679,14 @@ class TestChangedSince:
     """Nothing affected is a successful run with nothing to do (#225)."""
 
     def test_nothing_affected_exits_zero(self, temp_project):
-        with patch("testudos.cli.changed_packages", return_value=([], [temp_project])):
+        with patch("testudos.cli.change_impact", return_value=ChangeImpact([], [temp_project])):
             result = runner.invoke(app, ["run", str(temp_project), "--changed-since", "main"])
 
         assert result.exit_code == 0
         assert "Nothing affected by changes since main" in strip_ansi(result.stdout)
 
     def test_nothing_affected_is_a_json_document(self, temp_project):
-        with patch("testudos.cli.changed_packages", return_value=([], [temp_project])):
+        with patch("testudos.cli.change_impact", return_value=ChangeImpact([], [temp_project])):
             result = runner.invoke(
                 app, ["run", str(temp_project), "--changed-since", "main", "--format", "json"]
             )
@@ -2693,3 +2694,33 @@ class TestChangedSince:
         payload = json.loads(result.stdout)
         assert payload["success"] is True
         assert payload["not_affected"] == [str(temp_project)]
+
+
+class TestChangedSinceReasons:
+    """The JSON says why each package was kept (#258)."""
+
+    def test_affected_by_is_in_the_document(self, temp_project, mock_runner):
+        mock_runner.run.return_value = {"3.11": TestResult("3.11", success=True, return_code=0)}
+        impact = ChangeImpact([temp_project], [], {temp_project.resolve(): "src/a.py changed"})
+
+        with (
+            patch("testudos.cli.change_impact", return_value=impact),
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(
+                app,
+                [
+                    "run",
+                    str(temp_project),
+                    "-p",
+                    "3.11",
+                    "--changed-since",
+                    "main",
+                    "--format",
+                    "json",
+                ],
+            )
+
+        payload = json.loads(result.stdout)
+        assert payload["affected_by"] == {str(temp_project.resolve()): "src/a.py changed"}

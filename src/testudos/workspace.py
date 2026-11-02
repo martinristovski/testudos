@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import subprocess
 import tomllib
 from dataclasses import dataclass, field
@@ -17,6 +18,7 @@ from typing import TYPE_CHECKING
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
+from testudos.config import ConfigValidationError, change_rules
 from testudos.python_version import version_sort_key
 from testudos.ui import print_debug
 
@@ -483,19 +485,67 @@ def _git(root: Path, *args: str) -> str:
     return completed.stdout
 
 
-def _changed_files(start: Path, ref: str) -> list[Path]:
-    """Files that differ from where the current branch left ``ref``.
+def _changed_files(start: Path, ref: str) -> tuple[Path, list[Path]]:
+    """The repository root, and the files that differ from where the branch left ``ref``.
 
     Against the merge base, as a pull request's diff is, so commits that
     landed on ``ref`` since the branch was cut do not count as this branch's
     changes. Uncommitted and untracked files count: locally they are the
     change being tested.
     """
-    root = Path(_git(start, "rev-parse", "--show-toplevel").strip())
+    root = Path(_git(start, "rev-parse", "--show-toplevel").strip()).resolve()
     base = _git(root, "merge-base", ref, "HEAD").strip()
     names = _git(root, "diff", "--name-only", base).splitlines()
     names += _git(root, "ls-files", "--others", "--exclude-standard").splitlines()
-    return [(root / name).resolve() for name in names if name]
+    return root, [(root / name).resolve() for name in names if name]
+
+
+def glob_regex(pattern: str) -> re.Pattern[str]:
+    """A path glob as a regex over a ``/``-separated path relative to the root.
+
+    gitignore's conventions, which are the ones a repository's maintainers
+    already write: a pattern with no slash matches a name at any depth
+    (``*.md``); one with a slash is anchored at the root (``docs/**``); ``**``
+    crosses directories, ``*`` and ``?`` do not; a trailing ``/`` matches
+    everything beneath.
+    """
+    anchored = pattern.startswith("/") or "/" in pattern.rstrip("/")
+    body = pattern.strip("/") + ("/**" if pattern.endswith("/") else "")
+    out: list[str] = []
+    i = 0
+    while i < len(body):
+        if body.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif body.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif body[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif body[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(body[i]))
+            i += 1
+    return re.compile(("" if anchored else "(?:.*/)?") + "".join(out))
+
+
+def _matches(patterns: list[re.Pattern[str]], relative: str) -> bool:
+    return any(p.fullmatch(relative) for p in patterns)
+
+
+def _rules(root: Path) -> dict[str, list[re.Pattern[str]]]:
+    """``[tool.testudos.changed-since]`` from the repository root's pyproject.toml."""
+    tool = _read_pyproject(root).get("tool")
+    testudos = tool.get("testudos") if isinstance(tool, dict) else None
+    table = testudos.get("changed-since", {}) if isinstance(testudos, dict) else {}
+    try:
+        rules = change_rules(table)
+    except ConfigValidationError as e:
+        raise ChangeDetectionError(f"{root / 'pyproject.toml'}: {e}") from e
+    return {key: [glob_regex(p) for p in patterns] for key, patterns in rules.items()}
 
 
 def _dependency_names(pyproject: dict[str, object]) -> set[str]:
@@ -531,61 +581,115 @@ def _read_pyproject(path: Path) -> dict[str, object]:
         return {}
 
 
-def changed_packages(paths: list[Path], ref: str) -> tuple[list[Path], list[Path]]:
+@dataclass
+class ChangeImpact:
+    """Which packages a change since a ref reaches, and why.
+
+    Attributes:
+        affected: The packages to test, in input order
+        not_affected: The rest, in input order
+        reasons: Why each affected package is affected, by package path: the
+            changed file, or the package it depends on
+    """
+
+    affected: list[Path]
+    not_affected: list[Path]
+    reasons: dict[Path, str] = field(default_factory=dict)
+
+
+def change_impact(paths: list[Path], ref: str) -> ChangeImpact:
     """Split packages into those a change since ``ref`` affects, and the rest.
 
-    A package is affected when a file inside it changed, or when it depends
-    -- directly or through other packages here -- on one that is: a change to
-    a shared library tests its consumers too. A change outside every package
-    (a root lockfile, shared configuration, CI itself) affects all of them,
-    since nothing here can tell what it reaches.
+    A changed file affects the deepest package containing it, and every
+    package nested inside that one: a file a package owns but none of its
+    nested packages does -- a workspace root's ``uv.lock`` or ``conftest.py``
+    -- can reach anything beneath it. A change outside every package (CI
+    itself, shared configuration) affects all of them. Then every package
+    that depends on an affected one, directly or through others, is affected
+    too: a change to a shared library tests its consumers.
+
+    ``[tool.testudos.changed-since]`` in the repository root's pyproject.toml
+    refines that: files matching an ``ignore`` glob affect nothing, and files
+    matching a ``global`` glob affect every package.
 
     Args:
         paths: The packages, as resolved directories
         ref: The git ref the change is measured from, e.g. ``origin/main``
 
     Returns:
-        The affected packages and the unaffected ones, each in input order
+        The affected packages, the unaffected ones, and the reasons
 
     Raises:
-        ChangeDetectionError: If git is missing, this is not a repository, or
-            ``ref`` does not exist
+        ChangeDetectionError: If git is missing, this is not a repository,
+            ``ref`` does not exist, or the rules are malformed
     """
     if not paths:
-        return [], []
+        return ChangeImpact([], [])
     packages = sorted((p.resolve() for p in paths), key=lambda p: len(p.parts), reverse=True)
+    root, files = _changed_files(paths[0], ref)
+    rules = _rules(root)
 
-    touched: set[Path] = set()
-    for changed in _changed_files(paths[0], ref):
+    def label(path: Path) -> str:
+        return path.relative_to(root).as_posix() if path.is_relative_to(root) else str(path)
+
+    reasons: dict[Path, str] = {}
+    for changed in files:
+        relative = label(changed)
+        if _matches(rules["ignore"], relative):
+            continue
         owner = next((p for p in packages if changed.is_relative_to(p)), None)
-        if owner is None:
-            return list(paths), []
-        touched.add(owner)
+        if owner is None or _matches(rules["global"], relative):
+            why = "matches a changed-since global rule" if owner else "outside every package"
+            reason = f"{relative} changed ({why})"
+            return ChangeImpact(list(paths), [], {p.resolve(): reason for p in paths})
+        reasons.setdefault(owner, f"{relative} changed")
+        for nested in packages:
+            if nested != owner and nested.is_relative_to(owner):
+                reasons.setdefault(
+                    nested, f"{relative} changed in {label(owner) or '.'}, which contains it"
+                )
 
     # Package name -> path, and what each package depends on, for the
     # packages being tested; a dependency on anything else is not followed.
     data = {p: _read_pyproject(p) for p in packages}
     by_name: dict[str, Path] = {}
+    names: dict[Path, str] = {}
     for path, pyproject in data.items():
         project = pyproject.get("project")
         name = project.get("name") if isinstance(project, dict) else None
         if isinstance(name, str):
             by_name[canonicalize_name(name)] = path
+            names[path] = name
     depends_on = {
         path: {by_name[n] for n in _dependency_names(pyproject) if n in by_name}
         for path, pyproject in data.items()
     }
 
-    affected = set(touched)
     grew = True
     while grew:
         grew = False
         for path, dependencies in depends_on.items():
-            if path not in affected and dependencies & affected:
-                affected.add(path)
+            if path in reasons:
+                continue
+            reached = sorted(dependencies & reasons.keys())
+            if reached:
+                reasons[path] = f"depends on {names.get(reached[0], label(reached[0]))}"
                 grew = True
 
-    return (
-        [p for p in paths if p.resolve() in affected],
-        [p for p in paths if p.resolve() not in affected],
+    return ChangeImpact(
+        [p for p in paths if p.resolve() in reasons],
+        [p for p in paths if p.resolve() not in reasons],
+        {p.resolve(): reasons[p.resolve()] for p in paths if p.resolve() in reasons},
     )
+
+
+def changed_packages(paths: list[Path], ref: str) -> tuple[list[Path], list[Path]]:
+    """The packages a change since ``ref`` affects, and the rest.
+
+    :func:`change_impact` without the reasons.
+
+    Raises:
+        ChangeDetectionError: As :func:`change_impact` does
+    """
+    impact = change_impact(paths, ref)
+    return impact.affected, impact.not_affected
