@@ -5,6 +5,7 @@ import pytest
 from testudos.python_version import (
     InvalidPythonVersionError,
     PythonVersion,
+    version_sort_key,
 )
 
 
@@ -232,3 +233,55 @@ class TestThePatchReachesTheCommand:
         plan = RunPlan(versions=["3.12.3"], working_dir=tmp_path)
 
         assert "--python=3.12.3" in plan.command_args[0]
+
+
+class TestVariants:
+    """Free-threaded and PyPy builds are versions too (#251)."""
+
+    @pytest.mark.parametrize(
+        ("text", "rendered"),
+        [
+            ("3.14t", "3.14t"),
+            ("3.13+freethreaded", "3.13t"),
+            ("pypy3.10", "pypy3.10"),
+            ("pypy@3.11", "pypy3.11"),
+            ("3.15.0a1t", "3.15a1t"),
+        ],
+    )
+    def test_parse(self, text, rendered):
+        assert str(PythonVersion.parse(text)) == rendered
+
+    def test_a_request_is_kept_as_written(self):
+        assert PythonVersion.request("3.13+freethreaded") == "3.13+freethreaded"
+        assert PythonVersion.request("pypy@3.11") == "pypy@3.11"
+
+    def test_the_language_version_matches_requires_python(self):
+        assert PythonVersion.parse("3.14t").with_patch() == "3.14.0"
+        assert PythonVersion.parse("pypy3.10").with_patch() == "3.10.0"
+
+    def test_a_variant_is_a_different_version(self):
+        assert PythonVersion.parse("3.14t") != PythonVersion.parse("3.14")
+        assert len({PythonVersion.parse("3.14"), PythonVersion.parse("3.14t")}) == 2
+
+    def test_sorting(self):
+        versions = ["pypy3.10", "3.14t", "3.14", "3.13", "3.14rc1", "3.13t"]
+        assert sorted(versions, key=version_sort_key) == [
+            "3.13",
+            "3.13t",
+            "3.14rc1",
+            "3.14",
+            "3.14t",
+            "pypy3.10",
+        ]
+
+    def test_pypy_has_no_free_threaded_build(self):
+        with pytest.raises(InvalidPythonVersionError, match="Only CPython"):
+            PythonVersion.parse("pypy3.10t")
+
+    def test_the_command_asks_uv_for_the_build(self, tmp_path):
+        from testudos.executor import RunPlan
+
+        plan = RunPlan(versions=["3.14t", "pypy3.10"], working_dir=tmp_path)
+
+        assert "--python=3.14t" in plan.command_args[0]
+        assert "--python=pypy3.10" in plan.command_args[1]

@@ -823,12 +823,40 @@ def compatibility_check(
     return admitted
 
 
+# The first cycle with a free-threaded build.
+FREETHREADED_SINCE = (3, 13)
+
+
+def _with_freethreaded(cycles: list[str]) -> list[str]:
+    """The cycles, each followed by its free-threaded build where it has one."""
+    out: list[str] = []
+    for cycle in cycles:
+        out.append(cycle)
+        parsed = PythonVersion.parse(cycle)
+        if parsed.implementation == "cpython" and (parsed.major, parsed.minor) >= (
+            FREETHREADED_SINCE
+        ):
+            out.append(
+                str(
+                    PythonVersion(
+                        parsed.major,
+                        parsed.minor,
+                        parsed.pre_kind,
+                        parsed.pre_num,
+                        freethreaded=True,
+                    )
+                )
+            )
+    return list(dict.fromkeys(out))
+
+
 def resolve_test_versions(
     pyproject_path: Path | str = "pyproject.toml",
     explicit_versions: list[str] | None = None,
     include_prerelease: bool = False,
     offline: bool = False,
     supported: list[SupportedVersion] | None = None,
+    variants: list[str] | None = None,
 ) -> list[str]:
     """Determine which Python versions to test against.
 
@@ -887,6 +915,9 @@ def resolve_test_versions(
             continue
         if admits(specifier, version, prereleases=include_prerelease):
             compatible.append(version.cycle)
+
+    if compatible and variants and "freethreaded" in variants:
+        compatible = _with_freethreaded(compatible)
 
     if not compatible:
         excluded = [v.cycle for v in supported if v.prerelease]

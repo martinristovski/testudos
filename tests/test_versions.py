@@ -1458,3 +1458,42 @@ class TestTheStandardLibraryFetch:
         monkeypatch.setenv("TESTUDOS_ENDOFLIFE_URL", f"{local_server}/missing")
 
         assert get_supported_versions_with_source(use_cache=False).source is VersionSource.FALLBACK
+
+
+class TestFreeThreadedAutoDetection:
+    """include-variants = ["freethreaded"] adds X.Yt where the build exists (#251)."""
+
+    SUPPORTED = [SupportedVersion("3.12"), SupportedVersion("3.13"), SupportedVersion("3.14")]
+
+    def test_each_cycle_since_3_13_gains_its_build(self, temp_pyproject):
+        versions = resolve_test_versions(
+            temp_pyproject(">=3.11"), supported=self.SUPPORTED, variants=["freethreaded"]
+        )
+
+        assert versions == ["3.12", "3.13", "3.13t", "3.14", "3.14t"]
+
+    def test_without_it_nothing_is_added(self, temp_pyproject):
+        versions = resolve_test_versions(temp_pyproject(">=3.11"), supported=self.SUPPORTED)
+
+        assert versions == ["3.12", "3.13", "3.14"]
+
+    def test_a_central_matrix_can_name_them(self, temp_pyproject, monkeypatch):
+        from testudos.versions import versions_from_env
+
+        monkeypatch.setenv("TESTUDOS_PYTHON_VERSIONS", "3.13 3.14 3.14t")
+        supported = versions_from_env()
+
+        versions = resolve_test_versions(temp_pyproject(">=3.13"), supported=supported)
+
+        assert versions == ["3.13", "3.14", "3.14t"]
+
+    def test_the_config_names_only_known_variants(self, tmp_path):
+        from testudos.config import ConfigValidationError, TestudosConfig
+
+        path = tmp_path / "pyproject.toml"
+        path.write_text('[tool.testudos]\ninclude-variants = ["freethreaded"]\n')
+        assert TestudosConfig.from_pyproject(path).include_variants == ["freethreaded"]
+
+        path.write_text('[tool.testudos]\ninclude-variants = ["debug"]\n')
+        with pytest.raises(ConfigValidationError, match="include-variants"):
+            TestudosConfig.from_pyproject(path)
