@@ -38,6 +38,8 @@ def _version_results_json(results: dict[str, TestResult]) -> dict[str, object]:
         }
         if result.skipped:
             entry["skipped"] = True
+        if result.interrupted:
+            entry["interrupted"] = True
         if result.duration is not None:
             entry["duration"] = result.duration
         if result.output:

@@ -130,6 +130,8 @@ def annotate_coverage(coverage: CoverageResult, package: str | None = None) -> N
 
 
 def _status(result: TestResult) -> str:
+    if result.interrupted:
+        return "⏹️ interrupted"
     if result.skipped:
         return "⏭️ skipped"
     if result.setup_failed:
@@ -154,6 +156,7 @@ def write_summary(
     errors: dict[str, str],
     version_source: str | None,
     wall_clock_time: float,
+    interrupted: bool = False,
 ) -> None:
     """Append the run's results to ``$GITHUB_STEP_SUMMARY``, if there is one.
 
@@ -164,6 +167,7 @@ def write_summary(
         errors: Package name -> why it could not run, for those that did not
         version_source: Where the matrix came from
         wall_clock_time: The run's elapsed time
+        interrupted: Whether Ctrl-C, SIGTERM or SIGHUP stopped the run
     """
     target = os.environ.get("GITHUB_STEP_SUMMARY")
     if not _enabled or not target:
@@ -172,6 +176,8 @@ def write_summary(
     all_results = [r for results in packages.values() for r in results.values()]
     passed = sum(1 for r in all_results if r.success)
     lines = ["## testudos", ""]
+    if interrupted:
+        lines += ["**Interrupted**: these are the results from before the run was stopped.", ""]
     lines.append(
         f"**{passed}/{len(all_results)} passed** in {wall_clock_time:.1f}s"
         + (f" · matrix from `{version_source}`" if version_source else "")

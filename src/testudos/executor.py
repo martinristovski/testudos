@@ -62,6 +62,9 @@ StatusCallback: TypeAlias = Callable[[str, "TestStatus", "TestResult | None"], N
 # Return code recorded for a version that fail-fast prevented from running.
 SKIPPED_RETURN_CODE = -2
 
+# Return code recorded for a version an interrupt stopped before it finished.
+INTERRUPTED_RETURN_CODE = -3
+
 # Ceiling used when nothing else says how many uv processes a run may have in
 # flight, and the machine will not say how many CPUs it has.
 FALLBACK_MAX_CONCURRENCY = 4
@@ -506,6 +509,9 @@ class TestResult:
             install the environment, so no test ran
         junit_xml: Where this version's JUnit XML report was written, when
             one was asked for
+        interrupted: True when Ctrl-C, SIGTERM or SIGHUP stopped the run
+            before this version finished. Such a version is also ``skipped``:
+            it reached no verdict, so counts treat it as one that did not run.
     """
 
     # Not a test class, whatever pytest makes of the name. See TestStatus.
@@ -522,6 +528,7 @@ class TestResult:
     setup_duration: float | None = None
     setup_failed: bool = False
     junit_xml: str | None = None
+    interrupted: bool = False
 
     @property
     def output_truncated(self) -> bool:
@@ -1827,6 +1834,18 @@ async def run_tests_parallel_async(
         results[version] = result
 
     return results
+
+
+def interrupted_result(version: str) -> TestResult:
+    """The result recorded for a version an interrupt stopped before it finished."""
+    return TestResult(
+        version=version,
+        success=False,
+        return_code=INTERRUPTED_RETURN_CODE,
+        skipped=True,
+        interrupted=True,
+        error="Interrupted before this version finished",
+    )
 
 
 def _record_skipped(

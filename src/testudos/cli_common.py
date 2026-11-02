@@ -28,12 +28,13 @@ from testudos.versions import VersionDataUnavailableError, VersionResolutionErro
 # outage, page whoever owns the configuration, mark a job errored rather than
 # failed.
 EXIT_OK = 0
-# Tests failed, or the coverage threshold was missed.
+# Tests failed, an environment could not be set up, or the coverage threshold
+# was missed.
 EXIT_FAILED = 1
 # Ctrl-C, SIGTERM or SIGHUP stopped the run.
 EXIT_INTERRUPTED = 2
 # testudos could not run: uv or coverage missing, no version data in strict
-# mode, an environment that uv could not install, an unwritable --output.
+# mode, an unwritable --output, a crash.
 EXIT_ERROR = 3
 # The command line or a configuration is wrong: an unknown option or value,
 # an invalid [tool.testudos], a requires-python nothing satisfies.

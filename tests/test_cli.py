@@ -15,7 +15,7 @@ from testudos import ui
 from testudos.cli import app
 from testudos.config import TestudosConfig
 from testudos.coverage import CoverageResult, CoverageSummary
-from testudos.executor import TestResult
+from testudos.executor import TestResult, TestStatus
 from testudos.runner import RunPlan, TestRunner
 from testudos.versions import (
     FetchError,
@@ -2548,7 +2548,8 @@ class TestExitCodes:
 
         assert result.exit_code == 2
 
-    def test_a_setup_failure_alone_is_three(self, temp_project, mock_runner):
+    def test_a_setup_failure_alone_is_one(self, temp_project, mock_runner):
+        """A setup failure is almost always the project's own doing (#247)."""
         mock_runner.run.return_value = {
             "3.11": TestResult("3.11", success=True, return_code=0),
             "3.12": TestResult("3.12", success=False, return_code=2, setup_failed=True),
@@ -2560,7 +2561,7 @@ class TestExitCodes:
         ):
             result = runner.invoke(app, ["run", str(temp_project)])
 
-        assert result.exit_code == 3
+        assert result.exit_code == 1
 
     def test_a_test_failure_wins_over_a_setup_failure(self, temp_project, mock_runner):
         mock_runner.run.return_value = {
@@ -2724,3 +2725,94 @@ class TestChangedSinceReasons:
 
         payload = json.loads(result.stdout)
         assert payload["affected_by"] == {str(temp_project.resolve()): "src/a.py changed"}
+
+
+class TestAnInterruptedRunReportsWhatFinished:
+    """An interrupt keeps the versions that finished, and says so (#248)."""
+
+    @staticmethod
+    def _finish_one_then_interrupt(_options, on_status_change=None):
+        result = TestResult("3.11", success=True, return_code=0, duration=1.0)
+        if on_status_change is not None:
+            on_status_change("3.11", TestStatus.PASSED, result)
+        raise KeyboardInterrupt
+
+    def test_the_json_document_accounts_for_every_version(self, temp_project, mock_runner):
+        mock_runner.run.side_effect = self._finish_one_then_interrupt
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--format", "json"])
+
+        assert result.exit_code == 2
+        payload = json.loads(result.stdout)
+        assert payload["interrupted"] is True
+        assert payload["results"]["3.11"]["success"] is True
+        assert payload["results"]["3.12"]["interrupted"] is True
+
+    def test_the_table_shows_it(self, temp_project, mock_runner):
+        mock_runner.run.side_effect = self._finish_one_then_interrupt
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project)])
+
+        assert result.exit_code == 2
+        out = strip_ansi(result.stdout)
+        assert "PASSED" in out and "INTERRUPTED" in out
+
+    def test_every_version_gets_a_junit_report(self, temp_project, mock_runner):
+        mock_runner.run.side_effect = self._finish_one_then_interrupt
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(
+                app, ["run", str(temp_project), "--junit-xml", ".testudos/junit"]
+            )
+
+        assert result.exit_code == 2
+        report = (temp_project / ".testudos" / "junit" / "3.12.xml").read_text()
+        assert "<skipped" in report and "Interrupted" in report
+
+    def test_a_workspace_reports_what_finished(self, tmp_path):
+        paths = []
+        for name in ("alpha", "beta"):
+            pkg = tmp_path / name
+            pkg.mkdir()
+            (pkg / "pyproject.toml").write_text(
+                f'[project]\nname = "{name}"\nversion = "0"\nrequires-python = ">=3.11"\n'
+            )
+            paths.append(pkg)
+
+        async def run_async(options=None, on_status_change=None, limiter=None):
+            if on_status_change is not None:
+                on_status_change(
+                    "3.11", TestStatus.PASSED, TestResult("3.11", success=True, return_code=0)
+                )
+            raise KeyboardInterrupt
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.runner.TestRunner.run_async", side_effect=run_async),
+        ):
+            result = runner.invoke(
+                app,
+                [
+                    *("run", "--package", str(paths[0]), "--package", str(paths[1])),
+                    *("-p", "3.11", "-p", "3.12", "--no-parallel-packages", "--format", "json"),
+                ],
+            )
+
+        assert result.exit_code == 2
+        payload = json.loads(result.stdout)
+        assert payload["interrupted"] is True
+        alpha = payload["packages"]["alpha"]["results"]
+        assert alpha["3.11"]["success"] is True
+        assert alpha["3.12"]["interrupted"] is True
+        assert all(r["interrupted"] for r in payload["packages"]["beta"]["results"].values())
