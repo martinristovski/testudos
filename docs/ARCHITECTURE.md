@@ -380,6 +380,13 @@ default action for `SIGTERM` ended testudos at once and orphaned every running
 suite -- the signal a cancelled CI job, `docker stop` and `timeout(1)` send.
 A signal that is already ignored (`SIGHUP` under `nohup`) is left ignored.
 
+Both executors also guard the moment of spawning. The child is forked before
+`Popen()` or `create_subprocess_exec()` hands it back, so an interrupt raised
+in between would leave a running tree with no handle to stop it by. The sync
+path spawns inside `tools.deferring_interrupts()`, which holds `SIGINT` back
+until `proc` is bound; the async path shields the creation and, if cancelled,
+waits for it and kills what it made (`_terminate_pending_creation()`).
+
 An interrupt does not lose the run. `run_workspace()` records every result as
 its status callback delivers it, because the interrupt unwinds the executors
 and their return values with them; on `KeyboardInterrupt` it builds the

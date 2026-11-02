@@ -46,6 +46,7 @@ from testudos.python_version import InvalidPythonVersionError, PythonVersion
 from testudos.tools import (
     START_NEW_SESSION,
     TERMINATE_GRACE_PERIOD,
+    deferring_interrupts,
     first_signal,
     group_of,
     signal_group,
@@ -1550,21 +1551,27 @@ def _run_process(
     # _decoded() replaces such bytes, as the async path does, and keeps
     # pytest's \r progress rewrites intact, so captured text is the same
     # with or without --parallel.
+    #
+    # The spawn is inside the try, and holds an interrupt back until `proc` is
+    # bound: Popen() forks before it returns, and a KeyboardInterrupt raised in
+    # that window would leave a child leading its own session with no handle
+    # to stop it by.
+    proc: subprocess.Popen[bytes] | None = None
     try:
-        proc = subprocess.Popen(
-            cmd,
-            stdout=pipe,
-            stderr=pipe,
-            cwd=cwd,
-            env=env,
-            start_new_session=START_NEW_SESSION,
-        )
+        with deferring_interrupts():
+            proc = subprocess.Popen(
+                cmd,
+                stdout=pipe,
+                stderr=pipe,
+                cwd=cwd,
+                env=env,
+                start_new_session=START_NEW_SESSION,
+            )
+        out_bytes, err_bytes = proc.communicate(timeout=timeout)
     except FileNotFoundError:
         return _Outcome(-1, None, None, time.monotonic() - start_time, missing=True)
-
-    try:
-        out_bytes, err_bytes = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
+        assert proc is not None  # only communicate() times out
         # Measured before termination: the grace period is time spent stopping
         # the run, not running it, and reporting 310s against a 300s timeout
         # reads as a contradiction in the results table.
@@ -1589,7 +1596,8 @@ def _run_process(
         # The child leads its own session, so Ctrl-C at the terminal does not
         # reach it. Forward the interrupt to the tree, so the suite shuts
         # itself down as it would on Ctrl-C.
-        _terminate_process_group(proc, interrupted=True)
+        if proc is not None:
+            _terminate_process_group(proc, interrupted=True)
         raise
 
     return _Outcome(

@@ -29,6 +29,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -589,6 +590,58 @@ class TestTerminationSignalsStopTheRun:
                 assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
         finally:
             signal.signal(signal.SIGHUP, previous)
+
+
+class TestAnInterruptDuringTheSpawn:
+    """An interrupt landing inside Popen() still stops the tree it started.
+
+    Popen() forks before it returns. Under load the suite can be running before
+    it does, so a SIGTERM sent then (a cancelled CI job) raised inside it, and
+    the child, leading its own session, was left with no handle to stop it by.
+    """
+
+    def test_the_tree_is_still_killed(self, tmp_path: Path, stub_uv: StubFactory):
+        from testudos.executor import _run_process
+
+        marker = stub_uv(UV_WAITS)
+        real_popen = subprocess.Popen
+
+        def popen_then_interrupt(*args: object, **kwargs: object) -> object:
+            proc = real_popen(*args, **kwargs)  # type: ignore[call-overload]
+            deadline = time.monotonic() + 30
+            while not marker.exists():
+                assert time.monotonic() < deadline, "the stub never ran"
+                time.sleep(0.05)
+            signal.raise_signal(signal.SIGINT)
+            return proc
+
+        with (
+            patch("testudos.executor.subprocess.Popen", popen_then_interrupt),
+            pytest.raises(KeyboardInterrupt),
+        ):
+            _run_process(["uv", "run"], tmp_path, None, capture=True)
+
+        assert_tree_is_dead(marker)
+
+    def test_the_interrupt_waits_for_the_block(self):
+        from testudos.tools import deferring_interrupts
+
+        reached = False
+        with pytest.raises(KeyboardInterrupt):
+            with deferring_interrupts():
+                signal.raise_signal(signal.SIGINT)
+                reached = True
+
+        assert reached
+        assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+
+    def test_nothing_is_raised_without_an_interrupt(self):
+        from testudos.tools import deferring_interrupts
+
+        with deferring_interrupts():
+            pass
+
+        assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
 
 
 def _setup_stub(probe: str, run: str) -> str:
