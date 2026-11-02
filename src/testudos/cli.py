@@ -274,6 +274,7 @@ def _select_packages(
     changed_since: str | None,
     json_mode: bool,
     output: Path | None,
+    exclude: list[str] | None = None,
 ) -> tuple[list[Path], list[Path], dict[Path, str]]:
     """The packages a command works on: discovered or named, then narrowed.
 
@@ -292,7 +293,7 @@ def _select_packages(
     # is what `testudos run . --package ./other` means. The same directory
     # named twice is one package.
     if discover:
-        discovered_config = WorkspaceConfig.auto_discover(path)
+        discovered_config = WorkspaceConfig.auto_discover(path, exclude_patterns=exclude)
         if not discovered_config.packages:
             fail(
                 f"No packages found under {path}",
@@ -361,6 +362,15 @@ def run(
             help="Auto-discover and test all packages (directories with pyproject.toml) under path",
         ),
     ] = False,
+    exclude: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--exclude",
+            "-x",
+            help="With --discover, a path glob (relative to path) for directories that are "
+            "not packages: fixtures, examples, templates (repeatable)",
+        ),
+    ] = None,
     python: Annotated[
         list[str] | None,
         typer.Option(
@@ -850,6 +860,7 @@ def run(
         changed_since=changed_since,
         json_mode=json_mode,
         output=output,
+        exclude=exclude,
     )
     if changed_since:
         if not paths:
@@ -948,6 +959,15 @@ def plan(
         bool,
         typer.Option("--discover", "-d", help="Discover every package under path"),
     ] = False,
+    exclude: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--exclude",
+            "-x",
+            help="With --discover, a path glob (relative to path) for directories that are "
+            "not packages: fixtures, examples, templates (repeatable)",
+        ),
+    ] = None,
     changed_since: Annotated[
         str | None,
         typer.Option(
@@ -1027,6 +1047,7 @@ def plan(
         changed_since=changed_since,
         json_mode=True,
         output=None,
+        exclude=exclude,
     )
 
     # (name, path, versions) for each package, in workspace order.

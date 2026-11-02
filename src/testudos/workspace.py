@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
-from testudos.config import ConfigValidationError, change_rules
+from testudos.config import ConfigValidationError, change_rules, workspace_table
 from testudos.python_version import version_sort_key
 from testudos.ui import print_debug
 
@@ -268,6 +268,80 @@ class WorkspaceResult:
         }
 
 
+# Directories never searched for packages when walking the tree.
+_NOT_SEARCHED = {".git", ".hg", ".svn", "node_modules", "venv", ".venv", "__pycache__"}
+
+
+def _workspace_globs(root: Path) -> tuple[list[str], list[str]]:
+    """``members`` and ``exclude`` from the root's workspace definition, if any."""
+    data = _read_pyproject(root)
+    tool = data.get("tool")
+    tool = tool if isinstance(tool, dict) else {}
+    for table in (
+        (tool.get("uv") or {}).get("workspace") if isinstance(tool.get("uv"), dict) else None,
+        (tool.get("testudos") or {}).get("workspace")
+        if isinstance(tool.get("testudos"), dict)
+        else None,
+    ):
+        if isinstance(table, dict) and table.get("members"):
+            globs = workspace_table(
+                {k: table.get(k, []) for k in ("members", "exclude") if k in table}
+            )
+            return globs["members"], globs["exclude"]
+    return [], []
+
+
+def _members(root: Path, members: list[str]) -> list[Path]:
+    """The directories a workspace's member globs name that hold a pyproject.toml."""
+    found = [root]
+    for pattern in members:
+        found += [d for d in root.glob(pattern) if (d / "pyproject.toml").is_file()]
+    return [d.resolve() for d in found]
+
+
+def _hidden_or_noise(relative_parts: tuple[str, ...]) -> bool:
+    return any(part.startswith(".") or part in _NOT_SEARCHED for part in relative_parts)
+
+
+def _git_package_dirs(root: Path) -> list[Path] | None:
+    """Directories with a pyproject.toml git tracks or would track, or None outside git."""
+    try:
+        listed = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard"],
+            capture_output=True,
+            text=True,
+            timeout=_GIT_TIMEOUT,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    directories = [root]
+    for name in listed.splitlines():
+        relative = Path(name)
+        if relative.name != "pyproject.toml" or _hidden_or_noise(relative.parent.parts):
+            continue
+        if (root / relative).is_file():
+            directories.append((root / relative).parent.resolve())
+    return directories
+
+
+def _walked_package_dirs(root: Path) -> list[Path]:
+    """Directories with a pyproject.toml, by walking the tree.
+
+    os.walk rather than rglob so an excluded directory is never descended
+    into: a .venv or node_modules can hold more files than the rest of the
+    repository.
+    """
+    directories = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [
+            name for name in dirnames if not name.startswith(".") and name not in _NOT_SEARCHED
+        ]
+        if "pyproject.toml" in filenames:
+            directories.append(Path(dirpath).resolve())
+    return directories
+
+
 def _disambiguate_names(packages: list[PackageSpec]) -> None:
     """Give packages that share a name a distinguishable one.
 
@@ -385,14 +459,20 @@ class WorkspaceConfig:
         parallel: bool = True,
         max_workers: int | None = None,
     ) -> WorkspaceConfig:
-        """Auto-discover packages in a directory.
+        """Find the packages under a directory.
 
-        Searches for directories containing pyproject.toml files.
-        Excludes common non-package directories like .git, node_modules, etc.
+        The workspace's own definition decides when there is one:
+        ``[tool.uv.workspace]``'s ``members`` and ``exclude`` globs, else
+        ``[tool.testudos.workspace]``'s. Otherwise every directory holding a
+        pyproject.toml is a package, except what git ignores (build output,
+        vendored trees) -- found through ``git ls-files`` inside a repository
+        and by walking the tree outside one. The root counts when it is
+        itself a package. ``exclude_patterns`` are path globs, relative to
+        the root, that apply whichever way the packages were found.
 
         Args:
             root: Root directory to search
-            exclude_patterns: Additional directory names to exclude
+            exclude_patterns: Path globs for directories that are not packages
             parallel: Whether to run packages in parallel
             max_workers: Maximum concurrent packages
 
@@ -400,32 +480,28 @@ class WorkspaceConfig:
             WorkspaceConfig with discovered packages
         """
         root = root.resolve()
-        exclude = {".git", ".hg", ".svn", "node_modules", "venv", ".venv", "__pycache__"}
-        if exclude_patterns:
-            exclude.update(exclude_patterns)
+        members, excluded = _workspace_globs(root)
+        excluded = [*excluded, *(exclude_patterns or [])]
+        directories = (
+            _members(root, members)
+            if members
+            else _git_package_dirs(root) or _walked_package_dirs(root)
+        )
+        rules = [glob_regex(pattern) for pattern in excluded]
 
         packages: list[PackageSpec] = []
-        # os.walk rather than rglob so an excluded directory is never
-        # descended into: a .venv or node_modules can hold more files than
-        # the rest of the repository.
-        for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = [
-                name for name in dirnames if not name.startswith(".") and name not in exclude
-            ]
-            if "pyproject.toml" not in filenames:
+        for directory in sorted(set(directories)):
+            if directory == root:
+                # The root counts when it is itself a package: a single-package
+                # repository has nothing else to find, and a monorepo whose
+                # root is also distributable would otherwise leave it untested.
+                if _declares_a_package(root / "pyproject.toml"):
+                    packages.append(PackageSpec(path=root))
                 continue
-
-            pkg_dir = Path(dirpath)
-            # The root counts when it is itself a package: a single-package
-            # repository has nothing else to find, and a monorepo whose root
-            # is also distributable would otherwise leave it untested.
-            if pkg_dir == root and not _declares_a_package(pkg_dir / "pyproject.toml"):
+            relative = directory.relative_to(root).as_posix()
+            if _matches(rules, relative):
                 continue
-
-            packages.append(PackageSpec(path=pkg_dir))
-
-        # Sort by path for consistent ordering
-        packages.sort(key=lambda p: p.path)
+            packages.append(PackageSpec(path=directory))
 
         return cls(
             packages=packages,

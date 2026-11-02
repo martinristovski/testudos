@@ -561,9 +561,18 @@ adds `ignore` and `global` globs, gitignore-flavoured (`glob_regex()`), and
 the JSON's `affected_by`. The packages left out travel in
 `WorkspaceRequest.not_affected` to the header and the JSON.
 
-`--discover` walks with `os.walk` and prunes the noise directories out of
-`dirnames` in place, so an excluded tree is never descended into rather than
-walked in full and filtered afterwards.
+`--discover` asks the workspace first: `[tool.uv.workspace]` members and
+excludes, else `[tool.testudos.workspace]`'s. Without a definition it lists
+`pyproject.toml` files through `git ls-files --cached --others
+--exclude-standard`, so ignored trees are skipped, and outside a repository it
+walks with `os.walk`, pruning the noise directories out of `dirnames` in place
+so an excluded tree is never descended into. `--exclude` globs apply in every
+mode.
+
+A package inherits the `[tool.testudos]` of the nearest directory above it whose
+`pyproject.toml` declares a workspace (`config.find_workspace_root()`); its own
+keys replace the root's, and `workspace` and `changed-since` are not inherited.
+The declaration is required so an unrelated parent cannot reach in (#257).
 
 The root is included when its own `pyproject.toml` declares a
 package -- a `[project]` or `[tool.poetry]` table -- and skipped when it

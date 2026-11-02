@@ -87,6 +87,11 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
         False,
         "timeout in seconds for each version's setup (default 900)",
     ),
+    "workspace": (
+        dict,
+        False,
+        "a table: 'members' and 'exclude' globs naming the workspace's packages",
+    ),
     "changed-since": (
         dict,
         False,
@@ -149,6 +154,21 @@ def _type_names(expected_type: type | tuple[type, ...]) -> str:
     """Render a schema entry's types the way a person would read them."""
     types = expected_type if isinstance(expected_type, tuple) else (expected_type,)
     return " or ".join("null" if t is type(None) else t.__name__ for t in types)
+
+
+def _testudos_table(data: dict[str, Any], path: Path) -> dict[str, Any]:
+    """The ``[tool.testudos]`` table of a parsed pyproject.toml.
+
+    Checked for shape: ``testudos = "x"`` under ``[tool]`` is valid TOML,
+    and deserves a better error than an AttributeError.
+    """
+    tool = data.get("tool", {})
+    table = tool.get("testudos", {}) if isinstance(tool, dict) else {}
+    if not isinstance(table, dict):
+        raise ConfigValidationError(
+            f"{path}: [tool.testudos] must be a table, got {type(table).__name__}"
+        )
+    return table
 
 
 def validate_config(config: dict[str, Any]) -> list[str]:
@@ -336,6 +356,9 @@ def validate_config(config: dict[str, Any]) -> list[str]:
         if key == "changed-since":
             change_rules(value)
 
+        if key == "workspace":
+            workspace_table(value)
+
         if key == "allow-failure" and not all(
             isinstance(v, str)
             and (v in ("prerelease", "freethreaded") or _is_valid_version_string(v))
@@ -400,6 +423,75 @@ def change_rules(table: object) -> dict[str, list[str]]:
             )
         rules[key] = list(value)
     return rules
+
+
+WORKSPACE_KEYS = ("members", "exclude")
+
+
+def workspace_table(table: object) -> dict[str, list[str]]:
+    """Validate ``[tool.testudos.workspace]`` and return its globs.
+
+    Raises:
+        ConfigValidationError: If the table or a list has the wrong shape
+    """
+    if not isinstance(table, dict):
+        raise ConfigValidationError(
+            f"[tool.testudos.workspace] must be a table, got {type(table).__name__}"
+        )
+    unknown = sorted(set(table) - set(WORKSPACE_KEYS))
+    if unknown:
+        raise ConfigValidationError(
+            f"Unknown key in [tool.testudos.workspace]: {', '.join(unknown)}. "
+            f"Valid keys are: {', '.join(WORKSPACE_KEYS)}"
+        )
+    out: dict[str, list[str]] = {}
+    for key in WORKSPACE_KEYS:
+        value = table.get(key, [])
+        if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+            raise ConfigValidationError(
+                f"[tool.testudos.workspace] {key} must be a list of path globs, got {value!r}"
+            )
+        out[key] = list(value)
+    return out
+
+
+# Tables of a workspace root's [tool.testudos] that describe the workspace
+# rather than a package, so its members do not inherit them.
+_NOT_INHERITED = frozenset({"workspace", "changed-since"})
+
+
+def _read_toml(path: Path) -> dict[str, Any]:
+    try:
+        with open(path, "rb") as f:
+            return tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+
+
+def declares_workspace(pyproject: dict[str, Any]) -> bool:
+    """Whether a pyproject.toml declares a workspace: uv's, or testudos' own."""
+    tool = pyproject.get("tool")
+    if not isinstance(tool, dict):
+        return False
+    uv = tool.get("uv")
+    testudos = tool.get("testudos")
+    return (isinstance(uv, dict) and isinstance(uv.get("workspace"), dict)) or (
+        isinstance(testudos, dict) and isinstance(testudos.get("workspace"), dict)
+    )
+
+
+def find_workspace_root(package_dir: Path) -> Path | None:
+    """The nearest directory above a package whose pyproject.toml declares a workspace.
+
+    A package inherits that root's ``[tool.testudos]``. Requiring the
+    declaration keeps an unrelated pyproject.toml further up -- a home
+    directory, an enclosing checkout -- from reaching into the package.
+    """
+    for directory in package_dir.resolve().parents:
+        candidate = directory / "pyproject.toml"
+        if candidate.is_file() and declares_workspace(_read_toml(candidate)):
+            return directory
+    return None
 
 
 # PEP 735 group names and PEP 685 extra names share PEP 508's name rule.
@@ -521,6 +613,10 @@ class TestudosConfig:
     # package, appear once however many packages shared a typo, and vanish
     # under PYTHONWARNINGS=ignore.
     warnings: list[str] = field(default_factory=list, compare=False)
+    # Where inherited settings came from, and which: the workspace root's
+    # [tool.testudos] keys this package does not set itself.
+    inherited_from: Path | None = field(default=None, compare=False)
+    inherited_keys: list[str] = field(default_factory=list, compare=False)
 
     @classmethod
     def from_pyproject(
@@ -548,28 +644,40 @@ class TestudosConfig:
             reads ``warnings``, the way the CLI does before printing them.
         """
         path = Path(path)
-
-        # If file doesn't exist, return defaults
-        if not path.exists():
-            return cls()
-
-        with open(path, "rb") as f:
-            data = tomllib.load(f)
-
-        # Get [tool.testudos] section, or empty dict if not present. Checked
-        # for shape first: `testudos = "x"` under [tool] is valid TOML, and
-        # deserves a better error than an AttributeError.
-        tool = data.get("tool", {})
-        tool_config = tool.get("testudos", {}) if isinstance(tool, dict) else {}
-        if not isinstance(tool_config, dict):
-            raise ConfigValidationError(
-                f"[tool.testudos] must be a table, got {type(tool_config).__name__}"
-            )
+        tool_config: dict[str, Any] = {}
+        if path.exists():
+            with open(path, "rb") as f:
+                tool_config = _testudos_table(tomllib.load(f), path)
 
         # Validate configuration if enabled
         config_warnings: list[str] = []
         if validate and tool_config:
             config_warnings = [f"{path}: {w}" for w in validate_config(tool_config)]
+
+        # A workspace root's settings are its members' defaults; a key the
+        # member sets replaces the root's outright, lists included. The
+        # root's own warnings are reported when it is loaded as itself.
+        inherited_from: Path | None = None
+        inherited_keys: list[str] = []
+        root = find_workspace_root(path.parent)
+        if root is not None:
+            root_path = root / "pyproject.toml"
+            root_config = {
+                k: v
+                for k, v in _testudos_table(_read_toml(root_path), root_path).items()
+                if k not in _NOT_INHERITED
+            }
+            if validate and root_config:
+                try:
+                    validate_config(root_config)
+                except ConfigValidationError as e:
+                    raise ConfigValidationError(f"{root_path}: {e}") from e
+            inherited_keys = sorted(k for k in root_config if k not in tool_config)
+            if inherited_keys:
+                inherited_from = root_path
+                tool_config = {**root_config, **tool_config}
+        if not path.exists() and not tool_config:
+            return cls()
 
         # Convert kebab-case keys to snake_case for Python
         return cls(
@@ -608,4 +716,6 @@ class TestudosConfig:
             no_index=tool_config.get("no-index", False),
             index_strategy=tool_config.get("index-strategy"),
             warnings=config_warnings,
+            inherited_from=inherited_from,
+            inherited_keys=inherited_keys,
         )

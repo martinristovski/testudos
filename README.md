@@ -301,10 +301,24 @@ is already running by the time the first failure is known.
 
 ```bash
 testudos run --package ./pkg1 --package ./pkg2   # explicit packages (-k)
-testudos run ./monorepo --discover               # every dir with a pyproject.toml (-d)
+testudos run ./monorepo --discover               # every package in the workspace (-d)
+testudos run ./monorepo --discover -x 'examples/**'   # leave some out (--exclude)
 testudos run ./pkg1 --package ./pkg2 --package-jobs 2   # cap package concurrency (-J)
 testudos run --package ./pkg1 --package ./pkg2 --no-parallel-packages   # one at a time
 ```
+
+`--discover` takes the workspace's own word for what its packages are:
+`[tool.uv.workspace]`'s `members` and `exclude`, or, for a monorepo uv does not
+manage, the same two globs under `[tool.testudos.workspace]`. Without either,
+every directory holding a `pyproject.toml` is a package except what git ignores
+(build output, vendored trees). `--exclude` adds globs, relative to the root,
+for what is not a package -- test fixtures, examples, project templates.
+
+A workspace root's `[tool.testudos]` is its members' defaults: a member
+inherits every setting it does not set itself, and a setting it does set
+replaces the root's outright, lists included. Only a root that declares a
+workspace is inherited from, so an unrelated `pyproject.toml` further up never
+reaches in. `--dry-run` names the inherited settings.
 
 `--package` names the packages to test. The current directory is included
 only when you name it (`testudos run . --package ./other`), so the first
@@ -763,6 +777,11 @@ no-index = false
 index-strategy = "first-index"
 
 # --changed-since rules (read from the repository root's pyproject.toml)
+# The workspace's packages, for a monorepo uv does not manage
+[tool.testudos.workspace]
+members = ["libs/*", "apps/*"]
+exclude = ["libs/legacy"]
+
 [tool.testudos.changed-since]
 ignore = ["*.md", "docs/**"]                  # changes that affect no package
 global = []                                   # changes that affect every package

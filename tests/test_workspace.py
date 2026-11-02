@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
+from testudos.config import ConfigValidationError, TestudosConfig
 from testudos.executor import TestResult
 from testudos.workspace import (
     ChangeDetectionError,
@@ -813,3 +814,105 @@ class TestGlobs:
     )
     def test_matching(self, pattern, path, matches):
         assert bool(glob_regex(pattern).fullmatch(path)) is matches
+
+
+def _package(directory: Path, name: str, extra: str = "") -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "pyproject.toml").write_text(f'[project]\nname = "{name}"\n{extra}')
+    return directory
+
+
+class TestDiscoveryFollowsTheWorkspace:
+    """--discover takes the workspace's own word for what its packages are (#257)."""
+
+    def test_uv_workspace_members_and_excludes(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.uv.workspace]\nmembers = ["packages/*"]\nexclude = ["packages/legacy"]\n'
+        )
+        _package(tmp_path / "packages" / "a", "a")
+        _package(tmp_path / "packages" / "legacy", "legacy")
+        _package(tmp_path / "tests" / "fixtures" / "sample", "sample")
+
+        names = [p.display_name for p in WorkspaceConfig.auto_discover(tmp_path).packages]
+
+        assert names == ["a"]
+
+    def test_testudos_workspace_for_a_non_uv_monorepo(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.testudos.workspace]\nmembers = ["libs/*", "apps/*"]\n'
+        )
+        _package(tmp_path / "libs" / "core", "core")
+        _package(tmp_path / "apps" / "web", "web")
+        _package(tmp_path / "examples" / "demo", "demo")
+
+        names = [p.display_name for p in WorkspaceConfig.auto_discover(tmp_path).packages]
+
+        assert names == ["web", "core"]
+
+    def test_exclude_patterns_apply_without_a_workspace(self, tmp_path):
+        _package(tmp_path / "libs" / "core", "core")
+        _package(tmp_path / "templates" / "starter", "starter")
+
+        config = WorkspaceConfig.auto_discover(tmp_path, exclude_patterns=["templates/**"])
+
+        assert [p.display_name for p in config.packages] == ["core"]
+
+    @pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+    def test_git_ignored_directories_are_not_packages(self, tmp_path):
+        _package(tmp_path / "libs" / "core", "core")
+        _package(tmp_path / "build" / "generated", "generated")
+        (tmp_path / ".gitignore").write_text("build/\n")
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+
+        names = [p.display_name for p in WorkspaceConfig.auto_discover(tmp_path).packages]
+
+        assert names == ["core"]
+
+
+class TestMembersInheritTheRootsSettings:
+    """A workspace root's [tool.testudos] is its members' defaults (#257)."""
+
+    def _workspace(self, tmp_path, member_extra=""):
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.uv.workspace]\nmembers = ["libs/*"]\n'
+            '[tool.testudos]\ntest-args = ["-v"]\ntimeout = 600\nlocked = true\n'
+            '[tool.testudos.changed-since]\nignore = ["*.md"]\n'
+        )
+        return _package(tmp_path / "libs" / "a", "a", member_extra)
+
+    def test_a_member_inherits_what_it_does_not_set(self, tmp_path):
+        member = self._workspace(tmp_path)
+
+        config = TestudosConfig.from_pyproject(member / "pyproject.toml")
+
+        assert config.test_args == ["-v"]
+        assert config.timeout == 600
+        assert config.locked is True
+        assert config.inherited_from == tmp_path / "pyproject.toml"
+        assert config.inherited_keys == ["locked", "test-args", "timeout"]
+
+    def test_a_members_own_key_replaces_the_roots_lists_included(self, tmp_path):
+        member = self._workspace(tmp_path, '[tool.testudos]\ntest-args = ["-x"]\n')
+
+        config = TestudosConfig.from_pyproject(member / "pyproject.toml")
+
+        assert config.test_args == ["-x"]
+        assert "test-args" not in config.inherited_keys
+
+    def test_nothing_is_inherited_without_a_workspace(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text("[tool.testudos]\ntimeout = 600\n")
+        member = _package(tmp_path / "libs" / "a", "a")
+
+        config = TestudosConfig.from_pyproject(member / "pyproject.toml")
+
+        assert config.timeout is None
+        assert config.inherited_from is None
+
+    def test_a_broken_root_names_the_root(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.uv.workspace]\nmembers = ["libs/*"]\n[tool.testudos]\ntimeout = "soon"\n'
+        )
+        member = _package(tmp_path / "libs" / "a", "a")
+
+        with pytest.raises(ConfigValidationError, match=str(tmp_path / "pyproject.toml")):
+            TestudosConfig.from_pyproject(member / "pyproject.toml")
