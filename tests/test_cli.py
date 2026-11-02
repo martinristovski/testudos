@@ -2584,3 +2584,24 @@ class TestExitCodes:
         assert exit_code_for(VersionDataUnavailableError("x")) == 3
         assert exit_code_for(RuntimeError("x")) == 3
         assert exit_code_for(None) == 3
+
+
+class TestChangedSince:
+    """Nothing affected is a successful run with nothing to do (#225)."""
+
+    def test_nothing_affected_exits_zero(self, temp_project):
+        with patch("testudos.cli.changed_packages", return_value=([], [temp_project])):
+            result = runner.invoke(app, ["run", str(temp_project), "--changed-since", "main"])
+
+        assert result.exit_code == 0
+        assert "Nothing affected by changes since main" in strip_ansi(result.stdout)
+
+    def test_nothing_affected_is_a_json_document(self, temp_project):
+        with patch("testudos.cli.changed_packages", return_value=([], [temp_project])):
+            result = runner.invoke(
+                app, ["run", str(temp_project), "--changed-since", "main", "--format", "json"]
+            )
+
+        payload = json.loads(result.stdout)
+        assert payload["success"] is True
+        assert payload["not_affected"] == [str(temp_project)]

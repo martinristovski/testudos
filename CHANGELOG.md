@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.43.0] - 2026-11-02
+
+### Added
+- GitHub Actions integration, on when `GITHUB_ACTIONS=true`: each version's
+  output in a collapsible `::group::`, an `::error` annotation for each failed
+  version, setup failure, timeout or missed coverage threshold (and a
+  `::warning` for each warning), and a results table in
+  `$GITHUB_STEP_SUMMARY`. `--ci-format github|none` overrides the detection
+  (#223). Under `--format json` without `--output`, the workflow commands go to
+  stderr, so stdout stays exactly one JSON document.
+- `--junit-xml DIR` (config `junit-xml`) writes a JUnit XML report per Python
+  version: pytest's own, with a suite named `python-<version>`, and a
+  one-test-case report from testudos for any version pytest did not write one
+  for -- a setup failure, a timeout, a fail-fast skip, a suite that is not
+  pytest. Paths are in the JSON as `junit_xml` (#224).
+- `--changed-since REF` tests only the packages a change since `REF` reaches:
+  those with a changed file, and those that depend on them, transitively. A
+  change outside every package tests all of them. The others are reported as
+  not affected (`not_affected` in JSON), and a run with nothing affected exits
+  0 (#225).
+
 ## [0.42.0] - 2026-11-02
 
 ### Added

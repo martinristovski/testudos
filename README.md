@@ -376,6 +376,48 @@ testudos --no-color run   # disable it
 These are options on `testudos` itself, so they go **before** the subcommand.
 `NO_COLOR` and `FORCE_COLOR` are respected too.
 
+### Running in CI
+
+On GitHub Actions (`GITHUB_ACTIONS=true`, which the runner sets) testudos also
+writes what GitHub reads from a job:
+
+- each version's output inside a `::group::`, so the log folds to one line
+  per version;
+- an `::error` annotation for each failed version, setup failure, timeout or
+  missed coverage threshold, and a `::warning` for each warning (a fallback
+  matrix, an unknown config key) -- these show on the run's summary page and
+  the pull request's checks;
+- a results table appended to `$GITHUB_STEP_SUMMARY`.
+
+`--ci-format github` turns this on anywhere, `--ci-format none` turns it off.
+
+```bash
+testudos run --junit-xml .testudos/junit     # a JUnit XML report per version
+```
+
+For pytest, each version writes `.testudos/junit/<version>.xml` itself, with a
+suite named `python-<version>`, which test-report actions and GitLab or Jenkins
+read. A version pytest did not write one for -- its setup failed, it timed out,
+fail-fast skipped it, or the suite is not pytest -- gets a one-test-case report
+from testudos, so no version is missing. A relative directory is inside each
+package; an absolute one gets a subdirectory per package. The paths are in the
+JSON as `"junit_xml"`.
+
+In a monorepo, test only what a change reaches:
+
+```bash
+testudos run --discover --changed-since origin/main
+```
+
+A package is tested when a file inside it changed since the branch left
+`origin/main` (committed, uncommitted or untracked), or when it depends on one
+that did -- through `[project].dependencies`, optional dependencies, dependency
+groups or `[tool.uv.sources]` -- directly or through other packages. A change
+outside every package (a root lockfile, CI configuration) tests all of them.
+The rest are listed as not affected, and as `"not_affected"` in JSON; with
+nothing affected the run exits 0. It needs the ref's history:
+`actions/checkout` with `fetch-depth: 0`.
+
 ### Exit codes
 
 | Code | Meaning |
@@ -445,6 +487,7 @@ frozen = false                                # use uv.lock without checking it
 exclude-newer = "2026-10-01"                  # ignore releases after this date
 
 # How to run it
+junit-xml = ".testudos/junit"                 # a JUnit XML report per version
 parallel = false
 max-jobs = 4
 max-concurrency = 8                           # uv processes at once (default: CPUs)

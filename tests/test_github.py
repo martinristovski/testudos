@@ -1,0 +1,207 @@
+"""Tests for the GitHub Actions integration (#223)."""
+
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from typer.testing import CliRunner
+
+from testudos import github
+from testudos.cli import app
+from testudos.coverage import CoverageResult, CoverageSummary
+from testudos.executor import TestResult
+
+runner = CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def github_off():
+    """Leave the process-wide switch as every other test expects it."""
+    yield
+    github.configure("none")
+
+
+class TestSwitch:
+    def test_auto_follows_the_runner(self, monkeypatch):
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+        github.configure("auto")
+        assert github.enabled()
+
+        monkeypatch.delenv("GITHUB_ACTIONS")
+        github.configure("auto")
+        assert not github.enabled()
+
+    def test_explicit_values_win(self, monkeypatch):
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+        github.configure("none")
+        assert not github.enabled()
+
+        monkeypatch.delenv("GITHUB_ACTIONS")
+        github.configure("github")
+        assert github.enabled()
+
+
+class TestWorkflowCommands:
+    def test_messages_and_properties_are_escaped(self, capsys):
+        github.configure("github")
+
+        github.annotate("error", "a: b, c", "50%\nnext")
+
+        assert capsys.readouterr().out == "::error title=a%3A b%2C c::50%25%0Anext\n"
+
+    def test_groups(self, capsys):
+        github.configure("github")
+
+        github.start_group("Python 3.12")
+        github.end_group()
+
+        assert capsys.readouterr().out == "::group::Python 3.12\n::endgroup::\n"
+
+    def test_nothing_when_off(self, capsys):
+        github.configure("none")
+
+        github.start_group("x")
+        github.annotate("error", "t", "m")
+        github.annotate_results({"3.12": TestResult("3.12", success=False, return_code=1)})
+
+        assert capsys.readouterr().out == ""
+
+
+class TestResultAnnotations:
+    def test_failures_setup_failures_and_timeouts(self, capsys):
+        github.configure("github")
+
+        github.annotate_results(
+            {
+                "3.11": TestResult("3.11", success=True, return_code=0),
+                "3.12": TestResult("3.12", success=False, return_code=1, duration=4.2),
+                "3.13": TestResult(
+                    "3.13",
+                    success=False,
+                    return_code=2,
+                    setup_failed=True,
+                    error="Setup failed: uv could not provide Python 3.13\nmore",
+                ),
+                "3.14": TestResult(
+                    "3.14", success=False, return_code=-1, error="Test timed out after 60 seconds"
+                ),
+                "3.15": TestResult("3.15", success=False, return_code=-2, skipped=True),
+            },
+            package="pkg-a",
+        )
+
+        lines = capsys.readouterr().out.splitlines()
+        assert lines == [
+            "::error title=pkg-a Python 3.12 failed::exit code 1 after 4.2s",
+            "::error title=pkg-a Python 3.13%3A setup failed::"
+            "Setup failed: uv could not provide Python 3.13",
+            "::error title=pkg-a Python 3.14 failed::Test timed out after 60 seconds",
+        ]
+
+    def test_coverage(self, capsys):
+        github.configure("github")
+
+        github.annotate_coverage(CoverageResult(success=False, error="72.0% is below 80%"))
+
+        assert capsys.readouterr().out == "::error title=Coverage::72.0%25 is below 80%25\n"
+
+
+class TestStepSummary:
+    def test_written_when_the_runner_provides_a_file(self, tmp_path, monkeypatch):
+        summary = tmp_path / "summary.md"
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+        github.configure("github")
+
+        github.write_summary(
+            {
+                "pkg-a": {
+                    "3.12": TestResult(
+                        "3.12", success=True, return_code=0, duration=1.5, python="3.12.11"
+                    )
+                },
+                "pkg-b": {"3.12": TestResult("3.12", success=False, return_code=1)},
+            },
+            single=False,
+            coverage={
+                "pkg-a": CoverageResult(
+                    success=True,
+                    summary=CoverageSummary(covered_lines=9, total_lines=10, percent_covered=90.0),
+                )
+            },
+            errors={"pkg-c": "Configuration 'timeout' has wrong type"},
+            version_source="api",
+            wall_clock_time=3.0,
+        )
+
+        text = summary.read_text()
+        assert "**1/2 passed** in 3.0s · matrix from `api`" in text
+        assert "| pkg-a | 3.12 (3.12.11) | ✅ passed | 1.5s |" in text
+        assert "| pkg-b | 3.12 | ❌ failed (exit 1) | – |" in text
+        assert "| pkg-c | – | ❌ not run: Configuration 'timeout' has wrong type | – |" in text
+        assert "| pkg-a | 90.0% (9/10 lines) | ✅ |" in text
+
+    def test_no_file_no_summary(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+        github.configure("github")
+
+        github.write_summary(
+            {}, single=True, coverage={}, errors={}, version_source=None, wall_clock_time=0
+        )
+
+
+class TestTheRunWritesThem:
+    def test_a_failing_run_on_github_actions(self, tmp_path, monkeypatch):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.11"\n'
+        )
+        summary = tmp_path / "summary.md"
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+
+        def fake_run(self, options=None, on_status_change=None):
+            return {"3.12": TestResult("3.12", success=False, return_code=1, duration=2.0)}
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.runner.TestRunner.run", fake_run),
+        ):
+            result = runner.invoke(app, ["run", str(tmp_path), "-p", "3.12"])
+
+        assert result.exit_code == 1
+        assert "::error title=Python 3.12 failed::exit code 1 after 2.0s" in result.stdout
+        assert "| 3.12 | ❌ failed (exit 1) | 2.0s |" in summary.read_text()
+
+    def test_an_unknown_ci_format_is_a_usage_error(self, tmp_path):
+        result = runner.invoke(app, ["run", str(tmp_path), "--ci-format", "gitlab"])
+
+        assert result.exit_code == 4
+
+
+def test_module_is_stdlib_and_core_only():
+    """No HTTP, no token: GitHub reads plain text."""
+    source = Path(github.__file__).read_text()
+    assert "import httpx" not in source and "urllib" not in source
+
+
+class TestJsonStaysJsonOnGitHub:
+    """--format json on a runner: commands go to stderr, stdout is the document."""
+
+    def test_annotations_do_not_corrupt_the_document(self, tmp_path, monkeypatch):
+        import json
+
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.11"\n'
+        )
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+
+        def fake_run(self, options=None, on_status_change=None):
+            return {"3.12": TestResult("3.12", success=False, return_code=1, duration=2.0)}
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.runner.TestRunner.run", fake_run),
+        ):
+            result = runner.invoke(app, ["run", str(tmp_path), "-p", "3.12", "--format", "json"])
+
+        assert json.loads(result.stdout)["success"] is False
+        assert "::error title=Python 3.12 failed::" in result.stderr

@@ -18,6 +18,7 @@ from rich.live import Live
 from rich.table import Table
 from rich.text import Text
 
+from testudos import github
 from testudos.coverage import CoverageSummary
 from testudos.executor import TestResult, TestStatus
 from testudos.python_version import version_sort_key
@@ -648,6 +649,9 @@ def print_warning(message: str) -> None:
         message: Warning message to display
     """
     err_console.print(Text.assemble(("Warning:", "yellow"), " ", message), soft_wrap=True)
+    # On GitHub Actions a warning is an annotation too, on the run's summary
+    # page: a fallback matrix should not need the log opened to be seen.
+    github.annotate("warning", "testudos", message)
 
 
 def display_coverage_summary(summary: CoverageSummary) -> None:

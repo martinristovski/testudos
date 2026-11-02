@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 
-from testudos import versions
+from testudos import github, versions
 from testudos.coverage import _find_coverage
 from testudos.versions import CacheConfig, cache_config_context
 
@@ -133,6 +133,21 @@ def isolated_version_cache(tmp_path_factory: pytest.TempPathFactory) -> Iterator
     )
     with cache_config_context(config):
         yield config
+
+
+@pytest.fixture(autouse=True)
+def no_github_actions(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Run every test as if it were not on GitHub Actions.
+
+    On a runner, GITHUB_ACTIONS turns testudos' workflow commands on and
+    GITHUB_STEP_SUMMARY points at the job's real summary, which a test would
+    then append to. The switch itself is process-wide, so it is reset too.
+    """
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    github.configure("none")
+    yield
+    github.configure("none")
 
 
 @pytest.fixture(autouse=True)

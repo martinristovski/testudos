@@ -9,7 +9,7 @@ runs and knows nothing about how they are displayed.
 
 import asyncio
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NoReturn, TypeAlias
 
@@ -18,7 +18,7 @@ from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
 
-from testudos import ui
+from testudos import github, ui
 from testudos.cli_common import (
     EXIT_ERROR,
     EXIT_FAILED,
@@ -45,8 +45,10 @@ from testudos.executor import (
     TestStatus,
     executed_versions,
     format_seconds,
+    junit_path,
     resolve_flag,
 )
+from testudos.junit import write_fallback_report
 from testudos.multi_runner import MultiPackageRunner
 from testudos.output import (
     SCHEMA_VERSION,
@@ -103,6 +105,9 @@ class WorkspaceRequest:
         single: Show and drive the run as one package rather than a
             workspace -- the CLI sets it when one package was named and
             --discover was not passed
+        changed_since: The git ref --changed-since measured changes from
+        not_affected: Packages left out because no change since that ref
+            reaches them
     """
 
     paths: list[Path]
@@ -120,6 +125,8 @@ class WorkspaceRequest:
     format: str = "text"
     output: Path | None = None
     single: bool = False
+    changed_since: str | None = None
+    not_affected: list[Path] = field(default_factory=list)
 
 
 def _timeout_label(multi_runner: MultiPackageRunner, options: RunOptions) -> str | None:
@@ -351,7 +358,9 @@ def run_workspace(request: WorkspaceRequest) -> None:
                 _display_dry_run(plan)
             if json_mode:
                 write_json_or_exit(
-                    build_dry_run_json(plan, version_source=runner.version_source),
+                    _with_not_affected(
+                        build_dry_run_json(plan, version_source=runner.version_source), request
+                    ),
                     request.output,
                 )
             return
@@ -361,7 +370,10 @@ def run_workspace(request: WorkspaceRequest) -> None:
             _display_multi_package_dry_run(multi_runner, options, plans, version_modes)
         if json_mode:
             write_json_or_exit(
-                _build_multi_package_dry_run_json(multi_runner, options, plans), request.output
+                _with_not_affected(
+                    _build_multi_package_dry_run_json(multi_runner, options, plans), request
+                ),
+                request.output,
             )
         # A plan that could not be built for every package is not a plan.
         if any(package_plan is None for package_plan, _ in plans.values()):
@@ -369,6 +381,11 @@ def run_workspace(request: WorkspaceRequest) -> None:
         return
 
     if not stdout_json:
+        if request.not_affected:
+            print_info(
+                f"[bold]Not affected by changes since {escape(request.changed_since or '')}:"
+                f"[/bold] {escape(', '.join(p.name for p in request.not_affected))}"
+            )
         if single_run is not None:
             _, runner, plan = single_run
             _announce_single(plan, any_coverage, request.verbose, runner.config)
@@ -437,6 +454,37 @@ def run_workspace(request: WorkspaceRequest) -> None:
         if not coverage_result.success:
             coverage_failed = True
 
+    # A JUnit report for every version that ran or was meant to: pytest wrote
+    # its own where it could, and testudos fills in the rest.
+    for pkg_name, pkg_result in workspace_result.package_results.items():
+        junit_dir = options.junit_xml or multi_runner.get_package_config(pkg_name).junit_xml
+        if not junit_dir:
+            continue
+        for version, result in pkg_result.results.items():
+            report = junit_path(pkg_result.package.path, Path(junit_dir).expanduser(), version)
+            if not report.exists():
+                write_fallback_report(report, result)
+            result.junit_xml = str(report)
+
+    # GitHub Actions: annotations for what failed, and the summary table.
+    source = single_run[1].version_source if single_run else multi_runner.version_source
+    for pkg_name, pkg_result in workspace_result.package_results.items():
+        github.annotate_results(pkg_result.results, None if single else pkg_name)
+        if pkg_result.errored:
+            github.annotate("error", f"{pkg_name}: not run", pkg_result.error or "")
+    for pkg_name, coverage_result in package_coverage_results.items():
+        github.annotate_coverage(coverage_result, None if single else pkg_name)
+    github.write_summary(
+        {name: p.results for name, p in workspace_result.package_results.items()},
+        single=single,
+        coverage=package_coverage_results,
+        errors={
+            name: p.error or "" for name, p in workspace_result.package_results.items() if p.errored
+        },
+        version_source=source.value if source else None,
+        wall_clock_time=wall_clock_time,
+    )
+
     if json_mode:
         if single_run is not None:
             only, runner, _ = single_run
@@ -457,10 +505,17 @@ def run_workspace(request: WorkspaceRequest) -> None:
                     name: settings.fail_under for name, settings in package_coverage.items()
                 },
             )
-        write_json_or_exit(payload, request.output)
+        write_json_or_exit(_with_not_affected(payload, request), request.output)
 
     if not workspace_result.all_passed or coverage_failed:
         raise typer.Exit(_run_exit_code(workspace_result, coverage_failed)) from None
+
+
+def _with_not_affected(payload: dict[str, object], request: WorkspaceRequest) -> dict[str, object]:
+    """Add the packages --changed-since left out, when it was given."""
+    if request.changed_since:
+        payload["not_affected"] = [str(p) for p in request.not_affected]
+    return payload
 
 
 def _unplanned_exit_code(multi_runner: MultiPackageRunner, plans: PackagePlans) -> int:
@@ -580,10 +635,12 @@ def _show_failed_output(
             ui.console.print("\n[bold red]Failed test output:[/bold red]")
         for result in failed:
             ui.console.print(f"\n[bold]Python {result.version}:[/bold]")
+            github.start_group(f"Python {result.version} output")
             if result.output:
                 ui.console.print(Text(result.output))
             if result.error:
                 ui.console.print(Text(result.error, style="red"))
+            github.end_group()
         return
 
     for pkg_name, pkg_result in workspace_result.package_results.items():
@@ -592,7 +649,9 @@ def _show_failed_output(
         failed_output = pkg_result.get_failed_output()
         if failed_output:
             ui.console.print(f"\n[bold red]Failed output for {escape(pkg_name)}:[/bold red]")
+            github.start_group(f"{pkg_name} output")
             ui.console.print(Text(failed_output))
+            github.end_group()
 
 
 def _package_plans(
@@ -946,9 +1005,14 @@ def _run_sequential_with_display(
     def on_status_change(version: str, status: TestStatus, result: TestResult | None) -> None:
         nonlocal completed
         if status == TestStatus.RUNNING:
+            # On GitHub Actions the version's streamed output folds into one
+            # line of the log; elsewhere this prints nothing.
+            github.start_group(f"Python {version}")
             if not quiet:
                 ui.console.print(f"[bold]Testing Python {version}...[/bold]")
         elif result is not None:
+            if not result.skipped:
+                github.end_group()
             completed += 1
             duration = f" ({result.duration:.1f}s)" if result.duration else ""
             if result.skipped:

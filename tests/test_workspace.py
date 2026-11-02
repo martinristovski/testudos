@@ -1,6 +1,8 @@
 """Tests for workspace module."""
 
 import os
+import shutil
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
@@ -8,10 +10,12 @@ import pytest
 
 from testudos.executor import TestResult
 from testudos.workspace import (
+    ChangeDetectionError,
     PackageResult,
     PackageSpec,
     WorkspaceConfig,
     WorkspaceResult,
+    changed_packages,
 )
 
 
@@ -599,3 +603,74 @@ class TestADirectoryNamedTwiceIsOnePackage:
 
         assert [pkg.path for pkg in config.packages] == [tmp_path.resolve()]
         assert config.validate() == []
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+class TestChangedPackages:
+    """--changed-since tests what a change reaches, and nothing else (#225)."""
+
+    @staticmethod
+    def _git(root, *args):
+        subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+
+    @pytest.fixture
+    def mono(self, tmp_path):
+        root = tmp_path / "mono"
+        packages = {
+            "core": ("libs/core", ""),
+            "web": ("apps/web", 'dependencies = ["core>=0.1"]'),
+            "api": ("apps/api", ""),
+            "edge": ("apps/edge", 'dependencies = ["web"]'),
+        }
+        for name, (rel, deps) in packages.items():
+            pkg = root / rel
+            pkg.mkdir(parents=True)
+            (pkg / "pyproject.toml").write_text(
+                f'[project]\nname = "{name}"\nversion = "0.1"\n{deps}\n'
+            )
+        (root / "README.md").write_text("x")
+        self._git(root.parent, "init", "-q", "-b", "main", str(root))
+        self._git(root, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+        self._git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
+        self._git(root, "checkout", "-qb", "feature")
+        return root, {name: root / rel for name, (rel, _) in packages.items()}
+
+    def test_nothing_changed(self, mono):
+        _, pkgs = mono
+        affected, rest = changed_packages(list(pkgs.values()), "main")
+        assert affected == [] and len(rest) == 4
+
+    def test_dependents_follow_transitively(self, mono):
+        _, pkgs = mono
+        (pkgs["core"] / "new.py").write_text("y")  # untracked counts
+
+        affected, rest = changed_packages(list(pkgs.values()), "main")
+
+        assert {p.name for p in affected} == {"core", "web", "edge"}
+        assert [p.name for p in rest] == ["api"]
+
+    def test_a_leaf_change_is_only_the_leaf(self, mono):
+        root, pkgs = mono
+        (pkgs["api"] / "pyproject.toml").write_text('[project]\nname = "api"\nversion = "0.2"\n')
+        self._git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "bump")
+
+        affected, _ = changed_packages(list(pkgs.values()), "main")
+
+        assert [p.name for p in affected] == ["api"]
+
+    def test_a_change_outside_every_package_tests_all(self, mono):
+        root, pkgs = mono
+        (root / "README.md").write_text("changed")
+
+        affected, rest = changed_packages(list(pkgs.values()), "main")
+
+        assert len(affected) == 4 and rest == []
+
+    def test_an_unknown_ref_is_an_error(self, mono):
+        _, pkgs = mono
+        with pytest.raises(ChangeDetectionError, match="no-such-ref"):
+            changed_packages(list(pkgs.values()), "no-such-ref")
+
+    def test_outside_a_repository_is_an_error(self, tmp_path):
+        with pytest.raises(ChangeDetectionError):
+            changed_packages([tmp_path], "main")

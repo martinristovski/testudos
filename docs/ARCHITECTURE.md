@@ -39,6 +39,8 @@ The approach is drawn from:
 | `multi_runner.py` | Concurrent orchestration across packages |
 | `ui.py` | Rich tables, live progress displays, the stdout/stderr consoles |
 | `output.py` | The `--format json` payload |
+| `github.py` | GitHub Actions: log groups, annotations, the job summary |
+| `junit.py` | JUnit XML for the versions pytest wrote no report for |
 
 `--debug` (or `TESTUDOS_TRACEBACK`) prints the stack behind a failure and the
 reasons for what a run decides to skip. The broad handlers exist so that a
@@ -533,6 +535,15 @@ dozen before them). `single` now changes only how a run is shown and driven:
 `RunOptions` is built once in `run()` straight from the parsed arguments;
 `_workspace_request()` adds only what is workspace-scoped.
 
+`--changed-since REF` narrows the packages before the run
+(`workspace.changed_packages()`): git's changes since the merge base with REF,
+uncommitted and untracked files included, mapped to the deepest package
+containing each, then widened to every package that depends on an affected one
+-- read from `[project]` dependencies, optional dependencies, dependency groups
+and `[tool.uv.sources]` -- until nothing changes. A change outside every
+package affects all of them. The packages left out travel in
+`WorkspaceRequest.not_affected` to the header and the JSON.
+
 `--discover` walks with `os.walk` and prunes the noise directories out of
 `dirnames` in place, so an excluded tree is never descended into rather than
 walked in full and filtered afterwards.
@@ -656,6 +667,9 @@ mode and maps that to 4.
 | 2026-10 | Python 3.11+ | 3.10 reached end of life on 2026-10-01, the reason for supporting it was that it had not, and testudos tests only supported cycles. Dropping it removed `tomli` and its import shims. Testing a project on 3.10 still works: uv supplies the interpreter. |
 | 2026-10 | Messages are plain text, never markup | `print_error`/`print_warning` are almost always handed an exception, a path or a tool's output. Rendered as markup, `[tool.testudos]` vanished as a style tag, and the markup that testudos itself wrote leaked into the JSON error document. |
 | 2026-10 | Config warnings are printed by the CLI | `warnings.warn` named a testudos source line instead of the pyproject.toml, printed once per typo however many packages shared it, and was silenced by `PYTHONWARNINGS=ignore`. `config` cannot print -- it sits below the presentation layer -- so it records them and the CLI reports them. |
+| 2026-11 | GitHub Actions output is plain text | Groups, annotations and the step summary are lines on stdout and a file; no API, token or dependency is needed, and `--ci-format` turns it off. |
+| 2026-11 | Every planned version has a JUnit report | pytest writes its own; a version it never reached gets one from testudos, so a report cannot silently lack a version. A stale report is removed before each version runs. |
+| 2026-11 | `--changed-since` follows dependents and is conservative | A shared library's change must test its consumers; a change outside every package might reach any of them, so it tests all. |
 | 2026-11 | The standard library makes the one HTTP request | httpx brought five transitive packages for one GET, two of which needed CVE floors in a week, and it ignored the OS trust store that corporate TLS proxies rely on. |
 | 2026-11 | A setup phase before each version's tests | A timeout that counted interpreter downloads and environment builds had to be sized for a cold runner, and an install failure looked like a test failure. |
 | 2026-11 | A default timeout of 30 minutes | No default meant a hung suite ran until the CI job limit. |
