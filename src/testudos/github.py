@@ -19,8 +19,11 @@ switched on by ``GITHUB_ACTIONS=true``, which the runner sets, or by
 from __future__ import annotations
 
 import os
+import re
 import sys
+import xml.etree.ElementTree as ET
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from testudos.coverage import CoverageResult
@@ -37,6 +40,16 @@ _enabled = False
 # runner reads workflow commands from stderr as well.
 _to_stderr = False
 
+# GitHub shows at most this many error annotations per step and drops the
+# rest without a word, so the ones written are chosen, and the last says how
+# many more there were.
+ERROR_ANNOTATION_LIMIT = 10
+_errors_emitted = 0
+
+# Rows of the step summary's failing-tests grid shown before the rest go in a
+# collapsed block.
+SUMMARY_TEST_ROWS = 25
+
 
 def configure(ci_format: str, *, stdout_reserved: bool = False) -> None:
     """Decide, once per command, whether GitHub output is written, and where.
@@ -45,7 +58,8 @@ def configure(ci_format: str, *, stdout_reserved: bool = False) -> None:
         ci_format: ``auto``, ``github`` or ``none``
         stdout_reserved: Whether stdout carries nothing but a JSON document
     """
-    global _enabled, _to_stderr
+    global _enabled, _to_stderr, _errors_emitted
+    _errors_emitted = 0
     if ci_format == "auto":
         _enabled = os.environ.get("GITHUB_ACTIONS") == "true"
     else:
@@ -93,23 +107,51 @@ def end_group() -> None:
         _emit("::endgroup::")
 
 
-def annotate(level: str, title: str, message: str) -> None:
-    """Write an ``::error`` or ``::warning`` annotation, if GitHub output is on."""
-    if _enabled:
-        _emit(_command(level, message, title=title))
+def annotate(
+    level: str, title: str, message: str, *, file: str | None = None, line: int | None = None
+) -> None:
+    """Write an ``::error`` or ``::warning`` annotation, if GitHub output is on.
+
+    With ``file`` (relative to the repository root) and ``line``, it is shown
+    on that line of a pull request's diff as well as on the run summary.
+    """
+    global _errors_emitted
+    if not _enabled:
+        return
+    properties = {"title": title}
+    if file is not None:
+        properties["file"] = file
+        if line is not None:
+            properties["line"] = str(line)
+    if level == "error":
+        _errors_emitted += 1
+    _emit(_command(level, message, **properties))
 
 
 def _label(package: str | None, version: str) -> str:
     return f"{package} Python {version}" if package else f"Python {version}"
 
 
-def annotate_results(results: dict[str, TestResult], package: str | None = None) -> None:
-    """Annotate every version that failed, or whose setup failed."""
+def annotate_results(
+    results: dict[str, TestResult],
+    package: str | None = None,
+    explained: Iterable[str] = (),
+) -> None:
+    """Annotate every version that failed, or whose setup failed.
+
+    Args:
+        results: The package's results
+        package: The package's name in a workspace
+        explained: Versions whose failures are annotated test by test
+            (:func:`annotate_failed_tests`), which need no annotation of
+            their own
+    """
     if not _enabled:
         return
+    skip = set(explained)
     for version in sorted(results, key=version_sort_key):
         result = results[version]
-        if result.success or result.skipped:
+        if result.success or result.skipped or version in skip:
             continue
         label = _label(package, version)
         reason = (result.error or "").strip().splitlines()
@@ -120,6 +162,218 @@ def annotate_results(results: dict[str, TestResult], package: str | None = None)
         duration = f" after {result.duration:.1f}s" if result.duration else ""
         detail = first_line if "timed out" in first_line else f"exit code {result.return_code}"
         annotate("error", f"{label} failed", f"{detail}{duration}")
+
+
+@dataclass
+class FailedTest:
+    """One test that failed on at least one Python version, across all of them.
+
+    Attributes:
+        package: The package's name in a workspace, None for a single package
+        classname: The JUnit classname pytest wrote (``tests.test_x.TestThing``)
+        name: The test's name (``test_method[param]``)
+        message: The first line of the failure message, from the first
+            version that failed
+        file: The test's file, relative to the repository root, when the
+            traceback named it
+        line: The test's line in that file
+        failed_on: The versions it failed (or errored) on
+        passed_on: The versions it passed on
+    """
+
+    package: str | None
+    classname: str
+    name: str
+    message: str
+    file: str | None = None
+    line: int | None = None
+    failed_on: list[str] = field(default_factory=list)
+    passed_on: list[str] = field(default_factory=list)
+
+    @property
+    def label(self) -> str:
+        """How the test is named in an annotation or the summary."""
+        test = f"{self.classname}::{self.name}"
+        return f"{self.package}: {test}" if self.package else test
+
+
+# A traceback location pytest writes: `tests/test_x.py:42: AssertionError`,
+# or `tests/test_x.py:8: ` for a frame above the failure.
+_LOCATION = re.compile(r"^(?P<path>[^\s:][^:\n]*\.py):(?P<line>\d+):", re.MULTILINE)
+
+
+def _module_candidates(classname: str) -> list[str]:
+    """``a.b.C`` -> ``["a.b.C", "a.b", "a"]``: the module is one of these."""
+    parts = classname.split(".")
+    return [".".join(parts[:i]) for i in range(len(parts), 0, -1)]
+
+
+def _test_location(classname: str, traceback: str) -> tuple[str, int] | None:
+    """The test's own frame in a pytest traceback, else its last location.
+
+    The first location inside the test's module is the line in the test
+    that led to the failure -- what belongs on the pull request's diff --
+    even when the assertion that fired is in a helper or a library.
+    """
+    locations = [(m.group("path"), int(m.group("line"))) for m in _LOCATION.finditer(traceback)]
+    if not locations:
+        return None
+    modules = _module_candidates(classname)
+    for path, line in locations:
+        dotted = path[:-3].replace("/", ".").replace("\\", ".")
+        if any(dotted == m or dotted.endswith("." + m) for m in modules):
+            return path, line
+    return locations[-1]
+
+
+def _cases(report: Path) -> list[tuple[str, str, str, str, str]]:
+    """``(classname, name, outcome, message, traceback)`` for each test in a report.
+
+    Outcome is ``failed`` (a failure or an error), ``passed`` or ``skipped``.
+    A report testudos wrote itself stands for a whole version rather than a
+    test, so it yields nothing, and so does one that will not parse.
+    """
+    try:
+        root = ET.parse(report).getroot()
+    except (OSError, ET.ParseError):
+        return []
+    cases = []
+    for case in root.iter("testcase"):
+        classname = case.get("classname", "")
+        if classname.startswith("python-") or "/python-" in classname:
+            continue
+        outcome, message, traceback = "passed", "", ""
+        for child in case:
+            if child.tag in ("failure", "error"):
+                outcome = "failed"
+                message = (child.get("message") or "").strip()
+                traceback = child.text or ""
+                break
+            if child.tag == "skipped":
+                outcome = "skipped"
+        cases.append((classname, case.get("name", ""), outcome, message, traceback))
+    return cases
+
+
+def _repository_relative(package_dir: Path, path: str) -> str:
+    """A path pytest printed, relative to the package, as one relative to the repo."""
+    root = Path(os.environ.get("GITHUB_WORKSPACE") or Path.cwd())
+    return os.path.relpath(package_dir / path, root).replace(os.sep, "/")
+
+
+def failed_tests(
+    packages: dict[str, tuple[Path, dict[str, TestResult]]], *, single: bool
+) -> list[FailedTest]:
+    """Every test that failed anywhere, from the JUnit reports the run wrote.
+
+    Args:
+        packages: Package name -> (its directory, its results); a result's
+            ``junit_xml`` is where its report is
+        single: Whether this was a one-package run (no package in labels)
+
+    Returns:
+        The failing tests, the ones failing on the most versions first
+    """
+    found: dict[tuple[str, str, str], FailedTest] = {}
+    for package, (directory, results) in packages.items():
+        for version in sorted(results, key=version_sort_key):
+            report = results[version].junit_xml
+            if report is None:
+                continue
+            for classname, name, outcome, message, traceback in _cases(Path(report)):
+                if outcome != "failed":
+                    continue
+                key = (package, classname, name)
+                test = found.get(key)
+                if test is None:
+                    location = _test_location(classname, traceback)
+                    test = found[key] = FailedTest(
+                        package=None if single else package,
+                        classname=classname,
+                        name=name,
+                        message=message.splitlines()[0] if message else "failed",
+                        file=_repository_relative(directory, location[0]) if location else None,
+                        line=location[1] if location else None,
+                    )
+                test.failed_on.append(version)
+    # Then where each of them passed, for the summary's grid.
+    for package, (_, results) in packages.items():
+        for version in sorted(results, key=version_sort_key):
+            result = results[version]
+            if result.junit_xml is None:
+                continue
+            for classname, name, outcome, _, _ in _cases(Path(result.junit_xml)):
+                test = found.get((package, classname, name))
+                if test is not None and outcome == "passed":
+                    test.passed_on.append(version)
+    return sorted(found.values(), key=lambda t: (-len(t.failed_on), t.label))
+
+
+def explained_versions(failed: list[FailedTest]) -> dict[str | None, set[str]]:
+    """Per package, the versions whose failures the failing tests account for."""
+    explained: dict[str | None, set[str]] = {}
+    for test in failed:
+        explained.setdefault(test.package, set()).update(test.failed_on)
+    return explained
+
+
+def annotate_failed_tests(failed: list[FailedTest]) -> None:
+    """One annotation per failing test, merged across versions, within GitHub's limit.
+
+    A test that fails on every version is one annotation, not one per
+    version. The error annotations already written this step count against
+    the limit; when the tests do not fit, the last annotation says how many
+    more there are and where to find them.
+    """
+    if not _enabled or not failed:
+        return
+    room = ERROR_ANNOTATION_LIMIT - _errors_emitted
+    shown = failed if len(failed) <= room else failed[: max(room - 1, 0)]
+    for test in shown:
+        versions = ", ".join(test.failed_on)
+        annotate(
+            "error",
+            f"{test.label} -- fails on {versions}",
+            test.message,
+            file=test.file,
+            line=test.line,
+        )
+    hidden = len(failed) - len(shown)
+    if hidden:
+        annotate(
+            "error",
+            f"{hidden} more failing test{'s' if hidden != 1 else ''}",
+            "GitHub shows a limited number of annotations; the job summary lists every one.",
+        )
+
+
+def _summary_cell(text: str) -> str:
+    """Text for a Markdown table cell: a `|` would end the cell."""
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
+def _failed_tests_section(failed: list[FailedTest], versions: list[str]) -> list[str]:
+    """The step summary's grid of failing tests by Python version."""
+    header = ["Test", *versions]
+    lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+    rows = []
+    for test in failed:
+        cells = [
+            "❌" if v in test.failed_on else "✅" if v in test.passed_on else "–" for v in versions
+        ]
+        rows.append("| " + " | ".join([f"`{_summary_cell(test.label)}`", *cells]) + " |")
+    out = ["", "### Failing tests", "", *lines, *rows[:SUMMARY_TEST_ROWS]]
+    if len(rows) > SUMMARY_TEST_ROWS:
+        out += [
+            "",
+            f"<details><summary>{len(rows) - SUMMARY_TEST_ROWS} more</summary>",
+            "",
+            *lines,
+            *rows[SUMMARY_TEST_ROWS:],
+            "",
+            "</details>",
+        ]
+    return out
 
 
 def annotate_coverage(coverage: CoverageResult, package: str | None = None) -> None:
@@ -157,6 +411,7 @@ def write_summary(
     version_source: str | None,
     wall_clock_time: float,
     interrupted: bool = False,
+    failed: list[FailedTest] | None = None,
 ) -> None:
     """Append the run's results to ``$GITHUB_STEP_SUMMARY``, if there is one.
 
@@ -168,6 +423,7 @@ def write_summary(
         version_source: Where the matrix came from
         wall_clock_time: The run's elapsed time
         interrupted: Whether Ctrl-C, SIGTERM or SIGHUP stopped the run
+        failed: The failing tests, for a grid of them by Python version
     """
     target = os.environ.get("GITHUB_STEP_SUMMARY")
     if not _enabled or not target:
@@ -191,7 +447,8 @@ def write_summary(
     for name, results in packages.items():
         lines.extend(_rows(results, None if single else name))
     for name, error in errors.items():
-        lines.append(f"| {name} | – | ❌ not run: {error.splitlines()[0] if error else ''} | – |")
+        reason = _summary_cell(error.splitlines()[0]) if error else ""
+        lines.append(f"| {name} | – | ❌ not run: {reason} | – |")
 
     coverage_rows = [
         f"| {'total' if single else name} | {result.summary.percent_covered:.1f}% "
@@ -202,6 +459,10 @@ def write_summary(
     ]
     if coverage_rows:
         lines += ["", "| Coverage | Covered | Result |", "|---|---|---|", *coverage_rows]
+
+    if failed:
+        versions = sorted({r.version for r in all_results}, key=version_sort_key)
+        lines += _failed_tests_section(failed, versions)
 
     try:
         with Path(target).open("a", encoding="utf-8") as summary_file:
