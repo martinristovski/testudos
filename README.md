@@ -558,12 +558,15 @@ testudos run --junit-xml .testudos/junit     # a JUnit XML report per version
 ```
 
 For pytest, each version writes `.testudos/junit/<version>.xml` itself, with a
-suite named `python-<version>`, which test-report actions and GitLab or Jenkins
-read. A version pytest did not write one for -- its setup failed, it timed out,
-fail-fast skipped it, or the suite is not pytest -- gets a one-test-case report
-from testudos, so no version is missing. A relative directory is inside each
-package; an absolute one gets a subdirectory per package. The paths are in the
-JSON as `"junit_xml"`.
+suite named `python-<version>` -- `<package>/python-<version>` when the run has
+more than one package, so a report viewer reading every file keeps them apart
+-- which test-report actions and GitLab or Jenkins read. A version pytest did
+not write one for -- its setup failed, it timed out, fail-fast skipped it, or
+the suite is not pytest -- gets a one-test-case report from testudos, so no
+version is missing. A relative directory is inside each package; an absolute
+one gets a subdirectory per package, named after the package (two packages can
+share a directory name, never a package name). The paths are in the JSON as
+`"junit_xml"`.
 
 In a monorepo, test only what a change reaches:
 

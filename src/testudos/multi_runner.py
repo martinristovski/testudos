@@ -190,6 +190,7 @@ class MultiPackageRunner:
                     include_prerelease=self._include_prerelease,
                     offline=self._offline,
                     strict_versions=self._strict_versions,
+                    package_name=self.junit_package(pkg.display_name),
                 )
             except Exception as e:  # noqa: BLE001 - recorded, not swallowed
                 self._contexts[pkg.display_name] = PackageRunContext(
@@ -276,6 +277,18 @@ class MultiPackageRunner:
         """
         self._ensure_initialized()
         return self._contexts[package_name].versions
+
+    def junit_package(self, package_name: str) -> str | None:
+        """The name that qualifies a package's JUnit suites and report directory.
+
+        Its display name when the workspace has more than one package -- every
+        package has a ``python-3.12`` suite, and display names are unique --
+        and None for a workspace of one, whose reports stay unqualified.
+
+        Args:
+            package_name: Name of the package
+        """
+        return package_name if len(self.config.packages) > 1 else None
 
     def get_package_config(self, package_name: str) -> TestudosConfig:
         """Get the loaded configuration for a package.

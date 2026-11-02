@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.47.3] - 2026-11-02
+
+### Fixed
+- JUnit reports collided in workspaces. An absolute `--junit-xml` directory was
+  keyed on each package's directory name, so `libs/core` and `services/core`
+  wrote the same files -- and each version's pre-run cleanup deleted the other
+  package's finished report. It is keyed on the package's unique name now. And
+  every package named its suite `python-<version>`, so report viewers merged
+  them; with more than one package the suite is `<package>/python-<version>`,
+  in pytest's reports and in testudos' fallback ones (#253).
+
 ## [0.47.2] - 2026-11-02
 
 ### Security

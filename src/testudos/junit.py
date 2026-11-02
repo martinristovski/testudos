@@ -14,20 +14,21 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from testudos.executor import TestResult
+from testudos.executor import TestResult, junit_suite_name
 
 # How much of what a failing version printed goes into its <failure>.
 _TAIL_CHARS = 20_000
 
 
-def write_fallback_report(path: Path, result: TestResult) -> None:
+def write_fallback_report(path: Path, result: TestResult, package: str | None = None) -> None:
     """Write a one-test-case JUnit report for a version.
 
     Args:
         path: Where the report goes
         result: The version's result
+        package: The package's name in a workspace, which qualifies the suite
     """
-    suite_name = f"python-{result.version}"
+    suite_name = junit_suite_name(result.version, package)
     failed = not result.success and not result.skipped
     suite = ET.Element(
         "testsuite",

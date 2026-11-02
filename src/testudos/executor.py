@@ -733,16 +733,36 @@ def _junit_dir(value: str | None) -> Path | None:
     return Path(value).expanduser() if value else None
 
 
-def junit_path(working_dir: Path, junit_dir: Path, version: str) -> Path:
+def _filesystem_safe(name: str) -> str:
+    """A package name as one path component: ``shared (libs/a)`` -> ``shared-libs-a``."""
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-.") or "package"
+
+
+def junit_path(
+    working_dir: Path, junit_dir: Path, version: str, package: str | None = None
+) -> Path:
     """Where one version's JUnit XML report goes.
 
     A relative directory is inside each package, the way coverage data is, so
     a workspace's packages never overwrite each other. An absolute one is
-    shared, so each package gets a subdirectory named after its own.
+    shared, so each package gets a subdirectory: named after the package in a
+    workspace, where display names are unique and directory names need not be
+    (``libs/core`` and ``services/core``), and after its directory otherwise.
     """
     if junit_dir.is_absolute():
-        return junit_dir / working_dir.name / f"{version}.xml"
+        subdirectory = _filesystem_safe(package) if package else working_dir.name
+        return junit_dir / subdirectory / f"{version}.xml"
     return working_dir / junit_dir / f"{version}.xml"
+
+
+def junit_suite_name(version: str, package: str | None = None) -> str:
+    """The JUnit suite a version's results are reported under.
+
+    Qualified with the package in a workspace: every package has a
+    ``python-3.12``, and a report viewer that reads all the files merges
+    suites that share a name.
+    """
+    return f"{package}/python-{version}" if package else f"python-{version}"
 
 
 def runs_pytest(command_parts: list[str]) -> bool:
@@ -847,6 +867,9 @@ class RunPlan:
         setup_timeout: Timeout in seconds for one version's setup phase
         junit_dir: Where each version's JUnit XML report goes, when asked
             for (see :func:`junit_path`)
+        package: The package's name when it is one of several in a workspace,
+            which qualifies its JUnit suites and report directory; None for a
+            run of one package
         command_args: The argv list that will be executed, per version
         commands: Shell-quoted rendering of ``command_args``, for display
         setup_commands: Shell-quoted setup commands, per version, when
@@ -879,6 +902,7 @@ class RunPlan:
     setup: bool = False
     setup_timeout: float | None = None
     junit_dir: Path | None = None
+    package: str | None = None
     command_args: list[list[str]] = field(init=False, default_factory=list)
     commands: list[str] = field(init=False, default_factory=list)
     setup_commands: list[str] = field(init=False, default_factory=list)
@@ -945,6 +969,7 @@ class RunPlan:
         working_dir: Path,
         config: TestudosConfig,
         options: RunOptions,
+        package: str | None = None,
     ) -> RunPlan:
         """Resolve CLI options against project configuration into a plan.
 
@@ -985,6 +1010,7 @@ class RunPlan:
             setup=resolve_flag(options.setup, config.setup),
             setup_timeout=options.setup_timeout or config.setup_timeout or DEFAULT_SETUP_TIMEOUT,
             junit_dir=_junit_dir(options.junit_xml or config.junit_xml),
+            package=package,
         )
 
 
@@ -1169,8 +1195,14 @@ def build_test_command(plan: RunPlan, version: str) -> list[str]:
     # pass themselves. A suite that is not pytest gets a report written by
     # testudos instead, after the run (testudos.junit).
     if plan.junit_dir is not None and runs_pytest(command_parts):
-        report = junit_path(plan.working_dir, plan.junit_dir, version)
-        cmd.extend([f"--junitxml={report}", "-o", f"junit_suite_name=python-{version}"])
+        report = junit_path(plan.working_dir, plan.junit_dir, version, plan.package)
+        cmd.extend(
+            [
+                f"--junitxml={report}",
+                "-o",
+                f"junit_suite_name={junit_suite_name(version, plan.package)}",
+            ]
+        )
 
     return cmd
 
@@ -1239,7 +1271,7 @@ def run_single_test(plan: RunPlan, version: str, *, capture_output: bool = False
     if plan.junit_dir is not None:
         # Gone before the run, so a report that exists afterwards is this
         # run's: a version whose suite never wrote one gets testudos' own.
-        junit_path(plan.working_dir, plan.junit_dir, version).unlink(missing_ok=True)
+        junit_path(plan.working_dir, plan.junit_dir, version, plan.package).unlink(missing_ok=True)
 
     python: str | None = None
     setup_duration: float | None = None
@@ -1576,7 +1608,7 @@ async def run_single_test_async(plan: RunPlan, version: str) -> TestResult:
     if plan.junit_dir is not None:
         # Gone before the run, so a report that exists afterwards is this
         # run's: a version whose suite never wrote one gets testudos' own.
-        junit_path(plan.working_dir, plan.junit_dir, version).unlink(missing_ok=True)
+        junit_path(plan.working_dir, plan.junit_dir, version, plan.package).unlink(missing_ok=True)
 
     python: str | None = None
     setup_duration: float | None = None

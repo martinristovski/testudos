@@ -67,6 +67,7 @@ class TestRunner:
         supported_versions: list[SupportedVersion] | None = None,
         version_source: VersionSource | None = None,
         strict_versions: bool | None = None,
+        package_name: str | None = None,
     ) -> None:
         """Initialize the test runner.
 
@@ -92,6 +93,8 @@ class TestRunner:
             strict_versions: Whether a matrix from the bundled fallback list
                 is an error rather than a warning, or None to take whatever
                 the configuration says.
+            package_name: The package's name when it is one of several in a
+                workspace, which qualifies its JUnit suites (``RunPlan.package``)
         """
         self.project_path = project_path
         self.pyproject_path = project_path / "pyproject.toml"
@@ -101,6 +104,7 @@ class TestRunner:
         self._supported_versions = supported_versions
         self._version_source: VersionSource | None = version_source
         self._strict_versions = strict_versions
+        self.package_name = package_name
 
         # Load configuration if not provided
         if config is None:
@@ -242,6 +246,7 @@ class TestRunner:
             working_dir=self.project_path,
             config=self._config,
             options=options,
+            package=self.package_name,
         )
 
     def run(
