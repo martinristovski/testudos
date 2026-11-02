@@ -77,6 +77,15 @@ docs/ARCHITECTURE.md  # Single design reference, with a decision log
 - **Ruff rules:** E, F, I (isort), N (naming), W, UP (upgrades), B (bugbear), ARG (unused args)
 - **MyPy:** Strict mode with all optional checks enabled
 
+### Comments
+
+Say what the code does and the constraint that shapes it -- "the whole group
+is signalled because uv forks the interpreter" -- not the history of how it got
+there. "Used to", "Regression:" and the bug that prompted a change belong in
+the commit message, the CHANGELOG or the issue; link the issue if the history
+matters. Trim narrative in a function when you are changing it anyway, rather
+than in a sweeping pass.
+
 ### Key Patterns
 
 1. **Version Resolution:**

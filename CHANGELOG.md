@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.44.0] - 2026-11-02
+
+### Added
+- A reusable GitHub Actions workflow, `.github/workflows/testudos.yml`: it
+  resolves the matrix with `--strict-versions`, optionally fans it out to one
+  job per Python version, uses uv-managed interpreters, enforces `uv.lock` when
+  there is one, and keeps JUnit XML as an artifact (#227).
+- A "Running in CI" guide in the README: the reusable workflow, a single job, a
+  per-version matrix, and the settings that matter in CI, starting with pinning
+  testudos itself (#227).
+
+### Changed
+- The release build is pinned by hash: `uv build` on Python 3.13 with
+  `--build-constraint .github/build-constraints.txt --require-hashes`, and
+  `hatchling==1.33.0` in `build-system.requires`. It installed an unpinned
+  `build` on whatever Python "3.x" meant that day (#228).
+- CI syncs with `uv sync --locked`, so a `uv.lock` that has drifted from
+  `pyproject.toml` fails the job instead of being re-resolved; testudos' own
+  dogfood run sets `locked = true` too (#229).
+- The dogfood job installs the interpreters `testudos versions --format plain
+  --strict-versions` names instead of a hard-coded list that went stale every
+  October, runs with `--no-fail-fast`, and keeps its JUnit reports (#230).
+- CLAUDE.md asks for comments that state a constraint rather than its history,
+  and `executor.py`'s most narrative docstrings are trimmed to match (#231).
+
 ## [0.43.0] - 2026-11-02
 
 ### Added
