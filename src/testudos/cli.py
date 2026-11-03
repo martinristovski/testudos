@@ -329,13 +329,9 @@ def _select_packages(
     try:
         impact = change_impact(paths, changed_since)
     except ChangeDetectionError as e:
-        fail(
-            f"{e}. A shallow clone may not have {changed_since}: fetch it first "
-            "(actions/checkout with fetch-depth: 0)",
-            json_mode=json_mode,
-            output=output,
-            code=EXIT_USAGE,
-        )
+        fail(str(e), json_mode=json_mode, output=output, code=EXIT_USAGE)
+    if impact.fallback:
+        print_warning(impact.fallback)
     return impact.affected, impact.not_affected, impact.reasons
 
 

@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.56.3] - 2026-11-02
+
+### Fixed
+- `--changed-since` tests the package a file was moved out of, not only the one
+  it moved to: a rename is read as both of its paths (#296).
+- `--changed-since` with a ref that cannot be compared against -- the null
+  commit GitHub reports as `github.event.before` when a push creates a branch,
+  a commit a force-push left behind, a ref missing from a shallow clone -- tests
+  every package and warns why, where it exited 4. Missing git, or no
+  repository, is still an error, and its message no longer blames a shallow
+  clone (#297).
+- README: an unclosed code block rendered the Exit codes, Environment
+  variables and Proxies sections as code; the artifact name is
+  `<artifact-prefix>-<id>`. A test now checks every code block in the docs
+  closes (#311).
+
+### Changed
+- The recommended `changed-since` expression (README, workflow template)
+  compares a pull request with its base and a merge queue entry with
+  `merge_group.base_sha`, and leaves pushes to the default branch and scheduled
+  runs to test everything. The workflow template triggers on `merge_group`.
+
 ## [0.56.2] - 2026-11-02
 
 ### Fixed

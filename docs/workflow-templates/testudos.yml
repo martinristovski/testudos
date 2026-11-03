@@ -15,6 +15,7 @@ name: Tests
 
 on:
   pull_request:
+  merge_group:
   push:
     branches: [$default-branch]
 
@@ -34,7 +35,9 @@ jobs:
       # Monorepos: every package, one job each, only what a change reaches.
       # discover: true
       # fan-out: package
-      # changed-since: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+      # changed-since: >-
+      #   ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref)
+      #    || github.event_name == 'merge_group' && github.event.merge_group.base_sha || '' }}
       index-name: internal
       args: |
         --no-fail-fast

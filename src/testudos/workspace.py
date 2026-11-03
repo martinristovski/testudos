@@ -549,6 +549,14 @@ class ChangeDetectionError(ValueError):
     """``--changed-since`` could not work out what changed."""
 
 
+class _IncomparableRefError(Exception):
+    """The ref exists in no form this checkout can compare HEAD against."""
+
+
+# What GitHub reports as `github.event.before` for a push that creates a branch.
+_NULL_SHA = re.compile(r"0{40}|0{64}")
+
+
 def _git(root: Path, *args: str) -> str:
     try:
         completed = subprocess.run(
@@ -569,19 +577,31 @@ def _git(root: Path, *args: str) -> str:
     return completed.stdout
 
 
-def _changed_files(start: Path, ref: str) -> tuple[Path, list[Path]]:
-    """The repository root, and the files that differ from where the branch left ``ref``.
+def _changed_files(root: Path, ref: str) -> list[Path]:
+    """The files that differ from where the branch left ``ref``.
 
     Against the merge base, as a pull request's diff is, so commits that
     landed on ``ref`` since the branch was cut do not count as this branch's
     changes. Uncommitted and untracked files count: locally they are the
-    change being tested.
+    change being tested. A rename is listed as both of its paths
+    (``--no-renames``): the package a file left has lost it.
+
+    Raises:
+        _IncomparableRefError: When there is no merge base with ``ref`` to diff
+            against: the null commit, a ref this checkout does not have, or
+            unrelated history
     """
-    root = Path(_git(start, "rev-parse", "--show-toplevel").strip()).resolve()
-    base = _git(root, "merge-base", ref, "HEAD").strip()
-    names = _git(root, "diff", "--name-only", base).splitlines()
+    if _NULL_SHA.fullmatch(ref):
+        raise _IncomparableRefError(
+            f"{ref} is the null commit, which a push creating a branch reports"
+        )
+    try:
+        base = _git(root, "merge-base", ref, "HEAD").strip()
+    except ChangeDetectionError as e:
+        raise _IncomparableRefError(str(e)) from e
+    names = _git(root, "diff", "--name-only", "--no-renames", base).splitlines()
     names += _git(root, "ls-files", "--others", "--exclude-standard").splitlines()
-    return root, [(root / name).resolve() for name in names if name]
+    return [(root / name).resolve() for name in names if name]
 
 
 def glob_regex(pattern: str) -> re.Pattern[str]:
@@ -674,11 +694,15 @@ class ChangeImpact:
         not_affected: The rest, in input order
         reasons: Why each affected package is affected, by package path: the
             changed file, or the package it depends on
+        fallback: Why every package is affected without looking at the
+            change, when the ref could not be compared against; None when the
+            change was read
     """
 
     affected: list[Path]
     not_affected: list[Path]
     reasons: dict[Path, str] = field(default_factory=dict)
+    fallback: str | None = None
 
 
 def change_impact(paths: list[Path], ref: str) -> ChangeImpact:
@@ -696,6 +720,12 @@ def change_impact(paths: list[Path], ref: str) -> ChangeImpact:
     refines that: files matching an ``ignore`` glob affect nothing, and files
     matching a ``global`` glob affect every package.
 
+    A ref HEAD cannot be compared against -- the null commit GitHub reports
+    for a push that creates a branch, a commit a force-push left behind, a
+    ref missing from a shallow clone -- affects every package, and
+    ``fallback`` says why: testing everything is the answer that cannot miss
+    a change.
+
     Args:
         paths: The packages, as resolved directories
         ref: The git ref the change is measured from, e.g. ``origin/main``
@@ -704,14 +734,23 @@ def change_impact(paths: list[Path], ref: str) -> ChangeImpact:
         The affected packages, the unaffected ones, and the reasons
 
     Raises:
-        ChangeDetectionError: If git is missing, this is not a repository,
-            ``ref`` does not exist, or the rules are malformed
+        ChangeDetectionError: If git is missing, this is not a repository, or
+            the rules are malformed
     """
     if not paths:
         return ChangeImpact([], [])
     packages = sorted((p.resolve() for p in paths), key=lambda p: len(p.parts), reverse=True)
-    root, files = _changed_files(paths[0], ref)
+    root = Path(_git(paths[0], "rev-parse", "--show-toplevel").strip()).resolve()
     rules = _rules(root)
+    try:
+        files = _changed_files(root, ref)
+    except _IncomparableRefError as e:
+        fallback = (
+            f"Cannot compare against {ref}, so every package is tested: {e}. "
+            "If the clone is shallow, fetch the history (actions/checkout with fetch-depth: 0)"
+        )
+        reason = f"cannot compare against {ref}"
+        return ChangeImpact(list(paths), [], {p.resolve(): reason for p in paths}, fallback)
 
     def label(path: Path) -> str:
         return path.relative_to(root).as_posix() if path.is_relative_to(root) else str(path)

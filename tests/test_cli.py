@@ -2718,6 +2718,25 @@ class TestChangedSinceReasons:
         payload = json.loads(result.stdout)
         assert payload["affected_by"] == {str(temp_project.resolve()): "src/a.py changed"}
 
+    def test_a_ref_that_cannot_be_compared_warns_and_plans_everything(self, temp_project):
+        """A new branch's null `before` tests everything rather than exiting 4 (#297)."""
+        impact = ChangeImpact(
+            [temp_project],
+            [],
+            {temp_project.resolve(): "cannot compare against 0000"},
+            fallback="Cannot compare against 0000, so every package is tested",
+        )
+
+        with patch("testudos.cli.change_impact", return_value=impact):
+            result = runner.invoke(
+                app,
+                ["plan", str(temp_project), "-p", "3.12", "--changed-since", "0000"],
+            )
+
+        assert result.exit_code == 0
+        assert "Cannot compare against 0000" in strip_ansi(result.stderr)
+        assert json.loads(result.stdout)["include"][0]["python"] == "3.12"
+
 
 class TestAnInterruptedRunReportsWhatFinished:
     """An interrupt keeps the versions that finished, and says so (#248)."""

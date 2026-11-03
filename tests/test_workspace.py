@@ -669,10 +669,53 @@ class TestChangedPackages:
 
         assert len(affected) == 4 and rest == []
 
-    def test_an_unknown_ref_is_an_error(self, mono):
+    def test_a_file_moved_between_packages_affects_both(self, mono):
+        """The package a file left has lost it, so it is tested too (#296)."""
+        root, pkgs = mono
+        (pkgs["api"] / "util.py").write_text("x = 1\n")
+        self._git(root, "add", "-A")
+        self._git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "add")
+        self._git(root, "checkout", "-q", "main")
+        self._git(root, "merge", "-q", "--ff-only", "feature")
+        self._git(root, "checkout", "-qb", "move")
+        self._git(root, "mv", "apps/api/util.py", "libs/core/util.py")
+        self._git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "move")
+
+        affected, _ = changed_packages(list(pkgs.values()), "main")
+
+        assert {"api", "core"} <= {p.name for p in affected}
+
+    def test_a_rename_within_a_package_is_only_that_package(self, mono):
+        root, pkgs = mono
+        (pkgs["api"] / "old.py").write_text("x = 1\n")
+        self._git(root, "add", "-A")
+        self._git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "add")
+        self._git(root, "checkout", "-q", "main")
+        self._git(root, "merge", "-q", "--ff-only", "feature")
+        self._git(root, "checkout", "-qb", "rename")
+        self._git(root, "mv", "apps/api/old.py", "apps/api/new.py")
+        self._git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "rename")
+
+        affected, _ = changed_packages(list(pkgs.values()), "main")
+
+        assert [p.name for p in affected] == ["api"]
+
+    @pytest.mark.parametrize(
+        "ref", ["no-such-ref", "0" * 40, "1234567890abcdef1234567890abcdef12345678"]
+    )
+    def test_a_ref_that_cannot_be_compared_tests_everything(self, mono, ref):
+        """A new branch's null `before`, a force-pushed-away commit, a typo (#297)."""
         _, pkgs = mono
-        with pytest.raises(ChangeDetectionError, match="no-such-ref"):
-            changed_packages(list(pkgs.values()), "no-such-ref")
+
+        impact = change_impact(list(pkgs.values()), ref)
+
+        assert len(impact.affected) == 4 and impact.not_affected == []
+        assert impact.fallback is not None and ref in impact.fallback
+        assert set(impact.reasons.values()) == {f"cannot compare against {ref}"}
+
+    def test_a_ref_that_compares_has_no_fallback(self, mono):
+        _, pkgs = mono
+        assert change_impact(list(pkgs.values()), "main").fallback is None
 
     def test_outside_a_repository_is_an_error(self, tmp_path):
         with pytest.raises(ChangeDetectionError):
