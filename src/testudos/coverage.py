@@ -11,10 +11,12 @@ The coverage workflow:
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tomllib
 from collections.abc import Iterable
@@ -23,7 +25,13 @@ from pathlib import Path
 from typing import Any
 
 from testudos.python_version import version_sort_key
-from testudos.tools import tool_available
+from testudos.tools import (
+    START_NEW_SESSION,
+    TERMINATE_GRACE_PERIOD,
+    group_of,
+    signal_group,
+    tool_available,
+)
 
 # Default directory for coverage data storage
 COVERAGE_DIR = ".testudos/coverage"
@@ -407,7 +415,7 @@ def run_config_path(working_dir: Path) -> Path:
 
 
 # How long writing the rcfile may take: the first run downloads coverage.
-_RCFILE_TIMEOUT = 300.0
+RCFILE_TIMEOUT = 300.0
 
 _RCFILE_HEADER = (
     "# Written by testudos for each coverage run: the project's coverage\n"
@@ -477,7 +485,33 @@ def installed_paths_rcfile(working_dir: Path) -> Path | None:
         return None
 
 
-def write_run_config(working_dir: Path, installed_roots: list[str] | None = None) -> Path:
+def _rcfile_argv(working_dir: Path, installed_roots: list[str] | None) -> list[str]:
+    script = Path(__file__).with_name("_rcfile.py")
+    return [*coverage_python(), str(script), str(working_dir), *(installed_roots or [])]
+
+
+def _install_rcfile(working_dir: Path, body: str | None, reason: list[str]) -> Path:
+    """Write the rcfile: the project's config as read, or subprocess measurement alone."""
+    if body is None:
+        body = (
+            f"# The project's coverage config could not be read: {' '.join(reason)}\n"
+            "[run]\npatch =\n\tsubprocess\ndisable_warnings =\n\tno-data-collected\n"
+        )
+    target = run_config_path(working_dir)
+    ensure_coverage_dir(working_dir)
+    # Replaced whole, so a version starting meanwhile never reads half a file.
+    partial = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    partial.write_text(_RCFILE_HEADER + body)
+    os.replace(partial, target)
+    return target
+
+
+def write_run_config(
+    working_dir: Path,
+    installed_roots: list[str] | None = None,
+    *,
+    timeout: float = RCFILE_TIMEOUT,
+) -> Path:
     """Write the project's coverage config, plus subprocess measurement.
 
     ``coverage run`` measures its own process only, so a suite whose tests run
@@ -493,17 +527,18 @@ def write_run_config(working_dir: Path, installed_roots: list[str] | None = None
         working_dir: Project working directory
         installed_roots: The source roots of a run that tests the installed
             package (``--no-editable``), mapped back to with ``[paths]``
+        timeout: How long reading the config may take: the first run
+            downloads coverage. A run's deadline caps it
 
     Returns:
         The file written
     """
-    script = Path(__file__).with_name("_rcfile.py")
     try:
         completed = subprocess.run(
-            [*coverage_python(), str(script), str(working_dir), *(installed_roots or [])],
+            _rcfile_argv(working_dir, installed_roots),
             capture_output=True,
             text=True,
-            timeout=_RCFILE_TIMEOUT,
+            timeout=timeout,
             cwd=working_dir,
             check=False,
         )
@@ -511,18 +546,57 @@ def write_run_config(working_dir: Path, installed_roots: list[str] | None = None
         reason = (completed.stderr or "").strip().splitlines()[-1:] if body is None else []
     except (OSError, subprocess.SubprocessError) as e:
         body, reason = None, [str(e)]
-    if body is None:
-        body = (
-            f"# The project's coverage config could not be read: {' '.join(reason)}\n"
-            "[run]\npatch =\n\tsubprocess\ndisable_warnings =\n\tno-data-collected\n"
+    return _install_rcfile(working_dir, body, reason)
+
+
+async def write_run_config_async(
+    working_dir: Path,
+    installed_roots: list[str] | None = None,
+    *,
+    timeout: float = RCFILE_TIMEOUT,
+) -> Path:
+    """:func:`write_run_config`, awaited, for the async executors.
+
+    A blocking ``subprocess.run()`` in a coroutine serialises every package
+    of a workspace behind it and freezes the live display. The script runs in
+    its own process group, so a timeout or a cancellation (Ctrl-C) stops it
+    and what ``uv run`` started under it.
+    """
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *_rcfile_argv(working_dir, installed_roots),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=working_dir,
+            start_new_session=START_NEW_SESSION,
         )
-    target = run_config_path(working_dir)
-    ensure_coverage_dir(working_dir)
-    # Replaced whole, so a version starting meanwhile never reads half a file.
-    partial = target.with_name(f"{target.name}.{os.getpid()}.tmp")
-    partial.write_text(_RCFILE_HEADER + body)
-    os.replace(partial, target)
-    return target
+    except OSError as e:
+        return _install_rcfile(working_dir, None, [str(e)])
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except TimeoutError:
+        await _kill_tree(proc)
+        return _install_rcfile(working_dir, None, [f"timed out after {timeout:g}s"])
+    except asyncio.CancelledError:
+        await _kill_tree(proc)
+        raise
+    if proc.returncode == 0:
+        return _install_rcfile(working_dir, out.decode(errors="replace"), [])
+    return _install_rcfile(
+        working_dir, None, err.decode(errors="replace").strip().splitlines()[-1:]
+    )
+
+
+async def _kill_tree(proc: asyncio.subprocess.Process) -> None:
+    """SIGKILL a process and its group, and reap it, within a bound."""
+    pgid = group_of(proc.pid)
+    if pgid is not None:
+        signal_group(pgid, signal.SIGKILL)
+    else:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+    with contextlib.suppress(TimeoutError, asyncio.CancelledError):
+        await asyncio.wait_for(proc.wait(), timeout=TERMINATE_GRACE_PERIOD)
 
 
 def get_combined_coverage_path(working_dir: Path) -> Path:

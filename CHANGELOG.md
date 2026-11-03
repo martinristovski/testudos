@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.64.1] - 2026-11-03
+
+### Fixed
+- The coverage rcfile was written with a blocking `subprocess.run()` inside
+  the async executors, once per package: a workspace's `--coverage` runs
+  queued behind it and the live display froze, for up to its 300 s timeout
+  with an unreachable index. The async paths now await it, in its own process
+  group so a timeout or Ctrl-C stops it, and a run's `--deadline` caps the
+  timeout on every path (#312).
+- The step summary could exceed GitHub's 1 MiB per step -- thousands of
+  failing tests in a monorepo -- and GitHub then drops it entirely. The results
+  and coverage tables are kept, the failing-tests grid is cut to what fits
+  (counting what earlier steps wrote) and says how many more there are (#313).
+
 ## [0.64.0] - 2026-11-03
 
 ### Added
