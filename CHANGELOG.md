@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.64.3] - 2026-11-03
+
+### Changed
+- `executor.py` (2,200 lines) is split by concern: `plan.py` (options, the
+  plan, validation, command building), `process.py` (running one subprocess:
+  process groups, bounded capture), `cpus.py` (usable CPUs, the concurrency
+  ceiling, xdist sizing) and `executor.py` (results, one version's run, the
+  executors). `executor` re-exports every name it defined, so imports from it
+  keep working. No behaviour changes (#310).
+- GitHub Actions output keeps its state -- enabled, where it writes, the
+  annotations written, an open stop-commands block -- in one object per
+  command (a `ContextVar` set by `configure()`) rather than module globals, so
+  two commands in one process do not share it.
+
 ## [0.64.2] - 2026-11-03
 
 ### Added

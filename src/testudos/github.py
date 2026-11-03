@@ -25,6 +25,7 @@ import secrets
 import sys
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -35,22 +36,47 @@ from testudos.python_version import version_sort_key
 # What --ci-format accepts.
 CI_FORMATS = ("auto", "github", "none")
 
-_enabled = False
-# Where workflow commands are written. stdout, so group markers stay in order
-# with the test output streamed there -- except when stdout is reserved for a
-# --format json document, which a stray "::warning" line would corrupt. The
-# runner reads workflow commands from stderr as well.
-_to_stderr = False
-
 # GitHub shows at most this many error annotations per step and drops the
 # rest without a word, so the ones written are chosen, and the last says how
 # many more there were.
 ERROR_ANNOTATION_LIMIT = 10
-_errors_emitted = 0
 
-# The token of a stop-commands block not yet ended, so a run interrupted
-# while output streamed can end it before reporting.
-_open_token: str | None = None
+
+@dataclass
+class _State:
+    """What one command has decided and done about GitHub output.
+
+    Attributes:
+        enabled: Whether workflow commands are written at all
+        to_stderr: Where they go. stdout, so group markers stay in order with
+            the test output streamed there -- except when stdout is reserved
+            for a --format json document, which a stray "::warning" line
+            would corrupt. The runner reads workflow commands from stderr too.
+        errors_emitted: Error annotations written so far, against the limit
+        open_token: The token of a stop-commands block not yet ended, so a run
+            interrupted while output streamed can end it before reporting
+    """
+
+    enabled: bool = False
+    to_stderr: bool = False
+    errors_emitted: int = 0
+    open_token: str | None = None
+
+
+# Per command, not per process: each `configure()` sets a fresh state in the
+# current context, so library callers running two commands -- or a test suite
+# -- do not share counters or an enabled flag.
+_state: ContextVar[_State] = ContextVar("testudos_github_state")
+
+
+def _current() -> _State:
+    try:
+        return _state.get()
+    except LookupError:
+        state = _State()
+        _state.set(state)
+        return state
+
 
 # Rows of the step summary's failing-tests grid shown before the rest go in a
 # collapsed block.
@@ -70,18 +96,16 @@ def configure(ci_format: str, *, stdout_reserved: bool = False) -> None:
         ci_format: ``auto``, ``github`` or ``none``
         stdout_reserved: Whether stdout carries nothing but a JSON document
     """
-    global _enabled, _to_stderr, _errors_emitted
-    _errors_emitted = 0
     if ci_format == "auto":
-        _enabled = os.environ.get("GITHUB_ACTIONS") == "true"
+        enabled = os.environ.get("GITHUB_ACTIONS") == "true"
     else:
-        _enabled = ci_format == "github"
-    _to_stderr = stdout_reserved
+        enabled = ci_format == "github"
+    _state.set(_State(enabled=enabled, to_stderr=stdout_reserved))
 
 
 def enabled() -> bool:
     """Whether GitHub Actions output is being written."""
-    return _enabled
+    return _current().enabled
 
 
 def _escape_data(value: str) -> str:
@@ -102,20 +126,20 @@ def _command(name: str, message: str = "", **properties: str) -> str:
 def _emit(line: str) -> None:
     # Flushed at once: a test run streaming to the same file descriptor must
     # not overtake a group marker sitting in a buffer.
-    stream = sys.stderr if _to_stderr else sys.stdout
+    stream = sys.stderr if _current().to_stderr else sys.stdout
     stream.write(line + "\n")
     stream.flush()
 
 
 def start_group(title: str) -> None:
     """Open a collapsible group in the log, if GitHub output is on."""
-    if _enabled:
+    if _current().enabled:
         _emit(_command("group", title))
 
 
 def end_group() -> None:
     """Close the group opened by :func:`start_group`."""
-    if _enabled:
+    if _current().enabled:
         _emit("::endgroup::")
 
 
@@ -133,22 +157,20 @@ def start_verbatim() -> str | None:
         The token to pass to :func:`end_verbatim`, or None when GitHub output
         is off
     """
-    global _open_token
-    if not _enabled:
+    if not _current().enabled:
         return None
     token = secrets.token_hex(16)
     _emit(f"::stop-commands::{token}")
-    _open_token = token
+    _current().open_token = token
     return token
 
 
 def end_verbatim(token: str | None) -> None:
     """Resume workflow commands after :func:`start_verbatim`."""
-    global _open_token
     if token is not None:
         _emit(f"::{token}::")
-        if token == _open_token:
-            _open_token = None
+        if token == _current().open_token:
+            _current().open_token = None
 
 
 def end_open_verbatim() -> None:
@@ -157,7 +179,7 @@ def end_open_verbatim() -> None:
     Until it ends the runner reads no workflow command, so the annotations
     and groups an interrupted run reports would be printed as text.
     """
-    end_verbatim(_open_token)
+    end_verbatim(_current().open_token)
 
 
 @contextlib.contextmanager
@@ -178,8 +200,7 @@ def annotate(
     With ``file`` (relative to the repository root) and ``line``, it is shown
     on that line of a pull request's diff as well as on the run summary.
     """
-    global _errors_emitted
-    if not _enabled:
+    if not _current().enabled:
         return
     properties = {"title": title}
     if file is not None:
@@ -187,7 +208,7 @@ def annotate(
         if line is not None:
             properties["line"] = str(line)
     if level == "error":
-        _errors_emitted += 1
+        _current().errors_emitted += 1
     _emit(_command(level, message, **properties))
 
 
@@ -209,7 +230,7 @@ def annotate_results(
             (:func:`annotate_failed_tests`), which need no annotation of
             their own
     """
-    if not _enabled:
+    if not _current().enabled:
         return
     skip = set(explained)
     for version in sorted(results, key=version_sort_key):
@@ -396,13 +417,13 @@ def annotate_failed_tests(failed: list[FailedTest]) -> None:
     the limit; when the tests do not fit, the last annotation says how many
     more there are and where to find them.
     """
-    if not _enabled or not failed:
+    if not _current().enabled or not failed:
         return
     # Failures the run allows go as warnings, after the errors: they do not
     # spend the error limit.
     failed = [t for t in failed if not t.allowed] + [t for t in failed if t.allowed]
     errors = [t for t in failed if not t.allowed]
-    room = ERROR_ANNOTATION_LIMIT - _errors_emitted
+    room = ERROR_ANNOTATION_LIMIT - _current().errors_emitted
     shown_errors = errors if len(errors) <= room else errors[: max(room - 1, 0)]
     shown = shown_errors + [t for t in failed if t.allowed][:ERROR_ANNOTATION_LIMIT]
     for test in shown:
@@ -488,7 +509,7 @@ def _fitting_failed_tests(failed: list[FailedTest], versions: list[str], room: i
 
 def annotate_coverage(coverage: CoverageResult, package: str | None = None) -> None:
     """Annotate a coverage check that failed."""
-    if _enabled and not coverage.success:
+    if _current().enabled and not coverage.success:
         title = f"{package}: coverage" if package else "Coverage"
         annotate("error", title, coverage.error or "Coverage check failed")
 
@@ -538,7 +559,7 @@ def write_summary(
         failed: The failing tests, for a grid of them by Python version
     """
     target = os.environ.get("GITHUB_STEP_SUMMARY")
-    if not _enabled or not target:
+    if not _current().enabled or not target:
         return
 
     all_results = [r for results in packages.values() for r in results.values()]

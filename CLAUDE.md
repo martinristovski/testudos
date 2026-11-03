@@ -52,7 +52,10 @@ src/testudos/
 ├── multi_cli.py      # The run path for one package or many (run_workspace, display)
 ├── coverage_cli.py   # Coverage settings, report rendering, `coverage` subcommands
 ├── runner.py         # High-level TestRunner orchestration (re-exports RunOptions/RunPlan)
-├── executor.py       # RunOptions/RunPlan, and the execution engine (sequential/parallel)
+├── plan.py           # RunOptions/RunPlan, validation, build_test_command()
+├── executor.py       # The execution engine (sequential/parallel); re-exports plan/process/cpus
+├── process.py        # One subprocess to completion or timeout: process groups, bounded capture
+├── cpus.py           # Usable CPUs, the default concurrency ceiling, xdist sizing
 ├── versions.py       # Version resolution with API caching
 ├── config.py         # Configuration loading from pyproject.toml
 ├── coverage.py       # Coverage collection and aggregation
@@ -122,14 +125,16 @@ than in a sweeping pass.
 
 8. **One plan, one builder:** `RunOptions` (user intent) is merged with config
    into a `RunPlan` (what will happen) by `RunPlan.from_options()`. Both live
-   in `executor.py`, with the code that consumes them, and are re-exported
-   from `runner.py`. The executor takes only a plan. Every `uv run` command comes from
-   `executor.build_test_command()` — never construct one anywhere else, or
+   in `plan.py`, below the executor that consumes them, and are re-exported
+   from `executor.py` and `runner.py`. The executor takes only a plan. Every `uv run` command comes from
+   `plan.build_test_command()` — never construct one anywhere else, or
    dry-run and execution will drift apart.
 
 ## Testing Conventions
 
 - Test files mirror source structure: `test_executor.py` tests `executor.py`
+  (and, from before the split, `plan`, `process` and `cpus`: patch a name in the
+  module whose code uses it, e.g. `testudos.cpus._usable_cpus`)
 - The default suite is hermetic. `tests/conftest.py` stubs the endoflife.date
   API and redirects the version cache per test; the stub raises on any other
   host. A test that reaches the network belongs in the opt-in `network` suite

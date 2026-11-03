@@ -29,7 +29,10 @@ The approach is drawn from:
 | `coverage_cli.py` | Coverage settings, report rendering, `coverage` subcommands |
 | `cli_common.py` | Ending a run: the error message, and the JSON error document; printing config warnings |
 | `runner.py` | `TestRunner`: version resolution and run orchestration |
-| `executor.py` | `RunOptions` → `RunPlan` resolution, command construction, validation, subprocess execution |
+| `plan.py` | `RunOptions` → `RunPlan` resolution, validation, and building every `uv run` argv |
+| `executor.py` | Results, one version's setup and test run, and the sequential and parallel executors |
+| `process.py` | Running one subprocess to completion or its timeout: process groups, bounded capture |
+| `cpus.py` | Usable CPUs (affinity and cgroup quotas), the default concurrency ceiling, pytest-xdist's share |
 | `versions.py` | endoflife.date fetch (standard library), caching, version resolution |
 | `python_version.py` | The validated `PythonVersion` type and sorting |
 | `config.py` | `[tool.testudos]` loading and schema validation |
@@ -75,7 +78,7 @@ flowchart TB
     CovCLI["coverage_cli.py"]
     Runner["runner.py<br/><small>TestRunner</small>"]
     Multi["multi_runner.py"]
-    Exec["executor.py<br/><small>RunOptions → RunPlan</small>"]
+    Exec["executor.py<br/><small>runs a plan.py RunPlan</small>"]
     Versions["versions.py"]
     Config["config.py"]
     Cov["coverage.py"]
@@ -106,11 +109,14 @@ everything depends on (`python_version`, `tools`) and the edges into
 drawn here, so read the source (or `tests/test_import_graph.py`) for coupling
 and this for shape.
 
-`RunOptions` and `RunPlan` live in `executor.py`, with the code that
-consumes them, and `runner.py` re-exports both. The plan is the executor's
-input contract -- every executor entry point takes one -- so it sits with its
-consumer and neither module imports the other back. `runner.py` owns what it
-is for: resolving versions and orchestrating a run.
+`RunOptions` and `RunPlan` live in `plan.py`, below the executor that
+consumes them, and `executor.py` and `runner.py` re-export both. The plan is
+the executor's input contract -- every executor entry point takes one -- and
+nothing it needs sits above it. `runner.py` owns what it is for: resolving
+versions and orchestrating a run. `executor.py` was one 2,200-line module
+holding the plan, process supervision, scheduling and CPU detection; each is
+now its own module (`plan`, `process`, `executor`, `cpus`), and `executor`
+re-exports the names it used to define so no caller had to move.
 
 ### Layers
 
@@ -118,20 +124,21 @@ The runtime import graph is acyclic. Ordered by what depends on what:
 
 | Layer | Modules |
 |---|---|
-| L0 | `python_version`, `tools` — stdlib only |
-| L1 | `config`, `versions`, `coverage`, `workspace` |
-| L2 | `executor` |
-| L3 | `runner`, `ui` |
-| L4 | `multi_runner`, `output` |
-| L5 | `cli_common` |
-| L6 | `coverage_cli` |
-| L7 | `multi_cli` |
-| L8 | `cli` |
+| L0 | `python_version`, `tools`, `cpus` — stdlib only |
+| L1 | `config`, `versions`, `coverage`, `process` |
+| L2 | `plan`, `workspace` |
+| L3 | `executor` |
+| L4 | `runner`, `github`, `junit` |
+| L5 | `ui`, `multi_runner`, `output` |
+| L6 | `cli_common` |
+| L7 | `coverage_cli` |
+| L8 | `multi_cli` |
+| L9 | `cli` |
 
 Two edges run the other way, and both are the same thing: `versions.py` and
 `workspace.py` each import one function from `ui` to report something at the
 moment it happens — a version matrix that had to fall back, a package name
-that would not parse. Nothing else below L3 depends on presentation.
+that would not parse. Nothing else below L4 depends on presentation.
 
 `tests/test_import_graph.py` holds all of this to it: no runtime cycles, and
 no core module importing the presentation layer except those two, named
@@ -637,7 +644,7 @@ Commands are always executed as an argv list with `shell=False`. That is the
 control that prevents injection, and it is complete on its own: with no shell
 in the picture, `$`, backticks and `&&` are ordinary bytes in an argv element.
 
-So the remaining validation in `executor.py` is not a second security
+So the remaining validation in `plan.py` is not a second security
 boundary — it is there to catch values that would otherwise produce a
 confusing `uv` failure. A rejection is a `CommandValidationError`, raised at
 plan time. What is checked, and why:
@@ -783,6 +790,7 @@ shipping.
 | 2026-11 | Some versions may fail | `--include-prerelease` let a 3.15 beta break the build, which nobody wants and is why nobody turned it on. `RunPlan.allow_failure` (from `allow-failure`, `--allow-failure`, and the cycles auto-detection found unreleased) marks a failure `allowed_failure`; `TestResult.failed` is what every verdict reads -- exit code, fail-fast, package success, counts (#266). |
 | 2026-11 | Host-side coverage runs through uv | A coverage installed next to testudos meant an extra that was easy to miss, a pin to whatever the host had, skew detection, and a degraded mode without subprocess measurement. testudos requires uv, so one pinned coverage version runs on both sides through it (#254). |
 | 2026-11 | A run can have a deadline | Per-version timeouts leave a workspace's total unbounded, so the CI job's limit ended long runs, losing their results. `--deadline` sets `RunOptions.deadline_at` once as the run starts, shared by every package; each phase's timeout is capped at the time left (`_capped()`), and versions not started are skipped for it (#267). |
+| 2026-11 | `executor.py` split in four; GitHub output state per command | One module held the plan, validation and command building, process supervision, scheduling and CPU detection, so a change to one reviewed alongside the rest. `plan`, `process`, `executor` and `cpus` each hold one, `executor` re-exporting so imports keep working; `github`'s globals became one state object in a `ContextVar`, set by each `configure()` (#310). |
 | 2026-11 | A recorded stable surface | Organisations pin and bump on a schedule and need to know what a bump can break; exit codes had changed meaning in an ordinary release. `docs/STABILITY.md` names the surface and the deprecation policy, and `tests/test_stability.py` fails when anything recorded disappears (#309). |
 | 2026-11 | The rcfile is written off the event loop | A blocking `subprocess.run()` per package serialised a workspace's coverage runs and froze the live display; the async executors await `write_run_config_async()`, in its own process group so a timeout or Ctrl-C stops it, and a run's deadline caps its timeout (#312). |
 | 2026-11 | The step summary fits GitHub's 1 MiB | Over the limit GitHub drops the whole summary, and a broken shared fixture fails thousands of tests; the results and coverage tables are kept and the failing-tests grid is cut to what fits, counting what earlier steps wrote (#313). |

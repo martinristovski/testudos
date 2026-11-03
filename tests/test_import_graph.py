@@ -116,11 +116,15 @@ class TestThePlanSitsWithItsConsumer:
         assert "runner" not in runtime
         assert "runner" not in type_only
 
-    def test_the_plan_is_defined_where_it_is_consumed(self):
+    def test_the_plan_is_defined_below_its_consumer(self):
+        """In testudos.plan since executor.py was split (#310), and still
+        nothing it needs sits above it."""
         from testudos import executor
 
-        assert executor.RunPlan.__module__ == "testudos.executor"
-        assert executor.RunOptions.__module__ == "testudos.executor"
+        assert executor.RunPlan.__module__ == "testudos.plan"
+        assert executor.RunOptions.__module__ == "testudos.plan"
+        runtime, type_only = _imports("plan")
+        assert not {"executor", "runner"} & (runtime | type_only)
 
     def test_the_old_import_path_still_works(self):
         """Re-exported, so no caller has to move."""
