@@ -77,6 +77,11 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
         False,
         "which dependency versions to test: locked (uv.lock), highest or lowest-direct",
     ),
+    "editable": (
+        bool,
+        False,
+        "install the project editable (the default) rather than as a built wheel",
+    ),
     "no-sources": (
         bool,
         False,
@@ -591,6 +596,7 @@ class TestudosConfig:
     untested-floor = "warn"                      # requires-python admitting EOL versions
     resolution = "locked"                        # or highest / lowest-direct, outside uv.lock
     no-sources = false                           # ignore [tool.uv.sources] (uv --no-sources)
+    editable = true                              # false: test the built wheel (uv --no-editable)
     exclude-newer = "2026-10-01"                 # Ignore releases after this date
     parallel = false                             # Run tests in parallel (default: false)
     max-jobs = 4                                 # Max parallel jobs (default: number of versions)
@@ -632,6 +638,7 @@ class TestudosConfig:
     untested_floor: str | None = None
     resolution: str | None = None
     no_sources: bool = False
+    editable: bool = True
     exclude_newer: str | None = None
     setup: bool = True
     setup_timeout: float | None = None
@@ -744,6 +751,7 @@ class TestudosConfig:
             untested_floor=tool_config.get("untested-floor"),
             resolution=tool_config.get("resolution"),
             no_sources=tool_config.get("no-sources", False),
+            editable=tool_config.get("editable", True),
             exclude_newer=tool_config.get("exclude-newer"),
             setup=tool_config.get("setup", True),
             setup_timeout=tool_config.get("setup-timeout"),

@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.64.0] - 2026-11-03
+
+### Added
+- `--no-editable` (`editable = false`, `TESTUDOS_EDITABLE`): install the
+  project as a built wheel rather than editable, so a module or data file the
+  wheel leaves out fails the run instead of passing from the source tree (#304).
+- Coverage under `--no-editable`: sources are measured by import name, and the
+  generated rcfile maps `*/site-packages/` back to the source roots, through
+  which reporting always combines -- one version included. `testudos coverage
+  combine` uses it too, and the reusable workflow stages it with the coverage
+  data.
+- The dry run says when the project is installed as a wheel (`editable` in
+  JSON).
+
 ## [0.63.0] - 2026-11-03
 
 ### Added

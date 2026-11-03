@@ -1045,6 +1045,20 @@ class TestTheRcfileScript:
 
         assert "*$$py.class" in render(tmp_path)
 
+    def test_installed_roots_are_mapped_back_from_site_packages(self, tmp_path):
+        """--no-editable: the measured code lived in a deleted environment (#304)."""
+        from testudos._rcfile import render
+        from testudos.coverage import INSTALLED_ALIAS
+
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.coverage.paths]\nsource = ["lib/", "*/lib/"]\n'
+        )
+
+        text = render(tmp_path, [str(tmp_path / "src")])
+
+        assert f"{INSTALLED_ALIAS}0 = \n\t{tmp_path / 'src'}/\n\t*/site-packages/" in text
+        assert "*/lib/" in text, "the project's own aliases stay"
+
     def test_an_unreadable_config_is_named(self, tmp_path):
         from testudos._rcfile import render
 
@@ -1054,3 +1068,28 @@ class TestTheRcfileScript:
 
         assert text.startswith("# The project's coverage config was not used:")
         assert "subprocess" in text
+
+
+class TestInstalledSources:
+    """What --no-editable measures: import names, and the roots to map back to (#304)."""
+
+    def test_package_dirs_roots_modules_and_names(self, tmp_path):
+        from testudos.coverage import installed_sources
+
+        (tmp_path / "src" / "a").mkdir(parents=True)
+        (tmp_path / "src" / "a" / "__init__.py").write_text("")
+        (tmp_path / "src" / "b").mkdir()
+        (tmp_path / "src" / "b" / "__init__.py").write_text("")
+        (tmp_path / "src" / "single.py").write_text("")
+        (tmp_path / "src" / "notes").mkdir()
+        (tmp_path / "tool.py").write_text("")
+
+        assert installed_sources(tmp_path, ["src/a"]) == (["a"], [str(tmp_path / "src")])
+        assert installed_sources(tmp_path, ["src"]) == (
+            ["a", "b", "single"],
+            [str(tmp_path / "src")],
+        )
+        assert installed_sources(tmp_path, ["tool.py", "pkgname"]) == (
+            ["tool", "pkgname"],
+            [str(tmp_path), str(tmp_path / "src")],
+        )

@@ -357,6 +357,16 @@ alone and the reason in a comment, since the command names it; combine and
 report then report the project's error in coverage's words. A report that covers none of its lines warns either
 way (`_warn_if_nothing_was_measured()`).
 
+With `--no-editable` (`RunPlan.editable` off) the project is installed as a
+built wheel into the temporary environment, and the code under test runs from
+its site-packages, which is gone before any report is made. The sources are
+then measured by import name (`coverage.installed_sources()`), the rcfile gets
+a `[paths]` alias per source root mapping `*/site-packages/` back to it
+(`testudos_installed_N`, which `installed_paths_rcfile()` looks for), and
+reporting always combines through that rcfile -- one version included -- so
+the data names the repository's files. The reusable workflow stages the rcfile
+with the data for the same reason.
+
 `--source` matters more than it looks: coverage collects nothing at all from a
 source that does not exist, the test run still exits 0, and every report format
 then fails with "No data to report" — naming nothing that would point at the
@@ -773,6 +783,7 @@ shipping.
 | 2026-11 | Some versions may fail | `--include-prerelease` let a 3.15 beta break the build, which nobody wants and is why nobody turned it on. `RunPlan.allow_failure` (from `allow-failure`, `--allow-failure`, and the cycles auto-detection found unreleased) marks a failure `allowed_failure`; `TestResult.failed` is what every verdict reads -- exit code, fail-fast, package success, counts (#266). |
 | 2026-11 | Host-side coverage runs through uv | A coverage installed next to testudos meant an extra that was easy to miss, a pin to whatever the host had, skew detection, and a degraded mode without subprocess measurement. testudos requires uv, so one pinned coverage version runs on both sides through it (#254). |
 | 2026-11 | A run can have a deadline | Per-version timeouts leave a workspace's total unbounded, so the CI job's limit ended long runs, losing their results. `--deadline` sets `RunOptions.deadline_at` once as the run starts, shared by every package; each phase's timeout is capped at the time left (`_capped()`), and versions not started are skipped for it (#267). |
+| 2026-11 | `--no-editable` tests the built wheel, coverage included | An editable install imports the source tree, so a module or data file the wheel left out passed; tox builds first. Coverage measures by import name and remaps site-packages through the generated rcfile's `[paths]`, combining always, because the environment is deleted before reporting (#304). |
 | 2026-11 | Other dependency resolutions: highest, lowest-direct, no sources | Only the lock (or the newest, without one) was ever tested, so a library's declared floors and the next upstream release went unverified; testudos checks itself this way in `install-check.yml`. A fresh resolution turns `--locked`/`--frozen` off, since `--frozen` would ignore it silently (#303, #305). |
 | 2026-11 | An untested requires-python floor is reported | `>=3.9` tested 3.11+ in silence while telling installers 3.9 works. The untested cycles are the admitted ones below the oldest supported, so no end-of-life data or cache change is needed; `error` lets an organisation require floors that match the matrix (#306). |
 | 2026-11 | A composite action beside the reusable workflow | A reusable workflow owns its jobs, so callers needing `services:`, a `container:`, earlier steps or a runner group fell back to an unpinned hand-written job. `action.yml` installs and runs testudos in the caller's job. `uses:` cannot be computed, so the workflow cannot call the action at its own ref; the install step is copied, and `tests/test_release_pins.py` holds the copies identical (#300). |

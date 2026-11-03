@@ -166,6 +166,24 @@ that has one. The dry run and its JSON say which resolution a run uses;
 `resolution` and `no-sources` in `[tool.testudos]`, and `TESTUDOS_RESOLUTION` /
 `TESTUDOS_NO_SOURCES`, set them too.
 
+### The installed package
+
+uv installs the project editable, so the suite imports it from the source tree,
+and a wheel that leaves a module or a data file out still passes. tox catches
+that by building the package first; `--no-editable` does the same:
+
+```bash
+testudos run --no-editable      # test the project installed as a built wheel
+```
+
+(`editable = false` in `[tool.testudos]`, or `TESTUDOS_EDITABLE=0`.) Coverage
+works with it: the code under test ran from a temporary environment's
+site-packages, so it is measured by import name and the rcfile testudos writes
+maps `*/site-packages/` back to the source tree when the data is combined --
+always, a single version included. A `src/` layout makes this airtight; with
+the package at the project root, a `conftest.py` there can put the root on
+`sys.path` and import the source tree after all.
+
 ## Usage
 
 ### Choosing versions
@@ -736,7 +754,8 @@ What each line buys, and the rest of the baseline:
 - **The rest of the range, nightly.** A scheduled job with `--resolution
   highest` catches upstream breakage before consumers do; one with
   `--resolution lowest-direct --no-sources` checks the floors a published
-  library promises.
+  library promises. Add `--no-editable` to a published library's jobs, so the
+  wheel is what is tested.
 - **Monorepos.** `discover: true`, `fan-out: package` and `changed-since`: one
   job per package, only for what a change reaches. Declare the workspace
   (`[tool.uv.workspace]`, or `[tool.testudos.workspace]`), and put shared
@@ -878,7 +897,7 @@ templates are usually configured; a flag on the command line still wins.
 `TESTUDOS_FROZEN`, `TESTUDOS_EXCLUDE_NEWER`, `TESTUDOS_PYTHON_PREFERENCE`,
 `TESTUDOS_SETUP`, `TESTUDOS_SETUP_TIMEOUT`, `TESTUDOS_DEFAULT_INDEX`,
 `TESTUDOS_INDEX`, `TESTUDOS_TEST_ARGS`, `TESTUDOS_ALLOW_FAILURE`, `TESTUDOS_COVERAGE_VERSION`, `TESTUDOS_DEADLINE`, `TESTUDOS_FORMAT`, `TESTUDOS_OUTPUT`, `TESTUDOS_PACKAGE_JOBS`, `TESTUDOS_REQUIRE_PINNED`,
-`TESTUDOS_RESOLUTION`, `TESTUDOS_NO_SOURCES`.
+`TESTUDOS_RESOLUTION`, `TESTUDOS_NO_SOURCES`, `TESTUDOS_EDITABLE`.
 `TESTUDOS_UNTESTED_FLOOR` (`warn`, `ignore`, `error`) is read the same way, below a
 project's own `untested-floor`.
 Repeatable options take a space-separated list (`TESTUDOS_GROUP="test lint"`).
@@ -929,6 +948,7 @@ require-pinned = false                        # refuse unpinned --with requireme
 untested-floor = "warn"                       # requires-python admitting EOL versions: warn, ignore, error
 resolution = "locked"                         # or highest / lowest-direct, resolved outside uv.lock
 no-sources = false                            # ignore [tool.uv.sources]
+editable = true                               # false: test the built wheel
 exclude-newer = "2026-10-01"                  # ignore releases after this date
 
 # How to run it

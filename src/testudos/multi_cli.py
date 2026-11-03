@@ -1063,6 +1063,8 @@ def _display_dry_run(plan: RunPlan) -> None:
         escape(redact_credentials(" ".join(plan.test_args))) if plan.test_args else "(none)",
     )
     table.add_row("Working directory", escape(str(plan.working_dir)))
+    if not plan.editable:
+        table.add_row("Project", "installed as a built wheel (--no-editable)")
     if plan.resolution != "locked" or plan.no_sources:
         table.add_row(
             "Dependencies",

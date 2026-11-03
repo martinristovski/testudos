@@ -530,3 +530,41 @@ class TestResolutionModes:
         )
 
         assert result.success, f"{result.output}\n{result.error}"
+
+
+class TestTheInstalledPackage:
+    """--no-editable tests the built wheel, so what it leaves out fails (#304)."""
+
+    @pytest.fixture
+    def project(self, tmp_path):
+        # The wheel excludes data.txt; the source tree, which an editable
+        # install imports from, still has it.
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "packed"\nversion = "0"\nrequires-python = ">=3.11"\n'
+            '[dependency-groups]\ndev = ["pytest>=8"]\n'
+            '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n'
+            '[tool.hatch.build.targets.wheel]\nexclude = ["*.txt"]\n'
+        )
+        package = tmp_path / "src" / "packed"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("")
+        (package / "data.txt").write_text("payload")
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "tests" / "test_data.py").write_text(
+            "from importlib.resources import files\n\n\n"
+            "def test_the_data_ships():\n"
+            "    assert (files('packed') / 'data.txt').read_text() == 'payload'\n"
+        )
+        return tmp_path
+
+    @pytest.mark.parametrize(("editable", "passes"), [(True, True), (False, False)])
+    def test_a_file_the_wheel_leaves_out(self, project, editable, passes):
+        from testudos.executor import run_single_test
+
+        result = run_single_test(
+            RunPlan(working_dir=project, timeout=NETWORK_TIMEOUT, editable=editable),
+            f"3.{sys.version_info.minor}",
+            capture_output=True,
+        )
+
+        assert result.success is passes, f"{result.output}\n{result.error}"
