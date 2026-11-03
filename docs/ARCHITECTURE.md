@@ -550,8 +550,12 @@ uncommitted and untracked files included, a rename as both of its paths
 (`--no-renames`: the package a file left has lost it), mapped to the deepest
 package containing each and to every package nested inside that one, then widened to
 every package that depends on an affected one -- read from `[project]`
-dependencies, optional dependencies, dependency groups and
-`[tool.uv.sources]` -- until nothing changes. A change outside every package
+dependencies, optional dependencies, dependency groups, `[tool.uv.sources]`,
+Poetry's tables and the requirement files `[tool.setuptools.dynamic]` names
+(`workspace._dependencies()`), by name or by local path -- until nothing
+changes. Dependencies declared `dynamic` with nothing readable behind them are
+unknown, and a package with unknown dependencies is treated as depending on
+every other: a guess that tests too much is the safe one. A change outside every package
 affects all of them. The nesting rule is what keeps a distributable root
 honest: every file is inside the root, so without it a change to the root's
 `uv.lock` or to CI reached the root alone (#246).
@@ -750,6 +754,7 @@ shipping.
 | 2026-11 | Some versions may fail | `--include-prerelease` let a 3.15 beta break the build, which nobody wants and is why nobody turned it on. `RunPlan.allow_failure` (from `allow-failure`, `--allow-failure`, and the cycles auto-detection found unreleased) marks a failure `allowed_failure`; `TestResult.failed` is what every verdict reads -- exit code, fail-fast, package success, counts (#266). |
 | 2026-11 | Host-side coverage runs through uv | A coverage installed next to testudos meant an extra that was easy to miss, a pin to whatever the host had, skew detection, and a degraded mode without subprocess measurement. testudos requires uv, so one pinned coverage version runs on both sides through it (#254). |
 | 2026-11 | A run can have a deadline | Per-version timeouts leave a workspace's total unbounded, so the CI job's limit ended long runs, losing their results. `--deadline` sets `RunOptions.deadline_at` once as the run starts, shared by every package; each phase's timeout is capped at the time left (`_capped()`), and versions not started are skipped for it (#267). |
+| 2026-11 | Unknown dependencies are every package | Poetry monorepos and setuptools `dynamic` dependencies were invisible to `--changed-since`, so a shared library's consumers went untested; what cannot be read is assumed to be everything (#298). |
 | 2026-11 | A ref that cannot be compared tests everything | GitHub's own `github.event.before` is the null commit on a branch's first push, so failing on it made the documented expression fail; a full run with a warning cannot miss a change (#297). |
 | 2026-11 | A rename is both of its paths | `git diff --name-only` reports a rename's new path only, so the package a file left went untested (#296). |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |

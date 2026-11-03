@@ -714,7 +714,11 @@ testudos run --discover --changed-since origin/main
 A package is tested when a file inside it changed since the branch left
 `origin/main` (committed, uncommitted or untracked), or when it depends on one
 that did -- through `[project].dependencies`, optional dependencies, dependency
-groups or `[tool.uv.sources]` -- directly or through other packages. A change
+groups, `[tool.uv.sources]`, Poetry's dependency tables and groups, or the
+requirement files setuptools reads for `dynamic` dependencies (`-r` and `-e
+<path>` included) -- directly or through other packages. A package whose
+dependencies are `dynamic` with nothing readable behind them (a `setup.py`
+computing them) is assumed to depend on every package. A change
 outside every package (CI configuration, say) tests all of them, and so does a
 change a package owns that none of the packages nested inside it does: when the
 repository root is itself a package, its `uv.lock` or `conftest.py` reaches
