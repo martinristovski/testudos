@@ -493,3 +493,40 @@ class TestCoverageThroughUv:
 
         assert "*/generated/*" in text
         assert "subprocess" in text
+
+
+class TestResolutionModes:
+    """`lowest-direct` installs the declared floor, `highest` the newest (#303)."""
+
+    @pytest.fixture
+    def project(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "floor"\nversion = "0"\nrequires-python = ">=3.11"\n'
+            'dependencies = ["packaging>=22,<24"]\n'
+            '[dependency-groups]\ndev = ["pytest>=8"]\n'
+            '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n'
+        )
+        (tmp_path / "src" / "floor").mkdir(parents=True)
+        (tmp_path / "src" / "floor" / "__init__.py").write_text("")
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "tests" / "test_floor.py").write_text(
+            "import os\nimport packaging\n\n\n"
+            "def test_version():\n"
+            "    assert packaging.__version__ == os.environ['EXPECTED']\n"
+        )
+        return tmp_path
+
+    @pytest.mark.parametrize(
+        ("resolution", "expected"), [("lowest-direct", "22.0"), ("highest", "23.2")]
+    )
+    def test_the_resolution_decides_the_version(self, project, monkeypatch, resolution, expected):
+        from testudos.executor import run_single_test
+
+        monkeypatch.setenv("EXPECTED", expected)
+        result = run_single_test(
+            RunPlan(working_dir=project, timeout=NETWORK_TIMEOUT, resolution=resolution),
+            f"3.{sys.version_info.minor}",
+            capture_output=True,
+        )
+
+        assert result.success, f"{result.output}\n{result.error}"

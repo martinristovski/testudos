@@ -3219,3 +3219,36 @@ class TestUvVersionAndUnpinnedRequirements:
         mock_runner.config = TestudosConfig(test_dependencies=["pytest-mock"])
 
         assert self._run(temp_project, mock_runner).exit_code == 4
+
+
+class TestResolutionFromTheCommandLine:
+    """--resolution and --no-sources reach the plan, from flags or the environment (#303, #305)."""
+
+    def test_the_dry_run_says_what_it_resolves(self, temp_project, monkeypatch):
+        monkeypatch.setenv("TESTUDOS_RESOLUTION", "lowest-direct")
+
+        result = runner.invoke(
+            app,
+            [
+                "run",
+                str(temp_project),
+                "-p",
+                "3.12",
+                "--no-sources",
+                "--dry-run",
+                "--format",
+                "json",
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.stdout)
+        assert (payload["resolution"], payload["no_sources"]) == ("lowest-direct", True)
+        assert "--resolution lowest-direct" in payload["commands"][0]
+        assert "lowest-direct installs the oldest release of pytest" in strip_ansi(result.stderr)
+
+    def test_an_unknown_resolution_is_a_usage_error(self, temp_project):
+        result = runner.invoke(
+            app, ["run", str(temp_project), "-p", "3.12", "--resolution", "newest", "--dry-run"]
+        )
+        assert result.exit_code == 4

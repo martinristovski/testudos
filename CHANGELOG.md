@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.63.0] - 2026-11-03
+
+### Added
+- `--resolution highest|lowest-direct` (`resolution`, `TESTUDOS_RESOLUTION`):
+  test the newest releases, or every direct requirement at its declared floor,
+  resolved anew outside `uv.lock` (which is not written). `locked`, the
+  default, is today's behaviour (#303).
+- `--no-sources` (`no-sources`, `TESTUDOS_NO_SOURCES`): ignore
+  `[tool.uv.sources]` and resolve against the published metadata, so a
+  workspace member is tested against the releases its dependencies allow
+  rather than its siblings' working trees (#305).
+- Under `lowest-direct`, a run warns about `--with` requirements nothing gives
+  a lower bound -- an unbounded `pytest` would be its first release.
+- The dry run, text and JSON (`resolution`, `no_sources`), says which
+  dependency versions a run resolves.
+
+### Changed
+- A fresh resolution or `--no-sources` turns a configured `locked` / `frozen`
+  off, and is refused alongside `--locked` / `--frozen` asked for explicitly:
+  `--frozen` would install the lock and ignore the resolution in silence.
+- Under a fresh resolution, `unpinned_dependencies` no longer leaves out what
+  `uv.lock` pins, since the lock is not what is installed.
+
 ## [0.62.0] - 2026-11-02
 
 ### Added

@@ -620,6 +620,24 @@ def run(
             "lockfile, unpinned (--with or test-dependencies without ==)",
         ),
     ] = None,
+    resolution: Annotated[
+        str | None,
+        typer.Option(
+            "--resolution",
+            envvar="TESTUDOS_RESOLUTION",
+            help="Which dependency versions to test: 'locked' (uv.lock, the default), or "
+            "'highest' / 'lowest-direct', resolved anew outside the lockfile",
+        ),
+    ] = None,
+    no_sources: Annotated[
+        bool | None,
+        typer.Option(
+            "--no-sources/--sources",
+            envvar="TESTUDOS_NO_SOURCES",
+            help="Ignore [tool.uv.sources] and resolve against the package's published "
+            "metadata, not its siblings' working trees",
+        ),
+    ] = None,
     exclude_newer: Annotated[
         str | None,
         typer.Option(
@@ -889,6 +907,8 @@ def run(
         locked=locked,
         frozen=frozen,
         require_pinned=require_pinned,
+        resolution=resolution,
+        no_sources=no_sources,
         exclude_newer=exclude_newer,
         python_preference=python_preference,
         default_index=default_index,

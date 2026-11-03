@@ -355,6 +355,25 @@ def run_workspace(request: WorkspaceRequest) -> None:
             "versions sequentially"
         )
 
+    # What uv will resolve outside the lockfile. lowest-direct's oldest
+    # releases are worth a warning in a dry run too, which is where such a job
+    # is previewed; unpinned requirements are listed by the dry run itself.
+    # Built once: the workspace dry run renders these same plans.
+    workspace_plans = None if single_run is not None else _package_plans(multi_runner, options)
+    if workspace_plans is None:
+        assert single_run is not None
+        planned = {single_run[0].display_name: single_run[2]}
+    else:
+        planned = {name: plan for name, (plan, _) in workspace_plans.items() if plan is not None}
+    unpinned = {name: plan.unpinned_dependencies for name, plan in planned.items()}
+    for name, plan in planned.items():
+        if plan.unbounded_requirements:
+            print_warning(
+                f"{'' if single else f'{name}: '}--resolution lowest-direct installs the oldest "
+                f"release of {', '.join(plan.unbounded_requirements)}, which nothing gives a "
+                'lower bound. Give one (test-dependencies = ["pytest>=8"]), or install it '
+                "from a dependency group that has one."
+            )
     if options.dry_run:
         if single_run is not None:
             _, runner, plan = single_run
@@ -370,7 +389,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
                 )
             return
         # Built once and handed to both renderers and the exit-code check.
-        plans = _package_plans(multi_runner, options)
+        plans = workspace_plans or {}
         if not stdout_json:
             _display_multi_package_dry_run(multi_runner, options, plans, version_modes)
         if json_mode:
@@ -385,17 +404,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
             raise typer.Exit(_unplanned_exit_code(multi_runner, plans)) from None
         return
 
-    # What uv will resolve outside the lockfile, to the newest release on every
-    # run: said before the run as well as in its document, since a dry run is
-    # not where most runs look.
-    if single_run is not None:
-        unpinned = {single_run[0].display_name: single_run[2].unpinned_dependencies}
-    else:
-        unpinned = {
-            name: plan.unpinned_dependencies
-            for name, (plan, _) in _package_plans(multi_runner, options).items()
-            if plan is not None
-        }
+    # Said before a real run as well as in its document.
     for name, requirements in unpinned.items():
         if requirements:
             print_warning(
@@ -1054,6 +1063,12 @@ def _display_dry_run(plan: RunPlan) -> None:
         escape(redact_credentials(" ".join(plan.test_args))) if plan.test_args else "(none)",
     )
     table.add_row("Working directory", escape(str(plan.working_dir)))
+    if plan.resolution != "locked" or plan.no_sources:
+        table.add_row(
+            "Dependencies",
+            f"resolved anew ({plan.resolution}"
+            f"{', without [tool.uv.sources]' if plan.no_sources else ''}), outside uv.lock",
+        )
     table.add_row("Execution mode", "parallel" if plan.parallel else "sequential")
     if plan.parallel and plan.max_jobs:
         table.add_row("Max parallel jobs", str(plan.max_jobs))

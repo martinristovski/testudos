@@ -306,6 +306,8 @@ def build_dry_run_json(
         "commands": plan.commands,
         # Resolved fresh, outside any lockfile: see RunPlan.unpinned_dependencies.
         "unpinned_dependencies": plan.unpinned_dependencies,
+        "resolution": plan.resolution,
+        "no_sources": plan.no_sources,
         "setup": plan.setup,
         "setup_timeout": plan.setup_timeout,
         "setup_commands": plan.setup_commands,
