@@ -43,6 +43,7 @@ from testudos.config import (
     is_valid_dependency_name,
 )
 from testudos.coverage import (
+    RCFILE_TIMEOUT,
     clear_coverage_data,
     coverage_version,
     detect_coverage_source,
@@ -51,6 +52,7 @@ from testudos.coverage import (
     installed_sources,
     run_config_path,
     write_run_config,
+    write_run_config_async,
 )
 from testudos.python_version import InvalidPythonVersionError, PythonVersion
 from testudos.tools import (
@@ -1654,7 +1656,18 @@ def prepare_coverage_run(plan: RunPlan) -> None:
     """
     ensure_coverage_dir(plan.working_dir)
     if not run_config_path(plan.working_dir).exists():
-        write_run_config(plan.working_dir, _installed_roots(plan))
+        limit, _ = _capped(RCFILE_TIMEOUT, plan)
+        write_run_config(plan.working_dir, _installed_roots(plan), timeout=limit or RCFILE_TIMEOUT)
+
+
+async def prepare_coverage_run_async(plan: RunPlan) -> None:
+    """:func:`prepare_coverage_run`, without blocking the event loop."""
+    ensure_coverage_dir(plan.working_dir)
+    if not run_config_path(plan.working_dir).exists():
+        limit, _ = _capped(RCFILE_TIMEOUT, plan)
+        await write_run_config_async(
+            plan.working_dir, _installed_roots(plan), timeout=limit or RCFILE_TIMEOUT
+        )
 
 
 _DURATION = re.compile(r"^(?:(?P<h>\d+)h)?(?:(?P<m>\d+)m)?(?:(?P<s>\d+)s?)?$")
@@ -2108,7 +2121,7 @@ async def run_single_test_async(plan: RunPlan, version: str, *, slots: int = 1) 
     if _past_deadline(plan):
         return deadline_skipped(version)
     if plan.coverage:
-        prepare_coverage_run(plan)
+        await prepare_coverage_run_async(plan)
     if plan.junit_dir is not None:
         # Gone before the run, so a report that exists afterwards is this
         # run's: a version whose suite never wrote one gets testudos' own.
@@ -2228,7 +2241,21 @@ def _prepare_coverage(plan: RunPlan) -> None:
     clear_coverage_data(working_dir, plan.versions)
     # Once per run, so it reflects the project's coverage settings as they
     # are now, and concurrent versions do not each rewrite it.
-    write_run_config(working_dir, _installed_roots(plan))
+    limit, _ = _capped(RCFILE_TIMEOUT, plan)
+    write_run_config(working_dir, _installed_roots(plan), timeout=limit or RCFILE_TIMEOUT)
+
+
+async def _prepare_coverage_async(plan: RunPlan) -> None:
+    """:func:`_prepare_coverage`, awaited: the async executors run several
+    packages on one event loop, and a blocking subprocess would serialise them."""
+    if not plan.coverage:
+        return
+    ensure_coverage_dir(plan.working_dir)
+    clear_coverage_data(plan.working_dir, plan.versions)
+    limit, _ = _capped(RCFILE_TIMEOUT, plan)
+    await write_run_config_async(
+        plan.working_dir, _installed_roots(plan), timeout=limit or RCFILE_TIMEOUT
+    )
 
 
 def executed_versions(results: dict[str, TestResult]) -> list[str]:
@@ -2335,7 +2362,7 @@ async def run_tests_sequential_async(
     limiter = limiter or make_limiter(plan.max_concurrency)
     # One at a time within this package, but a workspace overlaps packages.
     slots = getattr(limiter, "slots", None) or 1
-    _prepare_coverage(plan)
+    await _prepare_coverage_async(plan)
 
     for index, version in enumerate(plan.versions):
         async with limiter:
@@ -2393,7 +2420,7 @@ async def run_tests_parallel_async(
     if not plan.versions:
         return results
 
-    _prepare_coverage(plan)
+    await _prepare_coverage_async(plan)
 
     # Initialize all versions as pending
     for version in plan.versions:

@@ -814,7 +814,9 @@ writes what GitHub reads from a job:
   so the tests failing on the most versions come first and the last annotation
   says how many more there are;
 - a results table appended to `$GITHUB_STEP_SUMMARY`, with a grid of the
-  failing tests by Python version (❌ failed, ✅ passed, – not run).
+  failing tests by Python version (❌ failed, ✅ passed, – not run),
+  cut to fit GitHub's 1 MiB per step -- the tests failing most widely kept, and
+  a line saying how many more there are.
 
 `--ci-format github` turns this on anywhere, `--ci-format none` turns it off.
 

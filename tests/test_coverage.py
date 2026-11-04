@@ -1093,3 +1093,66 @@ class TestInstalledSources:
             ["tool", "pkgname"],
             [str(tmp_path), str(tmp_path / "src")],
         )
+
+
+class TestTheRcfileIsWrittenOffTheEventLoop:
+    """The async executors await the rcfile, bounded by a timeout and the deadline (#312)."""
+
+    @staticmethod
+    def _slow(monkeypatch, seconds: float) -> None:
+        import sys
+
+        from testudos import coverage
+
+        code = f"import time; time.sleep({seconds}); print('[run]')"
+        monkeypatch.setattr(coverage, "coverage_python", lambda: [sys.executable, "-c", code])
+
+    async def test_packages_write_theirs_concurrently(self, tmp_path, monkeypatch):
+        import asyncio
+        import time
+
+        from testudos.coverage import write_run_config_async
+
+        self._slow(monkeypatch, 0.6)
+        dirs = [tmp_path / name for name in ("a", "b", "c")]
+        for d in dirs:
+            d.mkdir()
+
+        start = time.monotonic()
+        written = await asyncio.gather(*(write_run_config_async(d) for d in dirs))
+        elapsed = time.monotonic() - start
+
+        assert elapsed < 1.5, f"{elapsed:.1f}s: serialised, not concurrent"
+        assert all(path.read_text().endswith("[run]\n") for path in written)
+
+    async def test_a_hung_reader_gives_way_to_its_timeout(self, tmp_path, monkeypatch):
+        import time
+
+        from testudos.coverage import write_run_config_async
+
+        self._slow(monkeypatch, 30)
+        start = time.monotonic()
+
+        path = await write_run_config_async(tmp_path, timeout=0.3)
+
+        assert time.monotonic() - start < 5
+        assert "timed out after 0.3s" in path.read_text()
+        assert "subprocess" in path.read_text(), "still measures subprocesses"
+
+    async def test_the_runs_deadline_caps_it(self, tmp_path, monkeypatch):
+        import time
+
+        from testudos.executor import RunPlan, _prepare_coverage_async
+
+        self._slow(monkeypatch, 30)
+        plan = RunPlan(
+            working_dir=tmp_path,
+            versions=["3.12"],
+            coverage=True,
+            deadline_at=time.monotonic() + 0.3,
+        )
+        start = time.monotonic()
+
+        await _prepare_coverage_async(plan)
+
+        assert time.monotonic() - start < 5

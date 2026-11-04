@@ -412,3 +412,62 @@ class TestReplayedOutputIsReadVerbatim:
         start = next(i for i, line in enumerate(out) if line.startswith("::stop-commands::"))
         token = out[start].removeprefix("::stop-commands::")
         assert start < out.index("::error::pwned") < out.index(f"::{token}::")
+
+
+class TestTheSummaryFitsGitHubsLimit:
+    """GitHub drops a step summary over 1 MiB entirely (#313)."""
+
+    @staticmethod
+    def _write(summary, failed):
+        from testudos.executor import TestResult
+
+        github.configure("github")
+        github.write_summary(
+            {"pkg": {"3.12": TestResult("3.12", success=False, return_code=1, duration=1.0)}},
+            single=True,
+            coverage={},
+            errors={},
+            version_source=None,
+            wall_clock_time=1.0,
+            failed=failed,
+        )
+        return summary.read_text()
+
+    @staticmethod
+    def _failures(count):
+        return [
+            github.FailedTest(
+                None, "tests.test_" + "x" * 150, f"test_{i}", "boom", failed_on=["3.12"]
+            )
+            for i in range(count)
+        ]
+
+    def test_thousands_of_failures_are_cut_to_fit(self, tmp_path, monkeypatch):
+        summary = tmp_path / "summary.md"
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+
+        text = self._write(summary, self._failures(20_000))
+
+        size = len(text.encode())
+        assert size <= github.SUMMARY_LIMIT - github.SUMMARY_MARGIN
+        assert "| Python | Status | Duration |" in text, "the results table is kept"
+        assert "### Failing tests" in text and "test_0`" in text, "the first failures are kept"
+        assert "more failing tests: see the JUnit reports" in text
+
+    def test_what_earlier_steps_wrote_counts(self, tmp_path, monkeypatch):
+        summary = tmp_path / "summary.md"
+        summary.write_text("x" * (github.SUMMARY_LIMIT - github.SUMMARY_MARGIN - 4000))
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+
+        self._write(summary, self._failures(200))
+
+        assert summary.stat().st_size <= github.SUMMARY_LIMIT - github.SUMMARY_MARGIN
+
+    def test_a_small_summary_is_untouched(self, tmp_path, monkeypatch):
+        summary = tmp_path / "summary.md"
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+
+        text = self._write(summary, self._failures(30))
+
+        assert "more failing tests" not in text and "was cut" not in text
+        assert "<details><summary>5 more</summary>" in text

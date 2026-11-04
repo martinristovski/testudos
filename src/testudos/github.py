@@ -56,6 +56,12 @@ _open_token: str | None = None
 # collapsed block.
 SUMMARY_TEST_ROWS = 25
 
+# GitHub accepts at most 1 MiB of step summary per step and drops all of it
+# beyond that. What testudos writes stays this far inside the limit, counting
+# what earlier steps of the job already appended to the file.
+SUMMARY_LIMIT = 1024 * 1024
+SUMMARY_MARGIN = 64 * 1024
+
 
 def configure(ci_format: str, *, stdout_reserved: bool = False) -> None:
     """Decide, once per command, whether GitHub output is written, and where.
@@ -446,6 +452,40 @@ def _failed_tests_section(failed: list[FailedTest], versions: list[str]) -> list
     return out
 
 
+def _size(lines: list[str] | tuple[str, ...]) -> int:
+    return len("\n".join(lines).encode("utf-8")) + 1
+
+
+def _fitting_failed_tests(failed: list[FailedTest], versions: list[str], room: int) -> list[str]:
+    """The failing-tests grid, cut to the tests that fit in ``room`` bytes.
+
+    The tests failing most widely come first (as :func:`failed_tests` orders
+    them), so cutting from the end keeps the ones that matter; the last line
+    says how many were left out and where to find them.
+    """
+    section = _failed_tests_section(failed, versions)
+    if _size(section) <= room:
+        return section
+
+    def cut(keep: int) -> list[str]:
+        note = [
+            "",
+            f"_... and {len(failed) - keep} more failing tests: see the JUnit reports in "
+            "the job's artifacts._",
+        ]
+        return [*_failed_tests_section(failed[:keep], versions), *note]
+
+    low, high = 0, len(failed)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if _size(cut(middle)) <= room:
+            low = middle
+        else:
+            high = middle - 1
+    fitted = cut(low)
+    return fitted if _size(fitted) <= room else []
+
+
 def annotate_coverage(coverage: CoverageResult, package: str | None = None) -> None:
     """Annotate a coverage check that failed."""
     if _enabled and not coverage.success:
@@ -532,9 +572,20 @@ def write_summary(
     if coverage_rows:
         lines += ["", "| Coverage | Covered | Result |", "|---|---|---|", *coverage_rows]
 
+    try:
+        written = Path(target).stat().st_size
+    except OSError:
+        written = 0
+    budget = SUMMARY_LIMIT - SUMMARY_MARGIN - written
     if failed:
         versions = sorted({r.version for r in all_results}, key=version_sort_key)
-        lines += _failed_tests_section(failed, versions)
+        lines += _fitting_failed_tests(failed, versions, budget - _size(lines))
+    if _size(lines) > budget:
+        # Even the results table is too long: keep what fits, and say so.
+        note = "", "_The summary was cut to stay within GitHub's 1 MiB; see the job's artifacts._"
+        while lines and _size([*lines, *note]) > budget:
+            lines.pop()
+        lines += note
 
     try:
         with Path(target).open("a", encoding="utf-8") as summary_file:
