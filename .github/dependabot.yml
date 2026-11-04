@@ -1,5 +1,11 @@
-# Action pins are commit SHAs, which nothing bumps by hand reliably: this
-# opens a weekly PR when a pinned action has a newer release (#260).
+# Action pins are commit SHAs, which nothing bumps by hand reliably: a weekly
+# PR moves them to the newest releases (#260).
+#
+# uv.lock: a weekly PR moves the locked versions to the newest within
+# pyproject.toml's ranges, without raising those ranges (lowest-direct in
+# install-check.yml tests the floors). The reusable workflow installs a
+# release's dependencies as they stood on its release day, so a lock that
+# keeps up means the full suite runs on what callers get.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -8,4 +14,13 @@ updates:
       interval: weekly
     groups:
       actions:
+        patterns: ["*"]
+
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    versioning-strategy: lockfile-only
+    groups:
+      python:
         patterns: ["*"]

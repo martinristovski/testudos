@@ -584,11 +584,10 @@ and any coverage reports; the `artifact-prefix` output names it. Inputs worth kn
 
 **One pin.** Pin the workflow by commit SHA, which pins testudos too:
 `testudos-version` defaults to the release the workflow ships with (set it only
-to run a different one). testudos' own dependencies come pinned with it: each
-release publishes a `constraints.txt` (its `uv.lock`, with hashes) that the
-workflow installs with, so a new release of typer or rich cannot change what
-runs, and the workflow checks that file against the sha256 it was released
-with. Dependabot or Renovate bumping the `uses:` SHA is the whole upgrade.
+to run a different one). testudos' own dependencies are pinned with it: the
+workflow installs with `--exclude-newer` set just after that release reached
+PyPI, so a later release of typer or rich cannot change what runs. Dependabot
+or Renovate bumping the `uses:` SHA is the whole upgrade.
 
 **The cache.** uv's cache -- wheels and the managed interpreters -- is restored
 from the GitHub Actions cache, one entry per Python version shared by every job
@@ -646,8 +645,8 @@ The same in a job of your own, with the composite action this repository
 publishes -- for what a reusable workflow cannot host: `services:` (a database
 for integration tests), a `container:`, steps before the run (system packages,
 a cloud login that yields a private index's token), or a runner group. It
-installs uv and testudos, pinned by the action's ref with the release's checked
-constraints, and runs `testudos run <args>` with the same defaults as the
+installs uv and testudos, pinned by the action's ref along with its
+dependencies, and runs `testudos run <args>` with the same defaults as the
 workflow (uv-managed interpreters, `--strict-versions`, `--locked` when
 `uv.lock` is committed), any of which the job's `env` overrides:
 
@@ -773,14 +772,13 @@ What each line buys, and the rest of the baseline:
 
 Whatever the CI system:
 
-- **Pin testudos** (`uvx testudos@0.49.0`): every change merged here is
+- **Pin testudos** (`uvx testudos@0.65.0`): every change merged here is
   published, so an unpinned install changes under you. Bumps are safe to
   automate within what [docs/STABILITY.md](docs/STABILITY.md) calls stable; a
   release that breaks any of it says so under `### Breaking` in the CHANGELOG. Pin its dependencies
-  as well, with the constraints file the release publishes:
-  `uvx --constraints
-  https://github.com/martinristovski/testudos/releases/download/v0.49.0/constraints.txt
-  --from 'testudos==0.49.0' testudos`.
+  as well, by excluding anything published after the release:
+  `uvx --exclude-newer 2026-11-05T00:00:00Z testudos@0.65.0` (any time after
+  its upload to PyPI).
 - **Pin uv** (`astral-sh/setup-uv` with `version:`, or `[tool.uv]
   required-version`): uv is still 0.x, and its behaviour changes between
   releases.
