@@ -160,7 +160,7 @@ testudos coverage clean       # Clean coverage files
 
 Common flags: `--parallel`, `--jobs`, `--max-concurrency`, `--timeout`,
 `--coverage`, `--dry-run`, `--verbose`, `--offline`, `--include-prerelease`,
-`--with`, `--format json`, `--package`, `--discover`, `--resolution`, `--no-sources`.
+`--with`, `--format json`, `--package`, `--discover`, `--resolution`, `--no-sources`, `--no-editable`.
 
 `--color` / `--no-color` are options on `testudos` itself and go **before** the
 subcommand.
@@ -188,6 +188,7 @@ require-pinned = true                        # Refuse unpinned --with requiremen
 untested-floor = "warn"                      # requires-python admitting EOL cycles
 resolution = "locked"                        # or highest / lowest-direct
 no-sources = false                           # ignore [tool.uv.sources]
+editable = true                              # false: test the built wheel
 exclude-newer = "2026-10-01"                 # Ignore newer releases
 parallel = true
 max-jobs = 4

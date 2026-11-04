@@ -48,6 +48,7 @@ from testudos.coverage import (
     detect_coverage_source,
     ensure_coverage_dir,
     get_coverage_data_path,
+    installed_sources,
     run_config_path,
     write_run_config,
 )
@@ -867,6 +868,8 @@ class RunOptions:
             ``highest`` or ``lowest-direct`` -- or None for the configuration's
         no_sources: Ignore ``[tool.uv.sources]``, or None for the
             configuration's
+        editable: Install the project editable, or None for the
+            configuration's; False tests the built wheel
     """
 
     parallel: bool | None = None
@@ -902,6 +905,7 @@ class RunOptions:
     require_pinned: bool | None = None
     resolution: str | None = None
     no_sources: bool | None = None
+    editable: bool | None = None
 
 
 def _copy_list(values: list[str] | None) -> list[str] | None:
@@ -1064,6 +1068,9 @@ class RunPlan:
         no_sources: Whether ``[tool.uv.sources]`` is ignored, so the package
             is tested against its published metadata rather than its
             siblings' working trees
+        editable: Whether the project is installed editable (imported from
+            the source tree) or as a built wheel, so packaging mistakes --
+            a module the wheel leaves out, missing data files -- fail the run
         command_args: The argv list that will be executed, per version
         commands: Shell-quoted rendering of ``command_args``, for display
         setup_commands: Shell-quoted setup commands, per version, when
@@ -1101,6 +1108,7 @@ class RunPlan:
     deadline_at: float | None = None
     resolution: str = "locked"
     no_sources: bool = False
+    editable: bool = True
     command_args: list[list[str]] = field(init=False, default_factory=list)
     commands: list[str] = field(init=False, default_factory=list)
     setup_commands: list[str] = field(init=False, default_factory=list)
@@ -1274,6 +1282,7 @@ class RunPlan:
             frozen=frozen,
             resolution=resolution,
             no_sources=no_sources,
+            editable=resolve_flag(options.editable, config.editable),
             exclude_newer=options.exclude_newer or config.exclude_newer,
             python_preference=options.python_preference or config.python_preference,
             working_dir=working_dir,
@@ -1458,6 +1467,8 @@ def _environment_command(plan: RunPlan, version: str) -> tuple[list[str], list[s
         cmd.extend(["--upgrade", "--resolution", plan.resolution])
     if plan.no_sources:
         cmd.append("--no-sources")
+    if not plan.editable:
+        cmd.append("--no-editable")
     for group in plan.groups:
         cmd.extend(["--group", validate_dependency_name(group, "group")])
     for extra in plan.extras:
@@ -1553,6 +1564,10 @@ def build_test_command(plan: RunPlan, version: str) -> list[str]:
         # detects the project's layout and warns when the result does not
         # exist. This stays only as a backstop for a plan built directly.
         source_dirs = plan.coverage_source or detect_coverage_source(plan.working_dir or Path("."))
+        if not plan.editable:
+            # The code runs from site-packages: measured by import name, and
+            # mapped back to these directories when combined (_installed_roots).
+            source_dirs = installed_sources(plan.working_dir, source_dirs)[0]
 
         cmd.extend(["coverage", "run"])
         # The project's config plus `patch = ["subprocess"]`, written before
@@ -1622,16 +1637,24 @@ def _coverage_target(command_parts: list[str]) -> list[str]:
     return ["-m", *command_parts]
 
 
-def prepare_coverage_run(working_dir: Path) -> None:
+def _installed_roots(plan: RunPlan) -> list[str] | None:
+    """The source roots reports map back to, when the installed package is tested."""
+    if plan.editable:
+        return None
+    sources = plan.coverage_source or detect_coverage_source(plan.working_dir)
+    return installed_sources(plan.working_dir, sources)[1]
+
+
+def prepare_coverage_run(plan: RunPlan) -> None:
     """Make what a coverage run's command refers to exist.
 
     The data directory, and the config ``--rcfile`` names. The executors
     write the config once per run (:func:`_prepare_coverage`); this writes it
     only when it is missing, for a version run on its own.
     """
-    ensure_coverage_dir(working_dir)
-    if not run_config_path(working_dir).exists():
-        write_run_config(working_dir)
+    ensure_coverage_dir(plan.working_dir)
+    if not run_config_path(plan.working_dir).exists():
+        write_run_config(plan.working_dir, _installed_roots(plan))
 
 
 _DURATION = re.compile(r"^(?:(?P<h>\d+)h)?(?:(?P<m>\d+)m)?(?:(?P<s>\d+)s?)?$")
@@ -1705,7 +1728,7 @@ def run_single_test(
     if _past_deadline(plan):
         return deadline_skipped(version)
     if plan.coverage:
-        prepare_coverage_run(plan.working_dir or Path("."))
+        prepare_coverage_run(plan)
     if plan.junit_dir is not None:
         # Gone before the run, so a report that exists afterwards is this
         # run's: a version whose suite never wrote one gets testudos' own.
@@ -2085,7 +2108,7 @@ async def run_single_test_async(plan: RunPlan, version: str, *, slots: int = 1) 
     if _past_deadline(plan):
         return deadline_skipped(version)
     if plan.coverage:
-        prepare_coverage_run(plan.working_dir or Path("."))
+        prepare_coverage_run(plan)
     if plan.junit_dir is not None:
         # Gone before the run, so a report that exists afterwards is this
         # run's: a version whose suite never wrote one gets testudos' own.
@@ -2205,7 +2228,7 @@ def _prepare_coverage(plan: RunPlan) -> None:
     clear_coverage_data(working_dir, plan.versions)
     # Once per run, so it reflects the project's coverage settings as they
     # are now, and concurrent versions do not each rewrite it.
-    write_run_config(working_dir)
+    write_run_config(working_dir, _installed_roots(plan))
 
 
 def executed_versions(results: dict[str, TestResult]) -> list[str]:

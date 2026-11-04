@@ -638,6 +638,15 @@ def run(
             "metadata, not its siblings' working trees",
         ),
     ] = None,
+    editable: Annotated[
+        bool | None,
+        typer.Option(
+            "--editable/--no-editable",
+            envvar="TESTUDOS_EDITABLE",
+            help="--no-editable tests the project installed as a built wheel rather than "
+            "imported from the source tree, so packaging mistakes fail the run",
+        ),
+    ] = None,
     exclude_newer: Annotated[
         str | None,
         typer.Option(
@@ -909,6 +918,7 @@ def run(
         require_pinned=require_pinned,
         resolution=resolution,
         no_sources=no_sources,
+        editable=editable,
         exclude_newer=exclude_newer,
         python_preference=python_preference,
         default_index=default_index,

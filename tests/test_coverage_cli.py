@@ -466,3 +466,51 @@ class TestAnUncombinedReportSaysWhatItCovers:
             handle_coverage_reporting(tmp_path, ["3.11"], ["term"], None, combine=False)
 
         assert "reporting on Python" not in capsys.readouterr().err
+
+
+class TestAnInstalledPackagesDataIsMappedBack:
+    """--no-editable data points into a deleted site-packages until combined (#304)."""
+
+    def _rcfile(self, root: Path, aliased: bool) -> None:
+        ensure_coverage_dir(root)
+        alias = "[paths]\ntestudos_installed_0 =\n\t/src/\n\t*/site-packages/\n" if aliased else ""
+        (root / COVERAGE_DIR / "coveragerc").write_text(f"[run]\nbranch = true\n{alias}")
+
+    @pytest.mark.parametrize("combine", [True, False])
+    def test_one_version_is_still_combined_through_the_rcfile(self, tmp_path, combine):
+        make_data_files(tmp_path, "3.12")
+        self._rcfile(tmp_path, aliased=True)
+        combined = tmp_path / COVERAGE_DIR / ".coverage.combined"
+
+        with (
+            patch(
+                "testudos.coverage_cli.run_coverage_combine",
+                new_callable=AsyncMock,
+                return_value=CoverageResult(success=True, data_file=combined),
+            ) as combine_mock,
+            patch(
+                "testudos.coverage_cli.generate_coverage_report",
+                new_callable=AsyncMock,
+                return_value=CoverageResult(success=True),
+            ) as report,
+        ):
+            handle_coverage_reporting(tmp_path, ["3.12"], ["term"], None, combine=combine)
+
+        assert combine_mock.call_args.kwargs["rcfile"] == tmp_path / COVERAGE_DIR / "coveragerc"
+        assert report.call_args.args[1] == combined
+
+    def test_an_editable_runs_single_version_is_reported_directly(self, tmp_path):
+        make_data_files(tmp_path, "3.12")
+        self._rcfile(tmp_path, aliased=False)
+
+        with (
+            patch("testudos.coverage_cli.run_coverage_combine", new_callable=AsyncMock) as combine,
+            patch(
+                "testudos.coverage_cli.generate_coverage_report",
+                new_callable=AsyncMock,
+                return_value=CoverageResult(success=True),
+            ),
+        ):
+            handle_coverage_reporting(tmp_path, ["3.12"], ["term"], None, combine=True)
+
+        combine.assert_not_called()

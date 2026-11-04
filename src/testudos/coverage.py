@@ -415,7 +415,69 @@ _RCFILE_HEADER = (
 )
 
 
-def write_run_config(working_dir: Path) -> Path:
+# How the rcfile names its installed-package aliases (see _rcfile.py).
+INSTALLED_ALIAS = "testudos_installed_"
+
+
+def installed_sources(working_dir: Path, sources: list[str]) -> tuple[list[str], list[str]]:
+    """What to measure, and where it lives, when the installed package is tested.
+
+    With ``--no-editable`` the code runs from site-packages, so a source given
+    as a directory measures nothing: coverage is given the packages' import
+    names instead, and their parent directories become the roots reports are
+    mapped back to.
+
+    Args:
+        working_dir: The project
+        sources: The coverage sources, as resolved for an editable run --
+            package directories (``src/pkg``), a root holding packages
+            (``src``), modules (``mod.py``), or import names
+
+    Returns:
+        The import names, and the source roots
+    """
+    names: list[str] = []
+    roots: list[str] = []
+    for source in sources:
+        path = (working_dir / source).resolve()
+        if path.is_file() and path.suffix == ".py":
+            found, root = [path.stem], path.parent
+        elif path.is_dir() and (path / "__init__.py").exists():
+            found, root = [path.name], path.parent
+        elif path.is_dir():
+            found = sorted(
+                child.stem if child.is_file() else child.name
+                for child in path.iterdir()
+                if (child.is_dir() and (child / "__init__.py").exists())
+                or (child.is_file() and child.suffix == ".py")
+            )
+            root = path
+        else:
+            # Already an import name.
+            found, root = (
+                [source],
+                working_dir / "src" if (working_dir / "src").is_dir() else working_dir,
+            )
+        names += [name for name in found if name not in names]
+        if str(root) not in roots:
+            roots.append(str(root))
+    return names, roots
+
+
+def installed_paths_rcfile(working_dir: Path) -> Path | None:
+    """The run's rcfile, when it maps an installed package back to the source tree.
+
+    Data measured from site-packages has to be combined through it before a
+    report can find the files.
+    """
+    path = run_config_path(working_dir)
+    try:
+        return path if INSTALLED_ALIAS in path.read_text() else None
+    except OSError:
+        return None
+
+
+def write_run_config(working_dir: Path, installed_roots: list[str] | None = None) -> Path:
     """Write the project's coverage config, plus subprocess measurement.
 
     ``coverage run`` measures its own process only, so a suite whose tests run
@@ -429,6 +491,8 @@ def write_run_config(working_dir: Path) -> Path:
 
     Args:
         working_dir: Project working directory
+        installed_roots: The source roots of a run that tests the installed
+            package (``--no-editable``), mapped back to with ``[paths]``
 
     Returns:
         The file written
@@ -436,7 +500,7 @@ def write_run_config(working_dir: Path) -> Path:
     script = Path(__file__).with_name("_rcfile.py")
     try:
         completed = subprocess.run(
-            [*coverage_python(), str(script), str(working_dir)],
+            [*coverage_python(), str(script), str(working_dir), *(installed_roots or [])],
             capture_output=True,
             text=True,
             timeout=_RCFILE_TIMEOUT,
@@ -512,6 +576,7 @@ async def run_coverage_combine(
     *,
     target: Path | None = None,
     keep: bool = True,
+    rcfile: Path | None = None,
 ) -> CoverageResult:
     """Combine multiple coverage data files into one.
 
@@ -530,6 +595,8 @@ async def run_coverage_combine(
         keep: Whether to leave the inputs in place. False when the inputs are
             fragments of the file being written, which would otherwise
             accumulate in the coverage directory run after run.
+        rcfile: A config to combine with, for its ``[paths]`` remapping (see
+            :func:`installed_paths_rcfile`); the project's own otherwise
 
     Returns:
         CoverageResult with the combined data file path
@@ -562,6 +629,7 @@ async def run_coverage_combine(
             *coverage_command(),
             "combine",
             *(["--keep"] if keep else []),
+            *([f"--rcfile={rcfile}"] if rcfile is not None else []),
             f"--data-file={combined_path}",
             *[str(f) for f in existing_files],
             cwd=working_dir,

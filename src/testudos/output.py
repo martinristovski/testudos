@@ -308,6 +308,7 @@ def build_dry_run_json(
         "unpinned_dependencies": plan.unpinned_dependencies,
         "resolution": plan.resolution,
         "no_sources": plan.no_sources,
+        "editable": plan.editable,
         "setup": plan.setup,
         "setup_timeout": plan.setup_timeout,
         "setup_commands": plan.setup_commands,

@@ -1864,6 +1864,35 @@ class TestUnboundedUnderLowestDirect:
         assert RunPlan(working_dir=tmp_path, resolution="highest").unbounded_requirements == []
 
 
+class TestTheInstalledPackage:
+    """--no-editable installs the project as a built wheel (#304)."""
+
+    def test_editable_is_the_default(self, tmp_path):
+        plan = RunPlan.from_options(["3.12"], tmp_path, TestudosConfig(), RunOptions())
+        assert plan.editable and "--no-editable" not in plan.command_args[0]
+
+    def test_the_configuration_or_the_command_line_turns_it_off(self, tmp_path):
+        config = TestudosConfig(editable=False)
+
+        plan = RunPlan.from_options(["3.12"], tmp_path, config, RunOptions())
+        assert "--no-editable" in plan.command_args[0]
+        assert "--no-editable" in plan.setup_command_for("3.12")
+        back = RunPlan.from_options(["3.12"], tmp_path, config, RunOptions(editable=True))
+        assert "--no-editable" not in back.command_args[0]
+
+    def test_coverage_measures_import_names(self, tmp_path):
+        (tmp_path / "src" / "pkg").mkdir(parents=True)
+        (tmp_path / "src" / "pkg" / "__init__.py").write_text("")
+
+        argv = RunPlan(
+            working_dir=tmp_path, versions=["3.12"], coverage=True, editable=False
+        ).command_args[0]
+        editable = RunPlan(working_dir=tmp_path, versions=["3.12"], coverage=True).command_args[0]
+
+        assert "--source=pkg" in argv
+        assert any(a.startswith("--source=src") for a in editable), "a path when editable"
+
+
 class TestUvVersion:
     """An old uv is named as the problem, not reported as the project's (#308)."""
 

@@ -34,6 +34,7 @@ from testudos.coverage import (
     generate_coverage_report,
     get_combined_coverage_path,
     get_coverage_data_path,
+    installed_paths_rcfile,
     list_coverage_data_files,
     missing_coverage_sources,
     run_coverage_combine,
@@ -233,11 +234,14 @@ async def handle_coverage_reporting_async(
                 f"the report covers {', '.join(covered)} only"
             )
 
-    # Combine coverage if multiple versions or if explicitly requested
-    if combine and len(existing_files) > 1:
+    # Combine coverage if multiple versions or if explicitly requested -- and
+    # always for an installed package (--no-editable), whose data points into
+    # a site-packages that no longer exists until combining maps it back.
+    installed = installed_paths_rcfile(working_dir)
+    if installed is not None or (combine and len(existing_files) > 1):
         if not quiet:
             print_info("[bold]Combining coverage data...[/bold]")
-        combine_result = await run_coverage_combine(working_dir, existing_files)
+        combine_result = await run_coverage_combine(working_dir, existing_files, rcfile=installed)
         if not combine_result.success:
             if not quiet:
                 print_error(f"Failed to combine coverage: {combine_result.error}")
@@ -374,7 +378,7 @@ def coverage_combine(
         print_info(f"  {escape(f.name)}")
 
     async def do_combine() -> CoverageResult:
-        return await run_coverage_combine(path, data_files)
+        return await run_coverage_combine(path, data_files, rcfile=installed_paths_rcfile(path))
 
     result = asyncio.run(do_combine())
 
