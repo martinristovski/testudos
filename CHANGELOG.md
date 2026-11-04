@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.65.0] - 2026-11-04
+
+### Removed
+- `constraints.txt` is gone: it is no longer committed, attached to releases,
+  or checked by the workflow and action, and `just constraints` and the
+  workflow's `CONSTRAINTS_SHA256` go with it. Releases before this one keep
+  their asset. A hand-written `uvx --constraints <release URL>` should switch
+  to `--exclude-newer` (README, "Pin testudos").
+- `install-check.yml`'s `locked` leg, which installed through that file.
+
+### Changed
+- The reusable workflow and the action pin testudos' own dependencies with
+  `--exclude-newer`, a minute after the release's last upload to PyPI (read
+  from PyPI's JSON API), so a later typer or rich still cannot change what
+  runs (#243). Nothing has to be regenerated per release, and it works for any
+  `testudos-version`, not only the one the workflow ships with. If PyPI cannot
+  be reached, or the caller's index serves no upload times, the install warns
+  and resolves the newest dependencies instead.
+
 ## [0.64.3] - 2026-11-03
 
 ### Changed
