@@ -48,6 +48,10 @@ constraints:
     uv export --quiet --frozen --no-dev --extra coverage --no-emit-project --no-header --no-annotate --format requirements.txt -o constraints.txt
     sed -i.bak -E "s/(CONSTRAINTS_SHA256: \")[0-9a-f]+/\1$(shasum -a 256 constraints.txt | cut -d' ' -f1)/" .github/workflows/testudos.yml action.yml && rm .github/workflows/testudos.yml.bak action.yml.bak
 
+# Record the stable surface after adding to it (docs/STABILITY.md)
+stable-surface:
+    uv run python tests/test_stability.py --write
+
 # Install dev dependencies
 install:
     uv sync --extra dev

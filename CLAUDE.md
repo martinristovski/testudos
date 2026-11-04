@@ -221,6 +221,15 @@ group (uv's default). Anything else the suite needs comes from `test-groups` /
 - **Fallback list:** a yearly workflow (31 October) opens a PR updating
   `FALLBACK_VERSIONS`, and dispatches CI on it
 
+## Stability
+
+`docs/STABILITY.md` lists what callers may rely on -- commands and options,
+`TESTUDOS_*` variables, `[tool.testudos]` keys, exit codes, JSON fields, the
+workflow's and action's interface. Adding is fine; refresh the record with
+`uv run python tests/test_stability.py --write`. Removing or changing any of it
+needs a deprecation first (warn for three minor releases) and a `### Breaking`
+section in the CHANGELOG entry; `tests/test_stability.py` fails otherwise.
+
 ## Important Notes
 
 - Always validate version strings with `PythonVersion.parse()`, and sort them

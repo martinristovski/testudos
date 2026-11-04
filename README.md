@@ -774,7 +774,9 @@ What each line buys, and the rest of the baseline:
 Whatever the CI system:
 
 - **Pin testudos** (`uvx testudos@0.49.0`): every change merged here is
-  published, so an unpinned install changes under you. Pin its dependencies
+  published, so an unpinned install changes under you. Bumps are safe to
+  automate within what [docs/STABILITY.md](docs/STABILITY.md) calls stable; a
+  release that breaks any of it says so under `### Breaking` in the CHANGELOG. Pin its dependencies
   as well, with the constraints file the release publishes:
   `uvx --constraints
   https://github.com/martinristovski/testudos/releases/download/v0.49.0/constraints.txt
@@ -1018,6 +1020,7 @@ arrives as the literal string `$PWD`, not as your working directory.
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md) — how the pieces fit together, and the decisions behind them
+- [Stability](docs/STABILITY.md) — what a version bump can and cannot change, and how deprecations work
 - [Workflow template](docs/workflow-templates/) — a starter GitHub Actions workflow to publish for an organisation
 
 ## Development

@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.64.2] - 2026-11-03
+
+### Added
+- `docs/STABILITY.md`: what callers can rely on across a bump -- commands and
+  options, `TESTUDOS_*` variables, `[tool.testudos]` keys, exit codes, the JSON
+  documents, the CI matrix, and the reusable workflow's and action's interface
+  -- what is not covered, the deprecation policy (three minor releases, with a
+  warning), and the criteria for 1.0 (#309).
+- `tests/test_stability.py` records that surface in `tests/stable_surface.json`
+  and fails when anything recorded disappears, or when the record falls behind
+  an addition (`just stable-surface` refreshes it).
+- From this release, a CHANGELOG entry that changes or removes anything stable
+  opens with `### Breaking`.
+
 ## [0.64.1] - 2026-11-03
 
 ### Fixed
