@@ -3156,3 +3156,61 @@ class TestAllowedFailuresInTheRun:
 
         assert "::warning title=Python 3.15 failed (allowed)" in result.stdout
         assert "::error" not in result.stdout
+
+
+class TestUvVersionAndUnpinnedRequirements:
+    """An old uv exits 3; unpinned requirements are named in real runs (#307, #308)."""
+
+    def _run(self, temp_project, mock_runner, *args, uv_problem=None):
+        mock_runner.run.return_value = {"3.11": TestResult("3.11", success=True, return_code=0)}
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.cli.uv_version_problem", return_value=uv_problem),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            return runner.invoke(app, ["run", str(temp_project), "-p", "3.11", *args])
+
+    def test_an_old_uv_could_not_run(self, temp_project, mock_runner):
+        result = self._run(
+            temp_project, mock_runner, "--format", "json", uv_problem=("uv 0.4.0 is too old", True)
+        )
+
+        assert result.exit_code == 3
+        assert json.loads(result.stdout)["error"] == "uv 0.4.0 is too old"
+        mock_runner.run.assert_not_called()
+
+    def test_an_unreadable_version_warns_and_runs(self, temp_project, mock_runner):
+        result = self._run(temp_project, mock_runner, uv_problem=("Could not tell", False))
+
+        assert result.exit_code == 0
+        assert "Could not tell" in strip_ansi(result.stderr)
+
+    def test_a_dry_run_does_not_ask_uv(self, temp_project, mock_runner):
+        with patch("testudos.cli.uv_version_problem") as asked:
+            self._run(temp_project, mock_runner, "--dry-run")
+        asked.assert_not_called()
+
+    def test_a_real_run_names_unpinned_requirements(self, temp_project, mock_runner):
+        mock_runner.config = TestudosConfig(test_dependencies=["pytest-mock"])
+
+        result = self._run(temp_project, mock_runner, "--format", "json")
+
+        assert result.exit_code == 0, result.output
+        assert "pytest-mock" in strip_ansi(result.stderr)
+        assert "resolved outside the lockfile" in strip_ansi(result.stderr)
+        assert "pytest-mock" in json.loads(result.stdout)["unpinned_dependencies"]
+
+    def test_require_pinned_refuses_the_run(self, temp_project, mock_runner):
+        mock_runner.config = TestudosConfig(test_dependencies=["pytest-mock"])
+
+        result = self._run(temp_project, mock_runner, "--require-pinned")
+
+        assert result.exit_code == 4
+        assert "require-pinned" in strip_ansi(result.stderr)
+        mock_runner.run.assert_not_called()
+
+    def test_require_pinned_from_the_environment(self, temp_project, mock_runner, monkeypatch):
+        monkeypatch.setenv("TESTUDOS_REQUIRE_PINNED", "1")
+        mock_runner.config = TestudosConfig(test_dependencies=["pytest-mock"])
+
+        assert self._run(temp_project, mock_runner).exit_code == 4

@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.59.0] - 2026-11-02
+
+### Added
+- `--require-pinned` (`require-pinned = true`, `TESTUDOS_REQUIRE_PINNED`):
+  refuse to run, exit 4, when a test dependency would be resolved outside the
+  lockfile, unpinned -- naming them and how to fix them (#307).
+- A run warns about unpinned `--with` / `test-dependencies` requirements before
+  it starts, and the run JSON lists them as `unpinned_dependencies` (per
+  package in a workspace); they were reported only by `--dry-run` (#307).
+- testudos checks uv's version before running: older than 0.4.27 (the first
+  `uv run --group`) stops the run with exit 3 and how to upgrade, where every
+  version failed its setup with a uv usage error and the run exited 1. A
+  version that cannot be read is a warning (#308).
+
+### Changed
+- `unpinned_dependencies` leaves out packages `uv.lock` pins -- the project's
+  own lockfile, or its uv workspace's -- since the environment already has them
+  at their locked versions. The default `pytest` was flagged for nearly every
+  project (#307).
+
 ## [0.58.0] - 2026-11-02
 
 ### Added

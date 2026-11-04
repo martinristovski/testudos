@@ -72,6 +72,11 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
     ),
     "locked": (bool, False, "fail when uv.lock is out of date (uv run --locked)"),
     "frozen": (bool, False, "use uv.lock as it is, without checking it (uv run --frozen)"),
+    "require-pinned": (
+        bool,
+        False,
+        "refuse to run when a test dependency is resolved outside the lockfile, unpinned",
+    ),
     "exclude-newer": (
         (str, type(None)),
         False,
@@ -550,6 +555,7 @@ class TestudosConfig:
     test-extras = ["test"]                       # Extras to install (uv --extra)
     locked = false                               # Fail if uv.lock is stale (uv --locked)
     frozen = false                               # Use uv.lock unchecked (uv --frozen)
+    require-pinned = false                       # Refuse unpinned --with requirements
     exclude-newer = "2026-10-01"                 # Ignore releases after this date
     parallel = false                             # Run tests in parallel (default: false)
     max-jobs = 4                                 # Max parallel jobs (default: number of versions)
@@ -587,6 +593,7 @@ class TestudosConfig:
     test_extras: list[str] = field(default_factory=list)
     locked: bool = False
     frozen: bool = False
+    require_pinned: bool = False
     exclude_newer: str | None = None
     setup: bool = True
     setup_timeout: float | None = None
@@ -695,6 +702,7 @@ class TestudosConfig:
             test_extras=tool_config.get("test-extras", []),
             locked=tool_config.get("locked", False),
             frozen=tool_config.get("frozen", False),
+            require_pinned=tool_config.get("require-pinned", False),
             exclude_newer=tool_config.get("exclude-newer"),
             setup=tool_config.get("setup", True),
             setup_timeout=tool_config.get("setup-timeout"),

@@ -36,6 +36,7 @@ from testudos.executor import (
     CommandValidationError,
     check_uv_available,
     parse_duration,
+    uv_version_problem,
 )
 from testudos.multi_cli import WorkspaceRequest, run_workspace
 from testudos.multi_runner import MultiPackageRunner
@@ -609,6 +610,15 @@ def run(
             show_default=False,
         ),
     ] = None,
+    require_pinned: Annotated[
+        bool | None,
+        typer.Option(
+            "--require-pinned/--no-require-pinned",
+            envvar="TESTUDOS_REQUIRE_PINNED",
+            help="Refuse to run when a test dependency would be resolved outside the "
+            "lockfile, unpinned (--with or test-dependencies without ==)",
+        ),
+    ] = None,
     exclude_newer: Annotated[
         str | None,
         typer.Option(
@@ -877,6 +887,7 @@ def run(
         extras=extra,
         locked=locked,
         frozen=frozen,
+        require_pinned=require_pinned,
         exclude_newer=exclude_newer,
         python_preference=python_preference,
         default_index=default_index,
@@ -932,8 +943,15 @@ def run(
             return
 
     # Check uv is available (skip for dry-run)
-    if not dry_run and not check_uv_available():
-        fail(UV_MISSING_MESSAGE, json_mode=json_mode, output=output)
+    if not dry_run:
+        if not check_uv_available():
+            fail(UV_MISSING_MESSAGE, json_mode=json_mode, output=output)
+        problem = uv_version_problem()
+        if problem is not None:
+            message, fatal = problem
+            if fatal:
+                fail(message, json_mode=json_mode, output=output)
+            print_warning(message)
 
     run_workspace(
         _workspace_request(

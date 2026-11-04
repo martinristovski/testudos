@@ -24,6 +24,7 @@ import shlex
 import signal
 import subprocess
 import time
+import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
@@ -31,8 +32,15 @@ from pathlib import Path
 from typing import TypeAlias
 
 from packaging.requirements import InvalidRequirement, Requirement
+from packaging.utils import canonicalize_name
+from packaging.version import InvalidVersion, Version
 
-from testudos.config import PYTHON_PREFERENCES, TestudosConfig, is_valid_dependency_name
+from testudos.config import (
+    PYTHON_PREFERENCES,
+    TestudosConfig,
+    find_workspace_root,
+    is_valid_dependency_name,
+)
 from testudos.coverage import (
     clear_coverage_data,
     coverage_version,
@@ -51,6 +59,7 @@ from testudos.tools import (
     group_of,
     signal_group,
     tool_available,
+    tool_version,
 )
 from testudos.tools import (
     terminate_process_group as _terminate_process_group,
@@ -421,6 +430,38 @@ def validate_test_dependency(requirement: str) -> str:
     return value
 
 
+def locked_names(working_dir: Path) -> frozenset[str]:
+    """The packages ``uv.lock`` pins for a project, by canonical name.
+
+    The project's own lockfile, else its uv workspace's, which is where uv
+    keeps it for a member. Empty without one, or when it will not read.
+    """
+    candidates = [working_dir / "uv.lock"]
+    root = find_workspace_root(working_dir)
+    if root is not None:
+        candidates.append(root / "uv.lock")
+    for lock in candidates:
+        try:
+            with open(lock, "rb") as f:
+                data = tomllib.load(f)
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        packages = data.get("package")
+        names = set()
+        for entry in packages if isinstance(packages, list) else []:
+            if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+                names.add(canonicalize_name(entry["name"]))
+        return frozenset(names)
+    return frozenset()
+
+
+def _requirement_name(requirement: str) -> str | None:
+    try:
+        return canonicalize_name(Requirement(requirement).name)
+    except InvalidRequirement:
+        return None
+
+
 def _is_unpinned(requirement: str) -> bool:
     """Whether a requirement leaves its version open.
 
@@ -702,6 +743,49 @@ def check_uv_available() -> bool:
     return tool_available("uv")
 
 
+# The oldest uv whose `uv run` takes every flag testudos passes: `--group`
+# arrived in 0.4.27, the newest of them.
+MIN_UV_VERSION = Version("0.4.27")
+
+_UV_VERSION = re.compile(r"\buv (\S+)")
+
+
+def uv_version_problem() -> tuple[str, bool] | None:
+    """Why the uv on PATH will not do, if it will not.
+
+    An older uv rejects flags testudos passes, so every version would fail
+    its setup with a usage error -- reported as the project's failure rather
+    than as the upgrade it needs.
+
+    Returns:
+        None when uv is new enough; otherwise the message, and whether it is
+        fatal. A version that cannot be read (a development build, a wrapper
+        that prints something else) is not: it is worth a warning, not a
+        refusal to run.
+    """
+    printed = tool_version("uv")
+    if printed is None:
+        return UV_MISSING_MESSAGE, True
+    match = _UV_VERSION.search(printed)
+    try:
+        found = Version(match.group(1)) if match else None
+    except InvalidVersion:
+        found = None
+    if found is None:
+        return (
+            f"Could not tell uv's version from {printed.strip()!r}; "
+            f"testudos needs {MIN_UV_VERSION} or later",
+            False,
+        )
+    if found < MIN_UV_VERSION:
+        return (
+            f"uv {found} is too old: testudos needs {MIN_UV_VERSION} or later. "
+            "Upgrade it (`uv self update`, or https://docs.astral.sh/uv/)",
+            True,
+        )
+    return None
+
+
 @dataclass
 class RunOptions:
     """Options for a test run.
@@ -761,6 +845,8 @@ class RunOptions:
         deadline_at: When the run's deadline falls, on the ``time.monotonic()``
             clock: set from ``deadline`` as the run starts, so every package
             in a workspace shares it
+        require_pinned: Refuse a plan with unpinned ``--with`` requirements,
+            or None to take whatever the configuration says
     """
 
     parallel: bool | None = None
@@ -793,6 +879,7 @@ class RunOptions:
     allow_failure: list[str] | None = None
     deadline: float | None = None
     deadline_at: float | None = None
+    require_pinned: bool | None = None
 
 
 def _copy_list(values: list[str] | None) -> list[str] | None:
@@ -1023,14 +1110,20 @@ class RunPlan:
         without a version they take whatever the index offers on the day: a
         run can change with no change to the project, and a freshly published
         release reaches every pipeline at once. The test command itself is
-        included when it is installed this way; a package the lockfile already
-        provides stays at its locked version, which this cannot see.
+        included when it is installed this way. A package ``uv.lock`` pins is
+        left out: the environment already has it at its locked version, so
+        uv adds nothing for it.
         """
         requirements = list(self.test_dependencies)
         program = validate_test_command(self.test_command)[0]
         if program not in PYTHON_COMMANDS and not _names_a_file(program):
             requirements.insert(0, program)
-        return [redact_credentials(r) for r in requirements if _is_unpinned(r)]
+        locked = locked_names(self.working_dir)
+        return [
+            redact_credentials(r)
+            for r in requirements
+            if _is_unpinned(r) and _requirement_name(r) not in locked
+        ]
 
     def command_for(self, version: str) -> list[str]:
         """Return the argv to execute for one Python version.
@@ -1061,7 +1154,7 @@ class RunPlan:
         state with the ``TestudosConfig`` it came from -- a workspace holds
         that config for the whole run and reads it again for coverage.
         """
-        return cls(
+        plan = cls(
             versions=list(versions),
             test_command=config.test_command,
             test_args=list(config.test_args) + list(options.test_args or []),
@@ -1100,6 +1193,16 @@ class RunPlan:
             ),
             deadline_at=options.deadline_at,
         )
+        if resolve_flag(options.require_pinned, config.require_pinned):
+            unpinned = plan.unpinned_dependencies
+            if unpinned:
+                raise CommandValidationError(
+                    f"require-pinned is set, and {', '.join(unpinned)} would be resolved "
+                    "outside the lockfile, to the newest release on every run. Add them to a "
+                    "locked dependency group or extra (test-groups / test-extras), or pin "
+                    "them with =="
+                )
+        return plan
 
 
 # Words allow-failure takes besides version requests.
