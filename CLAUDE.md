@@ -185,6 +185,7 @@ test-groups = ["test"]                       # [dependency-groups] to install
 test-extras = ["test"]                       # Extras to install
 locked = true                                # Fail if uv.lock is stale
 require-pinned = true                        # Refuse unpinned --with requirements
+untested-floor = "warn"                      # requires-python admitting EOL cycles
 exclude-newer = "2026-10-01"                 # Ignore newer releases
 parallel = true
 max-jobs = 4

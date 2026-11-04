@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.62.0] - 2026-11-02
+
+### Added
+- A `requires-python` that admits cycles older than every supported one --
+  `>=3.9` when 3.11 is the oldest -- is reported: auto-detection never tests
+  them, yet the package claims them. `untested-floor` (`warn`, the default;
+  `ignore`; `error`, exit 4), or `TESTUDOS_UNTESTED_FLOOR` as an
+  organisation's default below a project's own setting, decides what happens.
+  `testudos versions --format json` lists them as `untested_admitted`. Named
+  versions are not checked (#306).
+
 ## [0.61.0] - 2026-11-02
 
 ### Added

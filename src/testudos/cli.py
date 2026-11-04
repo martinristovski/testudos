@@ -25,6 +25,7 @@ from testudos.cli_common import (
     fail,
     report_crash,
     warn_about_config,
+    warn_about_untested_floor,
     write_json_or_exit,
 )
 from testudos.config import COVERAGE_REPORT_FORMATS
@@ -1047,6 +1048,7 @@ def _emit_matrix(
                     cause=cause,
                     code=exit_code_for(cause),
                 )
+            warn_about_untested_floor(runner, pkg.display_name if len(paths) > 1 else None)
             try:
                 allowed = runner.plan(options).allow_failure
             except CommandValidationError as e:
@@ -1367,11 +1369,16 @@ def versions(
         fail(str(e), json_mode=json_mode, code=exit_code_for(e))
 
     compatible = compatibility_check(runner.pyproject_path, resolution.versions)
+    warn_about_untested_floor(runner)
 
     if json_mode:
         write_json_or_exit(
             build_versions_json(
-                test_versions, resolution.versions, compatible, runner.version_source
+                test_versions,
+                resolution.versions,
+                compatible,
+                runner.version_source,
+                untested_admitted=runner.untested_admitted,
             ),
             None,
         )

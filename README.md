@@ -205,6 +205,24 @@ intersected with each project's `requires-python`. A project's own
 `env`. To keep endoflife.date's data but fetch it from an internal mirror of
 its API v1 response, set `TESTUDOS_ENDOFLIFE_URL`.
 
+#### A floor below the matrix
+
+Auto-detection tests only supported cycles, so a `requires-python` that admits
+end-of-life ones -- `>=3.9` when 3.11 is the oldest supported -- tells
+installers the package works on Pythons nothing runs it on. testudos says so:
+
+```text
+Warning: requires-python '>=3.9' admits 3.9, 3.10, past end of life, which
+auto-detection does not test. Raise the floor, or name them in python-versions...
+```
+
+`untested-floor` in `[tool.testudos]` (or `TESTUDOS_UNTESTED_FLOOR`, an
+organisation's default that a project's own setting overrides) is `warn`, the
+default, `ignore`, or `error`, which stops the run with exit 4.
+`testudos versions --format json` lists them as `untested_admitted`. Named
+versions (`--python`, `python-versions`) are a deliberate choice and are not
+checked.
+
 #### Refusing a guessed matrix
 
 When neither endoflife.date nor the cache answers, testudos warns and tests its
@@ -827,6 +845,8 @@ templates are usually configured; a flag on the command line still wins.
 `TESTUDOS_FROZEN`, `TESTUDOS_EXCLUDE_NEWER`, `TESTUDOS_PYTHON_PREFERENCE`,
 `TESTUDOS_SETUP`, `TESTUDOS_SETUP_TIMEOUT`, `TESTUDOS_DEFAULT_INDEX`,
 `TESTUDOS_INDEX`, `TESTUDOS_TEST_ARGS`, `TESTUDOS_ALLOW_FAILURE`, `TESTUDOS_COVERAGE_VERSION`, `TESTUDOS_DEADLINE`, `TESTUDOS_FORMAT`, `TESTUDOS_OUTPUT`, `TESTUDOS_PACKAGE_JOBS`, `TESTUDOS_REQUIRE_PINNED`.
+`TESTUDOS_UNTESTED_FLOOR` (`warn`, `ignore`, `error`) is read the same way, below a
+project's own `untested-floor`.
 Repeatable options take a space-separated list (`TESTUDOS_GROUP="test lint"`).
 `TESTUDOS_OFFLINE`, `TESTUDOS_STRICT_VERSIONS`, `TESTUDOS_PYTHON_VERSIONS`,
 `TESTUDOS_ENDOFLIFE_URL` and `TESTUDOS_TRACEBACK` are described with their
@@ -872,6 +892,7 @@ setup-timeout = 900                           # seconds per version's setup
 locked = true                                 # fail when uv.lock is stale
 frozen = false                                # use uv.lock without checking it
 require-pinned = false                        # refuse unpinned --with requirements
+untested-floor = "warn"                       # requires-python admitting EOL versions: warn, ignore, error
 exclude-newer = "2026-10-01"                  # ignore releases after this date
 
 # How to run it

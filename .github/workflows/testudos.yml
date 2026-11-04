@@ -32,7 +32,7 @@ on:
           ships with, so pinning the workflow's ref pins testudos too; empty
           means the newest release.
         type: string
-        default: "0.61.0"  # testudos-release
+        default: "0.62.0"  # testudos-release
       testudos-from:
         description: >-
           Install testudos from here instead of PyPI: a path inside the
@@ -242,7 +242,7 @@ jobs:
           # The release this workflow ships with, and the sha256 of its
           # constraints.txt, so the file downloaded for it is checked rather
           # than trusted (tests/test_release_pins.py keeps both current).
-          OWN_VERSION: "0.61.0"  # testudos-release
+          OWN_VERSION: "0.62.0"  # testudos-release
           CONSTRAINTS_SHA256: "48b5a048c05b4ac5a5aa0c124676c95ee67f6c173e36eba04747579d2036c220"
         run: |
           # testudos at the given version, with its own dependencies pinned to

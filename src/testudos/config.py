@@ -72,6 +72,12 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
     ),
     "locked": (bool, False, "fail when uv.lock is out of date (uv run --locked)"),
     "frozen": (bool, False, "use uv.lock as it is, without checking it (uv run --frozen)"),
+    "untested-floor": (
+        (str, type(None)),
+        False,
+        "what to do when requires-python admits versions too old to be tested: "
+        "warn, ignore or error",
+    ),
     "require-pinned": (
         bool,
         False,
@@ -343,6 +349,12 @@ def validate_config(config: dict[str, Any]) -> list[str]:
                     f"Configuration 'find-links' must be a list of strings, got {value}"
                 )
 
+        if key == "untested-floor" and value is not None:
+            if value not in ("warn", "ignore", "error"):
+                raise ConfigValidationError(
+                    f"Invalid untested-floor: '{value}'. Valid values are: warn, ignore, error"
+                )
+
         if key == "python-preference" and value is not None:
             if value not in PYTHON_PREFERENCES:
                 raise ConfigValidationError(
@@ -556,6 +568,7 @@ class TestudosConfig:
     locked = false                               # Fail if uv.lock is stale (uv --locked)
     frozen = false                               # Use uv.lock unchecked (uv --frozen)
     require-pinned = false                       # Refuse unpinned --with requirements
+    untested-floor = "warn"                      # requires-python admitting EOL versions
     exclude-newer = "2026-10-01"                 # Ignore releases after this date
     parallel = false                             # Run tests in parallel (default: false)
     max-jobs = 4                                 # Max parallel jobs (default: number of versions)
@@ -594,6 +607,7 @@ class TestudosConfig:
     locked: bool = False
     frozen: bool = False
     require_pinned: bool = False
+    untested_floor: str | None = None
     exclude_newer: str | None = None
     setup: bool = True
     setup_timeout: float | None = None
@@ -703,6 +717,7 @@ class TestudosConfig:
             locked=tool_config.get("locked", False),
             frozen=tool_config.get("frozen", False),
             require_pinned=tool_config.get("require-pinned", False),
+            untested_floor=tool_config.get("untested-floor"),
             exclude_newer=tool_config.get("exclude-newer"),
             setup=tool_config.get("setup", True),
             setup_timeout=tool_config.get("setup-timeout"),

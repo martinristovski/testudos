@@ -824,6 +824,54 @@ def compatibility_check(
 
 
 # The first cycle with a free-threaded build.
+# The setting that decides what an untested requires-python floor does, when
+# the project's own `untested-floor` does not.
+UNTESTED_FLOOR_ENV = "TESTUDOS_UNTESTED_FLOOR"
+UNTESTED_FLOOR_POLICIES = ("warn", "ignore", "error")
+
+
+def untested_admitted(specifier: SpecifierSet, supported: list[SupportedVersion]) -> list[str]:
+    """The 3.x cycles ``requires-python`` admits that are older than every supported one.
+
+    Auto-detection never tests them -- they are past end of life -- yet the
+    package tells installers it works there. Any release of a cycle counts
+    (``3.10.99``), so a patch-level floor such as ``>=3.10.4`` still admits
+    3.10.
+
+    Args:
+        specifier: The project's requires-python
+        supported: The cycles auto-detection chose from
+
+    Returns:
+        The admitted, untested cycles, oldest first
+    """
+    if not str(specifier).strip():
+        return []
+    minors = [
+        parsed.minor
+        for v in supported
+        if (parsed := _parse_or_none(v.cycle)) is not None
+        and parsed.major == 3
+        and parsed.implementation == "cpython"
+    ]
+    if not minors:
+        return []
+    cycles = [SupportedVersion(f"3.{m}", latest=f"3.{m}.99") for m in range(min(minors))]
+    return [c.cycle for c in cycles if admits(specifier, c, prereleases=False)]
+
+
+def _parse_or_none(cycle: str) -> PythonVersion | None:
+    try:
+        return PythonVersion.parse(cycle)
+    except InvalidPythonVersionError:
+        return None
+
+
+def describe_cycles(cycles: list[str]) -> str:
+    """``3.9, 3.10``, or ``3.0 to 3.10`` for a long run of them."""
+    return f"{cycles[0]} to {cycles[-1]}" if len(cycles) > 3 else ", ".join(cycles)
+
+
 FREETHREADED_SINCE = (3, 13)
 
 
