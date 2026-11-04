@@ -12,6 +12,10 @@ This script verifies:
 2. CHANGELOG.md has been modified compared to main
 3. The new version is documented in CHANGELOG.md
 
+A change to ``uv.lock`` alone needs none of this: the lock is not in the wheel's
+metadata, so a release would install exactly what the last one did. That is
+Dependabot's weekly lock update.
+
 Usage:
     uv run scripts/check_version_bump.py
 """
@@ -61,8 +65,12 @@ def check_changelog_has_version(version: str) -> bool:
         return False
 
 
-def check_changelog_modified() -> bool:
-    """Check if CHANGELOG.md has been modified compared to main."""
+# Files a change to which alone releases nothing.
+UNRELEASED = frozenset({"uv.lock"})
+
+
+def changed_files() -> list[str] | None:
+    """The files changed since this branch left main, or None if git cannot say."""
     try:
         result = subprocess.run(
             ["git", "diff", "--name-only", "origin/main...HEAD"],
@@ -70,32 +78,35 @@ def check_changelog_modified() -> bool:
             text=True,
             check=True,
         )
-        changed_files = result.stdout.strip().split("\n")
-        return "CHANGELOG.md" in changed_files
     except subprocess.CalledProcessError:
-        # If we can't compare, check if file exists at all on main
-        result = subprocess.run(
-            ["git", "show", "origin/main:CHANGELOG.md"],
-            capture_output=True,
-            text=True,
-        )
-        # If CHANGELOG.md doesn't exist on main, any local version is "new"
-        return result.returncode != 0
+        return None
+    return [name for name in result.stdout.split("\n") if name]
+
+
+def releases_nothing(changed: list[str] | None) -> bool:
+    """Whether the change touches only files that do not reach a release."""
+    return bool(changed) and set(changed or []) <= UNRELEASED
+
+
+def check_changelog_modified() -> bool:
+    """Check if CHANGELOG.md has been modified compared to main."""
+    changed = changed_files()
+    if changed is not None:
+        return "CHANGELOG.md" in changed
+    # If we can't compare, check if file exists at all on main
+    result = subprocess.run(
+        ["git", "show", "origin/main:CHANGELOG.md"],
+        capture_output=True,
+        text=True,
+    )
+    # If CHANGELOG.md doesn't exist on main, any local version is "new"
+    return result.returncode != 0
 
 
 def check_pyproject_modified() -> bool:
     """Check if pyproject.toml has been modified compared to main."""
-    try:
-        result = subprocess.run(
-            ["git", "diff", "--name-only", "origin/main...HEAD"],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        changed_files = result.stdout.strip().split("\n")
-        return "pyproject.toml" in changed_files
-    except subprocess.CalledProcessError:
-        return False
+    changed = changed_files()
+    return changed is not None and "pyproject.toml" in changed
 
 
 def main() -> int:
@@ -114,6 +125,10 @@ def main() -> int:
             print(f"\n❌ Version {current_version} not found in CHANGELOG.md")
             return 1
         print(f"\n✓ Version {current_version} is documented in CHANGELOG.md")
+        return 0
+
+    if releases_nothing(changed_files()):
+        print("\n✓ Only uv.lock changed: nothing reaches a release, so no version bump is needed")
         return 0
 
     # Check pyproject.toml is modified
