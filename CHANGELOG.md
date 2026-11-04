@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.61.0] - 2026-11-02
+
+### Added
+- A composite action, `uses: martinristovski/testudos@<sha>`, for a job of the
+  caller's own: what the reusable workflow cannot host -- `services:`, a
+  `container:`, steps before the run, runner groups. It installs uv and
+  testudos, pinned by its ref with the release's checked constraints, and runs
+  `testudos run <args>` with the workflow's defaults (uv-managed interpreters,
+  `--strict-versions`, `--locked` with a committed `uv.lock`), which the job's
+  `env` overrides; empty `args` installs only (#300).
+- Reusable workflow: `runs-on` takes JSON for a list of labels or a runner
+  group (#300).
+
 ## [0.60.0] - 2026-11-02
 
 ### Changed

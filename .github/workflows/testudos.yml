@@ -32,7 +32,7 @@ on:
           ships with, so pinning the workflow's ref pins testudos too; empty
           means the newest release.
         type: string
-        default: "0.60.0"  # testudos-release
+        default: "0.61.0"  # testudos-release
       testudos-from:
         description: >-
           Install testudos from here instead of PyPI: a path inside the
@@ -115,6 +115,9 @@ on:
         type: string
         default: ""
       runs-on:
+        description: >-
+          The runner: a label, or JSON for a list of labels
+          (`["self-hosted", "linux"]`) or a group (`{"group": "ci"}`)
         type: string
         default: ubuntu-latest
       timeout-minutes:
@@ -168,7 +171,7 @@ permissions:
 jobs:
   plan:
     name: Plan
-    runs-on: ${{ inputs.runs-on }}
+    runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       has-jobs: ${{ steps.plan.outputs.has-jobs }}
@@ -239,7 +242,7 @@ jobs:
           # The release this workflow ships with, and the sha256 of its
           # constraints.txt, so the file downloaded for it is checked rather
           # than trusted (tests/test_release_pins.py keeps both current).
-          OWN_VERSION: "0.60.0"  # testudos-release
+          OWN_VERSION: "0.61.0"  # testudos-release
           CONSTRAINTS_SHA256: "48b5a048c05b4ac5a5aa0c124676c95ee67f6c173e36eba04747579d2036c220"
         run: |
           # testudos at the given version, with its own dependencies pinned to
@@ -366,7 +369,7 @@ jobs:
         matrix['allow-failure'] && ' (allowed to fail)' || '') }}
     needs: plan
     if: needs.plan.outputs.has-jobs == 'true'
-    runs-on: ${{ inputs.runs-on }}
+    runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     # A version the run may let fail (allow-failure, or an unreleased Python
     # under `allow-failure prerelease`) warns rather than fails the workflow.
@@ -517,7 +520,7 @@ jobs:
     if: >-
       always() && needs.plan.outputs.fan-out == 'package-version'
       && needs.plan.outputs.has-jobs == 'true'
-    runs-on: ${{ inputs.runs-on }}
+    runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
     env:
       COVERAGE_FAIL_UNDER: ${{ inputs.coverage-fail-under }}
     steps:
@@ -606,7 +609,7 @@ jobs:
     name: Result
     needs: [plan, test, coverage]
     if: always()
-    runs-on: ${{ inputs.runs-on }}
+    runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
     steps:
       - name: Decide
         env:

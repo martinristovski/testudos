@@ -577,22 +577,38 @@ version may fail (`allow-failure`, or an unreleased Python under
 `fan-out: none` (the default) is one job for everything; `per-version-jobs:
 true` still works and means `fan-out: package-version`.
 
-The same in a job of your own:
+The same in a job of your own, with the composite action this repository
+publishes -- for what a reusable workflow cannot host: `services:` (a database
+for integration tests), a `container:`, steps before the run (system packages,
+a cloud login that yields a private index's token), or a runner group. It
+installs uv and testudos, pinned by the action's ref with the release's checked
+constraints, and runs `testudos run <args>` with the same defaults as the
+workflow (uv-managed interpreters, `--strict-versions`, `--locked` when
+`uv.lock` is committed), any of which the job's `env` overrides:
 
 ```yaml
 test:
   runs-on: ubuntu-latest
   timeout-minutes: 60
+  services:
+    postgres:
+      image: postgres:17
+      env: { POSTGRES_PASSWORD: test }
+      ports: ["5432:5432"]
   env:
-    TESTUDOS_LOCKED: "1"                       # fail on a stale uv.lock
-    TESTUDOS_PYTHON_PREFERENCE: only-managed   # the same interpreters on every runner
-    TESTUDOS_STRICT_VERSIONS: "1"              # never test a guessed matrix
+    DATABASE_URL: postgresql://postgres:test@localhost:5432/postgres
+    TESTUDOS_DEADLINE: 55m
   steps:
     - uses: actions/checkout@<sha>
-    - uses: astral-sh/setup-uv@<sha>
-      with: { enable-cache: true }
-    - run: uvx testudos@0.49.0 run --parallel --no-fail-fast --junit-xml .testudos/junit
+    - run: sudo apt-get install -y libpq-dev   # anything the suite needs first
+    - uses: martinristovski/testudos@<release-sha>  # v0.61.0
+      with:
+        args: --parallel --no-fail-fast --junit-xml .testudos/junit
 ```
+
+Leave `args` empty to install only, and call `testudos` in later steps. The
+reusable workflow's `runs-on` takes JSON for a list of labels
+(`'["self-hosted", "linux"]'`) or a group (`'{"group": "ci"}'`).
 
 Or fan out in a workflow of your own, one job per package and Python version,
 so each is its own check and can be re-run on its own:

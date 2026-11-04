@@ -180,6 +180,7 @@ class TestMain:
             "UV_LOCK": 'name = "testudos"\nversion = "0.34.0"\n',
             "CHANGELOG": "# Changelog\n\n## [0.34.0] - 2026-10-17\n\nOld.\n",
             "WORKFLOW": '        default: "0.34.0"  # testudos-release\n',
+            "ACTION": '    default: "0.34.0"  # testudos-release\n',
         }
         paths = {}
         for name, text in files.items():
@@ -207,6 +208,7 @@ class TestMain:
         assert 'version = "0.34.1"' in tree["UV_LOCK"].read_text()
         assert "## [0.34.1]" in tree["CHANGELOG"].read_text()
         assert '"0.34.1"  # testudos-release' in tree["WORKFLOW"].read_text()
+        assert '"0.34.1"  # testudos-release' in tree["ACTION"].read_text()
         outputs = (tmp_path / "github_output").read_text().splitlines()
         assert outputs == [
             "changed=true",

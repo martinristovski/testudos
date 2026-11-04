@@ -11,6 +11,7 @@ on:
       - 'uv.lock'
       - '.github/workflows/**'
       - '.github/smoke-project/**'
+      - 'action.yml'
   pull_request:
     branches: [main]
     paths:
@@ -21,6 +22,7 @@ on:
       - 'uv.lock'
       - '.github/workflows/**'
       - '.github/smoke-project/**'
+      - 'action.yml'
   # A pull request opened with the default GITHUB_TOKEN starts no workflow
   # run, so update-fallback-versions.yml dispatches this on its branch
   # instead -- the same workaround release.yml uses to start publishing.
@@ -212,10 +214,26 @@ jobs:
       coverage-fail-under: "100"
       name: fan-out
 
+  # The composite action, the way a job of the caller's own uses it: this
+  # commit's testudos, and the smoke project on both sides of 3.13.
+  action:
+    name: Composite action
+    needs: checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./
+        with:
+          testudos-from: "."
+          working-directory: .github/smoke-project
+          args: --python 3.12 --python 3.13 --coverage --coverage-fail-under 100
+      - name: testudos stays on PATH
+        run: testudos versions --format plain --offline
+
   status-check:
     name: Status Check
     if: always()
-    needs: [checks, test, dogfood, reusable-workflow, reusable-workflow-fan-out]
+    needs: [checks, test, dogfood, reusable-workflow, reusable-workflow-fan-out, action]
     runs-on: ubuntu-latest
     steps:
       - name: Check all jobs passed
@@ -224,7 +242,8 @@ jobs:
              [[ "${{ needs.test.result }}" != "success" ]] || \
              [[ "${{ needs.dogfood.result }}" != "success" ]] || \
              [[ "${{ needs.reusable-workflow.result }}" != "success" ]] || \
-             [[ "${{ needs.reusable-workflow-fan-out.result }}" != "success" ]]; then
+             [[ "${{ needs.reusable-workflow-fan-out.result }}" != "success" ]] || \
+             [[ "${{ needs.action.result }}" != "success" ]]; then
             echo "One or more jobs failed"
             exit 1
           fi

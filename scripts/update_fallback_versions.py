@@ -43,6 +43,7 @@ PYPROJECT = ROOT / "pyproject.toml"
 UV_LOCK = ROOT / "uv.lock"
 CHANGELOG = ROOT / "CHANGELOG.md"
 WORKFLOW = ROOT / ".github" / "workflows" / "testudos.yml"
+ACTION = ROOT / "action.yml"
 
 _FALLBACK_LINE = re.compile(r"^FALLBACK_VERSIONS = (\[.*\])$", re.MULTILINE)
 _CLAUDE_LINE = re.compile(r"^(- Fallback versions `)(\[.*?\])(`)", re.MULTILINE)
@@ -133,15 +134,15 @@ def replace_lock_version(uv_lock: str, old: str, new: str) -> str:
 
 
 def replace_workflow_version(workflow: str, old: str, new: str) -> str:
-    """testudos.yml with the release it ships with changed from ``old`` to ``new``.
+    """testudos.yml or action.yml with its release changed from ``old`` to ``new``.
 
-    The reusable workflow defaults to its own release, on lines marked
+    The reusable workflow and the action default to their own release, on lines marked
     ``# testudos-release``; tests/test_release_pins.py fails CI when they
     disagree with pyproject.toml.
     """
     line = f'"{old}"  # testudos-release'
     if line not in workflow:
-        raise ValueError(f"Expected {line!r} in testudos.yml")
+        raise ValueError(f"Expected {line!r} in the workflow or action")
     return workflow.replace(line, f'"{new}"  # testudos-release')
 
 
@@ -230,6 +231,7 @@ def main() -> int:
         PYPROJECT: replace_project_version(pyproject, old_version, new_version),
         UV_LOCK: replace_lock_version(UV_LOCK.read_text(), old_version, new_version),
         WORKFLOW: replace_workflow_version(WORKFLOW.read_text(), old_version, new_version),
+        ACTION: replace_workflow_version(ACTION.read_text(), old_version, new_version),
         CHANGELOG: insert_changelog_entry(
             CHANGELOG.read_text(), changelog_entry(new_version, date.today(), old, new)
         ),
