@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.65.1] - 2026-11-04
+
+### Changed
+- The version-bump check passes a PR that changes only `uv.lock`: the lock is
+  not in the wheel's metadata, so a release would install exactly what the last
+  one did. Dependabot's weekly lock update no longer needs a version and a
+  CHANGELOG entry added by hand.
+
 ## [0.65.0] - 2026-11-04
 
 ### Removed

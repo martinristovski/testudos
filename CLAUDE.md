@@ -210,7 +210,8 @@ group (uv's default). Anything else the suite needs comes from `test-groups` /
 
 ## CI/CD
 
-- **Version Check:** PRs must bump version in pyproject.toml and update CHANGELOG.md.
+- **Version Check:** PRs must bump version in pyproject.toml and update CHANGELOG.md,
+  except one that changes only `uv.lock` (Dependabot's weekly lock update).
   The reusable workflow ships with its release: bump the `# testudos-release`
   line in `.github/workflows/testudos.yml` and `action.yml` too
   (`tests/test_release_pins.py` fails otherwise)
