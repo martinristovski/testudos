@@ -18,7 +18,7 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from enum import Enum
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -75,7 +75,7 @@ class SupportedVersion:
     latest: str | None = None
 
 
-class VersionSource(str, Enum):
+class VersionSource(StrEnum):
     """Where a run's supported-version list came from.
 
     Recorded in the ``--format json`` payload so a CI job can assert its

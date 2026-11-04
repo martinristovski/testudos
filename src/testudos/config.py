@@ -201,6 +201,16 @@ def _testudos_table(data: dict[str, Any], path: Path) -> dict[str, Any]:
     return table
 
 
+def _has_type(value: object, expected: type | tuple[type, ...]) -> bool:
+    """``isinstance`` against a schema entry, without narrowing ``value``.
+
+    The schema is data, so a type checker can narrow ``value`` no further than
+    ``object`` -- and every check after the type check needs the config's
+    ``Any``. A function returning a plain bool leaves it as it was.
+    """
+    return isinstance(value, expected)
+
+
 def validate_config(config: dict[str, Any]) -> list[str]:
     """Validate a testudos configuration dictionary.
 
@@ -250,7 +260,7 @@ def validate_config(config: dict[str, Any]) -> list[str]:
             )
 
         # Type check
-        if not isinstance(value, expected_type):
+        if not _has_type(value, expected_type):
             raise ConfigValidationError(
                 f"Configuration '{key}' has wrong type: expected "
                 f"{_type_names(expected_type)}, got {type(value).__name__}. "

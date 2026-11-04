@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.65.2] - 2026-11-04
+
+### Changed
+- The code passes ruff 0.17 and mypy 2.4 as well as the versions `uv.lock`
+  pins today, so Dependabot's lock update (#330) can move the dev tools
+  without a code change of its own. `VersionSource` is a `StrEnum` (its JSON
+  values are unchanged), and config validation checks a value's type through a
+  helper, since mypy 2 narrows a value checked against a schema-supplied type
+  to `object`.
+
 ## [0.65.1] - 2026-11-04
 
 ### Changed
