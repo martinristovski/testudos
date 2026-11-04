@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their asset. A hand-written `uvx --constraints <release URL>` should switch
   to `--exclude-newer` (README, "Pin testudos").
 - `install-check.yml`'s `locked` leg, which installed through that file.
+- The workflow and action no longer export a `testudos-from` checkout's
+  `uv.lock` as constraints: a path or URL resolves its dependencies to the
+  newest releases, as a caller's install would on release day.
 
 ### Changed
 - The reusable workflow and the action pin testudos' own dependencies with
@@ -23,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `testudos-version`, not only the one the workflow ships with. If PyPI cannot
   be reached, or the caller's index serves no upload times, the install warns
   and resolves the newest dependencies instead.
+- Dependabot opens a weekly PR updating `uv.lock` (versions only, not
+  pyproject.toml's ranges), so the full suite runs on close to the dependency
+  set callers install. The runtime pins had not moved since August: typer
+  0.21.0 and rich 14.2.0 where a fresh install gets typer 0.27 and rich 15.
 
 ## [0.64.3] - 2026-11-03
 
