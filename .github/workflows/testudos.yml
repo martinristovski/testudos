@@ -2,9 +2,11 @@
 #
 #   jobs:
 #     test:
-#       uses: martinristovski/testudos/.github/workflows/testudos.yml@v0.49.0
-#       with:
-#         testudos-version: "0.49.0"
+#       uses: martinristovski/testudos/.github/workflows/testudos.yml@<release-sha>
+#
+# The ref pins testudos as well: testudos-version defaults to the release the
+# workflow ships with, whose published constraints file is checked against
+# the hash recorded here.
 #
 # With `fan-out: package` or `package-version`, a plan job asks
 # `testudos run <args> --matrix` for the matrix -- the packages (discovered,
@@ -16,8 +18,8 @@
 # interpreters before the timed run, enforces uv.lock when there is one, writes
 # JUnit XML and a JSON results document, keeps them (and any coverage reports)
 # as an artifact, and gets testudos' GitHub Actions output (log groups,
-# annotations, the job summary) automatically. Pin both the workflow ref and
-# testudos-version: every testudos release is published from main.
+# annotations, the job summary) automatically. Pin the workflow by commit SHA:
+# every testudos release is published from main.
 
 name: testudos
 
@@ -25,9 +27,12 @@ on:
   workflow_call:
     inputs:
       testudos-version:
-        description: "testudos version to run, e.g. 0.49.0 (empty: the newest release)"
+        description: >-
+          testudos version to run. The default is the release this workflow
+          ships with, so pinning the workflow's ref pins testudos too; empty
+          means the newest release.
         type: string
-        default: ""
+        default: "0.60.0"  # testudos-release
       testudos-from:
         description: >-
           Install testudos from here instead of PyPI: a path inside the
@@ -115,6 +120,20 @@ on:
       timeout-minutes:
         type: number
         default: 60
+      cache:
+        description: >-
+          Restore uv's cache -- wheels and the managed interpreters -- from the
+          GitHub Actions cache, keyed by Python version so jobs testing the
+          same interpreter share it
+        type: boolean
+        default: true
+      save-cache:
+        description: >-
+          When to save the cache: `auto` (on the default branch only, so pull
+          requests restore main's entries rather than crowd them out of the
+          repository's cache), `true` or `false`
+        type: string
+        default: auto
       coverage-fail-under:
         description: >-
           Fail when coverage across every Python version is below this
@@ -166,6 +185,9 @@ jobs:
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: ${{ inputs.uv-version }}
+          # On by default for hosted runners; this job installs little, and an
+          # entry of its own would only take room from the test jobs'.
+          enable-cache: false
 
       # Defined once and reused by every job (YAML anchors).
       - &caller-env
@@ -214,6 +236,11 @@ jobs:
         env:
           TESTUDOS_VERSION: ${{ inputs.testudos-version }}
           TESTUDOS_FROM: ${{ inputs.testudos-from }}
+          # The release this workflow ships with, and the sha256 of its
+          # constraints.txt, so the file downloaded for it is checked rather
+          # than trusted (tests/test_release_pins.py keeps both current).
+          OWN_VERSION: "0.60.0"  # testudos-release
+          CONSTRAINTS_SHA256: "48b5a048c05b4ac5a5aa0c124676c95ee67f6c173e36eba04747579d2036c220"
         run: |
           # testudos at the given version, with its own dependencies pinned to
           # the constraints published with that release (uv.lock, with
@@ -241,6 +268,14 @@ jobs:
             if [ -n "$TESTUDOS_VERSION" ]; then
               url="https://github.com/martinristovski/testudos/releases/download/v$TESTUDOS_VERSION/constraints.txt"
               if curl -fsSL --retry 3 -o "$RUNNER_TEMP/testudos-constraints.txt" "$url"; then
+                if [ "$TESTUDOS_VERSION" = "$OWN_VERSION" ]; then
+                  if ! echo "$CONSTRAINTS_SHA256  $RUNNER_TEMP/testudos-constraints.txt" | sha256sum --check --quiet; then
+                    echo "::error::The constraints file published for testudos $TESTUDOS_VERSION does not match the one this workflow was released with"
+                    exit 1
+                  fi
+                else
+                  echo "::notice::testudos-version $TESTUDOS_VERSION is not the release this workflow ships with ($OWN_VERSION), so its constraints file is not checked against a known hash"
+                fi
                 constraints=(--constraints "$RUNNER_TEMP/testudos-constraints.txt")
               else
                 echo "::warning::testudos $TESTUDOS_VERSION publishes no constraints file; its dependencies resolve to the newest releases"
@@ -366,9 +401,18 @@ jobs:
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: ${{ inputs.uv-version }}
-          enable-cache: true
-          # One key per matrix job: with a shared key they race to save it.
-          cache-suffix: ${{ matrix.id }}
+          enable-cache: ${{ inputs.cache }}
+          # One entry per Python version, not per job: jobs testing the same
+          # interpreter share its wheels and the interpreter itself, and a
+          # monorepo's matrix does not become hundreds of entries.
+          cache-suffix: ${{ matrix.python }}
+          # Saved from the default branch only (by default): entries a pull
+          # request saves are visible to that pull request alone, yet count
+          # against the repository's cache and evict main's.
+          save-cache: >-
+            ${{ inputs.save-cache == 'true'
+            || (inputs.save-cache == 'auto'
+                && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) }}
           # TESTUDOS_PYTHON_PREFERENCE is only-managed, so every job would
           # download its interpreters again.
           cache-python: true
@@ -484,6 +528,9 @@ jobs:
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: ${{ inputs.uv-version }}
+          # On by default for hosted runners; this job installs little, and an
+          # entry of its own would only take room from the test jobs'.
+          enable-cache: false
 
       - *caller-env
       - *install-testudos
