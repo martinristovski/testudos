@@ -616,7 +616,7 @@ class TestAnInterruptDuringTheSpawn:
             return proc
 
         with (
-            patch("testudos.executor.subprocess.Popen", popen_then_interrupt),
+            patch("testudos.process.subprocess.Popen", popen_then_interrupt),
             pytest.raises(KeyboardInterrupt),
         ):
             _run_process(["uv", "run"], tmp_path, None, capture=True)

@@ -471,3 +471,29 @@ class TestTheSummaryFitsGitHubsLimit:
 
         assert "more failing tests" not in text and "was cut" not in text
         assert "<details><summary>5 more</summary>" in text
+
+
+class TestStateIsPerCommand:
+    """Two commands in one process do not share GitHub output state (#310)."""
+
+    def test_a_configure_in_another_context_does_not_leak(self):
+        import contextvars
+
+        github.configure("none")
+
+        def other() -> bool:
+            github.configure("github")
+            github.annotate("error", "t", "m")
+            return github.enabled()
+
+        assert contextvars.copy_context().run(other) is True
+        assert github.enabled() is False
+
+    def test_configure_starts_the_annotation_count_afresh(self, capsys):
+        github.configure("github")
+        for i in range(github.ERROR_ANNOTATION_LIMIT):
+            github.annotate("error", "t", f"m{i}")
+        github.configure("github")
+        github.annotate("error", "t", "fresh")
+
+        assert "fresh" in capsys.readouterr().out

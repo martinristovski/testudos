@@ -676,7 +676,7 @@ class TestConcurrencyCeiling:
         with (
             patch("testudos.executor.os.cpu_count", return_value=64),
             patch("testudos.executor.os.process_cpu_count", return_value=2, create=True),
-            patch("testudos.executor._cgroup_cpu_quota", return_value=None),
+            patch("testudos.cpus._cgroup_cpu_quota", return_value=None),
         ):
             assert default_max_concurrency() == 2
 
@@ -685,7 +685,7 @@ class TestConcurrencyCeiling:
         with (
             patch("testudos.executor.os.cpu_count", return_value=64),
             patch("testudos.executor.os.sched_getaffinity", return_value={0, 1}, create=True),
-            patch("testudos.executor._cgroup_cpu_quota", return_value=None),
+            patch("testudos.cpus._cgroup_cpu_quota", return_value=None),
         ):
             with patch.object(testudos_executor.os, "process_cpu_count", None, create=True):
                 assert default_max_concurrency() == 2
@@ -695,14 +695,14 @@ class TestConcurrencyCeiling:
         with (
             patch("testudos.executor.os.cpu_count", return_value=64),
             patch("testudos.executor.os.process_cpu_count", return_value=64, create=True),
-            patch("testudos.executor._cgroup_cpu_quota", return_value=2),
+            patch("testudos.cpus._cgroup_cpu_quota", return_value=2),
         ):
             assert default_max_concurrency() == 2
 
     def test_the_tightest_limit_wins(self):
         with (
             patch("testudos.executor.os.process_cpu_count", return_value=2, create=True),
-            patch("testudos.executor._cgroup_cpu_quota", return_value=8),
+            patch("testudos.cpus._cgroup_cpu_quota", return_value=8),
         ):
             assert default_max_concurrency() == 2
 
@@ -736,7 +736,7 @@ class TestConcurrencyCeiling:
         with (
             patch("testudos.executor.os.process_cpu_count", return_value=None, create=True),
             patch("testudos.executor.os.sched_getaffinity", return_value={0, 1, 2}, create=True),
-            patch("testudos.executor._cgroup_cpu_quota", return_value=None),
+            patch("testudos.cpus._cgroup_cpu_quota", return_value=None),
         ):
             assert default_max_concurrency() == 3
 
@@ -749,19 +749,19 @@ class TestConcurrencyCeiling:
 
     def test_default_is_one_process_per_cpu(self):
         """Nothing configured means one uv process per usable CPU."""
-        with patch("testudos.executor._usable_cpus", return_value=6):
+        with patch("testudos.cpus._usable_cpus", return_value=6):
             assert default_max_concurrency() == 6
 
     def test_falls_back_when_the_cpu_count_is_unknown(self):
         """Every source can come back empty on some platforms."""
-        with patch("testudos.executor._usable_cpus", return_value=None):
+        with patch("testudos.cpus._usable_cpus", return_value=None):
             assert default_max_concurrency() == FALLBACK_MAX_CONCURRENCY
 
     def test_resolve_prefers_the_first_value_given(self):
         """CLI beats config beats the default."""
         assert resolve_max_concurrency(2, 8) == 2
         assert resolve_max_concurrency(None, 8) == 8
-        with patch("testudos.executor._usable_cpus", return_value=6):
+        with patch("testudos.cpus._usable_cpus", return_value=6):
             assert resolve_max_concurrency(None, None) == 6
 
     async def test_ceiling_bounds_versions_below_max_jobs(self):
@@ -1304,7 +1304,7 @@ class TestUndecodableOutputIsReported:
 
         with (
             patch("subprocess.Popen", return_value=proc),
-            patch("testudos.executor._terminate_process_group"),
+            patch("testudos.process._terminate_process_group"),
         ):
             result = run_single_test(
                 RunPlan(
@@ -1460,7 +1460,7 @@ class TestConcurrencyHasAFloor:
         assert resolve_max_concurrency(3, 0) == 3
 
     def test_no_source_at_all_falls_back_to_the_cpu_count(self):
-        with patch("testudos.executor.default_max_concurrency", return_value=5):
+        with patch("testudos.cpus.default_max_concurrency", return_value=5):
             assert resolve_max_concurrency(None, None) == 5
 
     def test_a_zero_reaches_the_plan_as_one(self, tmp_path):
@@ -2064,7 +2064,7 @@ class TestXdistIsSizedToTheConcurrency:
     def test_the_cpus_are_shared_out(self):
         from testudos.executor import xdist_workers
 
-        with patch("testudos.executor._usable_cpus", return_value=8):
+        with patch("testudos.cpus._usable_cpus", return_value=8):
             assert xdist_workers(1) == 8
             assert xdist_workers(4) == 2
             assert xdist_workers(16) == 1
@@ -2115,7 +2115,7 @@ class TestXdistIsSizedToTheConcurrency:
             return _Outcome(0, None, None, 0.1)
 
         with (
-            patch("testudos.executor._usable_cpus", return_value=8),
+            patch("testudos.cpus._usable_cpus", return_value=8),
             patch("testudos.executor._run_process_async", fake_process),
         ):
             await run_tests_parallel_async(plan)
