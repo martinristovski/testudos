@@ -7,9 +7,12 @@
 #         testudos-version: "0.49.0"
 #
 # With `fan-out: package` or `package-version`, a plan job asks
-# `testudos run <args> --matrix` for the matrix -- the packages (discovered, narrowed by changed-since) and
-# their Python versions -- and fans the run out to one job per entry, so each
-# is its own check and can be re-run on its own. Every job installs its
+# `testudos run <args> --matrix` for the matrix -- the packages (discovered,
+# narrowed by changed-since) and their Python versions -- and fans the run out
+# to one job per entry, so each is its own check and can be re-run on its own.
+# Per version, a coverage job combines what the jobs measured and checks
+# coverage-fail-under across all of them. A `Result` job is the one check to
+# require in branch protection, whatever the matrix holds. Every job installs its
 # interpreters before the timed run, enforces uv.lock when there is one, writes
 # JUnit XML and a JSON results document, keeps them (and any coverage reports)
 # as an artifact, and gets testudos' GitHub Actions output (log groups,
@@ -112,6 +115,14 @@ on:
       timeout-minutes:
         type: number
         default: 60
+      coverage-fail-under:
+        description: >-
+          Fail when coverage across every Python version is below this
+          percentage; implies --coverage. With fan-out: package-version each
+          job measures one version, so a coverage job combines them and checks
+          this; set it here rather than as --coverage-fail-under in args.
+        type: string
+        default: ""
     secrets:
       index-username:
         description: Username for the index named by index-name
@@ -142,6 +153,7 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       has-jobs: ${{ steps.plan.outputs.has-jobs }}
+      fan-out: ${{ steps.plan.outputs.fan-out }}
       artifact-prefix: ${{ steps.plan.outputs.artifact-prefix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -155,7 +167,9 @@ jobs:
         with:
           version: ${{ inputs.uv-version }}
 
-      - name: Set the caller's environment
+      # Defined once and reused by every job (YAML anchors).
+      - &caller-env
+        name: Set the caller's environment
         env:
           EXTRA_ENV: ${{ inputs.env }}
           ENV_SECRETS: ${{ secrets.env-secrets }}
@@ -195,12 +209,63 @@ jobs:
           fi
           if [ -n "$PYTHON_VERSIONS" ]; then add TESTUDOS_PYTHON_VERSIONS "$PYTHON_VERSIONS"; fi
 
+      - &install-testudos
+        name: Install testudos
+        env:
+          TESTUDOS_VERSION: ${{ inputs.testudos-version }}
+          TESTUDOS_FROM: ${{ inputs.testudos-from }}
+        run: |
+          # testudos at the given version, with its own dependencies pinned to
+          # the constraints published with that release (uv.lock, with
+          # hashes), so a new upstream release cannot change -- or break --
+          # what runs. From a path, the constraints come from its uv.lock.
+          # The coverage extra: releases before 0.55.0 need it for --coverage;
+          # from 0.55.0 it is empty, since coverage runs through uv.
+          constraints=()
+          if [ -n "$TESTUDOS_FROM" ]; then
+            case "$TESTUDOS_FROM" in
+              *://*) source=$TESTUDOS_FROM ;;
+              *)
+                path=$(realpath "$GITHUB_WORKSPACE/$TESTUDOS_FROM")
+                source="file://$path"
+                if [ -f "$path/uv.lock" ]; then
+                  uv export --quiet --frozen --no-dev --extra coverage --no-emit-project \
+                    --directory "$path" -o "$RUNNER_TEMP/testudos-constraints.txt"
+                  constraints=(--constraints "$RUNNER_TEMP/testudos-constraints.txt")
+                fi
+                ;;
+            esac
+            spec="testudos[coverage] @ $source"
+          else
+            spec="testudos[coverage]${TESTUDOS_VERSION:+==$TESTUDOS_VERSION}"
+            if [ -n "$TESTUDOS_VERSION" ]; then
+              url="https://github.com/martinristovski/testudos/releases/download/v$TESTUDOS_VERSION/constraints.txt"
+              if curl -fsSL --retry 3 -o "$RUNNER_TEMP/testudos-constraints.txt" "$url"; then
+                constraints=(--constraints "$RUNNER_TEMP/testudos-constraints.txt")
+              else
+                echo "::warning::testudos $TESTUDOS_VERSION publishes no constraints file; its dependencies resolve to the newest releases"
+              fi
+            else
+              echo "::warning::testudos-version is not set, so testudos and its dependencies are whatever is newest today"
+            fi
+          fi
+          # A `testudos` on PATH for the steps that follow.
+          bin="$RUNNER_TEMP/testudos-bin"
+          mkdir -p "$bin"
+          {
+            printf '#!/usr/bin/env bash\nexec'
+            printf ' %q' uvx "${constraints[@]}" --from "$spec" testudos
+            printf ' "$@"\n'
+          } > "$bin/testudos"
+          chmod +x "$bin/testudos"
+          echo "$bin" >> "$GITHUB_PATH"
+          # testudos has no --version; --help proves the install, on every release.
+          "$bin/testudos" --help > /dev/null
+
       - name: Resolve the Python matrix
         id: plan
         working-directory: ${{ inputs.working-directory }}
         env:
-          TESTUDOS_VERSION: ${{ inputs.testudos-version }}
-          TESTUDOS_FROM: ${{ inputs.testudos-from }}
           FAN_OUT: ${{ inputs.per-version-jobs && 'package-version' || inputs.fan-out }}
           DISCOVER: ${{ inputs.discover }}
           CHANGED_SINCE: ${{ inputs.changed-since }}
@@ -213,54 +278,35 @@ jobs:
             none | package | package-version) ;;
             *) echo "::error::fan-out must be none, package or package-version, got '$FAN_OUT'"; exit 1 ;;
           esac
-          if [ "$FAN_OUT" != none ]; then
-            # testudos at the given version, with its own dependencies pinned to
-            # the constraints published with that release (uv.lock, with
-            # hashes), so a new upstream release cannot change -- or break --
-            # what runs. From a path, the constraints come from its uv.lock.
-            constraints=()
-            if [ -n "$TESTUDOS_FROM" ]; then
-              case "$TESTUDOS_FROM" in
-                *://*) source=$TESTUDOS_FROM ;;
-                *)
-                  path=$(realpath "$GITHUB_WORKSPACE/$TESTUDOS_FROM")
-                  source="file://$path"
-                  if [ -f "$path/uv.lock" ]; then
-                    uv export --quiet --frozen --no-dev --extra coverage --no-emit-project \
-                      --directory "$path" -o "$RUNNER_TEMP/testudos-constraints.txt"
-                    constraints=(--constraints "$RUNNER_TEMP/testudos-constraints.txt")
-                  fi
-                  ;;
+          echo "fan-out=$FAN_OUT" >> "$GITHUB_OUTPUT"
+          # The caller's args, split as the test job splits them.
+          if [[ "$ARGS" == *$'\n'* ]]; then
+            mapfile -t argv < <(printf '%s\n' "$ARGS" | sed '/^[[:space:]]*$/d')
+          else
+            read -r -a argv <<< "$ARGS"
+          fi
+          if [ "$FAN_OUT" = package-version ]; then
+            # One version per job: a threshold checked in each would be checked
+            # against that version alone. The coverage job checks it across
+            # every version instead, from the coverage-fail-under input.
+            for arg in "${argv[@]}"; do
+              [ "$arg" = -- ] && break
+              case "$arg" in
+                --coverage-fail-under | --coverage-fail-under=*)
+                  echo "::error::With fan-out: package-version, set the coverage-fail-under input rather than --coverage-fail-under in args: each job measures one Python version, and the threshold is checked across all of them"
+                  exit 1 ;;
               esac
-              spec="testudos[coverage] @ $source"
-            else
-              spec="testudos[coverage]${TESTUDOS_VERSION:+==$TESTUDOS_VERSION}"
-              if [ -n "$TESTUDOS_VERSION" ]; then
-                url="https://github.com/martinristovski/testudos/releases/download/v$TESTUDOS_VERSION/constraints.txt"
-                if curl -fsSL --retry 3 -o "$RUNNER_TEMP/testudos-constraints.txt" "$url"; then
-                  constraints=(--constraints "$RUNNER_TEMP/testudos-constraints.txt")
-                else
-                  echo "::warning::testudos $TESTUDOS_VERSION publishes no constraints file; its dependencies resolve to the newest releases"
-                fi
-              else
-                echo "::warning::testudos-version is not set, so testudos and its dependencies are whatever is newest today"
-              fi
-            fi
-            testudos=(uvx "${constraints[@]}" --from "$spec" testudos)
-            # The caller's args, split as the test job splits them: the
-            # matrix comes from `run --matrix`, so every selection option in
-            # them (--include-prerelease, --exclude, --package, --python,
+            done
+          fi
+          if [ "$FAN_OUT" != none ]; then
+            # The matrix comes from `run --matrix`, so every selection option
+            # in args (--include-prerelease, --exclude, --package, --python,
             # --allow-failure, ...) shapes the jobs exactly as it would a run.
-            if [[ "$ARGS" == *$'\n'* ]]; then
-              mapfile -t argv < <(printf '%s\n' "$ARGS" | sed '/^[[:space:]]*$/d')
-            else
-              read -r -a argv <<< "$ARGS"
-            fi
             # Before the caller's args, which may end in `-- <test arguments>`.
             own=(--matrix "$FAN_OUT")
             if [ "$DISCOVER" = true ]; then own+=(--discover); fi
             if [ -n "$CHANGED_SINCE" ]; then own+=(--changed-since "$CHANGED_SINCE"); fi
-            matrix=$("${testudos[@]}" run "${own[@]}" "${argv[@]}")
+            matrix=$(testudos run "${own[@]}" "${argv[@]}")
           else
             matrix='{"include":[{"package":"all","path":".","python":"all","id":"all","allow-failure":false}]}'
           fi
@@ -294,14 +340,14 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
-      TESTUDOS_VERSION: ${{ inputs.testudos-version }}
-      TESTUDOS_FROM: ${{ inputs.testudos-from }}
       TESTUDOS_STRICT_VERSIONS: ${{ inputs.strict-versions && '1' || '0' }}
       TESTUDOS_PYTHON_PREFERENCE: only-managed
       TESTUDOS_JUNIT_XML: .testudos/junit
       ARGS: ${{ inputs.args }}
       CHANGED_SINCE: ${{ inputs.changed-since }}
+      COVERAGE_FAIL_UNDER: ${{ inputs.coverage-fail-under }}
       DISCOVER: ${{ inputs.discover }}
+      FAN_OUT: ${{ needs.plan.outputs.fan-out }}
       TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
       PACKAGE: ${{ matrix.package }}
       PACKAGE_PATH: ${{ matrix.path }}
@@ -327,84 +373,12 @@ jobs:
           # download its interpreters again.
           cache-python: true
 
-      - name: Set the caller's environment
-        env:
-          EXTRA_ENV: ${{ inputs.env }}
-          ENV_SECRETS: ${{ secrets.env-secrets }}
-          INDEX_NAME: ${{ inputs.index-name }}
-          INDEX_USERNAME: ${{ secrets.index-username }}
-          INDEX_PASSWORD: ${{ secrets.index-password }}
-          PYTHON_VERSIONS: ${{ inputs.python-versions }}
-        run: |
-          # A caller's own `env:` does not reach a reusable workflow, so
-          # everything a run needs from it arrives as inputs and secrets.
-          add() {  # NAME VALUE [secret]
-            if [[ ! "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
-              echo "::error::Not an environment variable name: '$1'"
-              exit 1
-            fi
-            if [ "${3:-}" = secret ] && [ -n "$2" ]; then echo "::add-mask::$2"; fi
-            printf '%s=%s\n' "$1" "$2" >> "$GITHUB_ENV"
-          }
-          read_lines() {  # TEXT [secret]
-            while IFS= read -r line; do
-              line=${line%$'\r'}
-              [[ -z "${line//[[:space:]]/}" || "$line" == \#* ]] && continue
-              if [[ "$line" != *=* ]]; then
-                echo "::error::Expected KEY=VALUE, got a line without '='"
-                exit 1
-              fi
-              add "${line%%=*}" "${line#*=}" "${2:-}"
-            done <<< "$1"
-          }
-          read_lines "$EXTRA_ENV"
-          read_lines "$ENV_SECRETS" secret
-          if [ -n "$INDEX_NAME" ]; then
-            # uv's own rule: upper case, anything else an underscore.
-            name=$(printf '%s' "$INDEX_NAME" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9' '_')
-            add "UV_INDEX_${name}_USERNAME" "$INDEX_USERNAME"
-            add "UV_INDEX_${name}_PASSWORD" "$INDEX_PASSWORD" secret
-          fi
-          if [ -n "$PYTHON_VERSIONS" ]; then add TESTUDOS_PYTHON_VERSIONS "$PYTHON_VERSIONS"; fi
+      - *caller-env
+      - *install-testudos
 
       - name: Run testudos
         working-directory: ${{ inputs.working-directory }}
         run: |
-          # The coverage extra: releases before 0.55.0 need it for --coverage, and
-          # from 0.55.0 it is empty, since coverage runs through uv.
-          # testudos at the given version, with its own dependencies pinned to
-          # the constraints published with that release (uv.lock, with
-          # hashes), so a new upstream release cannot change -- or break --
-          # what runs. From a path, the constraints come from its uv.lock.
-          constraints=()
-          if [ -n "$TESTUDOS_FROM" ]; then
-            case "$TESTUDOS_FROM" in
-              *://*) source=$TESTUDOS_FROM ;;
-              *)
-                path=$(realpath "$GITHUB_WORKSPACE/$TESTUDOS_FROM")
-                source="file://$path"
-                if [ -f "$path/uv.lock" ]; then
-                  uv export --quiet --frozen --no-dev --extra coverage --no-emit-project \
-                    --directory "$path" -o "$RUNNER_TEMP/testudos-constraints.txt"
-                  constraints=(--constraints "$RUNNER_TEMP/testudos-constraints.txt")
-                fi
-                ;;
-            esac
-            spec="testudos[coverage] @ $source"
-          else
-            spec="testudos[coverage]${TESTUDOS_VERSION:+==$TESTUDOS_VERSION}"
-            if [ -n "$TESTUDOS_VERSION" ]; then
-              url="https://github.com/martinristovski/testudos/releases/download/v$TESTUDOS_VERSION/constraints.txt"
-              if curl -fsSL --retry 3 -o "$RUNNER_TEMP/testudos-constraints.txt" "$url"; then
-                constraints=(--constraints "$RUNNER_TEMP/testudos-constraints.txt")
-              else
-                echo "::warning::testudos $TESTUDOS_VERSION publishes no constraints file; its dependencies resolve to the newest releases"
-              fi
-            else
-              echo "::warning::testudos-version is not set, so testudos and its dependencies are whatever is newest today"
-            fi
-          fi
-          testudos=(uvx "${constraints[@]}" --from "$spec" testudos)
           # uv.lock, when committed, is enforced in every environment.
           if [ -f uv.lock ]; then export TESTUDOS_LOCKED=1; fi
 
@@ -428,17 +402,26 @@ jobs:
           # The workflow's own options go before the caller's args, which may
           # end in `-- <test arguments>`.
           own=(--format json --output .testudos/results.json)
+          if [ -n "$COVERAGE_FAIL_UNDER" ]; then own+=(--coverage); fi
+          if [ "$FAN_OUT" = package-version ]; then
+            # This job measures one version, so no threshold applies here --
+            # not even a package's configured one: the coverage job checks it
+            # across every version.
+            export TESTUDOS_COVERAGE_FAIL_UNDER=0
+          elif [ -n "$COVERAGE_FAIL_UNDER" ]; then
+            own+=(--coverage-fail-under "$COVERAGE_FAIL_UNDER")
+          fi
 
           if [ "$PACKAGE" = all ]; then
             # One job for everything: the run selects its own packages.
             if [ "$DISCOVER" = true ]; then own+=(--discover); fi
             if [ -n "$CHANGED_SINCE" ]; then own+=(--changed-since "$CHANGED_SINCE"); fi
-            "${testudos[@]}" run --parallel "${own[@]}" "${argv[@]}"
+            testudos run --parallel "${own[@]}" "${argv[@]}"
           elif [ "$PYTHON" = all ]; then
             # One package, already selected by the plan.
-            "${testudos[@]}" run "$PACKAGE_PATH" --parallel "${own[@]}" "${argv[@]}"
+            testudos run "$PACKAGE_PATH" --parallel "${own[@]}" "${argv[@]}"
           else
-            "${testudos[@]}" run "$PACKAGE_PATH" --python "$PYTHON" "${own[@]}" "${argv[@]}"
+            testudos run "$PACKAGE_PATH" --python "$PYTHON" "${own[@]}" "${argv[@]}"
           fi
 
       - name: Keep the results
@@ -456,3 +439,145 @@ jobs:
           if-no-files-found: ignore
           # .testudos is a hidden directory, which upload-artifact skips by default.
           include-hidden-files: true
+
+      - name: Stage the coverage data
+        if: always() && env.FAN_OUT == 'package-version'
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          # The raw data, at its path under working-directory, for the
+          # coverage job to combine across versions. Copied to a directory of
+          # its own so the artifact keeps that path whatever matched.
+          staged="$RUNNER_TEMP/coverage-data"
+          mkdir -p "$staged"
+          find . -path '*/.testudos/coverage/.coverage.*' ! -name '.coverage.combined' -print0 |
+            while IFS= read -r -d '' file; do
+              mkdir -p "$staged/$(dirname "$file")"
+              cp "$file" "$staged/$file"
+            done
+
+      - name: Keep the coverage data
+        if: always() && env.FAN_OUT == 'package-version'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ needs.plan.outputs.artifact-prefix }}-coverage-data-${{ matrix.id }}
+          path: ${{ runner.temp }}/coverage-data/
+          if-no-files-found: ignore
+          include-hidden-files: true
+          retention-days: 1
+
+  coverage:
+    name: Coverage
+    needs: [plan, test]
+    # Fanned out per version, each job measured one version: this combines
+    # them per package and checks the threshold across all of them.
+    if: >-
+      always() && needs.plan.outputs.fan-out == 'package-version'
+      && needs.plan.outputs.has-jobs == 'true'
+    runs-on: ${{ inputs.runs-on }}
+    env:
+      COVERAGE_FAIL_UNDER: ${{ inputs.coverage-fail-under }}
+    steps:
+      # The same paths as the test jobs, which the data files record.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ inputs.uv-version }}
+
+      - *caller-env
+      - *install-testudos
+
+      - name: Fetch the coverage data
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ needs.plan.outputs.artifact-prefix }}-coverage-data-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/coverage-data
+
+      - name: Combine and check coverage
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          staged="$RUNNER_TEMP/coverage-data"
+          packages=()
+          if [ -d "$staged" ]; then
+            cp -a "$staged/." .
+            mapfile -t packages < <(
+              cd "$staged" && find . -path '*/.testudos/coverage/.coverage.*' |
+                sed 's#/\.testudos/coverage/[^/]*$##' | sort -u
+            )
+          fi
+          if [ ${#packages[@]} -eq 0 ]; then
+            echo "No coverage data: the run did not measure coverage."
+            exit 0
+          fi
+          status=0
+          rows=()
+          for package in "${packages[@]}"; do
+            echo "::group::Coverage: $package"
+            threshold=()
+            if [ -n "$COVERAGE_FAIL_UNDER" ]; then threshold=(--fail-under "$COVERAGE_FAIL_UNDER"); fi
+            result=✅
+            # Without the input, `coverage report` applies the package's own
+            # coverage-fail-under.
+            if ! testudos coverage combine "$package" ||
+              ! testudos coverage report "$package" -f term -f json -f xml -f html "${threshold[@]}"; then
+              result=❌
+              status=1
+              echo "::error title=Coverage ($package)::Coverage across every Python version failed, or missed its threshold"
+            fi
+            report="$package/.testudos/coverage/coverage.json"
+            percent=$( [ -f "$report" ] && jq -r '.totals.percent_covered_display + "%"' "$report" || echo –)
+            rows+=("| $package | $percent | $result |")
+            echo "::endgroup::"
+          done
+          {
+            echo "## Coverage across Python versions"
+            echo
+            echo "| Package | Covered | Result |"
+            echo "|---|---|---|"
+            printf '%s\n' "${rows[@]}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Keep the combined reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ needs.plan.outputs.artifact-prefix }}-coverage
+          path: |
+            ${{ inputs.working-directory }}/**/.testudos/coverage/htmlcov/
+            ${{ inputs.working-directory }}/**/.testudos/coverage/coverage.xml
+            ${{ inputs.working-directory }}/**/.testudos/coverage/coverage.json
+          if-no-files-found: ignore
+          include-hidden-files: true
+
+  result:
+    # The one check to require in branch protection: job names above change
+    # with the packages and versions, and the test job is skipped when a
+    # change reaches nothing.
+    name: Result
+    needs: [plan, test, coverage]
+    if: always()
+    runs-on: ${{ inputs.runs-on }}
+    steps:
+      - name: Decide
+        env:
+          PLAN: ${{ needs.plan.result }}
+          TEST: ${{ needs.test.result }}
+          COVERAGE: ${{ needs.coverage.result }}
+          HAS_JOBS: ${{ needs.plan.outputs.has-jobs }}
+        run: |
+          echo "plan: $PLAN, test: $TEST, coverage: $COVERAGE"
+          if [ "$PLAN" != success ]; then
+            echo "::error::The plan did not succeed ($PLAN)"; exit 1
+          fi
+          # Skipped only because nothing was planned; a job allowed to fail
+          # (continue-on-error) counts as a success here.
+          if [ "$TEST" != success ] && ! { [ "$TEST" = skipped ] && [ "$HAS_JOBS" = false ]; }; then
+            echo "::error::Tests did not succeed ($TEST)"; exit 1
+          fi
+          if [ "$COVERAGE" != success ] && [ "$COVERAGE" != skipped ]; then
+            echo "::error::Coverage did not succeed ($COVERAGE)"; exit 1
+          fi
+          echo "Passed"

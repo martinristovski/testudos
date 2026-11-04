@@ -390,7 +390,7 @@ Coverage data can also be managed directly:
 
 ```bash
 testudos coverage combine     # merge per-version data
-testudos coverage report      # generate a report (--format, --fail-under)
+testudos coverage report      # generate a report (--format; --fail-under, else the configured one)
 testudos coverage clean       # remove .testudos/coverage
 ```
 
@@ -460,9 +460,15 @@ jobs:
     uses: martinristovski/testudos/.github/workflows/testudos.yml@v0.49.0
     with:
       testudos-version: "0.49.0"
-      args: --no-fail-fast --coverage --coverage-fail-under 80
+      args: --no-fail-fast
+      coverage-fail-under: "80"     # measured, combined and checked across every version
       # fan-out: package-version  # one job, and one check, per package and version
 ```
+
+Require the **`test / Result`** check (the caller's job name, then `Result`) in
+branch protection: it passes only when the plan, every test job that may not
+fail and the coverage check passed, or when a change reached nothing to test.
+The other jobs are named after packages and versions, which come and go.
 
 It resolves the matrix with `--strict-versions`, uses uv-managed interpreters,
 enforces `uv.lock` when the repository has one, and installs testudos with the
@@ -497,6 +503,14 @@ and any coverage reports; the `artifact-prefix` output names it. Inputs worth kn
   set as `UV_INDEX_<NAME>_USERNAME` / `_PASSWORD`.
 - `uv-version`: defaults to the uv this release of the workflow was tested
   with; empty means the caller's `[tool.uv] required-version`, else the newest.
+- `coverage-fail-under`: turns on `--coverage` and fails below this percentage
+  of coverage across every Python version. With `fan-out: package-version`
+  each test job measures one version, so the threshold would otherwise be
+  checked against that version alone -- version-gated code reads as uncovered
+  in every job. The jobs then keep their raw data, a `Coverage` job combines it
+  per package and checks the threshold (without the input, each package's own
+  `coverage-fail-under`), and `--coverage-fail-under` in `args` is refused.
+  The combined reports are kept as `<artifact-prefix>-coverage`.
 
 testudos' own dependencies are pinned too: each release publishes a
 `constraints.txt` (its `uv.lock`, with hashes) that the workflow installs
@@ -642,6 +656,9 @@ What each line buys, and the rest of the baseline:
   job per package, only for what a change reaches. Declare the workspace
   (`[tool.uv.workspace]`, or `[tool.testudos.workspace]`), and put shared
   settings in the root's `[tool.testudos]`, which members inherit.
+- **One required check.** Require `<job> / Result` from the reusable workflow
+  in branch protection or a ruleset; it stands for every job the run fans out
+  to, including when there is nothing to test.
 - **Routing failures.** Elsewhere than GitHub, use the exit code: 1 is the
   answer (tests, setup or coverage failed), 3 is worth a retry, 4 goes to
   whoever owns the configuration.

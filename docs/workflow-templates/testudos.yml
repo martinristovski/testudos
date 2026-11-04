@@ -41,8 +41,12 @@ jobs:
       index-name: internal
       args: |
         --no-fail-fast
-        --coverage
+      # Coverage across every Python version, checked by the reusable
+      # workflow's Coverage job when the run is fanned out per version.
+      coverage-fail-under: "80"
       timeout-minutes: 60
+    # Require the "test / Result" check in branch protection: it stands for
+    # every job this fans out to, which are named after packages and versions.
     secrets:
       index-username: ${{ secrets.INDEX_USER }}
       index-password: ${{ secrets.INDEX_TOKEN }}

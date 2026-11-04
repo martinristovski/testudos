@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from typer.testing import CliRunner
 
 from testudos.cli import app
@@ -256,6 +257,37 @@ class TestCoverageReportCommand:
 
         assert result.exit_code == 1
         assert "below 80%" in strip_ansi(result.stderr)
+
+    @pytest.mark.parametrize(
+        ("args", "expected"),
+        [((), 90.0), (("--fail-under", "50"), 50.0), (("--fail-under", "0"), 0.0)],
+    )
+    def test_the_packages_threshold_applies_unless_one_is_given(self, tmp_path, args, expected):
+        """The reusable workflow's coverage job reports this way (#295)."""
+        (tmp_path / "pyproject.toml").write_text("[tool.testudos]\ncoverage-fail-under = 90\n")
+        make_data_files(tmp_path, "3.11")
+
+        with (
+            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
+            patch(
+                "testudos.coverage_cli.generate_coverage_report",
+                new_callable=AsyncMock,
+                return_value=CoverageResult(success=True),
+            ) as report,
+        ):
+            result = runner.invoke(app, ["coverage", "report", str(tmp_path), *args])
+
+        assert result.exit_code == 0, result.output
+        assert report.call_args.args[3] == expected
+
+    def test_an_invalid_configuration_is_a_usage_error(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text('[tool.testudos]\ncoverage-fail-under = "x"\n')
+        make_data_files(tmp_path, "3.11")
+
+        with patch("testudos.coverage_cli.check_coverage_available", return_value=True):
+            result = runner.invoke(app, ["coverage", "report", str(tmp_path)])
+
+        assert result.exit_code == 4
 
 
 class TestTerminalReportReachesTheTerminal:
