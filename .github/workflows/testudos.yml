@@ -6,8 +6,8 @@
 #       with:
 #         testudos-version: "0.49.0"
 #
-# With `fan-out: package` or `package-version`, a plan job asks `testudos plan`
-# for the matrix -- the packages (discovered, narrowed by changed-since) and
+# With `fan-out: package` or `package-version`, a plan job asks
+# `testudos run <args> --matrix` for the matrix -- the packages (discovered, narrowed by changed-since) and
 # their Python versions -- and fans the run out to one job per entry, so each
 # is its own check and can be re-run on its own. Every job installs its
 # interpreters before the timed run, enforces uv.lock when there is one, writes
@@ -84,8 +84,8 @@ on:
           How to split the run across jobs: `none` (one job), `package` (one
           job per package, testing its versions in parallel) or
           `package-version` (one job per package and Python version). The
-          matrix comes from `testudos plan`, honouring discover and
-          changed-since.
+          matrix comes from `testudos run <args> --matrix`, so discover,
+          changed-since and every selection option in args shape it.
         type: string
         default: none
       discover:
@@ -146,7 +146,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # testudos plan --changed-since reads the history it compares against.
+          # --changed-since reads the history it compares against.
           fetch-depth: ${{ inputs.changed-since != '' && '0' || '1' }}
           filter: ${{ inputs.changed-since != '' && 'blob:none' || '' }}
 
@@ -204,6 +204,7 @@ jobs:
           FAN_OUT: ${{ inputs.per-version-jobs && 'package-version' || inputs.fan-out }}
           DISCOVER: ${{ inputs.discover }}
           CHANGED_SINCE: ${{ inputs.changed-since }}
+          ARGS: ${{ inputs.args }}
           TESTUDOS_STRICT_VERSIONS: ${{ inputs.strict-versions && '1' || '0' }}
           NAME: ${{ inputs.name }}
           WORKING_DIRECTORY: ${{ inputs.working-directory }}
@@ -246,12 +247,22 @@ jobs:
               fi
             fi
             testudos=(uvx "${constraints[@]}" --from "$spec" testudos)
-            plan_args=(--matrix "$FAN_OUT")
-            if [ "$DISCOVER" = true ]; then plan_args+=(--discover); fi
-            if [ -n "$CHANGED_SINCE" ]; then plan_args+=(--changed-since "$CHANGED_SINCE"); fi
-            matrix=$("${testudos[@]}" plan "${plan_args[@]}")
+            # The caller's args, split as the test job splits them: the
+            # matrix comes from `run --matrix`, so every selection option in
+            # them (--include-prerelease, --exclude, --package, --python,
+            # --allow-failure, ...) shapes the jobs exactly as it would a run.
+            if [[ "$ARGS" == *$'\n'* ]]; then
+              mapfile -t argv < <(printf '%s\n' "$ARGS" | sed '/^[[:space:]]*$/d')
+            else
+              read -r -a argv <<< "$ARGS"
+            fi
+            # Before the caller's args, which may end in `-- <test arguments>`.
+            own=(--matrix "$FAN_OUT")
+            if [ "$DISCOVER" = true ]; then own+=(--discover); fi
+            if [ -n "$CHANGED_SINCE" ]; then own+=(--changed-since "$CHANGED_SINCE"); fi
+            matrix=$("${testudos[@]}" run "${own[@]}" "${argv[@]}")
           else
-            matrix='{"include":[{"package":"all","path":".","python":"all","id":"all"}]}'
+            matrix='{"include":[{"package":"all","path":".","python":"all","id":"all","allow-failure":false}]}'
           fi
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           # A matrix with no entries is an error to GitHub, so the test job is
@@ -267,13 +278,18 @@ jobs:
 
   test:
     name: >-
-      ${{ matrix.package == 'all' && 'Test'
-      || matrix.python == 'all' && format('Test ({0})', matrix.package)
-      || format('Test ({0}, Python {1})', matrix.package, matrix.python) }}
+      ${{ format('{0}{1}',
+        matrix.package == 'all' && 'Test'
+        || matrix.python == 'all' && format('Test ({0})', matrix.package)
+        || format('Test ({0}, Python {1})', matrix.package, matrix.python),
+        matrix['allow-failure'] && ' (allowed to fail)' || '') }}
     needs: plan
     if: needs.plan.outputs.has-jobs == 'true'
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    # A version the run may let fail (allow-failure, or an unreleased Python
+    # under `allow-failure prerelease`) warns rather than fails the workflow.
+    continue-on-error: ${{ matrix['allow-failure'] == true }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}

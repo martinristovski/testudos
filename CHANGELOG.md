@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.57.0] - 2026-11-02
+
+### Added
+- `testudos run ... --matrix package|package-version` prints the GitHub
+  Actions matrix the run would fan out to and runs nothing. Every option a run
+  takes applies, so the matrix and the jobs cannot select differently (#293).
+- Matrix entries (`run --matrix` and `testudos plan`) carry `allow-failure`:
+  whether every version the job tests is one the run may let fail. `plan
+  --format json` lists each package's `allow_failure` (#294).
+
+### Fixed
+- Reusable workflow: the plan job passed none of the caller's `args` to the
+  matrix, so `--include-prerelease`, `--exclude`, `--package`, `--python` and
+  `--allow-failure` had no effect on which jobs existed -- an unreleased Python
+  never got one, and excluded packages were tested anyway. It now plans with
+  `testudos run <args> --matrix`, and a job that may fail is named "(allowed to
+  fail)" and set to `continue-on-error` (#293, #294).
+- `--allow-failure prerelease` matched nothing when versions were named
+  (`--python 3.16`, what a fanned-out job runs): the supported list, which says
+  3.16 is unreleased, was only read for auto-detection. It is now fetched (cache
+  first) when `prerelease` is asked for; without it, a named cycle counts as
+  released (#294).
+- `--allow-failure prerelease` did not match an unreleased cycle's
+  free-threaded build (`3.16t`).
+
 ## [0.56.4] - 2026-11-02
 
 ### Fixed
