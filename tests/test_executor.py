@@ -1759,6 +1759,111 @@ class TestRequirePinned:
         assert plan.unpinned_dependencies == []
 
 
+class TestResolution:
+    """Dependency versions other than the lock's, and published metadata (#303, #305)."""
+
+    def test_the_default_is_the_lock(self, tmp_path):
+        plan = RunPlan.from_options(["3.12"], tmp_path, TestudosConfig(), RunOptions())
+        assert plan.resolution == "locked" and "--resolution" not in plan.command_args[0]
+
+    @pytest.mark.parametrize("resolution", ["highest", "lowest-direct"])
+    def test_a_fresh_resolution_upgrades_past_the_lock(self, tmp_path, resolution):
+        plan = RunPlan.from_options(
+            ["3.12"], tmp_path, TestudosConfig(), RunOptions(resolution=resolution)
+        )
+
+        argv = plan.command_args[0]
+        i = argv.index("--resolution")
+        assert argv[i - 1] == "--upgrade" and argv[i + 1] == resolution
+        assert (
+            plan.setup_command_for("3.12")[: argv.index("--with")] == argv[: argv.index("--with")]
+        ), "setup builds the same environment"
+
+    def test_no_sources(self, tmp_path):
+        plan = RunPlan.from_options(
+            ["3.12"], tmp_path, TestudosConfig(no_sources=True), RunOptions()
+        )
+        assert "--no-sources" in plan.command_args[0]
+        no = RunPlan.from_options(
+            ["3.12"], tmp_path, TestudosConfig(no_sources=True), RunOptions(no_sources=False)
+        )
+        assert "--no-sources" not in no.command_args[0]
+
+    @pytest.mark.parametrize(
+        "options", [RunOptions(resolution="highest"), RunOptions(no_sources=True)]
+    )
+    def test_a_configured_lock_gives_way(self, tmp_path, options):
+        config = TestudosConfig(locked=True, frozen=False)
+
+        plan = RunPlan.from_options(["3.12"], tmp_path, config, options)
+
+        assert not plan.locked and "--locked" not in plan.command_args[0]
+
+    def test_a_configured_frozen_gives_way_too(self, tmp_path):
+        """--frozen would install the lock and ignore --resolution, in silence."""
+        plan = RunPlan.from_options(
+            ["3.12"], tmp_path, TestudosConfig(frozen=True), RunOptions(resolution="highest")
+        )
+        assert not plan.frozen and "--frozen" not in plan.command_args[0]
+
+    @pytest.mark.parametrize(
+        "options",
+        [
+            RunOptions(resolution="lowest-direct", locked=True),
+            RunOptions(resolution="highest", frozen=True),
+            RunOptions(no_sources=True, locked=True),
+        ],
+    )
+    def test_asking_for_the_lock_as_well_is_an_error(self, tmp_path, options):
+        with pytest.raises(CommandValidationError, match="outside uv.lock"):
+            RunPlan.from_options(["3.12"], tmp_path, TestudosConfig(), options)
+
+    def test_a_plan_built_directly_is_checked(self, tmp_path):
+        with pytest.raises(CommandValidationError, match="Invalid resolution"):
+            RunPlan(working_dir=tmp_path, versions=["3.12"], resolution="newest")
+        with pytest.raises(CommandValidationError, match="--locked or --frozen"):
+            RunPlan(working_dir=tmp_path, versions=["3.12"], resolution="highest", locked=True)
+
+    def test_an_invalid_configured_resolution_is_refused(self, tmp_path):
+        from testudos.config import ConfigValidationError
+
+        (tmp_path / "pyproject.toml").write_text('[tool.testudos]\nresolution = "newest"\n')
+        with pytest.raises(ConfigValidationError, match="resolution"):
+            TestudosConfig.from_pyproject(tmp_path / "pyproject.toml")
+
+    def test_a_fresh_resolution_unpins_what_the_lock_pinned(self, tmp_path):
+        (tmp_path / "uv.lock").write_text('[[package]]\nname = "pytest"\nversion = "8"\n')
+
+        assert RunPlan(working_dir=tmp_path).unpinned_dependencies == []
+        assert RunPlan(working_dir=tmp_path, resolution="highest").unpinned_dependencies == [
+            "pytest"
+        ]
+
+
+class TestUnboundedUnderLowestDirect:
+    """lowest-direct would install a requirement with no floor at its first release (#303)."""
+
+    def test_an_unbounded_runner_is_named(self, tmp_path):
+        plan = RunPlan(working_dir=tmp_path, resolution="lowest-direct", test_dependencies=["mock"])
+        assert plan.unbounded_requirements == ["pytest", "mock"]
+
+    def test_a_floor_anywhere_the_environment_installs_counts(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "x"\noptional-dependencies = { test = ["mock>=5"] }\n'
+            '[dependency-groups]\ndev = ["pytest>=8"]\n'
+        )
+        plan = RunPlan(
+            working_dir=tmp_path,
+            resolution="lowest-direct",
+            test_dependencies=["mock", "rich>=13", "./wheel.whl"],
+            extras=["test"],
+        )
+        assert plan.unbounded_requirements == []
+
+    def test_only_lowest_direct_cares(self, tmp_path):
+        assert RunPlan(working_dir=tmp_path, resolution="highest").unbounded_requirements == []
+
+
 class TestUvVersion:
     """An old uv is named as the problem, not reported as the project's (#308)."""
 

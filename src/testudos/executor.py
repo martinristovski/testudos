@@ -37,6 +37,7 @@ from packaging.version import InvalidVersion, Version
 
 from testudos.config import (
     PYTHON_PREFERENCES,
+    RESOLUTIONS,
     TestudosConfig,
     find_workspace_root,
     is_valid_dependency_name,
@@ -455,6 +456,21 @@ def locked_names(working_dir: Path) -> frozenset[str]:
     return frozenset()
 
 
+# Operators that give a requirement a floor.
+_LOWER_BOUNDS = frozenset({">=", ">", "==", "===", "~="})
+
+
+def _bounded_name(requirement: str) -> str | None:
+    """The package a requirement names, if it gives that package a lower bound."""
+    try:
+        parsed = Requirement(requirement)
+    except InvalidRequirement:
+        return None
+    if parsed.url or any(spec.operator in _LOWER_BOUNDS for spec in parsed.specifier):
+        return canonicalize_name(parsed.name)
+    return None
+
+
 def _requirement_name(requirement: str) -> str | None:
     try:
         return canonicalize_name(Requirement(requirement).name)
@@ -847,6 +863,10 @@ class RunOptions:
             in a workspace shares it
         require_pinned: Refuse a plan with unpinned ``--with`` requirements,
             or None to take whatever the configuration says
+        resolution: Which dependency versions to test -- ``locked``,
+            ``highest`` or ``lowest-direct`` -- or None for the configuration's
+        no_sources: Ignore ``[tool.uv.sources]``, or None for the
+            configuration's
     """
 
     parallel: bool | None = None
@@ -880,6 +900,8 @@ class RunOptions:
     deadline: float | None = None
     deadline_at: float | None = None
     require_pinned: bool | None = None
+    resolution: str | None = None
+    no_sources: bool | None = None
 
 
 def _copy_list(values: list[str] | None) -> list[str] | None:
@@ -1036,6 +1058,12 @@ class RunPlan:
             fail the run
         deadline_at: When the whole run must stop, on the ``time.monotonic()``
             clock: no version starts after it, and one running is stopped
+        resolution: Which dependency versions are tested: ``locked`` (what
+            uv.lock pins, or a fresh resolution without one), or ``highest`` /
+            ``lowest-direct``, resolved anew outside the lockfile
+        no_sources: Whether ``[tool.uv.sources]`` is ignored, so the package
+            is tested against its published metadata rather than its
+            siblings' working trees
         command_args: The argv list that will be executed, per version
         commands: Shell-quoted rendering of ``command_args``, for display
         setup_commands: Shell-quoted setup commands, per version, when
@@ -1071,6 +1099,8 @@ class RunPlan:
     package: str | None = None
     allow_failure: list[str] = field(default_factory=list)
     deadline_at: float | None = None
+    resolution: str = "locked"
+    no_sources: bool = False
     command_args: list[list[str]] = field(init=False, default_factory=list)
     commands: list[str] = field(init=False, default_factory=list)
     setup_commands: list[str] = field(init=False, default_factory=list)
@@ -1118,12 +1148,69 @@ class RunPlan:
         program = validate_test_command(self.test_command)[0]
         if program not in PYTHON_COMMANDS and not _names_a_file(program):
             requirements.insert(0, program)
-        locked = locked_names(self.working_dir)
+        # The lock pins only what a locked resolution installs from it.
+        fresh = self.resolution != "locked" or self.no_sources
+        locked = frozenset() if fresh else locked_names(self.working_dir)
         return [
             redact_credentials(r)
             for r in requirements
             if _is_unpinned(r) and _requirement_name(r) not in locked
         ]
+
+    @property
+    def unbounded_requirements(self) -> list[str]:
+        """``--with`` requirements ``lowest-direct`` would install at their first release.
+
+        Every direct requirement goes to its lowest version, ``--with`` ones
+        included -- the test command among them -- so an unbounded ``pytest``
+        becomes pytest's first release, which no modern suite runs on. Not
+        counted when the project's own requirements bound the same package:
+        its dependencies, the ``dev`` group and the selected groups and extras,
+        all installed alongside.
+
+        Empty unless ``resolution`` is ``lowest-direct``.
+        """
+        if self.resolution != "lowest-direct":
+            return []
+        requirements = list(self.test_dependencies)
+        program = validate_test_command(self.test_command)[0]
+        if program not in PYTHON_COMMANDS and not _names_a_file(program):
+            requirements.insert(0, program)
+        bounded = {
+            name for r in requirements + self._project_requirements() if (name := _bounded_name(r))
+        }
+        return [
+            r
+            for r in requirements
+            if (name := _requirement_name(r)) is not None
+            and not _looks_like_a_path_or_url(r)
+            and name not in bounded
+        ]
+
+    def _project_requirements(self) -> list[str]:
+        """What the environment installs from the project: dependencies, groups, extras."""
+        try:
+            with open(self.working_dir / "pyproject.toml", "rb") as f:
+                data = tomllib.load(f)
+        except (OSError, tomllib.TOMLDecodeError):
+            return []
+
+        def table(parent: object, key: str) -> dict[str, object]:
+            value = parent.get(key) if isinstance(parent, dict) else None
+            return value if isinstance(value, dict) else {}
+
+        def strings(value: object) -> list[str]:
+            return [r for r in value if isinstance(r, str)] if isinstance(value, list) else []
+
+        project = table(data, "project")
+        groups = table(data, "dependency-groups")
+        extras = table(project, "optional-dependencies")
+        found = strings(project.get("dependencies"))
+        for name in ["dev", *self.groups]:
+            found += strings(groups.get(name))
+        for name in self.extras:
+            found += strings(extras.get(name))
+        return found
 
     def command_for(self, version: str) -> list[str]:
         """Return the argv to execute for one Python version.
@@ -1154,6 +1241,26 @@ class RunPlan:
         state with the ``TestudosConfig`` it came from -- a workspace holds
         that config for the whole run and reads it again for coverage.
         """
+        resolution = options.resolution or config.resolution or "locked"
+        no_sources = resolve_flag(options.no_sources, config.no_sources)
+        locked = resolve_flag(options.locked, config.locked)
+        frozen = resolve_flag(options.frozen, config.frozen)
+        if resolution != "locked" or no_sources:
+            # A fresh resolution is the point: --locked would fail on it and
+            # --frozen would quietly install the lock instead. A configured
+            # setting gives way; one asked for alongside it is a mistake.
+            asked = [
+                flag
+                for flag, on in (("--locked", options.locked), ("--frozen", options.frozen))
+                if on
+            ]
+            if asked:
+                fresh = f"--resolution {resolution}" if resolution != "locked" else "--no-sources"
+                raise CommandValidationError(
+                    f"{fresh} resolves outside uv.lock, so it cannot be combined with "
+                    f"{' or '.join(asked)}"
+                )
+            locked = frozen = False
         plan = cls(
             versions=list(versions),
             test_command=config.test_command,
@@ -1163,8 +1270,10 @@ class RunPlan:
             ),
             groups=_merged(config.test_groups, options.groups),
             extras=_merged(config.test_extras, options.extras),
-            locked=resolve_flag(options.locked, config.locked),
-            frozen=resolve_flag(options.frozen, config.frozen),
+            locked=locked,
+            frozen=frozen,
+            resolution=resolution,
+            no_sources=no_sources,
             exclude_newer=options.exclude_newer or config.exclude_newer,
             python_preference=options.python_preference or config.python_preference,
             working_dir=working_dir,
@@ -1329,10 +1438,26 @@ def _environment_command(plan: RunPlan, version: str) -> tuple[list[str], list[s
             "--locked and --frozen cannot be combined: --locked checks uv.lock is up to "
             "date, --frozen uses it without checking"
         )
+    if plan.resolution not in RESOLUTIONS:
+        raise CommandValidationError(
+            f"Invalid resolution: '{plan.resolution}'. Valid values are: {', '.join(RESOLUTIONS)}"
+        )
+    fresh = plan.resolution != "locked" or plan.no_sources
+    if fresh and (plan.locked or plan.frozen):
+        raise CommandValidationError(
+            "A resolution other than the lock's, or --no-sources, cannot be combined with "
+            "--locked or --frozen"
+        )
     if plan.locked:
         cmd.append("--locked")
     if plan.frozen:
         cmd.append("--frozen")
+    # Outside uv.lock: --upgrade so the lock's versions are not preferred,
+    # and the strategy. uv does not write the lock under --isolated.
+    if plan.resolution != "locked":
+        cmd.extend(["--upgrade", "--resolution", plan.resolution])
+    if plan.no_sources:
+        cmd.append("--no-sources")
     for group in plan.groups:
         cmd.extend(["--group", validate_dependency_name(group, "group")])
     for extra in plan.extras:

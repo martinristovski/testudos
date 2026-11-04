@@ -137,6 +137,35 @@ testudos run --frozen     # use uv.lock as it is, without checking it
 `--no-locked` / `--no-frozen` override them. `UV_LOCKED=1` in the environment
 works too.
 
+### Other dependency versions
+
+The lockfile is one answer to "which versions of my dependencies?". A library
+promises a range, and two other points of it are worth testing -- on a nightly
+or pre-release job rather than every pull request:
+
+```bash
+testudos run --resolution lowest-direct   # every direct requirement at its declared floor
+testudos run --resolution highest         # the newest releases, ignoring uv.lock
+testudos run --no-sources                 # published metadata, not [tool.uv.sources]
+```
+
+`lowest-direct` catches a floor that is too low -- `requests>=2.20` while
+using an API added in 2.28 -- before a consumer with an older lock does.
+`highest` catches an upstream release that breaks you before your consumers
+resolve to it. `--no-sources` tests a workspace member against the releases its
+`[project].dependencies` allow rather than its siblings' working trees, which
+is what it will get once published; it pairs well with `lowest-direct`.
+
+All three resolve anew, outside `uv.lock` (which is never written), so they
+cannot be combined with `--locked` / `--frozen`; a configured `locked = true`
+gives way to them. `lowest-direct` applies to `--with` requirements too, the
+test runner included: an unbounded `pytest` would be pytest's first release, so
+a run warns about any requirement nothing gives a floor -- give it one
+(`test-dependencies = ["pytest>=8"]`) or install it from a dependency group
+that has one. The dry run and its JSON say which resolution a run uses;
+`resolution` and `no-sources` in `[tool.testudos]`, and `TESTUDOS_RESOLUTION` /
+`TESTUDOS_NO_SOURCES`, set them too.
+
 ## Usage
 
 ### Choosing versions
@@ -704,6 +733,10 @@ What each line buys, and the rest of the baseline:
 - **Early warning, not blocked merges.** `--include-prerelease --allow-failure
   prerelease` tests the next Python; `include-variants = ["freethreaded"]` with
   `--allow-failure freethreaded` the free-threaded builds.
+- **The rest of the range, nightly.** A scheduled job with `--resolution
+  highest` catches upstream breakage before consumers do; one with
+  `--resolution lowest-direct --no-sources` checks the floors a published
+  library promises.
 - **Monorepos.** `discover: true`, `fan-out: package` and `changed-since`: one
   job per package, only for what a change reaches. Declare the workspace
   (`[tool.uv.workspace]`, or `[tool.testudos.workspace]`), and put shared
@@ -844,7 +877,8 @@ templates are usually configured; a flag on the command line still wins.
 `TESTUDOS_WITH`, `TESTUDOS_GROUP`, `TESTUDOS_EXTRA`, `TESTUDOS_LOCKED`,
 `TESTUDOS_FROZEN`, `TESTUDOS_EXCLUDE_NEWER`, `TESTUDOS_PYTHON_PREFERENCE`,
 `TESTUDOS_SETUP`, `TESTUDOS_SETUP_TIMEOUT`, `TESTUDOS_DEFAULT_INDEX`,
-`TESTUDOS_INDEX`, `TESTUDOS_TEST_ARGS`, `TESTUDOS_ALLOW_FAILURE`, `TESTUDOS_COVERAGE_VERSION`, `TESTUDOS_DEADLINE`, `TESTUDOS_FORMAT`, `TESTUDOS_OUTPUT`, `TESTUDOS_PACKAGE_JOBS`, `TESTUDOS_REQUIRE_PINNED`.
+`TESTUDOS_INDEX`, `TESTUDOS_TEST_ARGS`, `TESTUDOS_ALLOW_FAILURE`, `TESTUDOS_COVERAGE_VERSION`, `TESTUDOS_DEADLINE`, `TESTUDOS_FORMAT`, `TESTUDOS_OUTPUT`, `TESTUDOS_PACKAGE_JOBS`, `TESTUDOS_REQUIRE_PINNED`,
+`TESTUDOS_RESOLUTION`, `TESTUDOS_NO_SOURCES`.
 `TESTUDOS_UNTESTED_FLOOR` (`warn`, `ignore`, `error`) is read the same way, below a
 project's own `untested-floor`.
 Repeatable options take a space-separated list (`TESTUDOS_GROUP="test lint"`).
@@ -893,6 +927,8 @@ locked = true                                 # fail when uv.lock is stale
 frozen = false                                # use uv.lock without checking it
 require-pinned = false                        # refuse unpinned --with requirements
 untested-floor = "warn"                       # requires-python admitting EOL versions: warn, ignore, error
+resolution = "locked"                         # or highest / lowest-direct, resolved outside uv.lock
+no-sources = false                            # ignore [tool.uv.sources]
 exclude-newer = "2026-10-01"                  # ignore releases after this date
 
 # How to run it

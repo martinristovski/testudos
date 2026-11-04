@@ -72,6 +72,16 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
     ),
     "locked": (bool, False, "fail when uv.lock is out of date (uv run --locked)"),
     "frozen": (bool, False, "use uv.lock as it is, without checking it (uv run --frozen)"),
+    "resolution": (
+        (str, type(None)),
+        False,
+        "which dependency versions to test: locked (uv.lock), highest or lowest-direct",
+    ),
+    "no-sources": (
+        bool,
+        False,
+        "ignore [tool.uv.sources] and resolve against published metadata (uv --no-sources)",
+    ),
     "untested-floor": (
         (str, type(None)),
         False,
@@ -146,6 +156,10 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
         "strategy for multiple indexes (first-index, unsafe-first-match, unsafe-best-match)",
     ),
 }
+
+# Which dependency versions a run tests: what uv.lock pins, or a fresh
+# resolution at the newest or the lowest versions the project declares.
+RESOLUTIONS = ("locked", "highest", "lowest-direct")
 
 # What uv's --python-preference accepts.
 # What include-variants may name: builds auto-detection can add to a cycle.
@@ -347,6 +361,12 @@ def validate_config(config: dict[str, Any]) -> list[str]:
             if not all(isinstance(v, str) for v in value):
                 raise ConfigValidationError(
                     f"Configuration 'find-links' must be a list of strings, got {value}"
+                )
+
+        if key == "resolution" and value is not None:
+            if value not in RESOLUTIONS:
+                raise ConfigValidationError(
+                    f"Invalid resolution: '{value}'. Valid values are: {', '.join(RESOLUTIONS)}"
                 )
 
         if key == "untested-floor" and value is not None:
@@ -569,6 +589,8 @@ class TestudosConfig:
     frozen = false                               # Use uv.lock unchecked (uv --frozen)
     require-pinned = false                       # Refuse unpinned --with requirements
     untested-floor = "warn"                      # requires-python admitting EOL versions
+    resolution = "locked"                        # or highest / lowest-direct, outside uv.lock
+    no-sources = false                           # ignore [tool.uv.sources] (uv --no-sources)
     exclude-newer = "2026-10-01"                 # Ignore releases after this date
     parallel = false                             # Run tests in parallel (default: false)
     max-jobs = 4                                 # Max parallel jobs (default: number of versions)
@@ -608,6 +630,8 @@ class TestudosConfig:
     frozen: bool = False
     require_pinned: bool = False
     untested_floor: str | None = None
+    resolution: str | None = None
+    no_sources: bool = False
     exclude_newer: str | None = None
     setup: bool = True
     setup_timeout: float | None = None
@@ -718,6 +742,8 @@ class TestudosConfig:
             frozen=tool_config.get("frozen", False),
             require_pinned=tool_config.get("require-pinned", False),
             untested_floor=tool_config.get("untested-floor"),
+            resolution=tool_config.get("resolution"),
+            no_sources=tool_config.get("no-sources", False),
             exclude_newer=tool_config.get("exclude-newer"),
             setup=tool_config.get("setup", True),
             setup_timeout=tool_config.get("setup-timeout"),
