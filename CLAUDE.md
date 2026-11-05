@@ -216,9 +216,13 @@ group (uv's default). Anything else the suite needs comes from `test-groups` /
   line in `.github/workflows/testudos.yml` and `action.yml` too
   (`tests/test_release_pins.py` fails otherwise)
 - **Test Matrix:** the suite runs on 3.11 with an 80% coverage gate; dogfood
-  covers every version endoflife.date supports that `requires-python` admits.
-  Both run on PRs as well as main
-- **Dogfood:** Every run of CI runs testudos on itself
+  covers every version endoflife.date supports that `requires-python` admits
+- **Dogfood:** Every pull request runs testudos on itself, and calls the
+  reusable workflow and the action. A push to main runs only Checks and Test:
+  the pull request already ran the rest on the same code
+- **CI spend:** Actions bills each job rounded up to a whole minute, so a few
+  seconds of work goes in an existing job as a step, not a job of its own (the
+  OSV scan is a step in Checks; the install check is one job)
 - **Publishing:** Automated PyPI release on version tags, gated on the install check
 - **Install check:** `install-check.yml` installs the built wheel with its
   dependency ranges resolved at their highest and lowest -- not from

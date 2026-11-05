@@ -1,19 +1,15 @@
+# The weekly scan: a vulnerability published against a locked version needs no
+# commit here to matter. Pull requests and pushes to main are scanned by the
+# same step in ci.yml's Checks job -- every pull request bumps pyproject.toml,
+# so a path filter here never skipped one, and a job of its own cost a billed
+# minute for a few seconds of work.
+
 name: Security Scan
 
 on:
   schedule:
     # Run weekly on Mondays at 9:00 UTC
     - cron: '0 9 * * 1'
-  push:
-    branches: [main]
-    paths:
-      - 'pyproject.toml'
-      - 'uv.lock'
-  pull_request:
-    branches: [main]
-    paths:
-      - 'pyproject.toml'
-      - 'uv.lock'
   workflow_dispatch: # Allow manual triggers
 
 permissions:

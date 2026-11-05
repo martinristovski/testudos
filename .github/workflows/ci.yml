@@ -28,6 +28,12 @@ on:
   # instead -- the same workaround release.yml uses to start publishing.
   workflow_dispatch:
 
+# On a push to main -- a squash merge of a pull request whose run tested the same
+# code -- only Checks and Test run: enough to catch two merged changes that
+# conflict in meaning, without repeating dogfood and the workflow and action
+# runs (14 of a run's 17 billed minutes). Nothing waits on main's run:
+# release.yml publishes on its own.
+
 # Cancel in-progress runs for the same branch
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -79,6 +85,14 @@ jobs:
       # regression. Not run under xdist -- seven tests, ~10s.
       - name: Run tests that reach the network
         run: uv run pytest -m network -v
+
+      # Known vulnerabilities in uv.lock. Here rather than in a job of its own
+      # (security.yml keeps the weekly scan): a few seconds of work.
+      - name: Run OSV Scanner
+        uses: google/osv-scanner-action/osv-scanner-action@b1d267aea5211fa648d9d442fa64b90dbdcbdd36 # v2.7.0
+        with:
+          scan-args: |-
+            --lockfile=uv.lock
 
       # Last, and only for changes headed to main -- a pull request, or a
       # dispatched run on a branch: a missing changelog entry is a policy
@@ -150,6 +164,7 @@ jobs:
   dogfood:
     name: Self-Test (Dogfooding)
     needs: test
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -188,6 +203,7 @@ jobs:
   reusable-workflow:
     name: Reusable workflow
     needs: checks
+    if: github.event_name != 'push'
     uses: ./.github/workflows/testudos.yml
     with:
       testudos-from: "."
@@ -205,6 +221,7 @@ jobs:
   reusable-workflow-fan-out:
     name: Reusable workflow (fan-out)
     needs: checks
+    if: github.event_name != 'push'
     uses: ./.github/workflows/testudos.yml
     with:
       testudos-from: "."
@@ -219,6 +236,7 @@ jobs:
   action:
     name: Composite action
     needs: checks
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -237,14 +255,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check all jobs passed
+        env:
+          # A push to main skips everything but Checks and Test on purpose.
+          SKIPPABLE: ${{ github.event_name == 'push' && 'skipped' || 'success' }}
         run: |
           if [[ "${{ needs.checks.result }}" != "success" ]] || \
-             [[ "${{ needs.test.result }}" != "success" ]] || \
-             [[ "${{ needs.dogfood.result }}" != "success" ]] || \
-             [[ "${{ needs.reusable-workflow.result }}" != "success" ]] || \
-             [[ "${{ needs.reusable-workflow-fan-out.result }}" != "success" ]] || \
-             [[ "${{ needs.action.result }}" != "success" ]]; then
+             [[ "${{ needs.test.result }}" != "success" ]]; then
             echo "One or more jobs failed"
             exit 1
           fi
+          for result in "${{ needs.dogfood.result }}" "${{ needs.reusable-workflow.result }}" \
+                        "${{ needs.reusable-workflow-fan-out.result }}" "${{ needs.action.result }}"; do
+            if [[ "$result" != "success" && "$result" != "$SKIPPABLE" ]]; then
+              echo "One or more jobs failed"
+              exit 1
+            fi
+          done
           echo "All jobs passed successfully"

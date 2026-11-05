@@ -5,7 +5,7 @@
 # steps before the run (system packages, a cloud login for a private index),
 # or runner groups.
 #
-#   - uses: martinristovski/testudos@<release-sha>  # v0.65.2
+#   - uses: martinristovski/testudos@<release-sha>  # v0.65.3
 #     with:
 #       args: --parallel --no-fail-fast
 #
@@ -26,7 +26,7 @@ inputs:
     description: >-
       testudos version to run. The default is the release this action ships
       with; empty means the newest release.
-    default: "0.65.2"  # testudos-release
+    default: "0.65.3"  # testudos-release
   testudos-from:
     description: >-
       Install testudos from here instead of PyPI: a path inside the checkout,
