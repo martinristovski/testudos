@@ -29,10 +29,15 @@ on:
   workflow_dispatch:
 
 # On a push to main -- a squash merge of a pull request whose run tested the same
-# code -- only Checks and Test run: enough to catch two merged changes that
-# conflict in meaning, without repeating dogfood and the workflow and action
-# runs (14 of a run's 17 billed minutes). Nothing waits on main's run:
-# release.yml publishes on its own.
+# code -- only Checks runs: enough to catch two merged changes that conflict in
+# meaning, without repeating dogfood and the workflow and action runs. Nothing
+# waits on main's run: release.yml publishes on its own.
+#
+# Actions bills every job rounded up to a whole minute, so seconds of work go
+# in an existing job as steps rather than a job of their own. Branch
+# protection requires the jobs themselves -- Checks, Self-Test (Dogfooding),
+# Reusable workflow (fan-out) / Result and Composite action -- rather than an
+# aggregating job, which cost a billed minute for a few seconds on every run.
 
 # Cancel in-progress runs for the same branch
 concurrency:
@@ -40,20 +45,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Lint, type-check, the version check and the network tests were four jobs.
-  # Each spent about 12s on checkout, uv and `uv sync` to do a handful of
-  # seconds of work, and Actions bills every job rounded up to a whole minute
-  # -- so under a minute of work cost 4. One job pays that setup once. They
-  # stay separate *steps*, which is what makes a failure name its own cause.
+  # Lint, type-check, the suite with its coverage gate, the network tests, the
+  # vulnerability scan and the version check: one job, so checkout, uv and
+  # `uv sync` are paid once. They stay separate *steps*, which is what makes a
+  # failure name its own cause, and a lint failure still stops before the
+  # suite runs.
   checks:
     name: Checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The version check diffs against origin/main, so this job needs the
-          # history the other jobs do not. It costs a second on a repo this
-          # size -- far less than the separate job it replaces.
+          # The version check diffs against origin/main. It costs a second on
+          # a repo this size.
           fetch-depth: 0
 
       - name: Install uv
@@ -61,13 +65,17 @@ jobs:
         with:
           enable-cache: true
 
+      # 3.11 because it is the floor `requires-python` admits, so it is where
+      # a new-syntax slip shows up first. Every other supported version runs
+      # the same suite in dogfood, on every pull request, which reports a
+      # version-specific failure in its own results table.
       - name: Set up Python
-        run: uv python install 3.13
+        run: uv python install 3.11
 
       - name: Install dependencies
         # --locked: a uv.lock that no longer matches pyproject.toml fails here,
         # rather than being re-resolved in silence and tested as if committed.
-        run: uv sync --locked --extra dev
+        run: uv sync --locked --extra dev --python 3.11
 
       - name: Run ruff check
         run: uv run ruff check src tests
@@ -78,6 +86,20 @@ jobs:
       - name: Run mypy
         run: uv run mypy src
 
+      # Fewer workers *because* of coverage, not despite it: pytest-cov writes
+      # one data file per worker and combines them at the end, so 24 of them
+      # cost more to merge than they save in test time (64s at -n 24 against
+      # 49s at -n 16, measured on the runner). Over-subscribed at all because
+      # the suite is sleep-bound: the timeout and process-tree tests wait on
+      # real clocks.
+      #
+      # --cov-fail-under is the gate; term-missing is what a human reads in
+      # the log. Nothing consumes an xml report. Codecov would need
+      # CODECOV_TOKEN, the xml report and `fail_ci_if_error: true`, so that a
+      # failing upload cannot pass as success.
+      - name: Run tests with coverage
+        run: uv run pytest -n 8 --cov=src/testudos --cov-report=term-missing --cov-fail-under=80
+
       # Deselected from the default suite: these really run `uv`, which
       # resolves packages from PyPI in a subprocess, or call the live
       # endoflife.date API. Kept as their own step so an index or API outage
@@ -86,8 +108,7 @@ jobs:
       - name: Run tests that reach the network
         run: uv run pytest -m network -v
 
-      # Known vulnerabilities in uv.lock. Here rather than in a job of its own
-      # (security.yml keeps the weekly scan): a few seconds of work.
+      # Known vulnerabilities in uv.lock. security.yml keeps the weekly scan.
       - name: Run OSV Scanner
         uses: google/osv-scanner-action/osv-scanner-action@b1d267aea5211fa648d9d442fa64b90dbdcbdd36 # v2.7.0
         with:
@@ -102,68 +123,9 @@ jobs:
         if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
         run: uv run scripts/check_version_bump.py
 
-  test:
-    name: Test (Python ${{ matrix.python-version }})
-    needs: checks
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        # One version here, not four. Testing only the oldest on PRs was tried
-        # once before and reverted, because version-specific regressions
-        # reached main unseen -- so the reason it is safe now matters: the
-        # dogfood job below runs the same suite on every supported version on
-        # every pull request, a superset of the matrix this replaces. Nothing stops
-        # being tested; a version-specific failure is reported by dogfood,
-        # naming the version in its own results table, rather than by four
-        # jobs that each pay a billed minute to repeat the others.
-        #
-        # 3.11 is the one kept because it is the floor `requires-python`
-        # admits, so it is where a new-syntax slip shows up first. If this
-        # ever needs to be a real matrix again, add versions back here and
-        # move the coverage flags onto whichever one uploads.
-        python-version: ["3.11"]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          enable-cache: true
-
-      - name: Set up Python ${{ matrix.python-version }}
-        run: uv python install ${{ matrix.python-version }}
-
-      - name: Install dependencies
-        # --locked: a uv.lock that no longer matches pyproject.toml fails here,
-        # rather than being re-resolved in silence and tested as if committed.
-        run: uv sync --locked --extra dev
-
-      # Fewer workers *because* of coverage, not despite it: pytest-cov writes
-      # one data file per worker and combines them at the end, so 24 of them
-      # cost more to merge than they save in test time. Measured on the
-      # runner, this step was 64s at -n 24 against 49s at -n 16; the machine
-      # this was tuned on does not show the difference, the runner does.
-      #
-      # Over-subscribed at all because the suite is sleep-bound, not
-      # CPU-bound: 60s of wall time for 13s of CPU, since the timeout and
-      # process-tree tests wait on real clocks.
-      # --cov-fail-under is the gate; term-missing is what a human reads in
-      # the log. There is no --cov-report=xml because nothing consumes it any
-      # more: the Codecov upload that used to run here had been
-      # failing on every run with "Token required - not valid tokenless
-      # upload", and `fail_ci_if_error: false` reported that as success. No
-      # token, no codecov.yml, no badge, no status check -- so it was a step
-      # that looked like it worked and posted nowhere. If Codecov is ever
-      # wanted back, it needs CODECOV_TOKEN in the repo secrets, the xml
-      # report restored here, and fail_ci_if_error: true so it cannot rot
-      # silently a second time.
-      - name: Run tests with coverage
-        run: uv run pytest -n 8 --cov=src/testudos --cov-report=term-missing --cov-fail-under=80
-
   dogfood:
     name: Self-Test (Dogfooding)
-    needs: test
+    needs: checks
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
@@ -178,9 +140,8 @@ jobs:
         run: uv sync --locked --extra dev
 
       - name: Set up Python versions
-        # Whatever the run will resolve, asked of testudos itself: this list
-        # was hard-coded, and went stale every October as cycles shipped and
-        # reached end of life. --strict-versions fails the job rather than
+        # Whatever the run will resolve, asked of testudos itself, so the list
+        # follows endoflife.date. --strict-versions fails the job rather than
         # install the bundled guess.
         run: uv python install $(uv run testudos versions --format plain --strict-versions)
 
@@ -198,26 +159,13 @@ jobs:
 
   # The reusable workflow other repositories call, run against this commit's
   # testudos and the smoke project, so a change to either is exercised before
-  # anyone else's CI depends on it. One job, not a per-version fan-out: the
-  # fan-out is the same step once per version, and the minutes are billed.
-  reusable-workflow:
-    name: Reusable workflow
-    needs: checks
-    if: github.event_name != 'push'
-    uses: ./.github/workflows/testudos.yml
-    with:
-      testudos-from: "."
-      working-directory: .github/smoke-project
-      args: |
-        --no-fail-fast
-        --coverage
-        --coverage-fail-under
-        100
-
-  # The fan-out path: a plan job running `testudos run --matrix`, a test job
-  # per version, the coverage job and the result job. The smoke project covers
-  # one branch on each side of 3.13, so each test job measures less than 100%
-  # and only the coverage job's combined report reaches it.
+  # anyone else's CI depends on it. The fan-out path covers what the default
+  # path does not share with it: a plan job running `testudos run --matrix`, a
+  # test job per version, the coverage job and the result job. The smoke
+  # project covers one branch on each side of 3.13, so each test job measures
+  # less than 100% and only the coverage job's combined report reaches it. The
+  # default path's single test job -- every version in one `testudos run`,
+  # coverage checked in the job -- is what the composite action below runs.
   reusable-workflow-fan-out:
     name: Reusable workflow (fan-out)
     needs: checks
@@ -232,7 +180,8 @@ jobs:
       name: fan-out
 
   # The composite action, the way a job of the caller's own uses it: this
-  # commit's testudos, and the smoke project on both sides of 3.13.
+  # commit's testudos, and the smoke project on both sides of 3.13 in one run
+  # with its coverage gate -- the reusable workflow's default test job.
   action:
     name: Composite action
     needs: checks
@@ -247,28 +196,3 @@ jobs:
           args: --python 3.12 --python 3.13 --coverage --coverage-fail-under 100
       - name: testudos stays on PATH
         run: testudos versions --format plain --offline
-
-  status-check:
-    name: Status Check
-    if: always()
-    needs: [checks, test, dogfood, reusable-workflow, reusable-workflow-fan-out, action]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check all jobs passed
-        env:
-          # A push to main skips everything but Checks and Test on purpose.
-          SKIPPABLE: ${{ github.event_name == 'push' && 'skipped' || 'success' }}
-        run: |
-          if [[ "${{ needs.checks.result }}" != "success" ]] || \
-             [[ "${{ needs.test.result }}" != "success" ]]; then
-            echo "One or more jobs failed"
-            exit 1
-          fi
-          for result in "${{ needs.dogfood.result }}" "${{ needs.reusable-workflow.result }}" \
-                        "${{ needs.reusable-workflow-fan-out.result }}" "${{ needs.action.result }}"; do
-            if [[ "$result" != "success" && "$result" != "$SKIPPABLE" ]]; then
-              echo "One or more jobs failed"
-              exit 1
-            fi
-          done
-          echo "All jobs passed successfully"
