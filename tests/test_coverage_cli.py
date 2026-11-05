@@ -263,7 +263,7 @@ class TestCoverageReportCommand:
         [((), 90.0), (("--fail-under", "50"), 50.0), (("--fail-under", "0"), 0.0)],
     )
     def test_the_packages_threshold_applies_unless_one_is_given(self, tmp_path, args, expected):
-        """The reusable workflow's coverage job reports this way (#295)."""
+        """A CI job combining coverage across jobs reports this way (#295)."""
         (tmp_path / "pyproject.toml").write_text("[tool.testudos]\ncoverage-fail-under = 90\n")
         make_data_files(tmp_path, "3.11")
 

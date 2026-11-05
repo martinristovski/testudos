@@ -10,8 +10,6 @@ on:
       - 'pyproject.toml'
       - 'uv.lock'
       - '.github/workflows/**'
-      - '.github/smoke-project/**'
-      - 'action.yml'
   pull_request:
     branches: [main]
     paths:
@@ -21,8 +19,6 @@ on:
       - 'pyproject.toml'
       - 'uv.lock'
       - '.github/workflows/**'
-      - '.github/smoke-project/**'
-      - 'action.yml'
   # A pull request opened with the default GITHUB_TOKEN starts no workflow
   # run, so update-fallback-versions.yml dispatches this on its branch
   # instead -- the same workaround release.yml uses to start publishing.
@@ -30,14 +26,14 @@ on:
 
 # On a push to main -- a squash merge of a pull request whose run tested the same
 # code -- only Checks runs: enough to catch two merged changes that conflict in
-# meaning, without repeating dogfood and the workflow and action runs. Nothing
-# waits on main's run: release.yml publishes on its own.
+# meaning, without repeating dogfood. Nothing waits on main's run: release.yml
+# publishes on its own.
 #
 # Actions bills every job rounded up to a whole minute, so seconds of work go
 # in an existing job as steps rather than a job of their own. Branch
-# protection requires the jobs themselves -- Checks, Self-Test (Dogfooding),
-# Reusable workflow (fan-out) / Result and Composite action -- rather than an
-# aggregating job, which cost a billed minute for a few seconds on every run.
+# protection requires the jobs themselves -- Checks and Self-Test (Dogfooding)
+# -- rather than an aggregating job, which cost a billed minute for a few
+# seconds on every run.
 
 # Cancel in-progress runs for the same branch
 concurrency:
@@ -156,43 +152,3 @@ jobs:
           path: .testudos/junit/
           if-no-files-found: ignore
           include-hidden-files: true
-
-  # The reusable workflow other repositories call, run against this commit's
-  # testudos and the smoke project, so a change to either is exercised before
-  # anyone else's CI depends on it. The fan-out path covers what the default
-  # path does not share with it: a plan job running `testudos run --matrix`, a
-  # test job per version, the coverage job and the result job. The smoke
-  # project covers one branch on each side of 3.13, so each test job measures
-  # less than 100% and only the coverage job's combined report reaches it. The
-  # default path's single test job -- every version in one `testudos run`,
-  # coverage checked in the job -- is what the composite action below runs.
-  reusable-workflow-fan-out:
-    name: Reusable workflow (fan-out)
-    needs: checks
-    if: github.event_name != 'push'
-    uses: ./.github/workflows/testudos.yml
-    with:
-      testudos-from: "."
-      working-directory: .github/smoke-project
-      fan-out: package-version
-      python-versions: "3.12 3.13"
-      coverage-fail-under: "100"
-      name: fan-out
-
-  # The composite action, the way a job of the caller's own uses it: this
-  # commit's testudos, and the smoke project on both sides of 3.13 in one run
-  # with its coverage gate -- the reusable workflow's default test job.
-  action:
-    name: Composite action
-    needs: checks
-    if: github.event_name != 'push'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./
-        with:
-          testudos-from: "."
-          working-directory: .github/smoke-project
-          args: --python 3.12 --python 3.13 --coverage --coverage-fail-under 100
-      - name: testudos stays on PATH
-        run: testudos versions --format plain --offline

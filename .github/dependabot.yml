@@ -5,9 +5,9 @@
 #
 # uv.lock: a weekly PR moves the locked versions to the newest within
 # pyproject.toml's ranges, without raising those ranges (lowest-direct in
-# install-check.yml tests the floors). The reusable workflow installs a
-# release's dependencies as they stood on its release day, so a lock that
-# keeps up means the full suite runs on what callers get.
+# install-check.yml tests the floors). A fresh install of a release gets the
+# newest dependencies its ranges admit, so a lock that keeps up means the full
+# suite runs on close to what users get.
 version: 2
 updates:
   - package-ecosystem: github-actions

@@ -435,7 +435,7 @@ def coverage_report_cmd(
         raise typer.Exit(1) from None
 
     # The package's own threshold when none is given, as `run` applies it:
-    # the reusable workflow's coverage job reports this way, after every
+    # a CI job combining coverage across jobs reports this way, after every
     # version has run in a job of its own.
     if fail_under is None:
         try:

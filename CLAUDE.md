@@ -211,16 +211,12 @@ group (uv's default). Anything else the suite needs comes from `test-groups` /
 ## CI/CD
 
 - **Version Check:** PRs must bump version in pyproject.toml and update CHANGELOG.md,
-  except one that changes only `uv.lock` (Dependabot's weekly lock update).
-  The reusable workflow ships with its release: bump the `# testudos-release`
-  line in `.github/workflows/testudos.yml` and `action.yml` too
-  (`tests/test_release_pins.py` fails otherwise)
+  except one that changes only `uv.lock` (Dependabot's weekly lock update)
 - **Test Matrix:** the suite runs on 3.11 with an 80% coverage gate, as a step
   of the Checks job; dogfood covers every version endoflife.date supports that
   `requires-python` admits
-- **Dogfood:** Every pull request runs testudos on itself, and calls the
-  reusable workflow (fanned out) and the action. A push to main runs only
-  Checks: the pull request already ran the rest on the same code
+- **Dogfood:** Every pull request runs testudos on itself. A push to main runs
+  only Checks: the pull request already ran dogfood on the same code
 - **CI spend:** Actions bills each job rounded up to a whole minute, so a few
   seconds of work goes in an existing job as a step, not a job of its own (the
   suite and the OSV scan are steps in Checks; the install check is one job).
@@ -237,8 +233,7 @@ group (uv's default). Anything else the suite needs comes from `test-groups` /
 ## Stability
 
 `docs/STABILITY.md` lists what callers may rely on -- commands and options,
-`TESTUDOS_*` variables, `[tool.testudos]` keys, exit codes, JSON fields, the
-workflow's and action's interface. Adding is fine; refresh the record with
+`TESTUDOS_*` variables, `[tool.testudos]` keys, exit codes, JSON fields. Adding is fine; refresh the record with
 `uv run python tests/test_stability.py --write`. Removing or changing any of it
 needs a deprecation first (warn for three minor releases) and a `### Breaking`
 section in the CHANGELOG entry; `tests/test_stability.py` fails otherwise.

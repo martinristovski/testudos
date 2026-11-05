@@ -313,15 +313,7 @@ Everything after `--` goes to the test command, after the configured
 `test-args`; `--test-arg` is the same one argument at a time, and
 `TESTUDOS_TEST_ARGS` sets them in a shared CI template (split the way a shell
 would, so `-m "not slow"` is two arguments). The command line wins over the
-variable. Through the reusable workflow, end `args` with them:
-
-```yaml
-      args: |
-        --no-fail-fast
-        --
-        -m
-        not slow
-```
+variable.
 
 Ctrl-C, `SIGTERM` and `SIGHUP` all stop a run the same way: every running
 test process is interrupted, given five seconds to finish its teardown, and
@@ -344,8 +336,7 @@ lines; they do not turn the live table on.
 version: `90`, `90s`, `50m`, `1h30m`. When it passes, versions not yet started
 are recorded as skipped, running ones are stopped the way a timeout stops them,
 and the results are reported as usual -- set it a few minutes inside a CI job's
-own limit, which kills the job with nothing written. The reusable workflow sets
-it from `timeout-minutes`, five minutes short.
+own limit, which kills the job with nothing written.
 
 Every version runs under a timeout, 30 minutes unless you say otherwise
 (`timeout = 0` in config, or `--no-timeout`, turns it off), so a hung suite
@@ -523,159 +514,30 @@ These are options on `testudos` itself, so they go **before** the subcommand.
 
 #### GitHub Actions
 
-The shortest setup is the reusable workflow this repository publishes:
-
-```yaml
-jobs:
-  test:
-    uses: martinristovski/testudos/.github/workflows/testudos.yml@<release-sha>  # v0.60.0
-    with:
-      args: --no-fail-fast
-      coverage-fail-under: "80"     # measured, combined and checked across every version
-      # fan-out: package-version  # one job, and one check, per package and version
-```
-
-Require the **`test / Result`** check (the caller's job name, then `Result`) in
-branch protection: it passes only when the plan, every test job that may not
-fail and the coverage check passed, or when a change reached nothing to test.
-The other jobs are named after packages and versions, which come and go.
-
-It resolves the matrix with `--strict-versions`, uses uv-managed interpreters,
-enforces `uv.lock` when the repository has one, and installs testudos with the
-`coverage` extra. Each job keeps an artifact named `<artifact-prefix>-<id>`,
-where `id` names its package and Python version (`all` without fan-out),
-holding `.testudos/results.json` (the `--format json` document), the JUnit XML
-and any coverage reports; the `artifact-prefix` output names it. Inputs worth knowing:
-
-- `args`: split on whitespace. For an argument with spaces or quotes, put one
-  argument per line:
-
-  ```yaml
-  args: |
-    --no-fail-fast
-    --with
-    pytest-timeout >= 2.3
-  ```
-
-- `changed-since`: a git ref; only the packages a change since it reaches are
-  tested. The checkout fetches history only when this is set (or `args`
-  mentions `--changed-since`); otherwise it is shallow.
-- `name`: tells this call's artifacts apart when a workflow calls the reusable
-  workflow more than once, say once per directory. Defaults to a form of
-  `working-directory`.
-- `python-versions`: the organisation's matrix (`TESTUDOS_PYTHON_VERSIONS`),
-  typically `${{ vars.PYTHON_MATRIX }}` from an organisation variable.
-- `env` (input) and `env-secrets` (secret): extra environment for every job,
-  one `KEY=VALUE` per line; each `env-secrets` value is masked. A caller's own
-  `env:` does not reach a reusable workflow, so this is how it gets there.
-- `index-name` with the `index-username` / `index-password` secrets: the
-  credentials for a private index the project names in `[[tool.uv.index]]`,
-  set as `UV_INDEX_<NAME>_USERNAME` / `_PASSWORD`.
-- `uv-version`: defaults to the uv this release of the workflow was tested
-  with; empty means the caller's `[tool.uv] required-version`, else the newest.
-- `coverage-fail-under`: turns on `--coverage` and fails below this percentage
-  of coverage across every Python version. With `fan-out: package-version`
-  each test job measures one version, so the threshold would otherwise be
-  checked against that version alone -- version-gated code reads as uncovered
-  in every job. The jobs then keep their raw data, a `Coverage` job combines it
-  per package and checks the threshold (without the input, each package's own
-  `coverage-fail-under`), and `--coverage-fail-under` in `args` is refused.
-  The combined reports are kept as `<artifact-prefix>-coverage`.
-
-**One pin.** Pin the workflow by commit SHA, which pins testudos too:
-`testudos-version` defaults to the release the workflow ships with (set it only
-to run a different one). testudos' own dependencies are pinned with it: the
-workflow installs with `--exclude-newer` set just after that release reached
-PyPI, so a later release of typer or rich cannot change what runs. Dependabot
-or Renovate bumping the `uses:` SHA is the whole upgrade.
-
-**The cache.** uv's cache -- wheels and the managed interpreters -- is restored
-from the GitHub Actions cache, one entry per Python version shared by every job
-testing it, and saved from the default branch only (`save-cache: auto`): an
-entry a pull request saves is visible to that pull request alone but counts
-against the repository's 10 GB and evicts the default branch's. `cache: false`
-turns it off, `save-cache: true` saves from every branch -- for self-hosted
-runners with their own policy, say.
-
-With a private index and a central matrix:
-
-```yaml
-jobs:
-  test:
-    uses: martinristovski/testudos/.github/workflows/testudos.yml@<sha>  # v0.60.0
-    with:
-      python-versions: ${{ vars.PYTHON_MATRIX }}
-      index-name: internal
-      env: |
-        PYTHONWARNINGS=error::DeprecationWarning
-    secrets:
-      index-username: ${{ secrets.INDEX_USER }}
-      index-password: ${{ secrets.INDEX_TOKEN }}
-```
-
-Pin the workflow by commit SHA rather than tag: a tag can be moved.
-
-For a monorepo, fan out to one job per package and Python version, testing
-only what a change reaches:
-
-```yaml
-    with:
-      working-directory: .
-      discover: true
-      fan-out: package-version     # or `package`: one job per package
-      # The PR's base, or the merge queue's; empty elsewhere, so a push to the
-      # default branch and a scheduled run test everything.
-      changed-since: >-
-        ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref)
-         || github.event_name == 'merge_group' && github.event.merge_group.base_sha || '' }}
-```
-
-The plan job runs `testudos run <args> --matrix`: the same command, options and
-`args` as the jobs, so `--include-prerelease`, `--exclude`, `--package`,
-`--python` and `--allow-failure` shape the matrix exactly as they would a run.
-Each matrix job runs `testudos run <package> --python <version>`. A job whose
-version may fail (`allow-failure`, or an unreleased Python under
-`--allow-failure prerelease`) is named "(allowed to fail)" and set to
-`continue-on-error`. When a change reaches nothing, the test job is skipped. GitHub caps a matrix at
-256 jobs; past that the plan falls back to one job per package and says so.
-`fan-out: none` (the default) is one job for everything; `per-version-jobs:
-true` still works and means `fan-out: package-version`.
-
-The same in a job of your own, with the composite action this repository
-publishes -- for what a reusable workflow cannot host: `services:` (a database
-for integration tests), a `container:`, steps before the run (system packages,
-a cloud login that yields a private index's token), or a runner group. It
-installs uv and testudos, pinned by the action's ref along with its
-dependencies, and runs `testudos run <args>` with the same defaults as the
-workflow (uv-managed interpreters, `--strict-versions`, `--locked` when
-`uv.lock` is committed), any of which the job's `env` overrides:
+testudos is a command, so a job is uv plus one step. Pin each action by commit
+SHA, and testudos and uv by version:
 
 ```yaml
 test:
   runs-on: ubuntu-latest
   timeout-minutes: 60
-  services:
-    postgres:
-      image: postgres:17
-      env: { POSTGRES_PASSWORD: test }
-      ports: ["5432:5432"]
   env:
-    DATABASE_URL: postgresql://postgres:test@localhost:5432/postgres
-    TESTUDOS_DEADLINE: 55m
+    TESTUDOS_DEADLINE: 55m              # stop and report inside the job's limit
   steps:
     - uses: actions/checkout@<sha>
-    - run: sudo apt-get install -y libpq-dev   # anything the suite needs first
-    - uses: martinristovski/testudos@<release-sha>  # v0.61.0
-      with:
-        args: --parallel --no-fail-fast --junit-xml .testudos/junit
+    - uses: astral-sh/setup-uv@<sha>
+      with: { version: "0.13.6", enable-cache: true }
+    - run: >-
+        uvx testudos@0.66.0 run --parallel --no-fail-fast --strict-versions
+        --junit-xml .testudos/junit --coverage --coverage-fail-under 80
 ```
 
-Leave `args` empty to install only, and call `testudos` in later steps. The
-reusable workflow's `runs-on` takes JSON for a list of labels
-(`'["self-hosted", "linux"]'`) or a group (`'{"group": "ci"}'`).
+The job owns everything around the run: `services:` (a database for
+integration tests), a `container:`, steps before it (system packages, a cloud
+login that yields a private index's token), a runner group.
 
-Or fan out in a workflow of your own, one job per package and Python version,
-so each is its own check and can be re-run on its own:
+To fan out, one job per package and Python version, so each is its own check
+and can be re-run on its own:
 
 ```yaml
 plan:
@@ -686,7 +548,7 @@ plan:
       with: { fetch-depth: 0 }                 # for --changed-since
     - uses: astral-sh/setup-uv@<sha>
     - id: p
-      run: echo "matrix=$(uvx testudos@0.49.0 run --matrix package-version --discover --strict-versions --changed-since origin/main)" >> "$GITHUB_OUTPUT"
+      run: echo "matrix=$(uvx testudos@0.66.0 run --matrix package-version --discover --strict-versions --changed-since origin/main)" >> "$GITHUB_OUTPUT"
 test:
   needs: plan
   if: fromJSON(needs.plan.outputs.matrix).include[0] != null   # nothing to test
@@ -700,21 +562,34 @@ test:
     - uses: actions/checkout@<sha>
     - uses: astral-sh/setup-uv@<sha>
       with: { enable-cache: true }
-    - run: uvx testudos@0.49.0 run ${{ matrix.path }} --python ${{ matrix.python }} --locked
+    - run: uvx testudos@0.66.0 run ${{ matrix.path }} --python ${{ matrix.python }} --locked
 ```
 
 `testudos run --matrix package-version` (or `package`: one entry per package,
 with `python: all`) prints `{"include": [{"package", "path", "python", "id",
-"allow-failure"}, ...]}` and runs nothing; every option a run takes applies.
-`testudos plan` prints the same matrix from its own, smaller set of options,
-and its `--format json` adds the packages, their versions, which may fail, and
-what `--changed-since` left out.
+"allow-failure"}, ...]}` and runs nothing; every option a run takes applies, so
+`--include-prerelease`, `--exclude`, `--package`, `--python` and
+`--allow-failure` shape the matrix exactly as they would a run. An entry whose
+version may fail has `"allow-failure": true`, for `continue-on-error`. GitHub
+caps a matrix at 256 jobs; past that, `package-version` falls back to one entry
+per package and says so. `testudos plan` prints the same matrix from its own,
+smaller set of options, and its `--format json` adds the packages, their
+versions, which may fail, and what `--changed-since` left out.
+
+With one job per version, each job's coverage covers one version, so code
+gated on the version reads as uncovered in every job. Run those jobs without a
+threshold, keep each one's `.testudos/coverage/` as an artifact (the
+`.coverage.*` files, and the `coveragerc` that maps an installed package back
+to its source under `--no-editable`; `upload-artifact` needs
+`include-hidden-files: true` for them), and check the threshold once, in a job
+that downloads them all into place: `testudos coverage combine`, then
+`testudos coverage report`, which applies the package's own
+`coverage-fail-under` when `--fail-under` is not given.
 
 #### For an organisation
 
-A baseline for testing many repositories the same way. With the reusable
-workflow, the matrix, the pins and the credentials are inputs; in a job of your
-own, the same settings are environment variables:
+A baseline for testing many repositories the same way, as environment
+variables a shared workflow sets:
 
 ```yaml
 concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }
@@ -738,15 +613,12 @@ What each line buys, and the rest of the baseline:
 - **One matrix.** `PYTHON_MATRIX` as an organisation variable, read by every
   repository; each project's `requires-python` still narrows it. Bump it once a
   year, when a cycle ships and one reaches end of life.
-- **Reproducible runs.** Pin the reusable workflow and actions by commit SHA --
-  the workflow's SHA pins testudos and its dependencies with it -- and uv's
-  version.
-  Keep test dependencies in a locked group or extra (`--group test`) rather
-  than `--with`; a project without a `uv.lock` resolves fresh every run, so
-  give it `exclude-newer`.
+- **Reproducible runs.** Pin actions by commit SHA, and testudos and uv by
+  version. Keep test dependencies in a locked group or extra (`--group test`)
+  rather than `--with`; a project without a `uv.lock` resolves fresh every run,
+  so give it `exclude-newer`.
 - **Time limits.** `timeout-minutes` above the worst case, and a deadline a
   few minutes inside it, so a run that would overrun stops itself and reports.
-  The reusable workflow sets the deadline for you.
 - **Early warning, not blocked merges.** `--include-prerelease --allow-failure
   prerelease` tests the next Python; `include-variants = ["freethreaded"]` with
   `--allow-failure freethreaded` the free-threaded builds.
@@ -755,29 +627,22 @@ What each line buys, and the rest of the baseline:
   `--resolution lowest-direct --no-sources` checks the floors a published
   library promises. Add `--no-editable` to a published library's jobs, so the
   wheel is what is tested.
-- **Monorepos.** `discover: true`, `fan-out: package` and `changed-since`: one
+- **Monorepos.** `--discover`, `--matrix package` and `--changed-since`: one
   job per package, only for what a change reaches. Declare the workspace
   (`[tool.uv.workspace]`, or `[tool.testudos.workspace]`), and put shared
   settings in the root's `[tool.testudos]`, which members inherit.
-- **One required check.** Require `<job> / Result` from the reusable workflow
-  in branch protection or a ruleset; it stands for every job the run fans out
-  to, including when there is nothing to test.
 - **Routing failures.** Elsewhere than GitHub, use the exit code: 1 is the
   answer (tests, setup or coverage failed), 3 is worth a retry, 4 goes to
   whoever owns the configuration.
-- **One template.** `docs/workflow-templates/` holds a starter workflow and its
-  metadata: copy both into your organisation's `.github` repository's
-  `workflow-templates/` directory, set the release SHA, and every repository
-  can add it from *Actions -> New workflow*.
 
 Whatever the CI system:
 
-- **Pin testudos** (`uvx testudos@0.65.0`): every change merged here is
+- **Pin testudos** (`uvx testudos@0.66.0`): every change merged here is
   published, so an unpinned install changes under you. Bumps are safe to
   automate within what [docs/STABILITY.md](docs/STABILITY.md) calls stable; a
   release that breaks any of it says so under `### Breaking` in the CHANGELOG. Pin its dependencies
   as well, by excluding anything published after the release:
-  `uvx --exclude-newer 2026-11-05T00:00:00Z testudos@0.65.0` (any time after
+  `uvx --exclude-newer 2026-11-06T00:00:00Z testudos@0.66.0` (any time after
   its upload to PyPI).
 - **Pin uv** (`astral-sh/setup-uv` with `version:`, or `[tool.uv]
   required-version`): uv is still 0.x, and its behaviour changes between
@@ -1019,7 +884,6 @@ arrives as the literal string `$PWD`, not as your working directory.
 
 - [Architecture](docs/ARCHITECTURE.md) — how the pieces fit together, and the decisions behind them
 - [Stability](docs/STABILITY.md) — what a version bump can and cannot change, and how deprecations work
-- [Workflow template](docs/workflow-templates/) — a starter GitHub Actions workflow to publish for an organisation
 
 ## Development
 

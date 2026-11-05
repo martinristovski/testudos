@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.66.0] - 2026-11-05
+
+### Breaking
+- The reusable workflow (`.github/workflows/testudos.yml`), the composite
+  action (`action.yml`) and the starter workflow template
+  (`docs/workflow-templates/`) are removed. testudos is a command: run it in a
+  job of your own -- the README's "Running in CI" shows a plain job and a
+  fan-out with `testudos run --matrix`. A caller pinned to an earlier release's
+  commit keeps working; the next bump of that pin fails. Move the inputs to
+  the job:
+  - `args` -> arguments to `testudos run`;
+  - `python-versions`, `env`, `index-name` and the index secrets -> the job's
+    `env:` (`TESTUDOS_PYTHON_VERSIONS`, `UV_INDEX_<NAME>_USERNAME`/`_PASSWORD`);
+  - `fan-out` -> a plan job running `testudos run --matrix`;
+  - `coverage-fail-under` with per-version jobs -> a job running
+    `testudos coverage combine` and `testudos coverage report`.
+
+### Removed
+- The workflow's and action's interface from `docs/STABILITY.md` and
+  `tests/stable_surface.json`; `tests/test_release_pins.py`; the
+  `# testudos-release` lines the version bump and the yearly fallback-list
+  update kept current.
+- CI's calls of the workflow and the action. The smoke project stays, for the
+  install check.
+
 ## [0.65.4] - 2026-11-05
 
 ### Changed

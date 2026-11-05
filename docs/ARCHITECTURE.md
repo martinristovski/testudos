@@ -371,8 +371,8 @@ then measured by import name (`coverage.installed_sources()`), the rcfile gets
 a `[paths]` alias per source root mapping `*/site-packages/` back to it
 (`testudos_installed_N`, which `installed_paths_rcfile()` looks for), and
 reporting always combines through that rcfile -- one version included -- so
-the data names the repository's files. The reusable workflow stages the rcfile
-with the data for the same reason.
+the data names the repository's files. Combining data from separate CI jobs
+needs each job's rcfile with its data for the same reason.
 
 `--source` matters more than it looks: coverage collects nothing at all from a
 source that does not exist, the test run still exits 0, and every report format
@@ -772,6 +772,7 @@ shipping.
 | 2026-11 | SIGTERM and SIGHUP stop a run like Ctrl-C | Test processes lead their own sessions, so a signal to testudos never reaches them; Python's default SIGTERM action orphaned every running suite. Translating to SIGINT reuses the cleanup Ctrl-C already has on every path. |
 | 2026-11 | Linux and macOS only | Process-group termination is POSIX. On Windows a timeout stops `uv` but not the interpreter it forks, so the platform is declared unsupported and a run there warns, rather than shipping a partial tree-kill. |
 | 2026-11 | click is reached through typer, never imported | typer 0.26 vendored click and dropped the dependency, so `import click` crashed every fresh install of 0.42.0–0.44.1 (#243). |
+| 2026-11 | No reusable workflow or composite action | testudos is a command; how an organisation lays out its jobs -- fan-out, required checks, caching, credentials -- is its own decision, and a workflow and action that tried to cover every layout were most of this repository's CI surface and upkeep. The README shows a plain job, and the `run --matrix` fan-out. `run --matrix`, `plan`, the GitHub output and `coverage combine`/`report` stay: they are what a workflow of one's own builds on. Supersedes the rows below on the reusable workflow, the composite action, their pins and their self-tests. |
 | 2026-11 | Fewer, fuller CI jobs | Each job is billed rounded up to a minute. The suite is a step in Checks (2 billed minutes, not 1 + 2); the default-mode reusable-workflow call goes, since the composite action runs the same single test job and the fan-out call covers plan, coverage and result; branch protection requires the jobs, not a Status Check job; the install check builds the release distributions, so publishing has no build job and uploads what was tested; Dependabot's Actions updates are monthly. About 12 billed minutes of CI a pull request, from 17, and 5 a merge, from 8. |
 | 2026-11 | CI repeats nothing a merge already ran, and pays setup once per job | A pull request and its merge cost about 43 billed minutes for about 12 of work: each job is rounded up to a minute, and main re-ran all of CI on the code its pull request had just tested, though nothing waits on main's run. A push to main now runs Checks and Test only; the OSV scan is a step in Checks (every pull request bumps `pyproject.toml`, so its path filter never skipped one); the install check is one job running both resolutions, with a path filter and cancellation of superseded runs. About 25 minutes a pull request. |
 | 2026-11 | testudos' dependencies are pinned by the release's upload time | A committed `constraints.txt`, its sha256 in the workflow and action, a release asset and a regeneration step on every `uv.lock` change kept the install on uv.lock's pins -- but the asset 404s while the repository is private, and the upkeep fell on every change. `--exclude-newer` a minute after the release's last upload to PyPI (read from PyPI's JSON API) gives what `install-check.yml`'s `highest` leg tested at the time, needs nothing per release, and a later typer still cannot break it (#243). Callers then get the newest dependencies of release day rather than uv.lock's, so Dependabot updates `uv.lock` weekly to keep the full suite on that set. Supersedes the two constraints rows below. |
@@ -846,14 +847,6 @@ of every executor entry point: does the call return promptly, does the result
 name the timeout, and does the tree actually die. Both stub shapes are covered
 (`uv` waiting on the interpreter, and `uv` exiting straight after forking,
 which is what the real one does).
-
-`ci.yml` also calls the reusable workflow, `testudos.yml`, the way another
-repository would, with `testudos-from: "."` so it runs this commit's testudos
-against `.github/smoke-project`. The call fans out: 3.12 and 3.13 in separate
-jobs with `coverage-fail-under: "100"`, and since the smoke project covers one
-branch on each side of 3.13, only the coverage job's combined report reaches
-100%. The default path's single test job -- both versions in one run, coverage
-checked in the job -- is what the composite action's job runs.
 
 `install-check.yml` covers what the lockfile hides: it builds the sdist and
 the wheel from it, installs the wheel with the declared dependency ranges resolved at their highest and

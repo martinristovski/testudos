@@ -17,8 +17,6 @@ errors where they were not, except through the deprecation policy below:
 | `[tool.testudos]` | Every key, its type and its default; how a workspace member inherits its root's |
 | JSON documents | Every field of the `--format json` payloads (run, dry run, workspace, error, `versions`, `plan`), per `schema` version |
 | CI matrix | The `include` entries of `testudos plan` and `run --matrix`: `package`, `path`, `python`, `id`, `versions`, `allow-failure` |
-| Reusable workflow | `testudos.yml`'s inputs, secrets and outputs, the `Result` job's name, and the artifact names |
-| Composite action | `action.yml`'s inputs |
 
 `tests/stable_surface.json` records the names, and `tests/test_stability.py`
 fails when one disappears.
@@ -34,8 +32,8 @@ recognise.
 - GitHub annotation wording, log groups, and how many annotations are written.
 - The default version matrix: it follows endoflife.date by design. Pin it with
   `TESTUDOS_PYTHON_VERSIONS` or `python-versions` for a fixed one.
-- The coverage, uv and setup-uv versions a release pins, which are bumped
-  deliberately (each in the CHANGELOG).
+- The coverage version a release pins, which is bumped deliberately (in the
+  CHANGELOG).
 - The Python API (`TestRunner`, `RunPlan`, ...). It is importable, but the CLI is
   the product; it may change in a minor release.
 - Anything in a release while the project is below 1.0, *only* as far as this
@@ -71,5 +69,5 @@ deprecation period above still applies to everything in the table. The criteria
 for 1.0:
 
 - the surface above has gone a few months without a breaking change;
-- the reusable workflow and the action are used outside this repository;
+- testudos is used in CI outside this repository;
 - the Development Status classifier moves from Alpha to Production/Stable.
