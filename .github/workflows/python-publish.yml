@@ -28,45 +28,18 @@ permissions:
   contents: read
 
 jobs:
-  release-build:
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-
-      # Every input to the build is pinned: the interpreter, and the build
-      # backend and everything it pulls in, by hash. This step used to install
-      # an unpinned `build` on whatever Python "3.x" meant that day, which then
-      # resolved an unpinned hatchling -- the one link in the release path a
-      # newly published (or compromised) package could reach. Regenerate the
-      # constraints when hatchling's pin in pyproject.toml changes:
-      #   echo "hatchling==X.Y.Z" | uv pip compile --generate-hashes --universal \
-      #     --python-version 3.11 -o .github/build-constraints.txt -
-      - name: Build release distributions
-        run: >-
-          uv build --python 3.13
-          --build-constraint .github/build-constraints.txt --require-hashes
-
-      - name: Upload distributions
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-dists
-          path: dist/
-
-  # The wheel installed as a user installs it -- dependency ranges resolved
-  # fresh, highest and lowest -- and run end to end. Everything else in CI
-  # installs from uv.lock, which is how a release that crashed on import
-  # reached PyPI (#243).
+  # The release distributions, built once and installed as a user installs
+  # them -- dependency ranges resolved fresh, highest and lowest -- and run end
+  # to end before anything is published. Everything else in CI installs from
+  # uv.lock, which is how a release that crashed on import reached PyPI (#243).
   install-check:
     uses: ./.github/workflows/install-check.yml
+    with:
+      upload-dists: true
 
   pypi-publish:
     runs-on: ubuntu-latest
     needs:
-      - release-build
       - install-check
     permissions:
       # IMPORTANT: this permission is mandatory for trusted publishing

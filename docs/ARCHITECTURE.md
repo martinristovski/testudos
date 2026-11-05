@@ -772,6 +772,7 @@ shipping.
 | 2026-11 | SIGTERM and SIGHUP stop a run like Ctrl-C | Test processes lead their own sessions, so a signal to testudos never reaches them; Python's default SIGTERM action orphaned every running suite. Translating to SIGINT reuses the cleanup Ctrl-C already has on every path. |
 | 2026-11 | Linux and macOS only | Process-group termination is POSIX. On Windows a timeout stops `uv` but not the interpreter it forks, so the platform is declared unsupported and a run there warns, rather than shipping a partial tree-kill. |
 | 2026-11 | click is reached through typer, never imported | typer 0.26 vendored click and dropped the dependency, so `import click` crashed every fresh install of 0.42.0–0.44.1 (#243). |
+| 2026-11 | Fewer, fuller CI jobs | Each job is billed rounded up to a minute. The suite is a step in Checks (2 billed minutes, not 1 + 2); the default-mode reusable-workflow call goes, since the composite action runs the same single test job and the fan-out call covers plan, coverage and result; branch protection requires the jobs, not a Status Check job; the install check builds the release distributions, so publishing has no build job and uploads what was tested; Dependabot's Actions updates are monthly. About 12 billed minutes of CI a pull request, from 17, and 5 a merge, from 8. |
 | 2026-11 | CI repeats nothing a merge already ran, and pays setup once per job | A pull request and its merge cost about 43 billed minutes for about 12 of work: each job is rounded up to a minute, and main re-ran all of CI on the code its pull request had just tested, though nothing waits on main's run. A push to main now runs Checks and Test only; the OSV scan is a step in Checks (every pull request bumps `pyproject.toml`, so its path filter never skipped one); the install check is one job running both resolutions, with a path filter and cancellation of superseded runs. About 25 minutes a pull request. |
 | 2026-11 | testudos' dependencies are pinned by the release's upload time | A committed `constraints.txt`, its sha256 in the workflow and action, a release asset and a regeneration step on every `uv.lock` change kept the install on uv.lock's pins -- but the asset 404s while the repository is private, and the upkeep fell on every change. `--exclude-newer` a minute after the release's last upload to PyPI (read from PyPI's JSON API) gives what `install-check.yml`'s `highest` leg tested at the time, needs nothing per release, and a later typer still cannot break it (#243). Callers then get the newest dependencies of release day rather than uv.lock's, so Dependabot updates `uv.lock` weekly to keep the full suite on that set. Supersedes the two constraints rows below. |
 | 2026-11 | The wheel is installed fresh before every release | Everything else in CI installs from `uv.lock` and could not see that. `install-check.yml` resolves the declared ranges at their highest and lowest, runs the result end to end, gates `python-publish.yml` and runs weekly, since upstream drift needs no commit here (#244). |
@@ -848,17 +849,18 @@ which is what the real one does).
 
 `ci.yml` also calls the reusable workflow, `testudos.yml`, the way another
 repository would, with `testudos-from: "."` so it runs this commit's testudos
-against `.github/smoke-project` under `--coverage --coverage-fail-under 100`.
-Its fan-out call tests 3.12 and 3.13 in separate jobs with
-`coverage-fail-under: "100"`: the smoke project covers one branch on each side
-of 3.13, so only the coverage job's combined report reaches 100%.
+against `.github/smoke-project`. The call fans out: 3.12 and 3.13 in separate
+jobs with `coverage-fail-under: "100"`, and since the smoke project covers one
+branch on each side of 3.13, only the coverage job's combined report reaches
+100%. The default path's single test job -- both versions in one run, coverage
+checked in the job -- is what the composite action's job runs.
 
-`install-check.yml` covers what the lockfile hides: it builds the wheel,
-installs it with the declared dependency ranges resolved at their highest and
+`install-check.yml` covers what the lockfile hides: it builds the sdist and
+the wheel from it, installs the wheel with the declared dependency ranges resolved at their highest and
 at their lowest (the declared requirements passed as direct ones, so
 `lowest-direct` lowers them and not just testudos), and runs it end to end
 against `.github/smoke-project`. It runs on pull requests, weekly, and before
-every publish.
+every publish, where the distributions it built and ran are the ones uploaded.
 
 CI runs lint, strict mypy, the suite on 3.11 (the floor `requires-python`
 admits) with an 80% coverage gate, and a dogfood run of testudos against

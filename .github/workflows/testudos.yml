@@ -32,7 +32,7 @@ on:
           ships with, so pinning the workflow's ref pins testudos too; empty
           means the newest release.
         type: string
-        default: "0.65.3"  # testudos-release
+        default: "0.65.4"  # testudos-release
       testudos-from:
         description: >-
           Install testudos from here instead of PyPI: a path inside the

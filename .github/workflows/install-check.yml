@@ -9,6 +9,10 @@
 # upstream drift needs no commit here, and python-publish.yml calls it before
 # anything reaches PyPI.
 #
+# Called by python-publish.yml with `upload-dists`, it also keeps the sdist
+# and wheel it built for publishing, so what reaches PyPI is exactly what was
+# installed and run here -- and the release needs no build job of its own.
+#
 # One job, both resolutions in turn: each takes about 20s, and Actions bills a
 # job rounded up to a whole minute, so two jobs cost twice as much for the same
 # work. A failure still names its resolution: each has its own steps.
@@ -30,6 +34,11 @@ on:
   schedule:
     - cron: "23 4 * * 1"
   workflow_call:
+    inputs:
+      upload-dists:
+        description: Keep the built sdist and wheel as the `release-dists` artifact
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -51,9 +60,15 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
 
-      - name: Build the wheel
+      # Every input to the build is pinned: the interpreter, and the build
+      # backend and everything it pulls in, by hash. Regenerate the
+      # constraints when hatchling's pin in pyproject.toml changes:
+      #   echo "hatchling==X.Y.Z" | uv pip compile --generate-hashes --universal \
+      #     --python-version 3.11 -o .github/build-constraints.txt -
+      # The wheel is built from the sdist, as PyPI's users would build it.
+      - name: Build the sdist and wheel
         run: >-
-          uv build --wheel --python 3.13 --out-dir dist
+          uv build --python 3.13 --out-dir dist
           --build-constraint .github/build-constraints.txt --require-hashes
 
       # Both run whatever happened to the other, so one run reports both.
@@ -63,3 +78,10 @@ jobs:
       - name: Install and run it (lowest-direct, Python 3.11)
         if: ${{ !cancelled() }}
         run: scripts/install_check.sh lowest-direct 3.11
+
+      - name: Keep the distributions for publishing
+        if: inputs.upload-dists
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dists
+          path: dist/

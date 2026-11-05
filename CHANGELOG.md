@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.65.4] - 2026-11-05
+
+### Changed
+- CI spends about 12 billed minutes on a pull request, from 17, and a merge
+  costs about 5 in all (CI, Release, publishing), from 8:
+  - the suite and its coverage gate are a step in the Checks job instead of a
+    `Test (Python 3.11)` job of their own;
+  - the reusable workflow is called once, fanned out. The default-mode call
+    went: the composite action's job runs the same single test job, and the
+    fan-out call covers the plan, coverage and result jobs;
+  - there is no `Status Check` job. Branch protection requires `Checks`,
+    `Self-Test (Dogfooding)`, `Reusable workflow (fan-out) / Result` and
+    `Composite action` directly;
+  - publishing has no build job: the install check builds the sdist and wheel,
+    installs and runs them, and keeps them for the upload, so what reaches
+    PyPI is exactly what was tested;
+  - Dependabot's GitHub Actions updates are monthly. Security updates still
+    arrive as soon as they are published.
+
 ## [0.65.3] - 2026-11-05
 
 ### Changed
