@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.65.3] - 2026-11-05
+
+### Changed
+- CI spends about 25 billed minutes on a pull request and its merge, from
+  about 43. Actions rounds every job up to a whole minute, and main re-ran all
+  of CI on the code its pull request had just tested:
+  - a push to main runs Checks and Test only. Dogfood, the reusable-workflow
+    runs and the composite action run on pull requests, and nothing waits on
+    main's run (`release.yml` publishes on its own);
+  - the OSV scan is a step in the Checks job, not a workflow of its own on
+    every pull request and push. `security.yml` keeps the weekly scan;
+  - the install check is one job, not two, running both resolutions in turn
+    through `scripts/install_check.sh`. It skips docs-only pull requests and
+    cancels a run a newer push supersedes. Its check is now named
+    `Install check`.
+
 ## [0.65.2] - 2026-11-04
 
 ### Changed

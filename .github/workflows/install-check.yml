@@ -8,12 +8,25 @@
 # workflow installs, as of the release's upload. It runs weekly as well because
 # upstream drift needs no commit here, and python-publish.yml calls it before
 # anything reaches PyPI.
+#
+# One job, both resolutions in turn: each takes about 20s, and Actions bills a
+# job rounded up to a whole minute, so two jobs cost twice as much for the same
+# work. A failure still names its resolution: each has its own steps.
 
 name: Install check
 
 on:
   pull_request:
     branches: [main]
+    # What reaches the wheel or the smoke test; a docs-only change cannot
+    # break an install.
+    paths:
+      - 'src/**'
+      - 'pyproject.toml'
+      - '.github/build-constraints.txt'
+      - '.github/smoke-project/**'
+      - '.github/workflows/install-check.yml'
+      - 'scripts/install_check.sh'
   schedule:
     - cron: "23 4 * * 1"
   workflow_call:
@@ -22,19 +35,16 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same pull request supersedes the run in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   install:
-    name: Install (${{ matrix.resolution }}, Python ${{ matrix.python }})
+    name: Install check
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - resolution: highest
-            python: "3.13"
-          - resolution: lowest-direct
-            python: "3.11"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -46,35 +56,10 @@ jobs:
           uv build --wheel --python 3.13 --out-dir dist
           --build-constraint .github/build-constraints.txt --require-hashes
 
-      - name: Install it the way a user would
-        env:
-          RESOLUTION: ${{ matrix.resolution }}
-          PYTHON: ${{ matrix.python }}
-        run: |
-          wheel=$(ls dist/testudos-*.whl)
-          # testudos' declared requirements, passed as direct ones: with only
-          # the wheel direct, `lowest-direct` lowers testudos and nothing else.
-          mapfile -t requirements < <(python3 -c '
-          import tomllib
-          project = tomllib.load(open("pyproject.toml", "rb"))["project"]
-          for r in project["dependencies"] + project["optional-dependencies"]["coverage"]:
-              print("--with=" + r)
-          ')
-          uv tool install --python "$PYTHON" --resolution "$RESOLUTION" \
-            "${requirements[@]}" "testudos[coverage] @ file://$PWD/$wheel"
-          # What was resolved, for the log: the point of this job.
-          uv pip list --python "$(uv tool dir)/testudos/bin/python"
+      # Both run whatever happened to the other, so one run reports both.
+      - name: Install and run it (highest, Python 3.13)
+        run: scripts/install_check.sh highest 3.13
 
-      - name: Smoke test
-        working-directory: .github/smoke-project
-        run: |
-          testudos --help > /dev/null
-          testudos versions --format json --offline
-          testudos run --python 3.12 --dry-run
-          # Two versions: the suite covers one branch on each side of 3.13, so
-          # only the combined report reaches 100%.
-          testudos run --python 3.12 --python 3.13 --coverage --coverage-fail-under 100 \
-            --junit-xml .testudos/junit --format json --output results.json
-          python3 -c "import json; d = json.load(open('results.json')); assert d['success'], d"
-          test -f .testudos/junit/3.12.xml
-          test -f .testudos/junit/3.13.xml
+      - name: Install and run it (lowest-direct, Python 3.11)
+        if: ${{ !cancelled() }}
+        run: scripts/install_check.sh lowest-direct 3.11
