@@ -1,7 +1,0 @@
-{
-  "name": "testudos",
-  "description": "Test a Python package, or every package in a monorepo, on every supported Python version with testudos.",
-  "iconName": "octicon beaker",
-  "categories": ["Python"],
-  "filePatterns": ["pyproject.toml$"]
-}

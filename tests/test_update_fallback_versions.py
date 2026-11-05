@@ -51,8 +51,6 @@ class TestTheRealFilesAreShapedAsTheScriptExpects:
         )
         lock = update.replace_lock_version(update.UV_LOCK.read_text(), version, bumped)
         assert f'name = "testudos"\nversion = "{bumped}"' in lock
-        workflow = update.replace_workflow_version(update.WORKFLOW.read_text(), version, bumped)
-        assert f'"{bumped}"  # testudos-release' in workflow
 
     def test_the_changelog_has_a_release_heading_to_insert_above(self):
         entry = update.changelog_entry("9.9.9", date(2030, 10, 1), ["3.11"], ["3.12"])
@@ -179,8 +177,6 @@ class TestMain:
             "PYPROJECT": '[project]\nname = "testudos"\nversion = "0.34.0"\n',
             "UV_LOCK": 'name = "testudos"\nversion = "0.34.0"\n',
             "CHANGELOG": "# Changelog\n\n## [0.34.0] - 2026-10-17\n\nOld.\n",
-            "WORKFLOW": '        default: "0.34.0"  # testudos-release\n',
-            "ACTION": '    default: "0.34.0"  # testudos-release\n',
         }
         paths = {}
         for name, text in files.items():
@@ -207,8 +203,6 @@ class TestMain:
         assert 'version = "0.34.1"' in tree["PYPROJECT"].read_text()
         assert 'version = "0.34.1"' in tree["UV_LOCK"].read_text()
         assert "## [0.34.1]" in tree["CHANGELOG"].read_text()
-        assert '"0.34.1"  # testudos-release' in tree["WORKFLOW"].read_text()
-        assert '"0.34.1"  # testudos-release' in tree["ACTION"].read_text()
         outputs = (tmp_path / "github_output").read_text().splitlines()
         assert outputs == [
             "changed=true",

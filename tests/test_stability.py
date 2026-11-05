@@ -1,8 +1,8 @@
 """The stable surface only grows, except through a deprecation (#309).
 
 docs/STABILITY.md names what callers can build on: commands and their
-options, environment variables, `[tool.testudos]` keys, exit codes, the JSON
-schema, and the reusable workflow's and the action's interface.
+options, environment variables, `[tool.testudos]` keys, exit codes and the JSON
+schema.
 `tests/stable_surface.json` records it. Anything added is fine; anything
 missing from the record fails here, so a removal is a decision made through
 the deprecation policy, not an accident.
@@ -19,23 +19,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RECORD = Path(__file__).with_name("stable_surface.json")
-
-
-def _yaml_keys(path: Path, section: str, indent: int) -> list[str]:
-    """The keys directly under ``section:`` in a workflow or action file."""
-    keys: list[str] = []
-    inside = False
-    for line in path.read_text().splitlines():
-        stripped = line.lstrip(" ")
-        depth = len(line) - len(stripped)
-        if stripped == f"{section}:" and depth == indent - 2:
-            inside = True
-            continue
-        if inside and stripped and depth <= indent - 2:
-            break
-        if inside and depth == indent and (match := re.match(r"([A-Za-z0-9_-]+):", stripped)):
-            keys.append(match.group(1))
-    return sorted(keys)
 
 
 def current_surface() -> dict[str, object]:
@@ -69,8 +52,6 @@ def current_surface() -> dict[str, object]:
     }
 
     source = "\n".join(p.read_text() for p in (ROOT / "src" / "testudos").glob("*.py"))
-    workflow = ROOT / ".github" / "workflows" / "testudos.yml"
-    action = ROOT / "action.yml"
     return {
         "commands": commands,
         "environment": sorted(set(re.findall(r"TESTUDOS_[A-Z_]+[A-Z]", source))),
@@ -79,12 +60,6 @@ def current_surface() -> dict[str, object]:
             name: getattr(cli_common, name) for name in dir(cli_common) if name.startswith("EXIT_")
         },
         "json_schema": SCHEMA_VERSION,
-        "workflow": {
-            "inputs": _yaml_keys(workflow, "inputs", 6),
-            "secrets": _yaml_keys(workflow, "secrets", 6),
-            "outputs": _yaml_keys(workflow, "outputs", 6),
-        },
-        "action": {"inputs": _yaml_keys(action, "inputs", 2)},
     }
 
 

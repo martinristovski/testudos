@@ -1,14 +1,4 @@
 {
-  "action": {
-    "inputs": [
-      "args",
-      "cache",
-      "testudos-from",
-      "testudos-version",
-      "uv-version",
-      "working-directory"
-    ]
-  },
   "commands": {
     "(global)": {
       "options": [
@@ -235,36 +225,5 @@
     "EXIT_OK": 0,
     "EXIT_USAGE": 4
   },
-  "json_schema": 1,
-  "workflow": {
-    "inputs": [
-      "args",
-      "cache",
-      "changed-since",
-      "coverage-fail-under",
-      "discover",
-      "env",
-      "fan-out",
-      "index-name",
-      "name",
-      "per-version-jobs",
-      "python-versions",
-      "runs-on",
-      "save-cache",
-      "strict-versions",
-      "testudos-from",
-      "testudos-version",
-      "timeout-minutes",
-      "uv-version",
-      "working-directory"
-    ],
-    "outputs": [
-      "artifact-prefix"
-    ],
-    "secrets": [
-      "env-secrets",
-      "index-password",
-      "index-username"
-    ]
-  }
+  "json_schema": 1
 }

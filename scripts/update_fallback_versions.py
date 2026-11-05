@@ -11,8 +11,7 @@ what a run means by it: not past end of life, and stable -- a bundled list
 must never push an unreleased Python into somebody's test matrix. When it
 differs from ``FALLBACK_VERSIONS``, every place the list is recorded is
 rewritten, and the release bookkeeping CI's version check requires comes
-with it: a patch bump in pyproject.toml, uv.lock and the reusable workflow's
-default, and a CHANGELOG entry.
+with it: a patch bump in pyproject.toml and uv.lock, and a CHANGELOG entry.
 
 A list that did not come from the API is never written. The resolver falls
 back to a cache, and then to the bundled list itself, rather than fail a run;
@@ -42,8 +41,6 @@ CLAUDE_MD = ROOT / "CLAUDE.md"
 PYPROJECT = ROOT / "pyproject.toml"
 UV_LOCK = ROOT / "uv.lock"
 CHANGELOG = ROOT / "CHANGELOG.md"
-WORKFLOW = ROOT / ".github" / "workflows" / "testudos.yml"
-ACTION = ROOT / "action.yml"
 
 _FALLBACK_LINE = re.compile(r"^FALLBACK_VERSIONS = (\[.*\])$", re.MULTILINE)
 _CLAUDE_LINE = re.compile(r"^(- Fallback versions `)(\[.*?\])(`)", re.MULTILINE)
@@ -133,19 +130,6 @@ def replace_lock_version(uv_lock: str, old: str, new: str) -> str:
     return uv_lock.replace(entry, f'name = "testudos"\nversion = "{new}"', 1)
 
 
-def replace_workflow_version(workflow: str, old: str, new: str) -> str:
-    """testudos.yml or action.yml with its release changed from ``old`` to ``new``.
-
-    The reusable workflow and the action default to their own release, on lines marked
-    ``# testudos-release``; tests/test_release_pins.py fails CI when they
-    disagree with pyproject.toml.
-    """
-    line = f'"{old}"  # testudos-release'
-    if line not in workflow:
-        raise ValueError(f"Expected {line!r} in the workflow or action")
-    return workflow.replace(line, f'"{new}"  # testudos-release')
-
-
 def changelog_entry(new_version: str, today: date, old: list[str], new: list[str]) -> str:
     """The CHANGELOG section describing the change from ``old`` to ``new``."""
     added = [v for v in new if v not in old]
@@ -230,8 +214,6 @@ def main() -> int:
         CLAUDE_MD: replace_claude_md(CLAUDE_MD.read_text(), new),
         PYPROJECT: replace_project_version(pyproject, old_version, new_version),
         UV_LOCK: replace_lock_version(UV_LOCK.read_text(), old_version, new_version),
-        WORKFLOW: replace_workflow_version(WORKFLOW.read_text(), old_version, new_version),
-        ACTION: replace_workflow_version(ACTION.read_text(), old_version, new_version),
         CHANGELOG: insert_changelog_entry(
             CHANGELOG.read_text(), changelog_entry(new_version, date.today(), old, new)
         ),
