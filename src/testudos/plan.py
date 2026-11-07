@@ -352,18 +352,46 @@ def locked_names(working_dir: Path) -> frozenset[str]:
     if root is not None:
         candidates.append(root / "uv.lock")
     for lock in candidates:
-        try:
-            with open(lock, "rb") as f:
-                data = tomllib.load(f)
-        except (OSError, tomllib.TOMLDecodeError):
-            continue
-        packages = data.get("package")
-        names = set()
-        for entry in packages if isinstance(packages, list) else []:
-            if isinstance(entry, dict) and isinstance(entry.get("name"), str):
-                names.add(canonicalize_name(entry["name"]))
-        return frozenset(names)
+        names = _lock_names(lock)
+        if names is not None:
+            return names
     return frozenset()
+
+
+# Each lockfile's names, with the (mtime, size) they were read at. Every member
+# of a uv workspace shares the root's lock, a plan asks for it more than once,
+# and parsing takes time in proportion to the lock's size, so a large workspace
+# would otherwise parse one large file once per package per question.
+_LOCK_NAMES: dict[Path, tuple[tuple[int, int], frozenset[str]]] = {}
+
+
+def _lock_names(lock: Path) -> frozenset[str] | None:
+    """The canonical package names in one lockfile, or None if it will not read.
+
+    Read once per version of the file: a changed modification time or size
+    reads it again.
+    """
+    try:
+        stat = lock.stat()
+    except OSError:
+        return None
+    signature = (stat.st_mtime_ns, stat.st_size)
+    cached = _LOCK_NAMES.get(lock)
+    if cached is not None and cached[0] == signature:
+        return cached[1]
+    try:
+        with open(lock, "rb") as f:
+            data = tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    packages = data.get("package")
+    names = frozenset(
+        canonicalize_name(entry["name"])
+        for entry in (packages if isinstance(packages, list) else [])
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+    )
+    _LOCK_NAMES[lock] = (signature, names)
+    return names
 
 
 # Operators that give a requirement a floor.

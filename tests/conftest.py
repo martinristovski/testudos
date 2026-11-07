@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from testudos import coverage, github, versions
+from testudos import coverage, github, plan, versions
 from testudos.versions import CacheConfig, cache_config_context
 
 # The real fetch, before the autouse stub below replaces it, for the tests
@@ -177,3 +177,13 @@ def local_coverage(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
         coverage, "coverage_command", lambda uv_options=(): [sys.executable, "-m", "coverage"]
     )
     monkeypatch.setattr(coverage, "coverage_python", lambda uv_options=(): [sys.executable, "-I"])
+
+
+@pytest.fixture(autouse=True)
+def fresh_lock_cache() -> Iterator[None]:
+    """Each test reads lockfiles afresh: the cache is per process, and a test
+    that rewrites a lock within one mtime tick at the same size would
+    otherwise see the last test's answer."""
+    plan._LOCK_NAMES.clear()
+    yield
+    plan._LOCK_NAMES.clear()
