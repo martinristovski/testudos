@@ -173,5 +173,7 @@ def local_coverage(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
     """
     if request.node.get_closest_marker("network"):
         return
-    monkeypatch.setattr(coverage, "coverage_command", lambda: [sys.executable, "-m", "coverage"])
-    monkeypatch.setattr(coverage, "coverage_python", lambda: [sys.executable, "-I"])
+    monkeypatch.setattr(
+        coverage, "coverage_command", lambda uv_options=(): [sys.executable, "-m", "coverage"]
+    )
+    monkeypatch.setattr(coverage, "coverage_python", lambda uv_options=(): [sys.executable, "-I"])

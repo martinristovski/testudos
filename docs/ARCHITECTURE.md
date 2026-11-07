@@ -372,7 +372,18 @@ CLI options included, to every subprocess. A config that will not read, or a
 reader that cannot run, still produces the file, with subprocess measurement
 alone and the reason in a comment, since the command names it; combine and
 report then report the project's error in coverage's words. A report that covers none of its lines warns either
-way (`_warn_if_nothing_was_measured()`).
+way (`_warn_if_nothing_was_measured()`). A config that could not be read is
+also a warning when the run reports (`coverage.run_config_problem()` finds the
+reason in the file): the run measured without the project's `plugins` or
+`concurrency`, which a comment in a generated file did not tell anyone.
+
+Every host-side coverage command -- the config reader, combine, report --
+takes the run's index and `exclude-newer` options (`RunPlan.host_uv_options`,
+built by `plan.uv_index_options()`, which builds the environments' too), and
+the `coverage` subcommands take the package's configured ones
+(`config_uv_options()`). Without them a private index reached the environments
+and not the host, which went to PyPI: behind a firewall, combine and report
+failed and the config reader fell back in silence.
 
 With `--no-editable` (`RunPlan.editable` off) the project is installed as a
 built wheel into the temporary environment, and the code under test runs from

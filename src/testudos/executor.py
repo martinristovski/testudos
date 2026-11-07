@@ -479,7 +479,12 @@ def prepare_coverage_run(plan: RunPlan) -> None:
     ensure_coverage_dir(plan.working_dir)
     if not run_config_path(plan.working_dir).exists():
         limit, _ = _capped(RCFILE_TIMEOUT, plan)
-        write_run_config(plan.working_dir, _installed_roots(plan), timeout=limit or RCFILE_TIMEOUT)
+        write_run_config(
+            plan.working_dir,
+            _installed_roots(plan),
+            timeout=limit or RCFILE_TIMEOUT,
+            uv_options=plan.host_uv_options,
+        )
 
 
 async def prepare_coverage_run_async(plan: RunPlan) -> None:
@@ -488,7 +493,10 @@ async def prepare_coverage_run_async(plan: RunPlan) -> None:
     if not run_config_path(plan.working_dir).exists():
         limit, _ = _capped(RCFILE_TIMEOUT, plan)
         await write_run_config_async(
-            plan.working_dir, _installed_roots(plan), timeout=limit or RCFILE_TIMEOUT
+            plan.working_dir,
+            _installed_roots(plan),
+            timeout=limit or RCFILE_TIMEOUT,
+            uv_options=plan.host_uv_options,
         )
 
 
@@ -761,7 +769,12 @@ def _prepare_coverage(plan: RunPlan) -> None:
     # Once per run, so it reflects the project's coverage settings as they
     # are now, and concurrent versions do not each rewrite it.
     limit, _ = _capped(RCFILE_TIMEOUT, plan)
-    write_run_config(working_dir, _installed_roots(plan), timeout=limit or RCFILE_TIMEOUT)
+    write_run_config(
+        working_dir,
+        _installed_roots(plan),
+        timeout=limit or RCFILE_TIMEOUT,
+        uv_options=plan.host_uv_options,
+    )
 
 
 async def _prepare_coverage_async(plan: RunPlan) -> None:
@@ -773,7 +786,10 @@ async def _prepare_coverage_async(plan: RunPlan) -> None:
     clear_coverage_data(plan.working_dir, plan.versions)
     limit, _ = _capped(RCFILE_TIMEOUT, plan)
     await write_run_config_async(
-        plan.working_dir, _installed_roots(plan), timeout=limit or RCFILE_TIMEOUT
+        plan.working_dir,
+        _installed_roots(plan),
+        timeout=limit or RCFILE_TIMEOUT,
+        uv_options=plan.host_uv_options,
     )
 
 

@@ -856,6 +856,18 @@ class RunPlan:
                 for version in self.versions
             ]
 
+    @property
+    def host_uv_options(self) -> list[str]:
+        """The index and ``exclude-newer`` options of every uv command this run makes."""
+        return uv_index_options(
+            exclude_newer=self.exclude_newer,
+            no_index=self.no_index,
+            default_index=self.default_index,
+            index=self.index,
+            find_links=self.find_links,
+            index_strategy=self.index_strategy,
+        )
+
     def setup_command_for(self, version: str) -> list[str]:
         """Return the setup argv for one Python version."""
         return build_setup_command(self, version)
@@ -1109,6 +1121,56 @@ def allowed_failures(
     return allowed
 
 
+def uv_index_options(
+    *,
+    exclude_newer: str | None = None,
+    no_index: bool = False,
+    default_index: str | None = None,
+    index: list[str] | None = None,
+    find_links: list[str] | None = None,
+    index_strategy: str | None = None,
+) -> list[str]:
+    """The uv options that say where packages come from, and how new they may be.
+
+    Every uv command a run makes takes these -- each test environment, and
+    the coverage testudos runs on the host to read the project's
+    configuration, combine and report -- so a private index or an
+    ``exclude-newer`` reaches all of them, not only the environments.
+
+    Raises:
+        CommandValidationError: If any value fails validation
+    """
+    options: list[str] = []
+    if exclude_newer:
+        options.extend(["--exclude-newer", validate_exclude_newer(exclude_newer)])
+    if no_index:
+        options.append("--no-index")
+    if default_index:
+        options.extend(["--default-index", validate_index_url(default_index)])
+    for url in index or []:
+        options.extend(["--index", validate_index_url(url)])
+    for location in find_links or []:
+        options.extend(["--find-links", validate_find_links(location)])
+    if index_strategy:
+        options.extend(["--index-strategy", validate_index_strategy(index_strategy)])
+    return options
+
+
+def config_uv_options(config: TestudosConfig) -> list[str]:
+    """:func:`uv_index_options` from a package's configuration alone.
+
+    For the ``coverage`` subcommands, which have no run to take them from.
+    """
+    return uv_index_options(
+        exclude_newer=config.exclude_newer,
+        no_index=bool(config.no_index),
+        default_index=config.default_index,
+        index=config.index,
+        find_links=config.find_links,
+        index_strategy=config.index_strategy,
+    )
+
+
 def _environment_command(plan: RunPlan, version: str) -> tuple[list[str], list[str]]:
     """The ``uv run`` that builds one version's environment, up to the command.
 
@@ -1187,20 +1249,8 @@ def _environment_command(plan: RunPlan, version: str) -> tuple[list[str], list[s
         cmd.extend(["--group", validate_dependency_name(group, "group")])
     for extra in plan.extras:
         cmd.extend(["--extra", validate_dependency_name(extra, "extra")])
-    if plan.exclude_newer:
-        cmd.extend(["--exclude-newer", validate_exclude_newer(plan.exclude_newer)])
-
-    # Add package index options
-    if plan.no_index:
-        cmd.append("--no-index")
-    if plan.default_index:
-        cmd.extend(["--default-index", validate_index_url(plan.default_index)])
-    for idx_url in plan.index or []:
-        cmd.extend(["--index", validate_index_url(idx_url)])
-    for fl_path in plan.find_links or []:
-        cmd.extend(["--find-links", validate_find_links(fl_path)])
-    if plan.index_strategy:
-        cmd.extend(["--index-strategy", validate_index_strategy(plan.index_strategy)])
+    # Where packages come from, and how new they may be.
+    cmd.extend(plan.host_uv_options)
 
     # Ensure the test command is installed in the isolated environment.
     # Without --with, uv may use a globally installed tool (e.g., pytest from uv tool)
