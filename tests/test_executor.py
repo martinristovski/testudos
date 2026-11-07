@@ -2124,8 +2124,8 @@ class TestIndexOptionsHaveOneBuilder:
 
 
 class TestTheLockIsReadOncePerVersion:
-    """Every workspace member shares the root's uv.lock; parsing a large one
-    per package, more than once, cost about a minute before a run started."""
+    """Every workspace member shares the root's uv.lock, so it is parsed once
+    for all of them, and again only when the file changes."""
 
     LOCK = '[[package]]\nname = "Pytest"\nversion = "8.0.0"\n'
 

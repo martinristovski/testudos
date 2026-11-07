@@ -359,9 +359,9 @@ def locked_names(working_dir: Path) -> frozenset[str]:
 
 
 # Each lockfile's names, with the (mtime, size) they were read at. Every member
-# of a uv workspace shares the root's lock, and a plan asks for it more than
-# once: parsing a large one each time cost about a minute before a 50-package
-# run started.
+# of a uv workspace shares the root's lock, a plan asks for it more than once,
+# and parsing takes time in proportion to the lock's size, so a large workspace
+# would otherwise parse one large file once per package per question.
 _LOCK_NAMES: dict[Path, tuple[tuple[int, int], frozenset[str]]] = {}
 
 
