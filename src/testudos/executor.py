@@ -38,17 +38,16 @@ from testudos.coverage import (
     write_run_config,
     write_run_config_async,
 )
+
+# `X as X` re-exports: the public names this module defined before plan,
+# process and cpus were split out of it, so imports of them from here keep
+# working. Private names are not re-exported -- import (and patch) them in the
+# module that defines and uses them.
 from testudos.cpus import (
     FALLBACK_MAX_CONCURRENCY as FALLBACK_MAX_CONCURRENCY,
 )
 from testudos.cpus import (
     XDIST_WORKERS_ENV as XDIST_WORKERS_ENV,
-)
-from testudos.cpus import (
-    _cgroup_cpu_quota as _cgroup_cpu_quota,
-)
-from testudos.cpus import (
-    _usable_cpus as _usable_cpus,
 )
 from testudos.cpus import (
     default_max_concurrency as default_max_concurrency,
@@ -58,18 +57,6 @@ from testudos.cpus import (
 )
 from testudos.cpus import (
     xdist_workers as xdist_workers,
-)
-from testudos.plan import (
-    _DURATION as _DURATION,
-)
-from testudos.plan import (
-    _LOWER_BOUNDS as _LOWER_BOUNDS,
-)
-from testudos.plan import (
-    _OPTION_LIKE as _OPTION_LIKE,
-)
-from testudos.plan import (
-    _URL_USERINFO as _URL_USERINFO,
 )
 from testudos.plan import (
     ALLOW_FAILURE_KEYWORDS as ALLOW_FAILURE_KEYWORDS,
@@ -97,39 +84,6 @@ from testudos.plan import (
 )
 from testudos.plan import (
     RunPlan as RunPlan,
-)
-from testudos.plan import (
-    _bounded_name as _bounded_name,
-)
-from testudos.plan import (
-    _copy_list as _copy_list,
-)
-from testudos.plan import (
-    _coverage_target as _coverage_target,
-)
-from testudos.plan import (
-    _environment_command as _environment_command,
-)
-from testudos.plan import (
-    _filesystem_safe as _filesystem_safe,
-)
-from testudos.plan import (
-    _is_unpinned as _is_unpinned,
-)
-from testudos.plan import (
-    _junit_dir as _junit_dir,
-)
-from testudos.plan import (
-    _looks_like_a_path_or_url as _looks_like_a_path_or_url,
-)
-from testudos.plan import (
-    _merged as _merged,
-)
-from testudos.plan import (
-    _names_a_file as _names_a_file,
-)
-from testudos.plan import (
-    _requirement_name as _requirement_name,
 )
 from testudos.plan import (
     allowed_failures as allowed_failures,
@@ -195,9 +149,6 @@ from testudos.plan import (
     validate_version as validate_version,
 )
 from testudos.process import (
-    _READ_CHUNK as _READ_CHUNK,
-)
-from testudos.process import (
     CAPTURE_HEAD_BYTES as CAPTURE_HEAD_BYTES,
 )
 from testudos.process import (
@@ -210,18 +161,6 @@ from testudos.process import (
     CappedBuffer as CappedBuffer,
 )
 from testudos.process import (
-    _communicate_into as _communicate_into,
-)
-from testudos.process import (
-    _decoded as _decoded,
-)
-from testudos.process import (
-    _drain as _drain,
-)
-from testudos.process import (
-    _elision as _elision,
-)
-from testudos.process import (
     _Outcome as _Outcome,
 )
 from testudos.process import (
@@ -229,12 +168,6 @@ from testudos.process import (
 )
 from testudos.process import (
     _run_process_async as _run_process_async,
-)
-from testudos.process import (
-    _terminate_pending_creation as _terminate_pending_creation,
-)
-from testudos.process import (
-    _terminate_process_group_async as _terminate_process_group_async,
 )
 from testudos.tools import (
     tool_available,

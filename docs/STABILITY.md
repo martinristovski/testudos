@@ -25,6 +25,20 @@ Additions are not breaking: a new option, variable, key, JSON field, input or
 matrix field can arrive in any release. Consumers should ignore what they do not
 recognise.
 
+### Adding to it
+
+An addition is free to make and costly to keep: once released it can only go
+through the deprecation below, and every option, variable and key is one more
+thing each release must keep working. So a new one needs:
+
+- a need an existing option, variable or key cannot meet, alone or combined --
+  a value for an existing option, or a JSON field, before a new flag;
+- one spelling in each place that takes it: an option, its `TESTUDOS_*`
+  variable and its `[tool.testudos]` key mean the same thing and merge the
+  same way (option over variable over key);
+- a test that pins its behaviour, and a line in the README where a reader of
+  that feature would look.
+
 ## What is not
 
 - Human-readable output: the text of tables, warnings, errors and the step
