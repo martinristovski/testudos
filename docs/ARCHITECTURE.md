@@ -390,6 +390,16 @@ also a warning when the run reports (`coverage.run_config_problem()` finds the
 reason in the file): the run measured without the project's `plugins` or
 `concurrency`, which a comment in a generated file did not tell anyone.
 
+Every host-side coverage command runs in its own process group under
+`COVERAGE_COMMAND_TIMEOUT` (`coverage._run_coverage()`), and is stopped, tree
+and all, when it times out or is cancelled. Reporting is part of the run, not
+something after it: `handle_coverage_reporting()` takes the run's deadline and
+cuts reporting off there, as a failed coverage result, and `run_workspace()`
+catches an interrupt during reporting the way it catches one during the tests
+-- the JUnit reports, step summary and JSON are still written, and the run
+exits 2. Both were missing, and coverage is the slow part of reporting, so a
+cancelled or time-boxed job could lose every report there.
+
 Every host-side coverage command -- the config reader, combine, report --
 takes the run's index and `exclude-newer` options (`RunPlan.host_uv_options`,
 built by `plan.uv_index_options()`, which builds the environments' too), and
@@ -505,6 +515,17 @@ the exact interpreter (`TestResult.python`), which the cycle alone does not
 say. A setup that fails or times out ends the version as `setup_failed`, with
 uv's output, and no test runs. Both phases go through `_run_process()` /
 `_run_process_async()`, so they stop the same way.
+
+After a setup, the test command carries `--offline` (`_environment_command(...,
+offline=plan.setup)`, so the dry run shows it) and its environment leaves out
+the variables uv reads credentials from (`plan.without_uv_credentials()`:
+`UV_INDEX_<NAME>_USERNAME` / `_PASSWORD`, `UV_PUBLISH_*`). uv builds the
+environment from the cache setup filled and needs neither the network nor a
+credential, and the suite -- a pull request's code, and every plugin it loads
+-- cannot read an index token from `os.environ`. Credentials written into an
+index URL are left alone: uv keys its cache on the whole URL, so an offline run
+without them would find nothing cached. The setup phase inherits the
+environment unchanged, and so does a test phase with no setup before it.
 
 The default `timeout` is 30 minutes (`DEFAULT_TIMEOUT`), so a hung suite fails
 well before the CI job's own limit. TOML has no null, so `timeout = 0` in
@@ -863,6 +884,9 @@ shipping.
 | 2026-11 | A rename is both of its paths | `git diff --name-only` reports a rename's new path only, so the package a file left went untested (#296). |
 | 2026-11 | Documents say what produced them | Results from many repositories are compared side by side, across testudos and uv bumps; `generated_by`, the step summary and `--version` name both versions. |
 | 2026-11 | A run ends when `uv` exits | `uv run` waits for its command, so a process still holding the pipes afterwards is one the suite left running. Waiting for EOF turned passing suites into timeouts under `--parallel`; it is stopped instead, and named. |
+| 2026-11 | The tests run offline, without uv's credentials | The suite is the pull request's code, and the recommended `UV_INDEX_<NAME>_PASSWORD` sat in its `os.environ`. After setup the cache holds the environment, so `uv run --offline` needs no credential; dropping the credential variables keeps the token from the suite without a second environment or a wrapper. |
+| 2026-11 | Coverage reporting is bounded and interruptible | It ran after the deadline and outside the interrupt handler, before anything was written, so a cancelled or time-boxed job lost every report while coverage combined. |
+| 2026-11 | `.testudos/` ignores itself | Run output showed in `git status`, was committed by mistake, and made `--changed-since` test every package after any local run at a root package. |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---

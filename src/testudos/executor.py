@@ -34,6 +34,7 @@ from testudos.coverage import (
     clear_coverage_data,
     detect_coverage_source,
     ensure_coverage_dir,
+    ignore_state_dir_of,
     installed_sources,
     run_config_path,
     write_run_config,
@@ -149,6 +150,7 @@ from testudos.plan import (
 from testudos.plan import (
     validate_version as validate_version,
 )
+from testudos.plan import without_uv_credentials
 from testudos.process import (
     CAPTURE_HEAD_BYTES as CAPTURE_HEAD_BYTES,
 )
@@ -212,12 +214,15 @@ def make_limiter(limit: int, slots: int | None = None) -> Limiter:
     return Limiter(limit, None if slots is None else max(1, min(limit, slots)))
 
 
-def _child_environment(slots: int) -> dict[str, str]:
+def _child_environment(slots: int, *, offline: bool = False) -> dict[str, str]:
     """The environment a test process runs in: this one, with xdist sized.
 
-    A value the user set is theirs and left alone.
+    A value the user set is theirs and left alone. ``offline`` -- the test
+    phase after a setup, run ``uv run --offline`` -- also drops the variables
+    uv reads index credentials from: uv needs none, and the suite is the
+    pull request's code.
     """
-    env = dict(os.environ)
+    env = without_uv_credentials(dict(os.environ)) if offline else dict(os.environ)
     env.setdefault(XDIST_WORKERS_ENV, str(xdist_workers(slots)))
     return env
 
@@ -485,7 +490,9 @@ def run_single_test(
     if plan.junit_dir is not None:
         # Gone before the run, so a report that exists afterwards is this
         # run's: a version whose suite never wrote one gets testudos' own.
-        junit_path(plan.working_dir, plan.junit_dir, version, plan.package).unlink(missing_ok=True)
+        report = junit_path(plan.working_dir, plan.junit_dir, version, plan.package)
+        ignore_state_dir_of(report)
+        report.unlink(missing_ok=True)
 
     python: str | None = None
     setup_duration: float | None = None
@@ -509,7 +516,7 @@ def run_single_test(
         plan.working_dir,
         limit,
         capture=capture_output,
-        env=_child_environment(slots),
+        env=_child_environment(slots, offline=plan.setup),
         deadline=plan.deadline_at,
     )
     return _allowing(
@@ -644,7 +651,9 @@ async def run_single_test_async(plan: RunPlan, version: str, *, slots: int = 1) 
     if plan.junit_dir is not None:
         # Gone before the run, so a report that exists afterwards is this
         # run's: a version whose suite never wrote one gets testudos' own.
-        junit_path(plan.working_dir, plan.junit_dir, version, plan.package).unlink(missing_ok=True)
+        report = junit_path(plan.working_dir, plan.junit_dir, version, plan.package)
+        ignore_state_dir_of(report)
+        report.unlink(missing_ok=True)
 
     python: str | None = None
     setup_duration: float | None = None
@@ -663,7 +672,7 @@ async def run_single_test_async(plan: RunPlan, version: str, *, slots: int = 1) 
         plan.command_for(version),
         plan.working_dir,
         limit,
-        env=_child_environment(slots),
+        env=_child_environment(slots, offline=plan.setup),
         deadline=plan.deadline_at,
     )
     return _allowing(

@@ -3262,3 +3262,58 @@ class TestVersionOption:
 
         assert result.exit_code == 0, result.output
         assert result.stdout.splitlines() == [f"testudos {version('testudos')}", "uv 0.11.0"]
+
+
+class TestReportingAfterTheRun:
+    """Coverage reporting is part of the run: interruptible, and under its deadline."""
+
+    def test_an_interrupt_during_coverage_still_reports_the_run(
+        self, temp_project, mock_runner, tmp_path
+    ):
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+        }
+        mock_runner.versions = ["3.11"]
+        junit = tmp_path / "junit"
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+            patch("testudos.multi_cli.handle_coverage_reporting", side_effect=KeyboardInterrupt),
+        ):
+            result = runner.invoke(
+                app,
+                [
+                    "run",
+                    str(temp_project),
+                    "--coverage",
+                    "--format",
+                    "json",
+                    "--junit-xml",
+                    str(junit),
+                ],
+            )
+
+        assert result.exit_code == 2
+        payload = json.loads(result.stdout)
+        assert payload["interrupted"] is True
+        assert payload["results"]["3.11"]["success"] is True, "the finished version is kept"
+        assert list(junit.rglob("*.xml")), "the JUnit reports are still written"
+
+    def test_coverage_reporting_gets_the_runs_deadline(self, temp_project, mock_runner):
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+        }
+        mock_runner.versions = ["3.11"]
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+            patch(
+                "testudos.multi_cli.handle_coverage_reporting",
+                return_value=CoverageResult(success=True),
+            ) as mock_report,
+        ):
+            runner.invoke(app, ["run", str(temp_project), "--coverage", "--deadline", "50m"])
+
+        assert mock_report.call_args.kwargs["deadline_at"] is not None

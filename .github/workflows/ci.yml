@@ -35,6 +35,13 @@ on:
 # -- rather than an aggregating job, which cost a billed minute for a few
 # seconds on every run.
 
+# Every job runs the pull request's code -- the suite, and testudos on itself --
+# so the token it could read is read-only, and checkout does not leave it in
+# .git/config. The version check reads origin/main, which checkout has already
+# fetched.
+permissions:
+  contents: read
+
 # Cancel in-progress runs for the same branch
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -49,12 +56,15 @@ jobs:
   checks:
     name: Checks
     runs-on: ubuntu-latest
+    # About four minutes; a hang ends well before GitHub's six hours.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The version check diffs against origin/main. It costs a second on
           # a repo this size.
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -124,8 +134,15 @@ jobs:
     needs: checks
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Inside timeout-minutes, so a run that would overrun stops itself and
+      # still writes its JUnit reports and step summary.
+      TESTUDOS_DEADLINE: 25m
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3

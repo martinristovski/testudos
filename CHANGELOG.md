@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.68.0] - 2026-11-07
+
+### Security
+- The test phase no longer gets uv's index credentials. After a successful
+  setup the tests run with `uv run --offline` from the cache setup filled, and
+  `UV_INDEX_<NAME>_USERNAME`, `UV_INDEX_<NAME>_PASSWORD` and `UV_PUBLISH_*` are
+  left out of the test process's environment -- so a pull request's suite, or a
+  plugin it loads, cannot read the index token the README's organisation
+  baseline puts in `env:`. The setup phase keeps them, and so does a run with
+  `--no-setup`. Credentials written into an index URL still reach the suite;
+  keep them out of URLs.
+
+### Changed
+- The test command shows `--offline` in `--dry-run` and the JSON whenever a
+  setup phase runs before it. A suite that needs a credential of its own reads
+  it under its own name rather than uv's.
+- Coverage reporting counts against `--deadline`. When the deadline passes
+  during reporting, the package's coverage fails, and the JUnit reports, step
+  summary and JSON are still written.
+- Every coverage command testudos runs on the host (combine, each report, the
+  totals) runs in its own process group with a 10-minute timeout, and is
+  stopped with what it started when it times out or the run is interrupted.
+- `.testudos/` writes a `.gitignore` of its own the first time it is created,
+  or the first time a run writes JUnit or `--output` into one, so run output
+  stays out of `git status` and out of commits.
+- CI runs with a read-only token, checkout keeps no credentials, and each job
+  has a time limit; dogfood runs with a deadline inside it.
+
+### Fixed
+- An interrupt (Ctrl-C, `SIGTERM`, `SIGHUP`) while coverage was being reported
+  exited 2 having written nothing: no JUnit reports, step summary or JSON. It
+  now reports what ran, with `"interrupted": true`, and exits 2.
+- `--changed-since` treated files under `.testudos/` as changes, so after any
+  run that wrote there -- at a root that is itself a package -- every package
+  was tested. testudos' own output is no longer a change.
+- This repository no longer commits a generated `.testudos/coverage/coveragerc`.
+
 ## [0.67.0] - 2026-11-07
 
 ### Added

@@ -14,6 +14,7 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from testudos.coverage import ignore_state_dir_of
 from testudos.executor import TestResult, junit_suite_name
 
 # How much of what a failing version printed goes into its <failure>.
@@ -58,6 +59,7 @@ def write_fallback_report(path: Path, result: TestResult, package: str | None = 
         printed = "\n".join(part for part in (result.output, result.error) if part)
         failure.text = printed[-_TAIL_CHARS:]
 
+    ignore_state_dir_of(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     root = ET.Element("testsuites", name="testudos")
     root.append(suite)

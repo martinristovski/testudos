@@ -11,6 +11,7 @@ workspace.
 """
 
 import asyncio
+import time
 import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -326,6 +327,10 @@ def _warn_if_nothing_was_measured(summary: CoverageSummary | None) -> None:
     )
 
 
+# What a package's coverage result says when the run's deadline came first.
+COVERAGE_DEADLINE_MESSAGE = "Stopped at the run's deadline before coverage was reported"
+
+
 def handle_coverage_reporting(
     working_dir: Path,
     versions: list[str],
@@ -334,8 +339,15 @@ def handle_coverage_reporting(
     combine: bool,
     quiet: bool = False,
     uv_options: Sequence[str] = (),
+    deadline_at: float | None = None,
 ) -> CoverageResult:
     """Synchronous wrapper for coverage reporting.
+
+    ``deadline_at`` (``time.monotonic()``) is the run's deadline. Reporting
+    counts against it like everything else in the run: it is cut off there,
+    its commands stopped, and the result is a failure, since a threshold that
+    was never checked has not passed. The JUnit reports, step summary and
+    JSON that follow are still written.
 
     Args:
         working_dir: Project working directory
@@ -345,16 +357,32 @@ def handle_coverage_reporting(
         combine: Whether to combine coverage data
         quiet: Suppress Rich console output
         uv_options: The run's index and ``exclude-newer`` options
+        deadline_at: The run's deadline, if it has one
 
     Returns:
         The CoverageResult of the final reporting step, ``success`` set to
         whether the coverage check passed
     """
-    return asyncio.run(
-        handle_coverage_reporting_async(
-            working_dir, versions, report_formats, fail_under, combine, quiet, uv_options
+    remaining = None if deadline_at is None else deadline_at - time.monotonic()
+    if remaining is not None and remaining <= 0:
+        return _past_deadline(quiet)
+    try:
+        return asyncio.run(
+            asyncio.wait_for(
+                handle_coverage_reporting_async(
+                    working_dir, versions, report_formats, fail_under, combine, quiet, uv_options
+                ),
+                timeout=remaining,
+            )
         )
-    )
+    except TimeoutError:
+        return _past_deadline(quiet)
+
+
+def _past_deadline(quiet: bool) -> CoverageResult:
+    if not quiet:
+        print_error(COVERAGE_DEADLINE_MESSAGE)
+    return CoverageResult(success=False, error=COVERAGE_DEADLINE_MESSAGE)
 
 
 def package_uv_options(path: Path) -> list[str]:

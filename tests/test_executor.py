@@ -1776,8 +1776,10 @@ class TestResolution:
         argv = plan.command_args[0]
         i = argv.index("--resolution")
         assert argv[i - 1] == "--upgrade" and argv[i + 1] == resolution
+        online = [arg for arg in argv if arg != "--offline"]
         assert (
-            plan.setup_command_for("3.12")[: argv.index("--with")] == argv[: argv.index("--with")]
+            plan.setup_command_for("3.12")[: online.index("--with")]
+            == online[: online.index("--with")]
         ), "setup builds the same environment"
 
     def test_no_sources(self, tmp_path):
@@ -1982,9 +1984,72 @@ class TestSetupPlanning:
 
         setup = plan.setup_command_for("3.12")
         test = plan.command_for("3.12")
+        # The one difference before the command: the tests run from the cache
+        # setup filled.
+        assert test[:4] == ["uv", "run", "--isolated", "--offline"]
+        assert "--offline" not in setup
+        test.remove("--offline")
         directory = test.index("--directory")
         assert setup[: directory + 2] == test[: directory + 2]
         assert setup[directory + 2 :] == ["python", "-c", testudos_executor.SETUP_PROBE]
+
+    def test_without_a_setup_the_tests_go_online(self, tmp_path):
+        plan = RunPlan(versions=["3.12"], working_dir=tmp_path, setup=False)
+        assert "--offline" not in plan.command_for("3.12")
+
+
+class TestCredentialsStayOutOfTheSuite:
+    """After setup the suite runs offline, without uv's credential variables."""
+
+    CREDENTIALS = {
+        "UV_INDEX_INTERNAL_USERNAME": "user",
+        "UV_INDEX_INTERNAL_PASSWORD": "token",
+        "UV_INDEX_MY_CORP_2_PASSWORD": "token",
+        "UV_PUBLISH_TOKEN": "pypi-token",
+        "UV_PUBLISH_USERNAME": "user",
+        "UV_PUBLISH_PASSWORD": "token",
+    }
+    KEPT = {
+        "UV_INDEX": "internal=https://pypi.internal.example/simple",
+        "UV_INDEX_STRATEGY": "first-index",
+        "UV_CACHE_DIR": "/cache",
+        "TEST_INDEX_TOKEN": "the suite's own",
+        "PATH": "/usr/bin",
+    }
+
+    def test_only_credential_variables_are_dropped(self):
+        env = testudos_executor.without_uv_credentials({**self.CREDENTIALS, **self.KEPT})
+        assert env == self.KEPT
+
+    def test_the_offline_test_phase_gets_none(self, monkeypatch):
+        for name, value in {**self.CREDENTIALS, **self.KEPT}.items():
+            monkeypatch.setenv(name, value)
+
+        offline = testudos_executor._child_environment(2, offline=True)
+        online = testudos_executor._child_environment(2)
+
+        assert not set(self.CREDENTIALS) & set(offline)
+        assert set(self.KEPT) <= set(offline)
+        assert set(self.CREDENTIALS) <= set(online), "no setup ran, so uv still needs them"
+
+    @pytest.mark.parametrize("setup", [True, False])
+    def test_the_executor_passes_them_only_without_a_setup(self, tmp_path, monkeypatch, setup):
+        monkeypatch.setenv("UV_INDEX_INTERNAL_PASSWORD", "token")
+        seen: list[dict[str, str] | None] = []
+
+        def fake_run(cmd, cwd, timeout, *, capture, env=None, deadline=None):
+            seen.append(env)
+            return testudos_executor._Outcome(0, "3.12.1\n", "", 0.1)
+
+        monkeypatch.setattr(testudos_executor, "_run_process", fake_run)
+        plan = RunPlan(versions=["3.12"], working_dir=tmp_path, setup=setup)
+        testudos_executor.run_single_test(plan, "3.12", capture_output=True)
+
+        test_env = seen[-1]
+        assert test_env is not None
+        assert ("UV_INDEX_INTERNAL_PASSWORD" in test_env) is not setup
+        if setup:
+            assert seen[0] is None, "setup inherits the environment, credentials included"
 
     @pytest.mark.parametrize(
         ("stdout", "expected"),

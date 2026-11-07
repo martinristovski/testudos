@@ -94,6 +94,27 @@ def redact_credentials(text: str) -> str:
     return _URL_USERINFO.sub(r"\g<scheme>****@", text)
 
 
+# The variables uv reads an index's or a publish's credentials from, and
+# nothing else from. A test phase run --offline needs none of them, and the
+# suite is code from the pull request, so they are kept out of its reach.
+# Credentials written into a URL are not among them: uv keys its cache on the
+# whole URL, so an offline run with them removed would find nothing cached.
+_UV_CREDENTIAL_VARIABLE = re.compile(
+    r"^UV_(?:INDEX_[A-Z0-9_]+_(?:USERNAME|PASSWORD)|PUBLISH_(?:USERNAME|PASSWORD|TOKEN))$"
+)
+
+
+def without_uv_credentials(env: dict[str, str]) -> dict[str, str]:
+    """``env`` without the variables uv reads credentials from.
+
+    For a test phase after setup, which runs ``uv run --offline`` from the
+    cache setup filled: uv needs no credential, and the suite must not be able
+    to read one. ``UV_INDEX_<NAME>_USERNAME`` / ``_PASSWORD`` and
+    ``UV_PUBLISH_*`` go; everything else stays.
+    """
+    return {name: value for name, value in env.items() if not _UV_CREDENTIAL_VARIABLE.match(name)}
+
+
 def validate_version(version: str) -> str:
     """Validate a Python version request.
 
@@ -1199,7 +1220,9 @@ def config_uv_options(config: TestudosConfig) -> list[str]:
     )
 
 
-def _environment_command(plan: RunPlan, version: str) -> tuple[list[str], list[str]]:
+def _environment_command(
+    plan: RunPlan, version: str, *, offline: bool = False
+) -> tuple[list[str], list[str]]:
     """The ``uv run`` that builds one version's environment, up to the command.
 
     Everything that decides what the environment holds -- the interpreter,
@@ -1212,6 +1235,9 @@ def _environment_command(plan: RunPlan, version: str) -> tuple[list[str], list[s
     would otherwise produce a confusing uv failure. That is not a security
     boundary: the argv runs with ``shell=False``, so there is no shell for a
     metacharacter to reach (see the module docstring).
+
+    ``offline`` adds ``--offline``: the test phase after setup builds its
+    environment from what setup put in uv's cache and reaches no index.
 
     Returns:
         The argv so far, and the test command split into its words
@@ -1230,6 +1256,7 @@ def _environment_command(plan: RunPlan, version: str) -> tuple[list[str], list[s
         "uv",
         "run",
         "--isolated",
+        *(["--offline"] if offline else []),
         f"--python={python_request(validated_version, plan.requires_python)}",
     ]
 
@@ -1347,7 +1374,11 @@ def build_test_command(plan: RunPlan, version: str) -> list[str]:
     Raises:
         CommandValidationError: If any input fails validation
     """
-    cmd, command_parts = _environment_command(plan, version)
+    # After a setup phase the environment is in uv's cache, so the tests run
+    # without the network: nothing resolves differently between the two, and
+    # the suite runs without the index credentials setup needed (see
+    # without_uv_credentials).
+    cmd, command_parts = _environment_command(plan, version, offline=plan.setup)
 
     if plan.coverage:
         # Run tests through coverage

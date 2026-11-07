@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from testudos import tools
-from testudos.coverage import CoverageResult
+from testudos.coverage import CoverageResult, ignore_state_dir_of
 from testudos.executor import TestResult, redact_credentials
 from testudos.python_version import version_sort_key
 from testudos.runner import RunPlan
@@ -408,6 +408,7 @@ def write_json_output(data: dict[str, object], output: Path | None) -> None:
         return
 
     try:
+        ignore_state_dir_of(output)
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(text + "\n")
     except OSError as e:
