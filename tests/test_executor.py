@@ -2051,6 +2051,73 @@ class TestCredentialsStayOutOfTheSuite:
         if setup:
             assert seen[0] is None, "setup inherits the environment, credentials included"
 
+    def test_the_offline_check_and_the_online_command(self, tmp_path):
+        plan = RunPlan(versions=["3.12"], working_dir=tmp_path, setup=True)
+
+        check = plan.offline_check_command_for("3.12")
+        assert "--offline" in check
+        assert [a for a in check if a != "--offline"] == plan.setup_command_for("3.12")
+        online = plan.online_command_for("3.12")
+        assert "--offline" not in online
+        assert online == [a for a in plan.command_for("3.12") if a != "--offline"]
+
+    @staticmethod
+    def _record_runs(monkeypatch, check_code):
+        """Fake every phase; the offline check (the probe run --offline) exits check_code."""
+        runs: list[tuple[list[str], dict[str, str] | None]] = []
+
+        def fake_run(cmd, cwd, timeout, *, capture=True, env=None, deadline=None):
+            runs.append((cmd, env))
+            is_check = "--offline" in cmd and testudos_executor.SETUP_PROBE in cmd
+            return testudos_executor._Outcome(check_code if is_check else 0, "3.12.1\n", "", 0.1)
+
+        async def fake_run_async(cmd, cwd, timeout, *, env=None, deadline=None):
+            return fake_run(cmd, cwd, timeout, env=env, deadline=deadline)
+
+        monkeypatch.setattr(testudos_executor, "_run_process", fake_run)
+        monkeypatch.setattr(testudos_executor, "_run_process_async", fake_run_async)
+        monkeypatch.setenv("UV_INDEX_INTERNAL_PASSWORD", "token")
+        return runs
+
+    @pytest.mark.parametrize("run_async", [False, True])
+    def test_tests_run_offline_when_the_check_passes(self, tmp_path, monkeypatch, run_async):
+        runs = self._record_runs(monkeypatch, check_code=0)
+        plan = RunPlan(versions=["3.12"], working_dir=tmp_path, setup=True)
+
+        result = (
+            asyncio.run(testudos_executor.run_single_test_async(plan, "3.12"))
+            if run_async
+            else testudos_executor.run_single_test(plan, "3.12", capture_output=True)
+        )
+
+        (setup, _), (check, check_env), (test, test_env) = runs
+        assert check == plan.offline_check_command_for("3.12")
+        assert check_env is not None and "UV_INDEX_INTERNAL_PASSWORD" not in check_env, (
+            "the check runs as the tests will"
+        )
+        assert test == plan.command_for("3.12")
+        assert test_env is not None and "UV_INDEX_INTERNAL_PASSWORD" not in test_env
+        assert result.success and not result.ran_online
+
+    @pytest.mark.parametrize("run_async", [False, True])
+    def test_tests_run_online_when_the_cache_cannot_rebuild_it(
+        self, tmp_path, monkeypatch, run_async
+    ):
+        """UV_NO_CACHE, or a requirement uv cannot resolve offline: not a failure."""
+        runs = self._record_runs(monkeypatch, check_code=1)
+        plan = RunPlan(versions=["3.12"], working_dir=tmp_path, setup=True)
+
+        result = (
+            asyncio.run(testudos_executor.run_single_test_async(plan, "3.12"))
+            if run_async
+            else testudos_executor.run_single_test(plan, "3.12", capture_output=True)
+        )
+
+        test, test_env = runs[-1]
+        assert test == plan.online_command_for("3.12")
+        assert test_env is not None and test_env["UV_INDEX_INTERNAL_PASSWORD"] == "token"
+        assert result.success and result.ran_online and not result.setup_failed
+
     @pytest.mark.parametrize(
         ("stdout", "expected"),
         [("3.12.7\n", "3.12.7"), ("noise\n3.14.0rc1\n", "3.14.0rc1"), ("", None), ("x", None)],

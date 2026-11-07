@@ -1290,7 +1290,7 @@ class TestHostCoverageCommandsAreBounded:
         assert not result.success
         assert "timed out" in (result.error or "")
 
-    def test_the_runs_deadline_stops_reporting(self, tmp_path, monkeypatch):
+    def test_reporting_stops_its_grace_past_the_deadline(self, tmp_path, monkeypatch):
         import time
 
         from testudos import coverage_cli
@@ -1299,31 +1299,79 @@ class TestHostCoverageCommandsAreBounded:
             await asyncio.sleep(30)
 
         monkeypatch.setattr(coverage_cli, "handle_coverage_reporting_async", slow)
+        monkeypatch.setattr(coverage_cli, "REPORTING_GRACE", 0.3)
         start = time.monotonic()
 
         result = coverage_cli.handle_coverage_reporting(
-            tmp_path, ["3.12"], ["term"], None, True, deadline_at=time.monotonic() + 0.3
+            tmp_path, ["3.12"], ["term"], None, True, deadline_at=time.monotonic()
         )
 
         assert time.monotonic() - start < 5
         assert not result.success
         assert result.error == coverage_cli.COVERAGE_DEADLINE_MESSAGE
 
-    def test_a_passed_deadline_reports_nothing(self, tmp_path, monkeypatch):
+    def test_a_deadline_the_tests_ran_into_still_gets_a_report(self, tmp_path, monkeypatch):
+        """The deadline stops the tests; what ran is still reported."""
         import time
 
         from testudos import coverage_cli
 
-        called = []
-        monkeypatch.setattr(
-            coverage_cli, "handle_coverage_reporting_async", lambda *a, **k: called.append(a)
-        )
+        reported = CoverageResult(success=True)
+
+        async def quick(*_args, **_kwargs):
+            return reported
+
+        monkeypatch.setattr(coverage_cli, "handle_coverage_reporting_async", quick)
 
         result = coverage_cli.handle_coverage_reporting(
             tmp_path, ["3.12"], ["term"], None, True, deadline_at=time.monotonic() - 1
         )
 
+        assert result is reported
+
+    def test_past_the_grace_nothing_is_reported(self, tmp_path, monkeypatch):
+        import time
+
+        from testudos import coverage_cli
+
+        called = []
+
+        async def record(*args, **_kwargs):
+            called.append(args)
+
+        monkeypatch.setattr(coverage_cli, "handle_coverage_reporting_async", record)
+
+        result = coverage_cli.handle_coverage_reporting(
+            tmp_path,
+            ["3.12"],
+            ["term"],
+            None,
+            True,
+            deadline_at=time.monotonic() - coverage_cli.REPORTING_GRACE - 1,
+        )
+
         assert not result.success and not called
+
+    @pytest.mark.parametrize("deadline_in", [None, 3600.0])
+    def test_a_timeout_from_inside_is_not_the_deadline(self, tmp_path, monkeypatch, deadline_in):
+        import time
+
+        from testudos import coverage_cli
+
+        async def times_out(*_args, **_kwargs):
+            raise TimeoutError("a read that stalled")
+
+        monkeypatch.setattr(coverage_cli, "handle_coverage_reporting_async", times_out)
+
+        with pytest.raises(TimeoutError, match="stalled"):
+            coverage_cli.handle_coverage_reporting(
+                tmp_path,
+                ["3.12"],
+                ["term"],
+                None,
+                True,
+                deadline_at=None if deadline_in is None else time.monotonic() + deadline_in,
+            )
 
 
 class TestTheStateDirectoryIgnoresItself:
@@ -1361,6 +1409,16 @@ class TestTheStateDirectoryIgnoresItself:
 
         found = sorted(p.parent.relative_to(tmp_path) for p in tmp_path.rglob(".gitignore"))
         assert found == ([Path(ignored)] if ignored else [])
+
+    def test_marking_it_never_fails_the_writer(self, tmp_path, monkeypatch):
+        from testudos import coverage
+
+        def unwritable(_working_dir):
+            raise PermissionError("read-only checkout")
+
+        monkeypatch.setattr(coverage, "ensure_state_dir", unwritable)
+
+        coverage.ignore_state_dir_of(tmp_path / ".testudos" / "junit" / "3.12.xml")
 
     @pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
     def test_git_does_not_see_it(self, tmp_path):

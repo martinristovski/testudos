@@ -70,6 +70,8 @@ def _version_results_json(results: dict[str, TestResult]) -> dict[str, object]:
             entry["junit_xml"] = result.junit_xml
         if result.stray_processes:
             entry["stray_processes"] = True
+        if result.ran_online:
+            entry["ran_online"] = True
         if result.output_truncated:
             # The captured streams are capped, so a consumer is told when it
             # is not seeing everything the suite printed.

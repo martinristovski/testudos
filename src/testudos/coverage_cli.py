@@ -327,8 +327,15 @@ def _warn_if_nothing_was_measured(summary: CoverageSummary | None) -> None:
     )
 
 
-# What a package's coverage result says when the run's deadline came first.
-COVERAGE_DEADLINE_MESSAGE = "Stopped at the run's deadline before coverage was reported"
+# How long past the run's deadline reporting may go on. The deadline stops the
+# tests; reporting what ran is what the margin left before a CI job's own limit
+# is for, so coverage is not given up the moment the tests are stopped.
+REPORTING_GRACE = 120.0
+
+# What a package's coverage result says when reporting ran out of that time.
+COVERAGE_DEADLINE_MESSAGE = (
+    f"Stopped {REPORTING_GRACE:g}s past the run's deadline, before coverage was reported"
+)
 
 
 def handle_coverage_reporting(
@@ -344,10 +351,9 @@ def handle_coverage_reporting(
     """Synchronous wrapper for coverage reporting.
 
     ``deadline_at`` (``time.monotonic()``) is the run's deadline. Reporting
-    counts against it like everything else in the run: it is cut off there,
-    its commands stopped, and the result is a failure, since a threshold that
-    was never checked has not passed. The JUnit reports, step summary and
-    JSON that follow are still written.
+    may run :data:`REPORTING_GRACE` past it and is cut off there, its commands
+    stopped, as a failure: a threshold that was never checked has not passed.
+    The JUnit reports, step summary and JSON that follow are still written.
 
     Args:
         working_dir: Project working directory
@@ -363,19 +369,22 @@ def handle_coverage_reporting(
         The CoverageResult of the final reporting step, ``success`` set to
         whether the coverage check passed
     """
-    remaining = None if deadline_at is None else deadline_at - time.monotonic()
-    if remaining is not None and remaining <= 0:
+    reporting = handle_coverage_reporting_async(
+        working_dir, versions, report_formats, fail_under, combine, quiet, uv_options
+    )
+    if deadline_at is None:
+        return asyncio.run(reporting)
+    cutoff = deadline_at + REPORTING_GRACE
+    remaining = cutoff - time.monotonic()
+    if remaining <= 0:
+        reporting.close()
         return _past_deadline(quiet)
     try:
-        return asyncio.run(
-            asyncio.wait_for(
-                handle_coverage_reporting_async(
-                    working_dir, versions, report_formats, fail_under, combine, quiet, uv_options
-                ),
-                timeout=remaining,
-            )
-        )
+        return asyncio.run(asyncio.wait_for(reporting, timeout=remaining))
     except TimeoutError:
+        # Only the cut-off is the deadline's; a timeout from inside is not.
+        if time.monotonic() < cutoff:
+            raise
         return _past_deadline(quiet)
 
 

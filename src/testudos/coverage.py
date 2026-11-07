@@ -64,11 +64,14 @@ def ignore_state_dir_of(path: Path) -> None:
     """Make the ``.testudos/`` that ``path`` lies under ignore itself, if any.
 
     For output whose location is the user's choice -- ``--junit-xml``,
-    ``--output`` -- and that is usually, but not always, inside it.
+    ``--output`` -- and that is usually, but not always, inside it. Best
+    effort: a directory that cannot be created is the writer's to report,
+    when it tries to write there.
     """
     for parent in path.absolute().parents:
         if parent.name == STATE_DIR:
-            ensure_state_dir(parent.parent)
+            with contextlib.suppress(OSError):
+                ensure_state_dir(parent.parent)
             return
 
 
@@ -645,24 +648,15 @@ async def write_run_config_async(
     and what ``uv run`` started under it.
     """
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *_rcfile_argv(working_dir, installed_roots, uv_options),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=working_dir,
-            start_new_session=START_NEW_SESSION,
+        returncode, out, err = await _run_coverage(
+            _rcfile_argv(working_dir, installed_roots, uv_options), working_dir, timeout
         )
+    # TimeoutError first: it is an OSError too.
+    except TimeoutError:
+        return _install_rcfile(working_dir, None, [f"timed out after {timeout:g}s"])
     except OSError as e:
         return _install_rcfile(working_dir, None, [str(e)])
-    try:
-        out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except TimeoutError:
-        await _kill_tree(proc)
-        return _install_rcfile(working_dir, None, [f"timed out after {timeout:g}s"])
-    except asyncio.CancelledError:
-        await _kill_tree(proc)
-        raise
-    if proc.returncode == 0:
+    if returncode == 0:
         return _install_rcfile(working_dir, out.decode(errors="replace"), [])
     return _install_rcfile(
         working_dir, None, err.decode(errors="replace").strip().splitlines()[-1:]
