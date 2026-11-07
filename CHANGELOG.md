@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   existing option, variable or key meets, one meaning across option, variable
   and key, and a test and a README line.
 - The architecture document no longer says the network tests resolve httpx
-  (removed in 0.47), and the README and contributor guide no longer give a
+  (removed in 0.42.0), and the README and contributor guide no longer give a
   test count that had gone stale.
 
 ## [0.66.4] - 2026-11-07
