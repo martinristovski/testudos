@@ -171,7 +171,9 @@ rather than a drift.
    excludes. So when the specifier rules out any release of a cycle, the
    command asks for the releases it allows -- `--python=>=3.12.4,==3.12.*`
    (`plan.python_request()`, from `RunPlan.requires_python`) -- and uv picks or
-   downloads one of those. Ubuntu 24.04's 3.12.3 failed every 3.12 setup under
+   downloads one of those. In a uv workspace `RunPlan.requires_python` joins
+   every member's, because uv refuses a member's interpreter over a sibling's
+   floor (`plan.project_requires_python()`). Ubuntu 24.04's 3.12.3 failed every 3.12 setup under
    `>=3.12.4` before.
 
 The cycles `requires-python` admits below the oldest supported one are

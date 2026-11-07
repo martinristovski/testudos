@@ -14,9 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   3.12.3 -- and then refuses it under `>=3.12.4`, so 3.12 was `SETUP FAILED`
   (exit 1) and fail-fast skipped the rest. When `requires-python` rules out
   any release of a cycle, testudos now asks uv for the releases it allows
-  (`--python=>=3.12.4,==3.12.*`), and uv picks or downloads one of those. A
-  patch release, a free-threaded build or PyPy named explicitly is still asked
-  for as written.
+  (`--python=>=3.12.4,==3.12.*`), and uv picks or downloads one of those. In
+  a uv workspace that is every member's `requires-python` together, since uv
+  checks a member's interpreter against its siblings' too. A patch release, a
+  free-threaded build or PyPy named explicitly is still asked for as written.
 
 ## [0.66.1] - 2026-11-07
 

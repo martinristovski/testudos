@@ -2033,6 +2033,46 @@ class TestAPatchFloorNarrowsThePythonRequest:
         assert "--python=3.13" in plan.command_for("3.13")
         assert "'--python=>=3.12.4,==3.12.*'" in plan.commands[0]
 
+    @staticmethod
+    def _uv_workspace(root, members, exclude=()):
+        root.joinpath("pyproject.toml").write_text(
+            f"[tool.uv.workspace]\nmembers = {list(members)!r}\nexclude = {list(exclude)!r}\n"
+        )
+        floors = {"a": ">=3.11", "b": ">=3.12.4", "c": ">=3.13.9"}
+        for name, floor in floors.items():
+            (root / name).mkdir()
+            (root / name / "pyproject.toml").write_text(
+                f'[project]\nname = "{name}"\nrequires-python = "{floor}"\n'
+            )
+
+    def test_a_uv_workspace_narrows_by_every_member(self, tmp_path):
+        """uv checks a member's interpreter against the whole workspace's."""
+        self._uv_workspace(tmp_path, ["a", "b"])
+
+        plan = RunPlan.from_options(["3.12"], tmp_path / "a", TestudosConfig(), RunOptions())
+        python = next(a for a in plan.command_for("3.12") if a.startswith("--python="))
+
+        assert ">=3.12.4" in python and ">=3.11" in python and python.endswith(",==3.12.*")
+
+    def test_an_excluded_directory_is_not_a_member(self, tmp_path):
+        self._uv_workspace(tmp_path, ["*"], exclude=["b", "c"])
+
+        plan = RunPlan.from_options(["3.12"], tmp_path / "a", TestudosConfig(), RunOptions())
+
+        assert plan.requires_python == ">=3.11"
+        assert "--python=3.12" in plan.command_for("3.12")
+
+    def test_a_testudos_workspace_is_not_uvs(self, tmp_path):
+        """Only uv validates interpreters against its siblings."""
+        self._uv_workspace(tmp_path, ["a", "b"])
+        tmp_path.joinpath("pyproject.toml").write_text(
+            '[tool.testudos.workspace]\nmembers = ["a", "b"]\n'
+        )
+
+        plan = RunPlan.from_options(["3.12"], tmp_path / "a", TestudosConfig(), RunOptions())
+
+        assert plan.requires_python == ">=3.11"
+
     def test_no_pyproject_asks_for_the_cycle(self, tmp_path):
         plan = RunPlan.from_options(["3.12"], tmp_path, TestudosConfig(), RunOptions())
 

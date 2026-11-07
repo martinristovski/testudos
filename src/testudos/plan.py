@@ -152,20 +152,80 @@ def python_request(version: str, requires_python: str | None) -> str:
     return f"{specifier},=={major}.{minor}.*"
 
 
-def project_requires_python(working_dir: Path) -> str | None:
-    """The project's ``requires-python`` as written, or None.
-
-    Never raises: version resolution reports a missing or malformed one, and
-    a plan built for named versions does not need it.
-    """
+def _toml(path: Path) -> dict[str, object]:
     try:
-        with open(working_dir / "pyproject.toml", "rb") as f:
-            data = tomllib.load(f)
+        with open(path, "rb") as f:
+            return tomllib.load(f)
     except (OSError, tomllib.TOMLDecodeError):
-        return None
-    project = data.get("project")
+        return {}
+
+
+def _requires_python(pyproject: dict[str, object]) -> str | None:
+    project = pyproject.get("project")
     value = project.get("requires-python") if isinstance(project, dict) else None
-    return value if isinstance(value, str) else None
+    if not isinstance(value, str):
+        return None
+    try:
+        SpecifierSet(value)
+    except InvalidSpecifier:
+        return None
+    return value
+
+
+def _uv_workspace(pyproject: dict[str, object]) -> dict[str, object] | None:
+    tool = pyproject.get("tool")
+    uv = tool.get("uv") if isinstance(tool, dict) else None
+    workspace = uv.get("workspace") if isinstance(uv, dict) else None
+    return workspace if isinstance(workspace, dict) else None
+
+
+def _glob_dirs(root: Path, patterns: object) -> set[Path]:
+    """The directories under ``root`` a workspace's member or exclude globs name."""
+    found: set[Path] = set()
+    for pattern in patterns if isinstance(patterns, list) else []:
+        if isinstance(pattern, str):
+            found |= {d.resolve() for d in root.glob(pattern) if d.is_dir()}
+    return found
+
+
+def _uv_workspace_members(working_dir: Path) -> list[Path] | None:
+    """The uv workspace a project belongs to, as its members' directories.
+
+    The nearest directory at or above the project whose pyproject.toml has
+    ``[tool.uv.workspace]``, when the project is that root or one of its
+    members. None for a project in no uv workspace.
+    """
+    working_dir = working_dir.resolve()
+    for root in (working_dir, *working_dir.parents):
+        workspace = _uv_workspace(_toml(root / "pyproject.toml"))
+        if workspace is None:
+            continue
+        members = {
+            d
+            for d in _glob_dirs(root, workspace.get("members"))
+            if (d / "pyproject.toml").is_file()
+        }
+        members = (members - _glob_dirs(root, workspace.get("exclude"))) | {root}
+        return sorted(members) if working_dir in members else None
+    return None
+
+
+def project_requires_python(working_dir: Path) -> str | None:
+    """The ``requires-python`` uv holds the project's interpreter to, or None.
+
+    The project's own -- and in a uv workspace, every member's, since uv
+    checks a member's interpreter against the whole workspace's: a sibling's
+    ``>=3.12.4`` refuses a 3.12.3 for a member that says ``>=3.11``. Joined
+    with commas, which intersects them. A missing or malformed one is left
+    out: version resolution reports it, and a plan built for named versions
+    does not need it.
+
+    Never raises.
+    """
+    members = _uv_workspace_members(working_dir) or [working_dir]
+    found = [_requires_python(_toml(member / "pyproject.toml")) for member in members]
+    specifiers = list(dict.fromkeys(spec for spec in found if spec))
+    return ",".join(specifiers) or None
 
 
 def validate_test_command(command: str) -> list[str]:
