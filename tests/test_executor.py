@@ -2080,6 +2080,49 @@ class TestAPatchFloorNarrowsThePythonRequest:
         assert "--python=3.12" in plan.command_for("3.12")
 
 
+class TestIndexOptionsHaveOneBuilder:
+    """The environments and the host's coverage get the same index options."""
+
+    def test_the_plan_and_the_command_agree(self, tmp_path):
+        plan = RunPlan(
+            versions=["3.12"],
+            working_dir=tmp_path,
+            exclude_newer="2026-10-01",
+            default_index="https://pypi.internal.example/simple",
+            index=["https://extra.example/simple"],
+            find_links=["/wheels"],
+            index_strategy="first-index",
+        )
+
+        options = plan.host_uv_options
+        command = plan.command_for("3.12")
+        start = command.index(options[0])
+
+        assert options == [
+            "--exclude-newer",
+            "2026-10-01",
+            "--default-index",
+            "https://pypi.internal.example/simple",
+            "--index",
+            "https://extra.example/simple",
+            "--find-links",
+            "/wheels",
+            "--index-strategy",
+            "first-index",
+        ]
+        assert command[start : start + len(options)] == options
+
+    def test_none_without_settings(self, tmp_path):
+        assert RunPlan(versions=["3.12"], working_dir=tmp_path).host_uv_options == []
+
+    def test_from_a_configuration(self):
+        from testudos.plan import config_uv_options
+
+        config = TestudosConfig(no_index=True, find_links=["/wheels"])
+
+        assert config_uv_options(config) == ["--no-index", "--find-links", "/wheels"]
+
+
 class TestCredentialsAreNeverRendered:
     """An index URL's credentials stay out of every rendering (#252)."""
 

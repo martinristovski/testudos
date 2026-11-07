@@ -1191,6 +1191,53 @@ class TestAnUnplannablePackageGetsNoCoverageReport:
         assert self._reported_packages(packages, capsys) == ["pkg-a"]
 
 
+class TestCoverageReportingGetsTheRunsIndex:
+    """The host's coverage comes from the run's index; an unread config is said."""
+
+    def test_options_and_warning(self, packages, capsys):
+        handed = {}
+
+        def record(pkg_path, versions, *_args, **kwargs):
+            handed[Path(pkg_path).name] = kwargs.get("uv_options")
+            return CoverageResult(success=True, report_paths={})
+
+        result = WorkspaceResult(
+            package_results={
+                pkg.name: PackageResult(
+                    package=PackageSpec(path=pkg),
+                    results={"3.11": TestResult(version="3.11", success=True, return_code=0)},
+                )
+                for pkg in packages
+            }
+        )
+        with (
+            patch("testudos.multi_cli.check_coverage_source", return_value=True),
+            patch("testudos.multi_cli.handle_coverage_reporting", side_effect=record),
+            patch(
+                "testudos.multi_cli.run_config_problem",
+                side_effect=lambda path: "no index" if path.name == "pkg-a" else None,
+            ),
+            patch(
+                "testudos.multi_cli.MultiPackageRunner.run_all_async",
+                AsyncMock(return_value=result),
+            ),
+        ):
+            request = WorkspaceRequest(
+                paths=packages,
+                options=RunOptions(
+                    coverage=True, default_index="https://pypi.internal.example/simple"
+                ),
+                quiet=True,
+            )
+            run_workspace(request)
+        err = capsys.readouterr().err
+
+        expected = ["--default-index", "https://pypi.internal.example/simple"]
+        assert handed == {"pkg-a": expected, "pkg-b": expected}
+        assert "pkg-a: The project's coverage configuration could not be read" in err
+        assert "pkg-b: The project's coverage" not in err
+
+
 class TestBothBranchesGetTheSameOptions:
     """One RunOptions, built once, handed to whichever branch runs.
 

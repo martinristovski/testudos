@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.66.3] - 2026-11-07
+
+### Fixed
+- The coverage testudos runs on the host -- reading the project's coverage
+  configuration, `combine`, `report` -- uses the run's package-index options
+  (`--default-index`, `--index`, `--find-links`, `--no-index`,
+  `--index-strategy`) and `--exclude-newer`, as the test environments do. It
+  went to PyPI: where only a private index is reachable, combine and report
+  failed, and the configuration reader fell back to coverage's defaults with
+  the reason only in a comment in `.testudos/coverage/coveragerc`.
+  `testudos coverage combine` and `report` take the package's configured ones.
+
+### Added
+- A warning when the project's coverage configuration could not be read for a
+  run, naming why: the run measured without its `plugins`, `concurrency` and
+  other `[run]` settings.
+
 ## [0.66.2] - 2026-11-07
 
 ### Fixed

@@ -1105,7 +1105,9 @@ class TestTheRcfileIsWrittenOffTheEventLoop:
         from testudos import coverage
 
         code = f"import time; time.sleep({seconds}); print('[run]')"
-        monkeypatch.setattr(coverage, "coverage_python", lambda: [sys.executable, "-c", code])
+        monkeypatch.setattr(
+            coverage, "coverage_python", lambda uv_options=(): [sys.executable, "-c", code]
+        )
 
     async def test_packages_write_theirs_concurrently(self, tmp_path, monkeypatch):
         import asyncio
@@ -1156,3 +1158,70 @@ class TestTheRcfileIsWrittenOffTheEventLoop:
         await _prepare_coverage_async(plan)
 
         assert time.monotonic() - start < 5
+
+
+class TestHostCoverageUsesTheRunsIndex:
+    """The coverage uv runs on the host comes from where the environments' did.
+
+    A private index set in [tool.testudos] reached the test environments and
+    not the host, which went to PyPI: behind a firewall, combine and report
+    failed, and reading the project's coverage config failed in silence.
+    """
+
+    OPTIONS = ["--default-index", "https://pypi.internal.example/simple"]
+
+    def test_the_commands_carry_them(self):
+        command = coverage_command(self.OPTIONS)
+        python = coverage_python(self.OPTIONS)
+
+        assert command[: command.index("--from")][-2:] == self.OPTIONS
+        assert python[: python.index("--with")][-2:] == self.OPTIONS
+
+    def test_the_rcfile_reader_gets_them(self, tmp_path):
+        from testudos import coverage
+
+        with patch.object(coverage, "coverage_python", return_value=["/nonexistent/uv"]) as python:
+            coverage.write_run_config(tmp_path, uv_options=self.OPTIONS)
+
+        python.assert_called_once_with(self.OPTIONS)
+
+    async def test_combine_and_report_get_them(self, tmp_path):
+        from testudos import coverage
+
+        data = tmp_path / ".coverage.3.12"
+        data.write_text("")
+        seen: list[list[str]] = []
+
+        def recording(uv_options=()):
+            seen.append(list(uv_options))
+            return [sys.executable, "-c", "pass"]
+
+        with patch.object(coverage, "coverage_command", side_effect=recording):
+            await coverage.run_coverage_combine(tmp_path, [data], uv_options=self.OPTIONS)
+            await coverage.generate_coverage_report(
+                tmp_path, data, ["term"], uv_options=self.OPTIONS
+            )
+
+        assert seen and all(options == self.OPTIONS for options in seen)
+
+
+class TestAnUnreadProjectConfigIsReported:
+    def test_the_reason_is_found(self, tmp_path):
+        from testudos import coverage
+
+        with patch.object(coverage, "coverage_python", return_value=["/nonexistent/uv"]):
+            coverage.write_run_config(tmp_path)
+
+        assert coverage.run_config_problem(tmp_path)
+
+    def test_a_config_that_was_read_has_none(self, tmp_path):
+        from testudos import coverage
+
+        coverage.write_run_config(tmp_path)
+
+        assert coverage.run_config_problem(tmp_path) is None
+
+    def test_no_rcfile_has_none(self, tmp_path):
+        from testudos import coverage
+
+        assert coverage.run_config_problem(tmp_path) is None

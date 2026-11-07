@@ -505,6 +505,12 @@ testudos run --no-index --find-links /path/to/wheels
 testudos run --index-strategy first-index
 ```
 
+These reach every uv command a run makes: each test environment, and the
+coverage testudos runs on the host to read your coverage configuration, combine
+and report -- so with `--coverage` nothing goes to PyPI behind your back. The
+`[tool.testudos]` keys apply to `testudos coverage combine` and `report` too.
+`exclude-newer` travels the same way.
+
 Keep credentials out of the URLs. uv reads them from the environment for an
 index the project names in `[[tool.uv.index]]` (`UV_INDEX_<NAME>_USERNAME`,
 `UV_INDEX_<NAME>_PASSWORD`), from `.netrc`, or from a keyring, and testudos

@@ -514,3 +514,57 @@ class TestAnInstalledPackagesDataIsMappedBack:
             handle_coverage_reporting(tmp_path, ["3.12"], ["term"], None, combine=True)
 
         combine.assert_not_called()
+
+
+class TestReportingUsesTheRunsIndex:
+    OPTIONS = ["--default-index", "https://pypi.internal.example/simple"]
+
+    def test_combine_and_report_are_handed_them(self, tmp_path):
+        make_data_files(tmp_path, "3.11", "3.12")
+        combined = CoverageResult(success=True, data_file=tmp_path / "combined")
+        with (
+            patch(
+                "testudos.coverage_cli.run_coverage_combine", new=AsyncMock(return_value=combined)
+            ) as combine,
+            patch(
+                "testudos.coverage_cli.generate_coverage_report",
+                new=AsyncMock(return_value=CoverageResult(success=True)),
+            ) as report,
+        ):
+            handle_coverage_reporting(
+                tmp_path,
+                ["3.11", "3.12"],
+                ["term"],
+                None,
+                True,
+                quiet=True,
+                uv_options=self.OPTIONS,
+            )
+
+        assert combine.call_args.kwargs["uv_options"] == self.OPTIONS
+        assert report.call_args.kwargs["uv_options"] == self.OPTIONS
+
+    def test_the_subcommands_read_the_package_config(self, tmp_path):
+        from testudos.coverage_cli import package_uv_options
+
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "p"\n[tool.testudos]\n'
+            'default-index = "https://pypi.internal.example/simple"\n'
+        )
+
+        assert package_uv_options(tmp_path) == self.OPTIONS
+
+    def test_malformed_toml_gives_none(self, tmp_path):
+        """`coverage combine` read no pyproject.toml before, and must not fail on one."""
+        from testudos.coverage_cli import package_uv_options
+
+        (tmp_path / "pyproject.toml").write_text("[tool.testudos\n")
+
+        assert package_uv_options(tmp_path) == []
+
+    def test_a_broken_config_gives_none(self, tmp_path):
+        from testudos.coverage_cli import package_uv_options
+
+        (tmp_path / "pyproject.toml").write_text("[tool.testudos]\ntimeout = 'soon'\n")
+
+        assert package_uv_options(tmp_path) == []

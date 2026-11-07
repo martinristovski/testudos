@@ -34,6 +34,7 @@ from testudos.cli_common import (
 from testudos.config import TestudosConfig
 from testudos.coverage import (
     CoverageResult,
+    run_config_problem,
 )
 from testudos.coverage_cli import (
     check_coverage_source,
@@ -524,6 +525,15 @@ def run_workspace(request: WorkspaceRequest) -> None:
                 continue
             if not single and not stdout_json:
                 print_info(f"\n[cyan]{escape(pkg_name)}:[/cyan]")
+            problem = run_config_problem(pkg_result.package.path)
+            if problem is not None:
+                print_warning(
+                    f"{'' if single else f'{pkg_name}: '}The project's coverage configuration "
+                    f"could not be read ({problem}), so the run measured with coverage's "
+                    "defaults plus subprocess measurement: its plugins, concurrency and "
+                    "other [run] settings were not applied"
+                )
+            package_plan = planned.get(pkg_name)
             coverage_result = handle_coverage_reporting(
                 pkg_result.package.path,
                 # Only the versions that ran: a fail-fast skip measured nothing.
@@ -532,6 +542,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
                 settings.fail_under,
                 settings.combine,
                 quiet=stdout_json,
+                uv_options=package_plan.host_uv_options if package_plan is not None else (),
             )
             package_coverage_results[pkg_name] = coverage_result
             if not coverage_result.success:

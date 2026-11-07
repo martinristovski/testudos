@@ -11,6 +11,8 @@ workspace.
 """
 
 import asyncio
+import tomllib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
@@ -39,6 +41,7 @@ from testudos.coverage import (
     missing_coverage_sources,
     run_coverage_combine,
 )
+from testudos.plan import CommandValidationError, config_uv_options
 from testudos.python_version import version_sort_key
 from testudos.ui import (
     display_coverage_reports,
@@ -161,7 +164,9 @@ def check_coverage_source(
     return False
 
 
-async def _consolidate_fragments(working_dir: Path, versions: list[str], *, quiet: bool) -> None:
+async def _consolidate_fragments(
+    working_dir: Path, versions: list[str], *, quiet: bool, uv_options: Sequence[str] = ()
+) -> None:
     """Fold each version's parallel-mode fragments into its own data file.
 
     A project with ``[tool.coverage.run] parallel = true`` turns
@@ -174,13 +179,16 @@ async def _consolidate_fragments(working_dir: Path, versions: list[str], *, quie
         working_dir: Project working directory
         versions: The versions to look for fragments of
         quiet: Suppress Rich console output
+        uv_options: The run's index and ``exclude-newer`` options
     """
     for version in versions:
         base = get_coverage_data_path(working_dir, version)
         files = coverage_data_files(working_dir, version)
         if not files or files == [base]:
             continue
-        result = await run_coverage_combine(working_dir, files, target=base, keep=False)
+        result = await run_coverage_combine(
+            working_dir, files, target=base, keep=False, uv_options=uv_options
+        )
         if not result.success and not quiet:
             print_warning(f"Could not combine coverage fragments for {version}: {result.error}")
 
@@ -192,6 +200,7 @@ async def handle_coverage_reporting_async(
     fail_under: float | None,
     combine: bool,
     quiet: bool = False,
+    uv_options: Sequence[str] = (),
 ) -> CoverageResult:
     """Handle coverage combining and reporting after tests complete.
 
@@ -208,6 +217,8 @@ async def handle_coverage_reporting_async(
         combine: Whether to combine coverage data
         quiet: Suppress Rich console output (``--format json``, where stdout
             must stay pure JSON; the caller still gets the full result)
+        uv_options: The run's index and ``exclude-newer`` options, for the
+            coverage uv runs on the host
 
     Returns:
         The CoverageResult of the final reporting step, ``success`` set to
@@ -217,7 +228,7 @@ async def handle_coverage_reporting_async(
     # fragments gets them folded back into its own data file first, so
     # everything below sees one file per version whatever the project's
     # [tool.coverage.run] settings are.
-    await _consolidate_fragments(working_dir, versions, quiet=quiet)
+    await _consolidate_fragments(working_dir, versions, quiet=quiet, uv_options=uv_options)
     covered = [v for v in versions if get_coverage_data_path(working_dir, v).exists()]
     existing_files = [get_coverage_data_path(working_dir, v) for v in covered]
 
@@ -241,7 +252,9 @@ async def handle_coverage_reporting_async(
     if installed is not None or (combine and len(existing_files) > 1):
         if not quiet:
             print_info("[bold]Combining coverage data...[/bold]")
-        combine_result = await run_coverage_combine(working_dir, existing_files, rcfile=installed)
+        combine_result = await run_coverage_combine(
+            working_dir, existing_files, rcfile=installed, uv_options=uv_options
+        )
         if not combine_result.success:
             if not quiet:
                 print_error(f"Failed to combine coverage: {combine_result.error}")
@@ -271,7 +284,7 @@ async def handle_coverage_reporting_async(
     if not quiet:
         print_info("[bold]Generating coverage report...[/bold]")
     report_result = await generate_coverage_report(
-        working_dir, data_file, report_formats, fail_under
+        working_dir, data_file, report_formats, fail_under, uv_options=uv_options
     )
     _warn_if_nothing_was_measured(report_result.summary)
 
@@ -320,6 +333,7 @@ def handle_coverage_reporting(
     fail_under: float | None,
     combine: bool,
     quiet: bool = False,
+    uv_options: Sequence[str] = (),
 ) -> CoverageResult:
     """Synchronous wrapper for coverage reporting.
 
@@ -330,6 +344,7 @@ def handle_coverage_reporting(
         fail_under: Minimum coverage percentage
         combine: Whether to combine coverage data
         quiet: Suppress Rich console output
+        uv_options: The run's index and ``exclude-newer`` options
 
     Returns:
         The CoverageResult of the final reporting step, ``success`` set to
@@ -337,9 +352,22 @@ def handle_coverage_reporting(
     """
     return asyncio.run(
         handle_coverage_reporting_async(
-            working_dir, versions, report_formats, fail_under, combine, quiet
+            working_dir, versions, report_formats, fail_under, combine, quiet, uv_options
         )
     )
+
+
+def package_uv_options(path: Path) -> list[str]:
+    """The index and ``exclude-newer`` options a package configures.
+
+    The ``coverage`` subcommands have no run to take them from. A
+    configuration that will not load gives none: the subcommand then reports
+    what it can, and ``run`` is where a broken configuration is an error.
+    """
+    try:
+        return config_uv_options(TestudosConfig.from_pyproject(path / "pyproject.toml"))
+    except (ConfigValidationError, CommandValidationError, OSError, tomllib.TOMLDecodeError):
+        return []
 
 
 @coverage_app.command("combine")
@@ -378,7 +406,12 @@ def coverage_combine(
         print_info(f"  {escape(f.name)}")
 
     async def do_combine() -> CoverageResult:
-        return await run_coverage_combine(path, data_files, rcfile=installed_paths_rcfile(path))
+        return await run_coverage_combine(
+            path,
+            data_files,
+            rcfile=installed_paths_rcfile(path),
+            uv_options=package_uv_options(path),
+        )
 
     result = asyncio.run(do_combine())
 
@@ -475,7 +508,9 @@ def coverage_report_cmd(
             )
 
     async def do_report() -> CoverageResult:
-        return await generate_coverage_report(path, data_file, format, fail_under)
+        return await generate_coverage_report(
+            path, data_file, format, fail_under, uv_options=package_uv_options(path)
+        )
 
     result = asyncio.run(do_report())
 
