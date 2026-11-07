@@ -60,9 +60,10 @@ def group_of(pid: int) -> int | None:
     ``os.getpgid()`` matters: once the leader is reaped ``getpgid`` raises,
     and that is exactly when processes the run left behind still need
     stopping. The kernel keeps a group id allocated while any member is
-    alive, so the pid cannot be reused under it. It is also the safer failure
-    mode, since a pid that leads no group resolves to no group at all rather
-    than to whichever group the pid happens to sit in.
+    alive; once none is, the id is free for reuse, so a caller signalling a
+    group after its leader was reaped checks first that it is still there. It
+    is also the safer failure mode, since a pid that leads no group resolves to
+    no group at all rather than to whichever group the pid happens to sit in.
 
     Only a real child's pid qualifies. 0 and 1 are never a child: ``killpg(0)``
     signals testudos' own group and ``killpg(1)`` init's, and an object that

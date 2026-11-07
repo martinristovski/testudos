@@ -15,7 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where output is captured: the same suite passed sequentially and failed with
   `--parallel`, in a workspace, or with `--format json`. A version now ends when
   `uv` exits; what is left of its process group is stopped (SIGTERM, then
-  SIGKILL) and the version keeps the suite's exit code.
+  SIGKILL) and the version keeps the suite's exit code. Its duration is the
+  suite's, to uv's exit, and stopping what it left counts against the run's
+  `--deadline`.
 - Processes a suite leaves behind no longer outlive testudos on any path,
   sequential and streamed included.
 
