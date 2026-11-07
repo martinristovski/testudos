@@ -920,9 +920,9 @@ The default test suite is hermetic: the endoflife.date API is stubbed and the
 version cache is redirected per test, so no test touches the network or your
 real `~/.cache/testudos`.
 
-Seven tests do reach the network: six exercise the real `uv` boundary, and so
-resolve packages from PyPI, and one checks the canned endoflife.date response
-against the live API. They are marked `network` and deselected by default; run
+A separate set of tests does reach the network: most exercise the real `uv`
+boundary, and so resolve packages from PyPI, and one checks the canned
+endoflife.date response against the live API. They are marked `network` and deselected by default; run
 them with `pytest -m network`. CI runs them as their own step, so an index or
 API outage fails a step that names the cause.
 

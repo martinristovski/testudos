@@ -116,7 +116,9 @@ nothing it needs sits above it. `runner.py` owns what it is for: resolving
 versions and orchestrating a run. `executor.py` was one 2,200-line module
 holding the plan, process supervision, scheduling and CPU detection; each is
 now its own module (`plan`, `process`, `executor`, `cpus`), and `executor`
-re-exports the names it used to define so no caller had to move.
+re-exports the public names it used to define so no caller had to move. Private
+names are not re-exported: a test patches a name in the module whose code uses
+it, and a patch on a re-export changes nothing.
 
 ### Layers
 
@@ -864,11 +866,12 @@ raises on any other host so a new network call cannot slip in. Contract tests
 exercise the real parsing path against that response.
 
 That stub only covers this process. `tests/test_dependency_installation.py`
-really runs `uv run --isolated`, which resolves hatchling, httpx, packaging and
-pytest from PyPI in a subprocess no in-process stub can see — five tests that
-were quietly non-hermetic, fast enough on a warm cache to look like the rest,
-plus one that checks coverage measures a pytest-xdist run. They are worth keeping (they are the only tests that exercise the real
-`uv` boundary at all) but their cost is now declared: the `network` marker,
+really runs `uv`, which resolves packages from PyPI in a subprocess no
+in-process stub can see: dependency installation, the resolution modes, the
+built wheel under `--no-editable`, and coverage through uv (the pinned host
+command, the generated rcfile, pytest-xdist workers measured). They are worth
+keeping (they are the only tests that exercise the real `uv` boundary at all)
+but their cost is declared: the `network` marker,
 `addopts = -m 'not network'`, a CI step of their own so an index outage names
 itself, and an explicit timeout on every run so an unreachable index fails
 rather than hangs.

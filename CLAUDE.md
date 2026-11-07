@@ -53,7 +53,7 @@ src/testudos/
 ├── coverage_cli.py   # Coverage settings, report rendering, `coverage` subcommands
 ├── runner.py         # High-level TestRunner orchestration (re-exports RunOptions/RunPlan)
 ├── plan.py           # RunOptions/RunPlan, validation, build_test_command()
-├── executor.py       # The execution engine (sequential/parallel); re-exports plan/process/cpus
+├── executor.py       # The execution engine (sequential/parallel); re-exports public plan/process/cpus names
 ├── process.py        # One subprocess to completion or timeout: process groups, bounded capture
 ├── cpus.py           # Usable CPUs, the default concurrency ceiling, xdist sizing
 ├── versions.py       # Version resolution with API caching
@@ -140,7 +140,7 @@ than in a sweeping pass.
   host. A test that reaches the network belongs in the opt-in `network` suite
   and nowhere else — the stub only covers this process, so anything that
   really runs `uv` resolves from a package index where it cannot see.
-- `pytest -m network` runs that suite (six tests exercising the real `uv`
+- `pytest -m network` runs that suite (tests exercising the real `uv`
   boundary, and one checking the canned endoflife.date response against the
   live API, which the stub steps aside for); `addopts = -m 'not network'`
   deselects it by default, and CI runs it as its own step. Every run in it

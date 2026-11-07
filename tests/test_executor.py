@@ -14,6 +14,7 @@ from testudos.coverage import (
     get_combined_coverage_path,
     get_coverage_data_path,
 )
+from testudos.cpus import _cgroup_cpu_quota
 from testudos.executor import (
     CAPTURE_HEAD_BYTES,
     CAPTURE_TAIL_BYTES,
@@ -22,7 +23,6 @@ from testudos.executor import (
     CommandValidationError,
     TestResult,
     TestStatus,
-    _cgroup_cpu_quota,
     _Outcome,
     build_test_command,
     check_uv_available,

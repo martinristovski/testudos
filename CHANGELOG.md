@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.66.5] - 2026-11-07
+
+### Removed
+- `testudos.executor` no longer re-exports the 24 private names (`_drain`,
+  `_environment_command`, `_usable_cpus`, ...) that moved to `plan`, `process`
+  and `cpus` when it was split. Nothing in testudos used them through
+  `executor`, and patching one there changed nothing, since the code that uses
+  it lives elsewhere. The public names it re-exports are unchanged. Private
+  names are not part of the stable surface.
+
+### Changed
+- `docs/STABILITY.md` sets a bar for adding to the stable surface: a need no
+  existing option, variable or key meets, one meaning across option, variable
+  and key, and a test and a README line.
+- The architecture document no longer says the network tests resolve httpx
+  (removed in 0.42.0), and the README and contributor guide no longer give a
+  test count that had gone stale.
+
 ## [0.66.4] - 2026-11-07
 
 ### Fixed
