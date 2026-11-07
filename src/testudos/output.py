@@ -10,12 +10,24 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
+from testudos import tools
 from testudos.coverage import CoverageResult
 from testudos.executor import TestResult, redact_credentials
 from testudos.python_version import version_sort_key
 from testudos.runner import RunPlan
 from testudos.versions import SupportedVersion, VersionSource
 from testudos.workspace import WorkspaceResult
+
+
+def generated_by() -> dict[str, str | None]:
+    """What produced a document: the testudos and uv versions.
+
+    A result is only as comparable as the tools behind it, and an
+    organisation bumping testudos across many repositories needs to know
+    which version wrote which result.
+    """
+    return {"testudos": tools.testudos_version(), "uv": tools.uv_version()}
+
 
 # Bumped whenever a key is removed or an existing key's meaning changes.
 # Additive fields (a new key) do not require a bump.
@@ -174,6 +186,7 @@ def build_run_result_json(
         "results": _version_results_json(results),
         "summary": _summary_json(results, wall_clock_time=wall_clock_time),
         "unpinned_dependencies": list(unpinned_dependencies or []),
+        "generated_by": generated_by(),
     }
     if version_source is not None:
         payload["version_source"] = version_source.value
@@ -247,6 +260,7 @@ def build_workspace_result_json(
         "success": success,
         "packages": packages,
         "summary": workspace_summary,
+        "generated_by": generated_by(),
     }
     if version_source is not None:
         payload["version_source"] = version_source.value
@@ -265,7 +279,12 @@ def build_error_json(message: str) -> dict[str, object]:
     Returns:
         A dict carrying ``schema``, ``success: false`` and ``error``
     """
-    return {"schema": SCHEMA_VERSION, "success": False, "error": message}
+    return {
+        "schema": SCHEMA_VERSION,
+        "success": False,
+        "error": message,
+        "generated_by": generated_by(),
+    }
 
 
 def build_dry_run_json(
@@ -314,6 +333,7 @@ def build_dry_run_json(
         "setup": plan.setup,
         "setup_timeout": plan.setup_timeout,
         "setup_commands": plan.setup_commands,
+        "generated_by": generated_by(),
     }
     if version_source is not None:
         payload["version_source"] = version_source.value

@@ -29,6 +29,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from testudos import tools
 from testudos.coverage import CoverageResult
 from testudos.executor import TestResult
 from testudos.python_version import version_sort_key
@@ -570,6 +571,7 @@ def write_summary(
     lines.append(
         f"**{passed}/{len(all_results)} passed** in {wall_clock_time:.1f}s"
         + (f" · matrix from `{version_source}`" if version_source else "")
+        + f" · testudos {tools.testudos_version()}, uv {tools.uv_version() or 'unknown'}"
     )
     lines.append("")
     header = ["Python", "Status", "Duration"]

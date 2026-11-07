@@ -3,7 +3,8 @@
     "(global)": {
       "options": [
         "--color",
-        "--debug"
+        "--debug",
+        "--version"
       ]
     },
     "coverage clean": {

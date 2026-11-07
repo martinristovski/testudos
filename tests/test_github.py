@@ -1,5 +1,6 @@
 """Tests for the GitHub Actions integration (#223)."""
 
+from importlib.metadata import version
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -144,6 +145,7 @@ class TestStepSummary:
         assert "| pkg-b | 3.12 | ❌ failed (exit 1) | – |" in text
         assert "| pkg-c | – | ❌ not run: Configuration 'timeout' has wrong type | – |" in text
         assert "| pkg-a | 90.0% (9/10 lines) | ✅ |" in text
+        assert f"· testudos {version('testudos')}, uv 0.11.0" in text
 
     def test_no_file_no_summary(self, tmp_path, monkeypatch):
         monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)

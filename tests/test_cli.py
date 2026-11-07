@@ -3252,3 +3252,13 @@ class TestResolutionFromTheCommandLine:
             app, ["run", str(temp_project), "-p", "3.12", "--resolution", "newest", "--dry-run"]
         )
         assert result.exit_code == 4
+
+
+class TestVersionOption:
+    def test_it_prints_testudos_and_uv(self):
+        from importlib.metadata import version
+
+        result = runner.invoke(app, ["--version"])
+
+        assert result.exit_code == 0, result.output
+        assert result.stdout.splitlines() == [f"testudos {version('testudos')}", "uv 0.11.0"]

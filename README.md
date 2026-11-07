@@ -539,15 +539,24 @@ SHA, and testudos and uv by version:
 test:
   runs-on: ubuntu-latest
   timeout-minutes: 60
+  permissions: { contents: read }       # the suite is code from the pull request
   env:
     TESTUDOS_DEADLINE: 55m              # stop and report inside the job's limit
   steps:
     - uses: actions/checkout@<sha>
+      with: { persist-credentials: false }   # keep the token out of .git/config
     - uses: astral-sh/setup-uv@<sha>
       with: { version: "0.13.6", enable-cache: true }
     - run: >-
-        uvx testudos@0.66.0 run --parallel --no-fail-fast --strict-versions
+        uvx --exclude-newer 2026-11-06T00:00:00Z testudos@0.66.0
+        run --parallel --no-fail-fast --strict-versions --python-preference only-managed
         --junit-xml .testudos/junit --coverage --coverage-fail-under 80
+    - uses: actions/upload-artifact@<sha>
+      if: always()                      # failed and interrupted runs most of all
+      with:
+        name: testudos-junit
+        path: .testudos/junit/
+        include-hidden-files: true
 ```
 
 The job owns everything around the run: `services:` (a database for
@@ -560,17 +569,23 @@ and can be re-run on its own:
 ```yaml
 plan:
   runs-on: ubuntu-latest
+  permissions: { contents: read }
   outputs: { matrix: "${{ steps.p.outputs.matrix }}" }
   steps:
     - uses: actions/checkout@<sha>
-      with: { fetch-depth: 0 }                 # for --changed-since
+      with: { fetch-depth: 0, persist-credentials: false }   # history for --changed-since
     - uses: astral-sh/setup-uv@<sha>
+      with: { version: "0.13.6" }
     - id: p
-      run: echo "matrix=$(uvx testudos@0.66.0 run --matrix package-version --discover --strict-versions --changed-since origin/main)" >> "$GITHUB_OUTPUT"
+      run: echo "matrix=$(uvx --exclude-newer 2026-11-06T00:00:00Z testudos@0.66.0 run --matrix package-version --discover --strict-versions --changed-since origin/main)" >> "$GITHUB_OUTPUT"
 test:
   needs: plan
   if: fromJSON(needs.plan.outputs.matrix).include[0] != null   # nothing to test
   runs-on: ubuntu-latest
+  timeout-minutes: 30
+  permissions: { contents: read }
+  env:
+    TESTUDOS_DEADLINE: 25m
   strategy:
     fail-fast: false
     matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -578,10 +593,26 @@ test:
   continue-on-error: ${{ matrix['allow-failure'] }}
   steps:
     - uses: actions/checkout@<sha>
+      with: { persist-credentials: false }
     - uses: astral-sh/setup-uv@<sha>
-      with: { enable-cache: true }
-    - run: uvx testudos@0.66.0 run ${{ matrix.path }} --python ${{ matrix.python }} --locked
+      with: { version: "0.13.6", enable-cache: true }
+    - run: >-
+        uvx --exclude-newer 2026-11-06T00:00:00Z testudos@0.66.0
+        run ${{ matrix.path }} --python ${{ matrix.python }} --locked
+        --python-preference only-managed --junit-xml .testudos/junit
+    - uses: actions/upload-artifact@<sha>
+      if: always()
+      with:
+        name: junit-${{ matrix.id }}
+        path: ${{ matrix.path }}/.testudos/junit/
+        include-hidden-files: true
 ```
+
+A test suite is code, and on a pull request it is the pull request's code: run
+it with `permissions: { contents: read }` and `persist-credentials: false`, so
+it can read neither a write token nor the one `actions/checkout` would leave in
+`.git/config`, and never under `pull_request_target`, which runs with the base
+repository's secrets.
 
 `testudos run --matrix package-version` (or `package`: one entry per package,
 with `python: all`) prints `{"include": [{"package", "path", "python", "id",
@@ -676,7 +707,9 @@ Whatever the CI system:
   setup phase keeps interpreter downloads out of it.
 - `--format json --output results.json` for a machine-readable record next to
   the readable log, and the exit code (below) to tell a failing suite from an
-  outage.
+  outage. Every JSON document says what produced it -- `"generated_by":
+  {"testudos": ..., "uv": ...}` -- and so does the step summary;
+  `testudos --version` prints both for a log.
 
 On GitHub Actions (`GITHUB_ACTIONS=true`, which the runner sets) testudos also
 writes what GitHub reads from a job:

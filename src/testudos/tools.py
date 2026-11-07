@@ -11,11 +11,15 @@ last thing this project needs.
 """
 
 import contextlib
+import functools
 import os
+import re
 import signal
 import subprocess
 import threading
 from collections.abc import Iterator, Sequence
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as distribution_version
 from types import FrameType
 
 # Generous for a `--version` call, and short enough that a tool which hangs
@@ -301,3 +305,45 @@ def tool_version(
     if proc.returncode != 0:
         return None
     return stdout.decode(errors="replace")
+
+
+def testudos_version() -> str:
+    """The installed testudos' version, or "unknown" when it is not installed."""
+    try:
+        return distribution_version("testudos")
+    except PackageNotFoundError:
+        return "unknown"
+
+
+UV_VERSION = re.compile(r"\buv (\S+)")
+
+
+@functools.cache
+def uv_version_output() -> str | None:
+    """What ``uv --version`` prints, or None when uv will not run.
+
+    Asked once per process: the pre-flight check reads it, and so does every
+    document and summary that records which uv produced a result -- including
+    the ones written while an interrupted or crashed run reports.
+    """
+    return tool_version("uv")
+
+
+def parse_uv_version(printed: str | None) -> str | None:
+    """The version in ``uv --version`` output -- "0.11.32" -- else its first line.
+
+    None when there is nothing to read: no uv, or a wrapper that printed its
+    version anywhere but stdout.
+    """
+    if printed is None:
+        return None
+    match = UV_VERSION.search(printed)
+    if match:
+        return match.group(1)
+    lines = printed.strip().splitlines()
+    return lines[0] if lines else None
+
+
+def uv_version() -> str | None:
+    """The version of the uv on PATH, as recorded with a run's results."""
+    return parse_uv_version(uv_version_output())

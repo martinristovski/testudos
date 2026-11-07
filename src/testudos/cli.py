@@ -16,7 +16,7 @@ from typing import Annotated, ParamSpec
 
 import typer
 
-from testudos import github, ui
+from testudos import github, tools, ui
 from testudos.cli_common import (
     EXIT_INTERRUPTED,
     EXIT_USAGE,
@@ -46,7 +46,10 @@ from testudos.output import (
     build_versions_json,
 )
 from testudos.runner import RunOptions, TestRunner
-from testudos.tools import HAVE_PROCESS_GROUPS, interrupt_on_termination_signals
+from testudos.tools import (
+    HAVE_PROCESS_GROUPS,
+    interrupt_on_termination_signals,
+)
 from testudos.ui import (
     configure_console,
     display_versions_table,
@@ -1423,6 +1426,15 @@ def versions(
 
 
 # Coverage subcommand group
+def _print_version(value: bool) -> None:
+    """``--version``: testudos', and the uv it would run, for a CI log to record."""
+    if not value:
+        return
+    print(f"testudos {tools.testudos_version()}")
+    print(f"uv {tools.uv_version() or 'not found'}")
+    raise typer.Exit()
+
+
 @app.callback()
 def main(
     ctx: typer.Context,
@@ -1443,6 +1455,15 @@ def main(
             show_default=False,
         ),
     ] = None,
+    version: Annotated[  # noqa: ARG001 - its eager callback acts on it and exits
+        bool,
+        typer.Option(
+            "--version",
+            help="Print the versions of testudos and of the uv it runs, and exit",
+            is_eager=True,
+            callback=_print_version,
+        ),
+    ] = False,
 ) -> None:
     """Testudos - Multi-Python version test harness.
 
