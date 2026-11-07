@@ -60,6 +60,7 @@ from testudos.output import (
     build_dry_run_json,
     build_run_result_json,
     build_workspace_result_json,
+    generated_by,
 )
 from testudos.python_version import version_sort_key
 from testudos.runner import RunOptions, RunPlan, TestRunner
@@ -901,6 +902,7 @@ def _build_multi_package_dry_run_json(
         "dry_run": True,
         "max_concurrency": multi_runner.max_concurrency(options),
         "packages": packages,
+        "generated_by": generated_by(),
     }
     # Workspace-wide: the supported-version list is fetched once for the
     # whole run, so it belongs beside the packages rather than inside each.

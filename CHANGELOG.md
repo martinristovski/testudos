@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.67.0] - 2026-11-07
+
+### Added
+- `testudos --version` prints the testudos version and the version of the uv
+  on `PATH`.
+- Every `--format json` document -- run, workspace, dry run and error -- has
+  `"generated_by": {"testudos": ..., "uv": ...}`, and the GitHub step summary's
+  headline names both versions, so results gathered across many repositories
+  say which tools produced them.
+
+### Changed
+- The README's GitHub Actions examples run the suite -- a pull request's code
+  -- with `permissions: { contents: read }` and `persist-credentials: false`,
+  warn against `pull_request_target`, keep the JUnit reports with
+  `if: always()`, pin testudos' dependencies with `--exclude-newer` as the text
+  recommends, use `--python-preference only-managed`, and give the fanned-out
+  jobs a time limit and a deadline.
+
 ## [0.66.5] - 2026-11-07
 
 ### Removed

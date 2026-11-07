@@ -68,8 +68,16 @@ not Rich's `is_terminal`: `FORCE_COLOR` and `--color` make Rich treat a pipe as
 a terminal, and a live display then wrote ten redraws a second into CI logs.
 
 In JSON mode `cli_common.fail()` also writes an error document
-(`{"schema", "success": false, "error"}`) so a consumer receives an object on
-the runs it most needs to understand, not just on the ones that worked.
+(`{"schema", "success": false, "error", "generated_by"}`) so a consumer
+receives an object on the runs it most needs to understand, not just on the
+ones that worked.
+
+Every document -- run, workspace, dry run, error -- carries `generated_by`:
+the testudos and uv versions (`tools.testudos_version()`, `tools.uv_version()`,
+the latter asked once per process), and the GitHub step summary's headline
+says the same. `testudos --version` prints both. An organisation bumping
+testudos across many repositories reads results side by side, and a result is
+only comparable with the tools that produced it.
 
 ```mermaid
 flowchart TB
@@ -853,6 +861,7 @@ shipping.
 | 2026-11 | Unknown dependencies are every package | Poetry monorepos and setuptools `dynamic` dependencies were invisible to `--changed-since`, so a shared library's consumers went untested; what cannot be read is assumed to be everything (#298). |
 | 2026-11 | A ref that cannot be compared tests everything | GitHub's own `github.event.before` is the null commit on a branch's first push, so failing on it made the documented expression fail; a full run with a warning cannot miss a change (#297). |
 | 2026-11 | A rename is both of its paths | `git diff --name-only` reports a rename's new path only, so the package a file left went untested (#296). |
+| 2026-11 | Documents say what produced them | Results from many repositories are compared side by side, across testudos and uv bumps; `generated_by`, the step summary and `--version` name both versions. |
 | 2026-11 | A run ends when `uv` exits | `uv run` waits for its command, so a process still holding the pipes afterwards is one the suite left running. Waiting for EOF turned passing suites into timeouts under `--parallel`; it is stopped instead, and named. |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 

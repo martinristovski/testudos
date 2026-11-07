@@ -298,3 +298,34 @@ class TestVersionSourceInThePayload:
         payload = build_workspace_result_json(workspace, version_source=VersionSource.CACHE)
 
         assert payload["version_source"] == "cache"
+
+
+class TestDocumentsSayWhatProducedThem:
+    """testudos' and uv's versions, so results across many repositories compare."""
+
+    def _expected(self):
+        from importlib.metadata import version
+
+        return {"testudos": version("testudos"), "uv": "0.11.0"}
+
+    def test_every_document(self, tmp_path):
+        from testudos.executor import TestResult
+        from testudos.output import (
+            build_dry_run_json,
+            build_error_json,
+            build_run_result_json,
+            build_workspace_result_json,
+        )
+        from testudos.runner import RunPlan
+        from testudos.workspace import WorkspaceResult
+
+        result = TestResult(version="3.12", success=True, return_code=0)
+        documents = [
+            build_run_result_json({"3.12": result}),
+            build_workspace_result_json(WorkspaceResult()),
+            build_error_json("broken"),
+            build_dry_run_json(RunPlan(versions=["3.12"], working_dir=tmp_path)),
+        ]
+
+        for document in documents:
+            assert document["generated_by"] == self._expected()

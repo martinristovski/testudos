@@ -260,3 +260,27 @@ class TestGroupOfOnlyNamesARealChild:
 
     def test_a_child_pid(self):
         assert group_of(os.getpgrp() + 100_000) == os.getpgrp() + 100_000
+
+
+class TestVersionsForTheRecord:
+    def test_testudos_reads_its_metadata(self):
+        from importlib.metadata import version
+
+        from testudos.tools import testudos_version
+
+        assert testudos_version() == version("testudos")
+
+    @pytest.mark.parametrize(
+        ("printed", "expected"),
+        [
+            ("uv 0.11.32 (x86_64-unknown-linux-gnu)\n", "0.11.32"),
+            ("uv 0.13.6\n", "0.13.6"),
+            ("a wrapper said this\n", "a wrapper said this"),
+            (None, None),
+        ],
+    )
+    def test_uv_is_parsed(self, printed, expected):
+        from testudos.tools import read_uv_version
+
+        with patch("testudos.tools.tool_version", return_value=printed):
+            assert read_uv_version() == expected

@@ -11,11 +11,15 @@ last thing this project needs.
 """
 
 import contextlib
+import functools
 import os
+import re
 import signal
 import subprocess
 import threading
 from collections.abc import Iterator, Sequence
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as distribution_version
 from types import FrameType
 
 # Generous for a `--version` call, and short enough that a tool which hangs
@@ -301,3 +305,33 @@ def tool_version(
     if proc.returncode != 0:
         return None
     return stdout.decode(errors="replace")
+
+
+def testudos_version() -> str:
+    """The installed testudos' version, or "unknown" when it is not installed."""
+    try:
+        return distribution_version("testudos")
+    except PackageNotFoundError:
+        return "unknown"
+
+
+_UV_VERSION = re.compile(r"\buv (\S+)")
+
+
+@functools.cache
+def uv_version() -> str | None:
+    """The version of the uv on PATH -- "0.11.32" -- or None if it will not say.
+
+    Asked once per process: it is recorded with a run's results, and a run
+    that got this far has already checked uv once.
+    """
+    return read_uv_version()
+
+
+def read_uv_version() -> str | None:
+    """:func:`uv_version`, asked afresh."""
+    printed = tool_version("uv")
+    if printed is None:
+        return None
+    match = _UV_VERSION.search(printed)
+    return match.group(1) if match else printed.strip().splitlines()[0]
