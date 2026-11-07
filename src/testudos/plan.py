@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from packaging.requirements import InvalidRequirement, Requirement
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 
 from testudos.config import (
@@ -109,6 +110,122 @@ def validate_version(version: str) -> str:
         return PythonVersion.request(version)
     except InvalidPythonVersionError as e:
         raise CommandValidationError(f"Invalid Python version '{version}': {e}") from e
+
+
+# A request that names a cycle and nothing more: "3.12", not "3.12.3", "3.13t"
+# or "pypy3.10".
+_CYCLE_REQUEST = re.compile(r"(\d+)\.(\d+)")
+
+# More patch releases than any cycle has had, to ask requires-python about.
+_PATCH_RELEASES = 40
+
+
+def python_request(version: str, requires_python: str | None) -> str:
+    """What ``--python`` asks uv for when testing ``version``.
+
+    The cycle itself, unless ``requires-python`` excludes some of its
+    releases: ``uv run --python=3.12`` takes any installed 3.12 -- Ubuntu
+    24.04's own is 3.12.3 -- and then refuses it when the project says
+    ``>=3.12.4``, failing the version's setup. Asked for
+    ``>=3.12.4,==3.12.*`` instead, uv picks a release the project admits, and
+    downloads one when none is installed. A patch release, a build variant or
+    another implementation is asked for as written.
+
+    Args:
+        version: The validated request, e.g. "3.12"
+        requires_python: The project's ``requires-python``, if it has one
+
+    Returns:
+        The value for ``--python``
+    """
+    match = _CYCLE_REQUEST.fullmatch(version)
+    if not requires_python or match is None:
+        return version
+    try:
+        specifier = SpecifierSet(requires_python)
+    except InvalidSpecifier:
+        return version
+    major, minor = match.groups()
+    releases = (f"{major}.{minor}.{patch}" for patch in range(_PATCH_RELEASES))
+    if all(specifier.contains(release) for release in releases):
+        return version
+    return f"{specifier},=={major}.{minor}.*"
+
+
+def _toml(path: Path) -> dict[str, object]:
+    try:
+        with open(path, "rb") as f:
+            return tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+
+
+def _requires_python(pyproject: dict[str, object]) -> str | None:
+    project = pyproject.get("project")
+    value = project.get("requires-python") if isinstance(project, dict) else None
+    if not isinstance(value, str):
+        return None
+    try:
+        SpecifierSet(value)
+    except InvalidSpecifier:
+        return None
+    return value
+
+
+def _uv_workspace(pyproject: dict[str, object]) -> dict[str, object] | None:
+    tool = pyproject.get("tool")
+    uv = tool.get("uv") if isinstance(tool, dict) else None
+    workspace = uv.get("workspace") if isinstance(uv, dict) else None
+    return workspace if isinstance(workspace, dict) else None
+
+
+def _glob_dirs(root: Path, patterns: object) -> set[Path]:
+    """The directories under ``root`` a workspace's member or exclude globs name."""
+    found: set[Path] = set()
+    for pattern in patterns if isinstance(patterns, list) else []:
+        if isinstance(pattern, str):
+            found |= {d.resolve() for d in root.glob(pattern) if d.is_dir()}
+    return found
+
+
+def _uv_workspace_members(working_dir: Path) -> list[Path] | None:
+    """The uv workspace a project belongs to, as its members' directories.
+
+    The nearest directory at or above the project whose pyproject.toml has
+    ``[tool.uv.workspace]``, when the project is that root or one of its
+    members. None for a project in no uv workspace.
+    """
+    working_dir = working_dir.resolve()
+    for root in (working_dir, *working_dir.parents):
+        workspace = _uv_workspace(_toml(root / "pyproject.toml"))
+        if workspace is None:
+            continue
+        members = {
+            d
+            for d in _glob_dirs(root, workspace.get("members"))
+            if (d / "pyproject.toml").is_file()
+        }
+        members = (members - _glob_dirs(root, workspace.get("exclude"))) | {root}
+        return sorted(members) if working_dir in members else None
+    return None
+
+
+def project_requires_python(working_dir: Path) -> str | None:
+    """The ``requires-python`` uv holds the project's interpreter to, or None.
+
+    The project's own -- and in a uv workspace, every member's, since uv
+    checks a member's interpreter against the whole workspace's: a sibling's
+    ``>=3.12.4`` refuses a 3.12.3 for a member that says ``>=3.11``. Joined
+    with commas, which intersects them. A missing or malformed one is left
+    out: version resolution reports it, and a plan built for named versions
+    does not need it.
+
+    Never raises.
+    """
+    members = _uv_workspace_members(working_dir) or [working_dir]
+    found = [_requires_python(_toml(member / "pyproject.toml")) for member in members]
+    specifiers = list(dict.fromkeys(spec for spec in found if spec))
+    return ",".join(specifiers) or None
 
 
 def validate_test_command(command: str) -> list[str]:
@@ -671,6 +788,8 @@ class RunPlan:
         editable: Whether the project is installed editable (imported from
             the source tree) or as a built wheel, so packaging mistakes --
             a module the wheel leaves out, missing data files -- fail the run
+        requires_python: The project's ``requires-python``, which narrows
+            what ``--python`` asks uv for (see :func:`python_request`)
         command_args: The argv list that will be executed, per version
         commands: Shell-quoted rendering of ``command_args``, for display
         setup_commands: Shell-quoted setup commands, per version, when
@@ -709,6 +828,7 @@ class RunPlan:
     resolution: str = "locked"
     no_sources: bool = False
     editable: bool = True
+    requires_python: str | None = None
     command_args: list[list[str]] = field(init=False, default_factory=list)
     commands: list[str] = field(init=False, default_factory=list)
     setup_commands: list[str] = field(init=False, default_factory=list)
@@ -910,6 +1030,7 @@ class RunPlan:
                 prerelease_cycles,
             ),
             deadline_at=options.deadline_at,
+            requires_python=project_requires_python(working_dir),
         )
         if resolve_flag(options.require_pinned, config.require_pinned):
             unpinned = plan.unpinned_dependencies
@@ -1019,7 +1140,7 @@ def _environment_command(plan: RunPlan, version: str) -> tuple[list[str], list[s
         "uv",
         "run",
         "--isolated",
-        f"--python={validated_version}",
+        f"--python={python_request(validated_version, plan.requires_python)}",
     ]
 
     # Which interpreter satisfies --python. By default uv takes a system

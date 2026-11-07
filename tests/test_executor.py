@@ -39,6 +39,7 @@ from testudos.executor import (
     validate_test_command,
     validate_test_dependency,
 )
+from testudos.plan import python_request
 from testudos.runner import RunOptions, RunPlan
 
 
@@ -1991,6 +1992,92 @@ class TestSetupPlanning:
     )
     def test_the_probe_output_is_parsed(self, stdout, expected):
         assert testudos_executor._probed_python(stdout) == expected
+
+
+class TestAPatchFloorNarrowsThePythonRequest:
+    """``--python=3.12`` takes any installed 3.12, which a patch floor can refuse.
+
+    Ubuntu 24.04 -- ``ubuntu-latest`` -- ships 3.12.3, so ``>=3.12.4`` failed
+    every 3.12 setup there: uv found 3.12.3, then refused it.
+    """
+
+    @pytest.mark.parametrize(
+        ("version", "requires", "expected"),
+        [
+            ("3.12", ">=3.12.4", ">=3.12.4,==3.12.*"),
+            ("3.13", ">=3.12.4", "3.13"),
+            ("3.12", ">=3.11", "3.12"),
+            ("3.12", ">=3.11,!=3.12.5", "!=3.12.5,>=3.11,==3.12.*"),
+            ("3.12", None, "3.12"),
+            ("3.12", "not a specifier", "3.12"),
+            # Asked for as written.
+            ("3.12.3", ">=3.12.4", "3.12.3"),
+            ("3.13t", ">=3.13.2", "3.13t"),
+            ("pypy3.10", ">=3.10.4", "pypy3.10"),
+        ],
+    )
+    def test_the_request(self, version, requires, expected):
+        assert python_request(version, requires) == expected
+
+    def test_the_plan_reads_requires_python(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "p"\nrequires-python = ">=3.12.4"\n'
+        )
+
+        plan = RunPlan.from_options(
+            ["3.12", "3.13"], tmp_path, TestudosConfig(), RunOptions(setup=True)
+        )
+
+        assert "--python=>=3.12.4,==3.12.*" in plan.command_for("3.12")
+        assert "--python=>=3.12.4,==3.12.*" in plan.setup_command_for("3.12")
+        assert "--python=3.13" in plan.command_for("3.13")
+        assert "'--python=>=3.12.4,==3.12.*'" in plan.commands[0]
+
+    @staticmethod
+    def _uv_workspace(root, members, exclude=()):
+        root.joinpath("pyproject.toml").write_text(
+            f"[tool.uv.workspace]\nmembers = {list(members)!r}\nexclude = {list(exclude)!r}\n"
+        )
+        floors = {"a": ">=3.11", "b": ">=3.12.4", "c": ">=3.13.9"}
+        for name, floor in floors.items():
+            (root / name).mkdir()
+            (root / name / "pyproject.toml").write_text(
+                f'[project]\nname = "{name}"\nrequires-python = "{floor}"\n'
+            )
+
+    def test_a_uv_workspace_narrows_by_every_member(self, tmp_path):
+        """uv checks a member's interpreter against the whole workspace's."""
+        self._uv_workspace(tmp_path, ["a", "b"])
+
+        plan = RunPlan.from_options(["3.12"], tmp_path / "a", TestudosConfig(), RunOptions())
+        python = next(a for a in plan.command_for("3.12") if a.startswith("--python="))
+
+        assert ">=3.12.4" in python and ">=3.11" in python and python.endswith(",==3.12.*")
+
+    def test_an_excluded_directory_is_not_a_member(self, tmp_path):
+        self._uv_workspace(tmp_path, ["*"], exclude=["b", "c"])
+
+        plan = RunPlan.from_options(["3.12"], tmp_path / "a", TestudosConfig(), RunOptions())
+
+        assert plan.requires_python == ">=3.11"
+        assert "--python=3.12" in plan.command_for("3.12")
+
+    def test_a_testudos_workspace_is_not_uvs(self, tmp_path):
+        """Only uv validates interpreters against its siblings."""
+        self._uv_workspace(tmp_path, ["a", "b"])
+        tmp_path.joinpath("pyproject.toml").write_text(
+            '[tool.testudos.workspace]\nmembers = ["a", "b"]\n'
+        )
+
+        plan = RunPlan.from_options(["3.12"], tmp_path / "a", TestudosConfig(), RunOptions())
+
+        assert plan.requires_python == ">=3.11"
+
+    def test_no_pyproject_asks_for_the_cycle(self, tmp_path):
+        plan = RunPlan.from_options(["3.12"], tmp_path, TestudosConfig(), RunOptions())
+
+        assert plan.requires_python is None
+        assert "--python=3.12" in plan.command_for("3.12")
 
 
 class TestCredentialsAreNeverRendered:
