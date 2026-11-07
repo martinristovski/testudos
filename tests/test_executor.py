@@ -2155,7 +2155,7 @@ class TestXdistIsSizedToTheConcurrency:
         )
         seen: list[str] = []
 
-        async def fake_process(cmd, cwd, timeout, *, env=None):
+        async def fake_process(cmd, cwd, timeout, *, env=None, deadline=None):
             seen.append((env or {}).get(XDIST_WORKERS_ENV, ""))
             from testudos.executor import _Outcome
 

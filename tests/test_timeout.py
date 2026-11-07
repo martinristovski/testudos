@@ -31,7 +31,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -43,6 +43,7 @@ from testudos.executor import (
     run_tests_sequential,
     run_tests_sequential_async,
 )
+from testudos.process import LEFTOVER_GRACE
 from testudos.runner import RunPlan
 from testudos.tools import interrupt_on_termination_signals
 
@@ -292,6 +293,8 @@ class TestWhatTheSuiteLeftBehind:
         assert result.return_code == 0
         assert result.stray_processes is True
         assert elapsed < self.PROMPTLY, f"waited {elapsed:.1f}s for the leftover process"
+        # The suite's time, not the cleanup's: uv exited at once.
+        assert result.duration is not None and result.duration < LEFTOVER_GRACE
         assert_tree_is_dead(marker)
 
     @pytest.mark.parametrize("capture", [True, False], ids=["captured", "streamed"])
@@ -327,6 +330,24 @@ class TestWhatTheSuiteLeftBehind:
 
         for result in results.values():
             self._check(result, marker, time.monotonic() - start)
+
+    @pytest.mark.parametrize("path", ["sync", "async"])
+    def test_the_deadline_bounds_the_cleanup(self, tmp_path: Path, stub_uv: StubFactory, path: str):
+        """Cleanup comes after the timeout stops counting; the deadline still holds."""
+        marker = stub_uv(UV_EXITS)
+        plan = RunPlan(versions=["3.12"], working_dir=tmp_path, timeout=self.LONG_TIMEOUT)
+        plan.deadline_at = time.monotonic() + 0.5
+
+        start = time.monotonic()
+        if path == "sync":
+            result = run_single_test(plan, "3.12", capture_output=True)
+        else:
+            result = asyncio.run(asyncio.wait_for(run_single_test_async(plan, "3.12"), 30))
+        elapsed = time.monotonic() - start
+
+        assert result.success is True and result.stray_processes is True
+        assert elapsed < LEFTOVER_GRACE, f"cleanup ran {elapsed:.1f}s past the deadline"
+        assert_tree_is_dead(marker)
 
     def test_the_exit_code_is_uvs(self, tmp_path: Path, stub_uv: StubFactory):
         stub_uv("#!/bin/sh\n( sleep {lifetime} ) &\nexit 3\n")
@@ -392,6 +413,39 @@ class TestWhatTheSuiteLeftBehind:
         assert "stray_processes" not in payload["results"]["3.13"]  # type: ignore[operator]
         assert warn.call_count == 1
         assert "Python 3.12 left processes running" in warn.call_args.args[0]
+
+
+class TestTheCleanupIsCareful:
+    async def test_a_run_that_exited_is_not_a_timeout(self):
+        """Output closed and uv exited, but the clock is past the timeout by the
+        time anyone looks: still a finished run."""
+        from testudos.process import CappedBuffer, _communicate_into
+
+        stdout, stderr = asyncio.StreamReader(), asyncio.StreamReader()
+        stdout.feed_data(b"1 passed\n")
+        stdout.feed_eof()
+        stderr.feed_eof()
+        proc = MagicMock(stdout=stdout, stderr=stderr, returncode=0)
+        out = CappedBuffer()
+
+        stray, _ = await _communicate_into(proc, out, CappedBuffer(), timeout=0)
+
+        assert stray is False
+        assert out.text() == "1 passed\n"
+        proc.wait.assert_not_called()
+
+    def test_a_group_seen_empty_is_not_killed(self):
+        """Once its last member is gone the id may belong to someone else."""
+        from testudos import process
+
+        alive = iter([True, False, False])
+        with (
+            patch.object(process, "group_alive", side_effect=lambda _pgid: next(alive)),
+            patch.object(process, "signal_group") as signalled,
+        ):
+            assert process._stop_leftovers(4242) is True
+
+        assert [c.args[1] for c in signalled.call_args_list] == [signal.SIGTERM]
 
 
 class TestTimeoutKeepsWhatWasPrinted:
