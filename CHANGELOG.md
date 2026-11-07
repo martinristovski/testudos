@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.66.4] - 2026-11-07
+
+### Fixed
+- A large uv workspace no longer spends most of a minute planning before its
+  first test. Every member shares the root's `uv.lock`, and it was parsed
+  again for each package, more than once, to find which test dependencies it
+  pins: fifty packages against a 5.4 MB lock took 58 s to plan, and take 0.7 s
+  now. Each lockfile is read once per modification time and size.
+
 ## [0.66.3] - 2026-11-07
 
 ### Fixed

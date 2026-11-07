@@ -2123,6 +2123,48 @@ class TestIndexOptionsHaveOneBuilder:
         assert config_uv_options(config) == ["--no-index", "--find-links", "/wheels"]
 
 
+class TestTheLockIsReadOncePerVersion:
+    """Every workspace member shares the root's uv.lock; parsing a large one
+    per package, more than once, cost about a minute before a run started."""
+
+    LOCK = '[[package]]\nname = "Pytest"\nversion = "8.0.0"\n'
+
+    def test_it_is_parsed_once(self, tmp_path):
+        import tomllib
+
+        from testudos.plan import locked_names
+
+        (tmp_path / "uv.lock").write_text(self.LOCK)
+        with patch("testudos.plan.tomllib.load", wraps=tomllib.load) as load:
+            first = locked_names(tmp_path)
+            second = locked_names(tmp_path)
+
+        assert first == second == frozenset({"pytest"})
+        assert load.call_count == 1
+
+    def test_a_changed_lock_is_read_again(self, tmp_path):
+        import os
+
+        from testudos.plan import locked_names
+
+        lock = tmp_path / "uv.lock"
+        lock.write_text(self.LOCK)
+        assert locked_names(tmp_path) == frozenset({"pytest"})
+
+        lock.write_text('[[package]]\nname = "pluggy"\nversion = "1.0.0"\n')
+        stat = lock.stat()
+        os.utime(lock, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
+
+        assert locked_names(tmp_path) == frozenset({"pluggy"})
+
+    def test_an_unreadable_lock_is_none(self, tmp_path):
+        from testudos.plan import locked_names
+
+        (tmp_path / "uv.lock").write_text("not = [toml")
+
+        assert locked_names(tmp_path) == frozenset()
+
+
 class TestCredentialsAreNeverRendered:
     """An index URL's credentials stay out of every rendering (#252)."""
 
