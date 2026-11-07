@@ -497,8 +497,11 @@ def run_workspace(request: WorkspaceRequest) -> None:
         results = next(iter(workspace_result.package_results.values())).results
         print_warning("Interrupted: reporting the versions that finished")
     # A cancelled CI job's SIGTERM follows its SIGINT within seconds; held off
-    # while the results are written, or it would throw them away.
-    with ignoring_termination_signals() if interrupted else contextlib.nullcontext():
+    # while the results are written, or it would throw them away. An interrupt
+    # during coverage reporting holds it off from then on.
+    with contextlib.ExitStack() as reporting:
+        if interrupted:
+            reporting.enter_context(ignoring_termination_signals())
         wall_clock_time = time.monotonic() - start_time
 
         if not stdout_json:
@@ -519,35 +522,45 @@ def run_workspace(request: WorkspaceRequest) -> None:
         package_coverage_results: dict[str, CoverageResult] = {}
         if any_coverage and not stdout_json and not interrupted:
             print_info("" if single else "\n[bold]Coverage Reports:[/bold]")
-        for pkg_name, pkg_result in workspace_result.package_results.items():
-            settings = package_coverage[pkg_name]
-            # A package that could not be planned never ran and has no data.
-            if not settings.enabled or pkg_result.errored or interrupted:
-                continue
-            if not single and not stdout_json:
-                print_info(f"\n[cyan]{escape(pkg_name)}:[/cyan]")
-            problem = run_config_problem(pkg_result.package.path)
-            if problem is not None:
-                print_warning(
-                    f"{'' if single else f'{pkg_name}: '}The project's coverage configuration "
-                    f"could not be read ({problem}), so the run measured with coverage's "
-                    "defaults plus subprocess measurement: its plugins, concurrency and "
-                    "other [run] settings were not applied"
+        # Coverage is the slow part of reporting -- combine and a report per
+        # format, per package -- so an interrupt here is caught like one during
+        # the tests: what was reported is kept, and the JUnit reports, summary
+        # and JSON below are still written.
+        try:
+            for pkg_name, pkg_result in workspace_result.package_results.items():
+                settings = package_coverage[pkg_name]
+                # A package that could not be planned never ran and has no data.
+                if not settings.enabled or pkg_result.errored or interrupted:
+                    continue
+                if not single and not stdout_json:
+                    print_info(f"\n[cyan]{escape(pkg_name)}:[/cyan]")
+                problem = run_config_problem(pkg_result.package.path)
+                if problem is not None:
+                    print_warning(
+                        f"{'' if single else f'{pkg_name}: '}The project's coverage configuration "
+                        f"could not be read ({problem}), so the run measured with coverage's "
+                        "defaults plus subprocess measurement: its plugins, concurrency and "
+                        "other [run] settings were not applied"
+                    )
+                package_plan = planned.get(pkg_name)
+                coverage_result = handle_coverage_reporting(
+                    pkg_result.package.path,
+                    # Only the versions that ran: a fail-fast skip measured nothing.
+                    executed_versions(pkg_result.results),
+                    settings.report_formats,
+                    settings.fail_under,
+                    settings.combine,
+                    quiet=stdout_json,
+                    uv_options=package_plan.host_uv_options if package_plan is not None else (),
+                    deadline_at=options.deadline_at,
                 )
-            package_plan = planned.get(pkg_name)
-            coverage_result = handle_coverage_reporting(
-                pkg_result.package.path,
-                # Only the versions that ran: a fail-fast skip measured nothing.
-                executed_versions(pkg_result.results),
-                settings.report_formats,
-                settings.fail_under,
-                settings.combine,
-                quiet=stdout_json,
-                uv_options=package_plan.host_uv_options if package_plan is not None else (),
-            )
-            package_coverage_results[pkg_name] = coverage_result
-            if not coverage_result.success:
-                coverage_failed = True
+                package_coverage_results[pkg_name] = coverage_result
+                if not coverage_result.success:
+                    coverage_failed = True
+        except KeyboardInterrupt:
+            interrupted = True
+            reporting.enter_context(ignoring_termination_signals())
+            print_warning("Interrupted while reporting coverage: reporting the results without it")
 
         # A JUnit report for every version that ran or was meant to: pytest wrote
         # its own where it could, and testudos fills in the rest.
@@ -589,9 +602,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
         for pkg_name, coverage_result in package_coverage_results.items():
             github.annotate_coverage(coverage_result, None if single else pkg_name)
         if interrupted:
-            github.annotate(
-                "error", "Interrupted", "The run was stopped before every version finished"
-            )
+            github.annotate("error", "Interrupted", "The run was stopped before it finished")
         github.annotate_failed_tests(failed)
         github.write_summary(
             {name: p.results for name, p in workspace_result.package_results.items()},

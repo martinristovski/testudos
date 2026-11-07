@@ -18,6 +18,7 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
 from testudos.config import ConfigValidationError, change_rules, workspace_table
+from testudos.coverage import STATE_DIR
 from testudos.python_version import version_sort_key
 from testudos.ui import print_debug
 
@@ -600,7 +601,9 @@ def _changed_files(root: Path, ref: str) -> list[Path]:
         raise _IncomparableRefError(str(e)) from e
     names = _git(root, "diff", "--name-only", "--no-renames", base).splitlines()
     names += _git(root, "ls-files", "--others", "--exclude-standard").splitlines()
-    return [(root / name).resolve() for name in names if name]
+    # testudos' own output is never a change to a package -- one written
+    # before .testudos/ ignored itself, or tracked by mistake, included.
+    return [(root / name).resolve() for name in names if name and STATE_DIR not in name.split("/")]
 
 
 def glob_regex(pattern: str) -> re.Pattern[str]:

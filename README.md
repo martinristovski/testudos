@@ -342,7 +342,11 @@ lines; they do not turn the live table on.
 version: `90`, `90s`, `50m`, `1h30m`. When it passes, versions not yet started
 are recorded as skipped, running ones are stopped the way a timeout stops them,
 and the results are reported as usual -- set it a few minutes inside a CI job's
-own limit, which kills the job with nothing written.
+own limit, which kills the job with nothing written. Coverage reporting counts
+against it too: if the deadline passes while coverage is being combined, that
+package's coverage fails (a threshold nobody checked has not passed), and the
+JUnit reports, step summary and JSON are still written. An interrupt while
+coverage is reported works the same way, and exits 2.
 
 A version is over when its tests are. A process the suite started and never
 stopped -- a server a fixture left running -- is stopped once the tests have
@@ -358,6 +362,8 @@ Before its tests, each version has a **setup** phase: the same `uv run`, with a
 one-line probe in place of the suite. It downloads the interpreter if needed
 and installs the environment into uv's cache, under its own timeout, so
 `--timeout` measures the tests and a slow first install never eats into it.
+The tests then run `uv run --offline`, from that cache: they reach no index,
+and get none of uv's index credentials (see [Private indexes](#private-indexes)).
 The probe also reports the exact interpreter, shown in the results as
 `3.12 (3.12.11)` and in JSON as `"python"` -- which patch release a cycle
 resolves to depends on the machine. When uv cannot provide the interpreter or
@@ -439,7 +445,9 @@ testudos run --no-coverage                               # override a configured
 ```
 
 Formats: `term`, `term-missing`, `html`, `xml`, `json`, `lcov`. Data lands in
-`.testudos/coverage/`. Without `--coverage-source` (or `coverage-source` in
+`.testudos/coverage/`. `.testudos/` holds what a run writes and ignores itself,
+with a `.gitignore` of its own, so it stays out of `git status` and of
+`--changed-since`. Without `--coverage-source` (or `coverage-source` in
 config), what to measure is read from the project: the packages your build
 backend declares, else `src/`, else the importable packages at the project
 root. A source that does not exist stops the run before any test starts, since
@@ -513,10 +521,22 @@ and report -- so with `--coverage` nothing goes to PyPI behind your back. The
 
 Keep credentials out of the URLs. uv reads them from the environment for an
 index the project names in `[[tool.uv.index]]` (`UV_INDEX_<NAME>_USERNAME`,
-`UV_INDEX_<NAME>_PASSWORD`), from `.netrc`, or from a keyring, and testudos
-passes the environment through. A URL with credentials in it still works, but
-anywhere testudos renders a command or a URL -- `--dry-run`, the JSON
+`UV_INDEX_<NAME>_PASSWORD`), from `.netrc`, or from a keyring, and the setup
+phase gets the environment as it is. A URL with credentials in it still works,
+but anywhere testudos renders a command or a URL -- `--dry-run`, the JSON
 document, error messages -- its userinfo is written `****`.
+
+The suite never sees those variables. After setup, the tests run with `uv run
+--offline` from what setup put in uv's cache, so uv needs no credentials, and
+testudos leaves `UV_INDEX_<NAME>_USERNAME`, `UV_INDEX_<NAME>_PASSWORD` and
+`UV_PUBLISH_*` out of the test process's environment. On a pull request the
+suite and its plugins are the pull request's code, and a token that can read a
+private index can often publish to it. What this does not cover: credentials
+written into a URL (uv's cache is keyed on the whole URL, so they stay), and
+`.netrc` or a keyring, which any process can read. A suite that needs a
+credential itself gets it under a name of its own (`TEST_INDEX_TOKEN`). With
+`--no-setup` the tests build their own environment, online and with the
+credentials.
 
 ### Colour
 
@@ -653,8 +673,8 @@ env:
   TESTUDOS_FAIL_FAST: "0"                                # one run reports every failing version
   TESTUDOS_JUNIT_XML: .testudos/junit                    # per-test annotations, and the reports
   TESTUDOS_DEADLINE: 55m                                 # inside timeout-minutes: 60
-  UV_INDEX_INTERNAL_USERNAME: ${{ secrets.INDEX_USER }}  # credentials via env, never in URLs
-  UV_INDEX_INTERNAL_PASSWORD: ${{ secrets.INDEX_TOKEN }}
+  UV_INDEX_INTERNAL_USERNAME: ${{ secrets.INDEX_USER }}  # credentials via env, never in URLs:
+  UV_INDEX_INTERNAL_PASSWORD: ${{ secrets.INDEX_TOKEN }} # setup uses them, the suite never sees them
 ```
 
 What each line buys, and the rest of the baseline:

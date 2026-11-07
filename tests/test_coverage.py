@@ -1,6 +1,8 @@
 """Tests for coverage collection and aggregation."""
 
+import asyncio
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -1225,3 +1227,152 @@ class TestAnUnreadProjectConfigIsReported:
         from testudos import coverage
 
         assert coverage.run_config_problem(tmp_path) is None
+
+
+class TestHostCoverageCommandsAreBounded:
+    """A host coverage command is stopped, tree and all, on a timeout or a cancel."""
+
+    @staticmethod
+    def _tree(tmp_path):
+        """A command whose child outlives it unless its group is signalled."""
+        pid_file = tmp_path / "grandchild.pid"
+        return ["sh", "-c", f"sleep 30 & echo $! > {pid_file}; wait"], pid_file
+
+    @staticmethod
+    def _dead(pid_file) -> bool:
+        import os
+        import time
+
+        pid = int(pid_file.read_text())
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            time.sleep(0.05)
+        return False
+
+    async def test_a_timeout_stops_the_tree(self, tmp_path):
+        import time
+
+        from testudos.coverage import _run_coverage
+
+        argv, pid_file = self._tree(tmp_path)
+        start = time.monotonic()
+        with pytest.raises(TimeoutError):
+            await _run_coverage(argv, tmp_path, timeout=0.5)
+
+        assert time.monotonic() - start < 5
+        assert self._dead(pid_file)
+
+    async def test_a_cancellation_stops_the_tree(self, tmp_path):
+        from testudos.coverage import _run_coverage
+
+        argv, pid_file = self._tree(tmp_path)
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(_run_coverage(argv, tmp_path, timeout=60), timeout=0.5)
+
+        assert self._dead(pid_file)
+
+    async def test_a_combine_that_times_out_is_a_failure(self, tmp_path, monkeypatch):
+        from testudos import coverage
+
+        async def hang(*_args, **_kwargs):
+            raise TimeoutError
+
+        monkeypatch.setattr(coverage, "_run_coverage", hang)
+        data = tmp_path / ".coverage.3.12"
+        data.write_text("")
+
+        result = await coverage.run_coverage_combine(tmp_path, [data])
+
+        assert not result.success
+        assert "timed out" in (result.error or "")
+
+    def test_the_runs_deadline_stops_reporting(self, tmp_path, monkeypatch):
+        import time
+
+        from testudos import coverage_cli
+
+        async def slow(*_args, **_kwargs):
+            await asyncio.sleep(30)
+
+        monkeypatch.setattr(coverage_cli, "handle_coverage_reporting_async", slow)
+        start = time.monotonic()
+
+        result = coverage_cli.handle_coverage_reporting(
+            tmp_path, ["3.12"], ["term"], None, True, deadline_at=time.monotonic() + 0.3
+        )
+
+        assert time.monotonic() - start < 5
+        assert not result.success
+        assert result.error == coverage_cli.COVERAGE_DEADLINE_MESSAGE
+
+    def test_a_passed_deadline_reports_nothing(self, tmp_path, monkeypatch):
+        import time
+
+        from testudos import coverage_cli
+
+        called = []
+        monkeypatch.setattr(
+            coverage_cli, "handle_coverage_reporting_async", lambda *a, **k: called.append(a)
+        )
+
+        result = coverage_cli.handle_coverage_reporting(
+            tmp_path, ["3.12"], ["term"], None, True, deadline_at=time.monotonic() - 1
+        )
+
+        assert not result.success and not called
+
+
+class TestTheStateDirectoryIgnoresItself:
+    """.testudos/ is run output: never in `git status`, never committed."""
+
+    def test_creating_it_writes_a_gitignore(self, tmp_path):
+        from testudos.coverage import ensure_coverage_dir
+
+        ensure_coverage_dir(tmp_path)
+
+        assert (tmp_path / ".testudos" / ".gitignore").read_text().splitlines()[-1] == "*"
+
+    def test_an_existing_gitignore_is_left_alone(self, tmp_path):
+        from testudos.coverage import ensure_state_dir
+
+        (tmp_path / ".testudos").mkdir()
+        (tmp_path / ".testudos" / ".gitignore").write_text("mine\n")
+
+        ensure_state_dir(tmp_path)
+
+        assert (tmp_path / ".testudos" / ".gitignore").read_text() == "mine\n"
+
+    @pytest.mark.parametrize(
+        ("report", "ignored"),
+        [
+            ("pkg/.testudos/junit/3.12.xml", "pkg/.testudos"),
+            (".testudos/junit/libs-core/3.12.xml", ".testudos"),
+            ("reports/3.12.xml", None),
+        ],
+    )
+    def test_output_inside_it_marks_it(self, tmp_path, report, ignored):
+        from testudos.coverage import ignore_state_dir_of
+
+        ignore_state_dir_of(tmp_path / report)
+
+        found = sorted(p.parent.relative_to(tmp_path) for p in tmp_path.rglob(".gitignore"))
+        assert found == ([Path(ignored)] if ignored else [])
+
+    @pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+    def test_git_does_not_see_it(self, tmp_path):
+        from testudos.coverage import ensure_coverage_dir
+
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+        (ensure_coverage_dir(tmp_path) / ".coverage.3.12").write_text("")
+
+        status = subprocess.run(
+            ["git", "-C", str(tmp_path), "status", "--porcelain", "--untracked-files=all"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert status.stdout == ""

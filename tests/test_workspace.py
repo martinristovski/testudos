@@ -652,6 +652,17 @@ class TestChangedPackages:
         assert {p.name for p in affected} == {"core", "web", "edge"}
         assert [p.name for p in rest] == ["api"]
 
+    def test_testudos_own_output_is_not_a_change(self, mono):
+        """A run's .testudos/ -- even one older releases left unignored -- tests nothing."""
+        root, pkgs = mono
+        for where in (root, pkgs["core"]):
+            (where / ".testudos" / "junit").mkdir(parents=True)
+            (where / ".testudos" / "junit" / "3.12.xml").write_text("<testsuites/>")
+
+        affected, rest = changed_packages(list(pkgs.values()), "main")
+
+        assert affected == [] and len(rest) == 4
+
     def test_a_leaf_change_is_only_the_leaf(self, mono):
         root, pkgs = mono
         (pkgs["api"] / "pyproject.toml").write_text('[project]\nname = "api"\nversion = "0.2"\n')

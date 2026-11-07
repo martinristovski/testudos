@@ -33,8 +33,44 @@ from testudos.tools import (
     tool_available,
 )
 
+# Where a run writes inside a project: coverage data, and JUnit reports by
+# convention. It ignores itself, as .pytest_cache and .mypy_cache do, so it
+# never shows in `git status`, is never committed, and is never a change
+# --changed-since sees.
+STATE_DIR = ".testudos"
+
 # Default directory for coverage data storage
-COVERAGE_DIR = ".testudos/coverage"
+COVERAGE_DIR = f"{STATE_DIR}/coverage"
+
+_STATE_DIR_GITIGNORE = "# Written by testudos: run output, not source.\n*\n"
+
+
+def ensure_state_dir(working_dir: Path) -> Path:
+    """Create ``working_dir``'s ``.testudos/``, ignoring itself, and return it.
+
+    The ``.gitignore`` is written once and left alone after that. One that
+    cannot be written is not worth failing a run over.
+    """
+    state = working_dir / STATE_DIR
+    state.mkdir(parents=True, exist_ok=True)
+    ignore = state / ".gitignore"
+    if not ignore.exists():
+        with contextlib.suppress(OSError):
+            ignore.write_text(_STATE_DIR_GITIGNORE)
+    return state
+
+
+def ignore_state_dir_of(path: Path) -> None:
+    """Make the ``.testudos/`` that ``path`` lies under ignore itself, if any.
+
+    For output whose location is the user's choice -- ``--junit-xml``,
+    ``--output`` -- and that is usually, but not always, inside it.
+    """
+    for parent in path.absolute().parents:
+        if parent.name == STATE_DIR:
+            ensure_state_dir(parent.parent)
+            return
+
 
 # coverage's exit code for "the report was written, but the total is below
 # the fail_under configured in the *project's* own coverage settings". It is
@@ -385,6 +421,7 @@ def ensure_coverage_dir(working_dir: Path) -> Path:
     Returns:
         Path to the coverage data directory
     """
+    ensure_state_dir(working_dir)
     coverage_dir = working_dir / COVERAGE_DIR
     coverage_dir.mkdir(parents=True, exist_ok=True)
     return coverage_dir
@@ -632,6 +669,49 @@ async def write_run_config_async(
     )
 
 
+# How long one coverage command on the host -- combine, a report -- may take
+# before it is stopped. Generous: combining a large suite's data takes
+# seconds, and uv resolving coverage from a slow index takes longer still.
+# A run's --deadline bounds the whole reporting phase on top of this.
+COVERAGE_COMMAND_TIMEOUT = 600.0
+
+
+async def _run_coverage(
+    argv: Sequence[str], cwd: Path, timeout: float = COVERAGE_COMMAND_TIMEOUT
+) -> tuple[int, bytes, bytes]:
+    """Run one host-side coverage command to completion, or stop it.
+
+    In its own process group, like the rcfile reader: a timeout, or a
+    cancellation -- Ctrl-C, the run's deadline -- stops it and the
+    interpreter ``uv tool run`` started under it, rather than leaving them
+    writing to the coverage directory.
+
+    Returns:
+        The exit code, stdout and stderr
+
+    Raises:
+        FileNotFoundError: If uv is not installed
+        TimeoutError: If it ran past ``timeout``; it has been stopped
+    """
+    proc = await asyncio.create_subprocess_exec(
+        *argv,
+        cwd=cwd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        start_new_session=START_NEW_SESSION,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except (TimeoutError, asyncio.CancelledError):
+        await _kill_tree(proc)
+        raise
+    return (proc.returncode if proc.returncode is not None else -1), stdout, stderr
+
+
+def _timed_out(what: str) -> str:
+    return f"{what} timed out after {COVERAGE_COMMAND_TIMEOUT:g}s and was stopped"
+
+
 async def _kill_tree(proc: asyncio.subprocess.Process) -> None:
     """SIGKILL a process and its group, and reap it, within a bound."""
     pgid = group_of(proc.pid)
@@ -745,25 +825,23 @@ async def run_coverage_combine(
         combined_path.unlink()
 
     try:
-        # Run coverage combine
-        proc = await asyncio.create_subprocess_exec(
-            *coverage_command(uv_options),
-            "combine",
-            *(["--keep"] if keep else []),
-            *([f"--rcfile={rcfile}"] if rcfile is not None else []),
-            f"--data-file={combined_path}",
-            *[str(f) for f in existing_files],
-            cwd=working_dir,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+        returncode, stdout, stderr = await _run_coverage(
+            [
+                *coverage_command(uv_options),
+                "combine",
+                *(["--keep"] if keep else []),
+                *([f"--rcfile={rcfile}"] if rcfile is not None else []),
+                f"--data-file={combined_path}",
+                *[str(f) for f in existing_files],
+            ],
+            working_dir,
         )
-        stdout, stderr = await proc.communicate()
         # Both streams: combine reports a skipped input on stdout and warns
         # about it on stderr, and a failure with `disable_warnings` set has
         # nothing on stderr at all.
         output = "\n".join(part for part in (stdout.decode(), stderr.decode()) if part)
 
-        if proc.returncode != 0:
+        if returncode != 0:
             reported = output.strip() or "Unknown error"
             return CoverageResult(
                 success=False,
@@ -787,6 +865,8 @@ async def run_coverage_combine(
             data_file=combined_path,
         )
 
+    except TimeoutError:
+        return CoverageResult(success=False, error=_timed_out("coverage combine"))
     except FileNotFoundError:
         return CoverageResult(
             success=False,
@@ -928,15 +1008,9 @@ async def _generate_single_report(
     cmd.extend([f"--data-file={data_file}"])
 
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            cwd=working_dir,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await proc.communicate()
+        returncode, stdout, stderr = await _run_coverage(cmd, working_dir)
 
-        if proc.returncode not in (0, THRESHOLD_NOT_MET):
+        if returncode not in (0, THRESHOLD_NOT_MET):
             error_msg = stderr.decode() if stderr else stdout.decode()
             return CoverageResult(
                 success=False,
@@ -951,6 +1025,8 @@ async def _generate_single_report(
             terminal_report=stdout.decode() if fmt in ("term", "term-missing") else None,
         )
 
+    except TimeoutError:
+        return CoverageResult(success=False, error=_timed_out(f"The {fmt} report"))
     except FileNotFoundError:
         return CoverageResult(
             success=False,
@@ -986,21 +1062,14 @@ async def _get_coverage_summary(
         CoverageSummary or None if failed
     """
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *coverage_command(uv_options),
-            "json",
-            f"--data-file={data_file}",
-            "-o",
-            "-",  # Output to stdout
-            cwd=working_dir,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+        returncode, stdout, _ = await _run_coverage(
+            [*coverage_command(uv_options), "json", f"--data-file={data_file}", "-o", "-"],
+            working_dir,
         )
-        stdout, stderr = await proc.communicate()
 
         # Exit 2 is "the report was written, the project's own fail_under was
         # not met" -- the totals are in the payload either way.
-        if proc.returncode not in (0, THRESHOLD_NOT_MET):
+        if returncode not in (0, THRESHOLD_NOT_MET):
             return None
 
         data = _leading_json(stdout.decode())
@@ -1028,7 +1097,7 @@ async def _get_coverage_summary(
             missing_lines=missing_lines,
         )
 
-    except FileNotFoundError:
+    except (FileNotFoundError, TimeoutError):
         return None
 
 

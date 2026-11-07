@@ -109,7 +109,9 @@ than in a sweeping pass.
 
 4. **Security:** Subprocess calls use list-based arguments (no `shell=True`), which is the whole
    control. Validation is not a second boundary: it catches values uv would misread (a leading
-   `-`, a malformed version or requirement). Test arguments are passed through unfiltered
+   `-`, a malformed version or requirement). Test arguments are passed through unfiltered.
+   After a setup, the test phase runs `uv run --offline` without uv's credential
+   variables (`plan.without_uv_credentials()`): the suite is untrusted code
 
 5. **Caching:** File-based JSON cache at `~/.cache/testudos/` with 24-hour TTL
 
@@ -246,7 +248,9 @@ section in the CHANGELOG entry; `tests/test_stability.py` fails otherwise.
   `--include-prerelease` is passed
 - Fail-fast records skipped versions (`TestStatus.SKIPPED`) rather than
   dropping them from the results
-- Coverage data stored in `.testudos/coverage/` directory
+- Coverage data stored in `.testudos/coverage/` directory; `.testudos/` writes
+  its own `.gitignore` (`coverage.ensure_state_dir()`) and `--changed-since`
+  never counts it as a change
 - Coverage runs through uv on the host too (`coverage.coverage_command()`,
   `coverage_python()`), at one pinned version (`DEFAULT_COVERAGE_VERSION`,
   `TESTUDOS_COVERAGE_VERSION`); `tests/conftest.py` points both at the dev
