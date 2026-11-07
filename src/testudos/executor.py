@@ -28,6 +28,7 @@ from typing import TypeAlias
 
 from packaging.version import InvalidVersion, Version
 
+from testudos import tools
 from testudos.coverage import (
     RCFILE_TIMEOUT,
     clear_coverage_data,
@@ -169,10 +170,7 @@ from testudos.process import (
 from testudos.process import (
     _run_process_async as _run_process_async,
 )
-from testudos.tools import (
-    tool_available,
-    tool_version,
-)
+from testudos.tools import tool_available
 
 # Called with (version, status, result); result is None until the run finishes.
 StatusCallback: TypeAlias = Callable[[str, "TestStatus", "TestResult | None"], None]
@@ -348,8 +346,6 @@ def check_uv_available() -> bool:
 # arrived in 0.4.27, the newest of them.
 MIN_UV_VERSION = Version("0.4.27")
 
-_UV_VERSION = re.compile(r"\buv (\S+)")
-
 
 def uv_version_problem() -> tuple[str, bool] | None:
     """Why the uv on PATH will not do, if it will not.
@@ -364,12 +360,11 @@ def uv_version_problem() -> tuple[str, bool] | None:
         that prints something else) is not: it is worth a warning, not a
         refusal to run.
     """
-    printed = tool_version("uv")
+    printed = tools.uv_version_output()
     if printed is None:
         return UV_MISSING_MESSAGE, True
-    match = _UV_VERSION.search(printed)
     try:
-        found = Version(match.group(1)) if match else None
+        found: Version | None = Version(tools.parse_uv_version(printed) or "")
     except InvalidVersion:
         found = None
     if found is None:

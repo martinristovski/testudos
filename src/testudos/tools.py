@@ -315,23 +315,35 @@ def testudos_version() -> str:
         return "unknown"
 
 
-_UV_VERSION = re.compile(r"\buv (\S+)")
+UV_VERSION = re.compile(r"\buv (\S+)")
 
 
 @functools.cache
-def uv_version() -> str | None:
-    """The version of the uv on PATH -- "0.11.32" -- or None if it will not say.
+def uv_version_output() -> str | None:
+    """What ``uv --version`` prints, or None when uv will not run.
 
-    Asked once per process: it is recorded with a run's results, and a run
-    that got this far has already checked uv once.
+    Asked once per process: the pre-flight check reads it, and so does every
+    document and summary that records which uv produced a result -- including
+    the ones written while an interrupted or crashed run reports.
     """
-    return read_uv_version()
+    return tool_version("uv")
 
 
-def read_uv_version() -> str | None:
-    """:func:`uv_version`, asked afresh."""
-    printed = tool_version("uv")
+def parse_uv_version(printed: str | None) -> str | None:
+    """The version in ``uv --version`` output -- "0.11.32" -- else its first line.
+
+    None when there is nothing to read: no uv, or a wrapper that printed its
+    version anywhere but stdout.
+    """
     if printed is None:
         return None
-    match = _UV_VERSION.search(printed)
-    return match.group(1) if match else printed.strip().splitlines()[0]
+    match = UV_VERSION.search(printed)
+    if match:
+        return match.group(1)
+    lines = printed.strip().splitlines()
+    return lines[0] if lines else None
+
+
+def uv_version() -> str | None:
+    """The version of the uv on PATH, as recorded with a run's results."""
+    return parse_uv_version(uv_version_output())

@@ -276,11 +276,27 @@ class TestVersionsForTheRecord:
             ("uv 0.11.32 (x86_64-unknown-linux-gnu)\n", "0.11.32"),
             ("uv 0.13.6\n", "0.13.6"),
             ("a wrapper said this\n", "a wrapper said this"),
+            # A wrapper that exits 0 having printed its version elsewhere.
+            ("", None),
+            (" \n", None),
             (None, None),
         ],
     )
     def test_uv_is_parsed(self, printed, expected):
-        from testudos.tools import read_uv_version
+        from testudos.tools import parse_uv_version
 
-        with patch("testudos.tools.tool_version", return_value=printed):
-            assert read_uv_version() == expected
+        assert parse_uv_version(printed) == expected
+
+    def test_uv_is_asked_once(self, monkeypatch):
+        from testudos import tools
+
+        monkeypatch.undo()  # conftest's stub stands in for the cached function
+        tools.uv_version_output.cache_clear()
+        try:
+            with patch("testudos.tools.tool_version", return_value="uv 0.9.1\n") as asked:
+                first, second = tools.uv_version_output(), tools.uv_version_output()
+        finally:
+            tools.uv_version_output.cache_clear()
+
+        assert first == second == "uv 0.9.1\n"
+        assert asked.call_count == 1

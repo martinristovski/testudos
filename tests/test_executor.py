@@ -1910,7 +1910,7 @@ class TestUvVersion:
     def test_the_verdict(self, printed, expected):
         from testudos.executor import uv_version_problem
 
-        with patch("testudos.executor.tool_version", return_value=printed):
+        with patch("testudos.executor.tools.uv_version_output", return_value=printed):
             problem = uv_version_problem()
 
         if expected is None:
@@ -1921,7 +1921,7 @@ class TestUvVersion:
     def test_too_old_says_what_to_do(self):
         from testudos.executor import uv_version_problem
 
-        with patch("testudos.executor.tool_version", return_value="uv 0.4.0"):
+        with patch("testudos.executor.tools.uv_version_output", return_value="uv 0.4.0"):
             message, _ = uv_version_problem() or ("", False)
         assert "0.4.0" in message and "0.4.27" in message and "uv self update" in message
 
