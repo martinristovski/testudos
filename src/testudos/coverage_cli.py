@@ -11,6 +11,7 @@ workspace.
 """
 
 import asyncio
+import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -365,7 +366,7 @@ def package_uv_options(path: Path) -> list[str]:
     """
     try:
         return config_uv_options(TestudosConfig.from_pyproject(path / "pyproject.toml"))
-    except (ConfigValidationError, CommandValidationError, OSError):
+    except (ConfigValidationError, CommandValidationError, OSError, tomllib.TOMLDecodeError):
         return []
 
 

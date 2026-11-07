@@ -554,6 +554,14 @@ class TestReportingUsesTheRunsIndex:
 
         assert package_uv_options(tmp_path) == self.OPTIONS
 
+    def test_malformed_toml_gives_none(self, tmp_path):
+        """`coverage combine` read no pyproject.toml before, and must not fail on one."""
+        from testudos.coverage_cli import package_uv_options
+
+        (tmp_path / "pyproject.toml").write_text("[tool.testudos\n")
+
+        assert package_uv_options(tmp_path) == []
+
     def test_a_broken_config_gives_none(self, tmp_path):
         from testudos.coverage_cli import package_uv_options
 
