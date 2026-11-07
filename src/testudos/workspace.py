@@ -601,8 +601,8 @@ def _changed_files(root: Path, ref: str) -> list[Path]:
         raise _IncomparableRefError(str(e)) from e
     names = _git(root, "diff", "--name-only", "--no-renames", base).splitlines()
     names += _git(root, "ls-files", "--others", "--exclude-standard").splitlines()
-    # testudos' own output is never a change to a package -- one written
-    # before .testudos/ ignored itself, or tracked by mistake, included.
+    # testudos' own output is never a change to a package, whether or not git
+    # ignores the .testudos/ it is in.
     return [(root / name).resolve() for name in names if name and STATE_DIR not in name.split("/")]
 
 

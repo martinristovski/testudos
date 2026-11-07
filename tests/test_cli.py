@@ -3317,3 +3317,71 @@ class TestReportingAfterTheRun:
             runner.invoke(app, ["run", str(temp_project), "--coverage", "--deadline", "50m"])
 
         assert mock_report.call_args.kwargs["deadline_at"] is not None
+
+
+class TestTestsThatRanOnline:
+    """A version whose environment the cache could not rebuild is named, and recorded."""
+
+    def test_it_is_warned_about_and_in_the_json(self, temp_project, mock_runner):
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, ran_online=True),
+            "3.12": TestResult(version="3.12", success=True, return_code=0),
+        }
+        mock_runner.versions = ["3.11", "3.12"]
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--format", "json"])
+
+        assert result.exit_code == 0, "running online is not a failure"
+        warning = " ".join(strip_ansi(result.stderr).split())
+        assert "Python 3.11: the environment could not be rebuilt offline" in warning
+        assert "3.12" not in warning
+        results = json.loads(result.stdout)["results"]
+        assert results["3.11"]["ran_online"] is True
+        assert "ran_online" not in results["3.12"]
+
+
+class TestAnInterruptAnywhereInReporting:
+    """The first interrupt ends the reporting step it arrives in; the rest still run."""
+
+    def _invoke(self, temp_project, mock_runner, tmp_path):
+        mock_runner.versions = ["3.11"]
+        junit = tmp_path / "junit"
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+            patch("testudos.multi_cli.write_fallback_report", side_effect=KeyboardInterrupt),
+        ):
+            return runner.invoke(
+                app,
+                ["run", str(temp_project), "--format", "json", "--junit-xml", str(junit)],
+            )
+
+    def test_during_the_junit_reports_the_json_is_still_written(
+        self, temp_project, mock_runner, tmp_path
+    ):
+        mock_runner.run.return_value = {
+            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+        }
+
+        result = self._invoke(temp_project, mock_runner, tmp_path)
+
+        assert result.exit_code == 2
+        payload = json.loads(result.stdout)
+        assert payload["interrupted"] is True
+        assert payload["results"]["3.11"]["success"] is True
+
+    def test_after_an_earlier_interrupt_a_second_one_stops_at_once(
+        self, temp_project, mock_runner, tmp_path
+    ):
+        mock_runner.run.side_effect = KeyboardInterrupt
+
+        result = self._invoke(temp_project, mock_runner, tmp_path)
+
+        # click's standalone mode turns the KeyboardInterrupt into Abort; the
+        # console script maps that to 2. Either way nothing more was written.
+        assert result.exit_code != 0
+        assert "interrupted" not in result.stdout

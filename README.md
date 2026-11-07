@@ -342,11 +342,14 @@ lines; they do not turn the live table on.
 version: `90`, `90s`, `50m`, `1h30m`. When it passes, versions not yet started
 are recorded as skipped, running ones are stopped the way a timeout stops them,
 and the results are reported as usual -- set it a few minutes inside a CI job's
-own limit, which kills the job with nothing written. Coverage reporting counts
-against it too: if the deadline passes while coverage is being combined, that
-package's coverage fails (a threshold nobody checked has not passed), and the
-JUnit reports, step summary and JSON are still written. An interrupt while
-coverage is reported works the same way, and exits 2.
+own limit, which kills the job with nothing written. Reporting what ran gets two
+minutes past the deadline: coverage still reported for a run the deadline cut
+short, but no longer than that -- a package whose coverage is not reported by
+then fails it (a threshold nobody checked has not passed), and the JUnit
+reports, step summary and JSON are still written. So leave the job at least
+that much more than the deadline. An interrupt while results are being
+reported ends only the step it arrives in: the rest are written, and the run
+exits 2.
 
 A version is over when its tests are. A process the suite started and never
 stopped -- a server a fixture left running -- is stopped once the tests have
@@ -364,6 +367,10 @@ and installs the environment into uv's cache, under its own timeout, so
 `--timeout` measures the tests and a slow first install never eats into it.
 The tests then run `uv run --offline`, from that cache: they reach no index,
 and get none of uv's index credentials (see [Private indexes](#private-indexes)).
+Setup checks that they can, by running its probe once more offline; where the
+cache cannot rebuild the environment -- uv keeps none (`UV_NO_CACHE`), or a
+requirement cannot be resolved offline -- that version's tests run online,
+with a warning and `"ran_online": true` in JSON.
 The probe also reports the exact interpreter, shown in the results as
 `3.12 (3.12.11)` and in JSON as `"python"` -- which patch release a cycle
 resolves to depends on the machine. When uv cannot provide the interpreter or
@@ -536,7 +543,8 @@ written into a URL (uv's cache is keyed on the whole URL, so they stay), and
 `.netrc` or a keyring, which any process can read. A suite that needs a
 credential itself gets it under a name of its own (`TEST_INDEX_TOKEN`). With
 `--no-setup` the tests build their own environment, online and with the
-credentials.
+credentials; so does a version whose environment uv's cache cannot rebuild
+offline (no cache, under `UV_NO_CACHE`), which testudos warns about.
 
 ### Colour
 

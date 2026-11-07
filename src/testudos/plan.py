@@ -921,6 +921,16 @@ class RunPlan:
         """Return the setup argv for one Python version."""
         return build_setup_command(self, version)
 
+    def offline_check_command_for(self, version: str) -> list[str]:
+        """The setup probe run ``--offline``: can the tests' environment be
+        rebuilt from what setup cached, without the network?"""
+        return build_setup_command(self, version, offline=True)
+
+    def online_command_for(self, version: str) -> list[str]:
+        """The test argv without ``--offline``, for a version whose
+        environment could not be rebuilt from the cache."""
+        return build_test_command(self, version, offline=False)
+
     @property
     def unpinned_dependencies(self) -> list[str]:
         """The ``--with`` requirements resolved fresh, to the newest release.
@@ -1338,7 +1348,7 @@ def _environment_command(
 SETUP_PROBE = "import platform; print(platform.python_version())"
 
 
-def build_setup_command(plan: RunPlan, version: str) -> list[str]:
+def build_setup_command(plan: RunPlan, version: str, *, offline: bool = False) -> list[str]:
     """Build the setup command for one Python version of a plan.
 
     The same ``uv run`` as the test command, so it downloads the interpreter
@@ -1346,18 +1356,24 @@ def build_setup_command(plan: RunPlan, version: str) -> list[str]:
     of the suite. The test run that follows then builds its environment from
     a warm cache, and its timeout measures the tests.
 
+    ``offline`` builds the check that follows setup: the same probe run
+    ``--offline``, which succeeds only if the test phase can rebuild the
+    environment from the cache -- not so with no cache to keep
+    (``UV_NO_CACHE``), or a requirement uv cannot resolve offline.
+
     Args:
         plan: The execution plan
         version: Python version to build the command for
+        offline: Build the offline check rather than the setup itself
 
     Returns:
         List of command arguments
     """
-    cmd, _ = _environment_command(plan, version)
+    cmd, _ = _environment_command(plan, version, offline=offline)
     return [*cmd, "python", "-c", SETUP_PROBE]
 
 
-def build_test_command(plan: RunPlan, version: str) -> list[str]:
+def build_test_command(plan: RunPlan, version: str, *, offline: bool | None = None) -> list[str]:
     """Build the uv run command for one Python version of a plan.
 
     This is the only place a test command is constructed. Both the executor
@@ -1367,6 +1383,8 @@ def build_test_command(plan: RunPlan, version: str) -> list[str]:
     Args:
         plan: The execution plan supplying the command, args and uv options
         version: Python version to build the command for (e.g., "3.11")
+        offline: Whether to run ``--offline``; by default, when the plan has a
+            setup phase to fill uv's cache first
 
     Returns:
         List of command arguments
@@ -1378,7 +1396,9 @@ def build_test_command(plan: RunPlan, version: str) -> list[str]:
     # without the network: nothing resolves differently between the two, and
     # the suite runs without the index credentials setup needed (see
     # without_uv_credentials).
-    cmd, command_parts = _environment_command(plan, version, offline=plan.setup)
+    cmd, command_parts = _environment_command(
+        plan, version, offline=plan.setup if offline is None else offline
+    )
 
     if plan.coverage:
         # Run tests through coverage

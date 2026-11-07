@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.68.1] - 2026-11-07
+
+### Fixed
+- With no uv cache to keep (`UV_NO_CACHE=1`, common in container images), every
+  version failed in 0.68.0: the offline test phase could not rebuild what setup
+  had installed, and the failure was reported as a failing suite. Setup now
+  checks that the environment rebuilds offline; where it does not -- no cache,
+  or a requirement uv cannot resolve offline -- that version's tests run online
+  with uv's credentials, testudos warns, and the JSON says `"ran_online": true`.
+- Coverage was never reported for a run its `--deadline` cut short, since
+  reporting was itself cut off at the deadline. Reporting now gets two minutes
+  past it.
+- An interrupt anywhere in reporting -- the results table, JUnit reports,
+  GitHub annotations and summary, the JSON -- ends only the step it arrives in;
+  the rest are still written and the run exits 2. Only coverage was covered.
+- A timeout raised inside coverage reporting is no longer reported as the run's
+  deadline, with or without one.
+- Making a `.testudos/` ignore itself before writing JUnit or `--output` there
+  can no longer fail a version, or the run, when the directory cannot be
+  created.
+
+### Changed
+- The coverage-configuration reader runs through the same bounded host runner
+  as combine and the reports.
+
 ## [0.68.0] - 2026-11-07
 
 ### Security

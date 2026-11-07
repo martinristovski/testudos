@@ -394,10 +394,13 @@ Every host-side coverage command runs in its own process group under
 `COVERAGE_COMMAND_TIMEOUT` (`coverage._run_coverage()`), and is stopped, tree
 and all, when it times out or is cancelled. Reporting is part of the run, not
 something after it: `handle_coverage_reporting()` takes the run's deadline and
-cuts reporting off there, as a failed coverage result, and `run_workspace()`
-catches an interrupt during reporting the way it catches one during the tests
--- the JUnit reports, step summary and JSON are still written, and the run
-exits 2. Both were missing, and coverage is the slow part of reporting, so a
+cuts reporting off `REPORTING_GRACE` (two minutes) past it, as a failed coverage
+result -- the deadline stops the tests, and the margin before the job's own
+limit is for reporting what ran. `run_workspace()` reports in steps (results,
+coverage, JUnit, GitHub, JSON), each under `reporting_step()`: the first
+interrupt, during the tests or in a step, ends only that step, the rest still
+write what they can, and SIGTERM is held off from then on; a later interrupt
+stops at once. The tail was unprotected, and coverage is its slow part, so a
 cancelled or time-boxed job could lose every report there.
 
 Every host-side coverage command -- the config reader, combine, report --
@@ -526,6 +529,14 @@ credential, and the suite -- a pull request's code, and every plugin it loads
 index URL are left alone: uv keys its cache on the whole URL, so an offline run
 without them would find nothing cached. The setup phase inherits the
 environment unchanged, and so does a test phase with no setup before it.
+
+Setup ends by checking that the offline phase will work: the probe again,
+`--offline` and without the credentials (`RunPlan.offline_check_command_for()`).
+With no cache to keep (`UV_NO_CACHE`, `no-cache`) or a requirement uv cannot
+resolve offline it fails, and that version's tests run online, with the
+credentials (`online_command_for()`, `TestResult.ran_online`, a warning).
+Without the check, a cache miss failed every version, as a test failure. It
+costs one more environment build from a warm cache, under a second.
 
 The default `timeout` is 30 minutes (`DEFAULT_TIMEOUT`), so a hung suite fails
 well before the CI job's own limit. TOML has no null, so `timeout = 0` in
@@ -886,6 +897,8 @@ shipping.
 | 2026-11 | A run ends when `uv` exits | `uv run` waits for its command, so a process still holding the pipes afterwards is one the suite left running. Waiting for EOF turned passing suites into timeouts under `--parallel`; it is stopped instead, and named. |
 | 2026-11 | The tests run offline, without uv's credentials | The suite is the pull request's code, and the recommended `UV_INDEX_<NAME>_PASSWORD` sat in its `os.environ`. After setup the cache holds the environment, so `uv run --offline` needs no credential; dropping the credential variables keeps the token from the suite without a second environment or a wrapper. |
 | 2026-11 | Coverage reporting is bounded and interruptible | It ran after the deadline and outside the interrupt handler, before anything was written, so a cancelled or time-boxed job lost every report while coverage combined. |
+| 2026-11 | Setup checks the offline phase will work | With no cache (`UV_NO_CACHE`) the offline tests failed every version, reported as a test failure. One more probe, offline, decides; a version it fails runs online and says so, which keeps tests passing and the credentials out of the suite wherever the cache allows. |
+| 2026-11 | Reporting gets two minutes past the deadline, and every step survives an interrupt | Bounded at the deadline itself, coverage was never reported for the runs the deadline cut short; protected only around coverage, an interrupt elsewhere in reporting still lost the summary and JSON. |
 | 2026-11 | `.testudos/` ignores itself | Run output showed in `git status`, was committed by mistake, and made `--changed-since` test every package after any local run at a root package. |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 

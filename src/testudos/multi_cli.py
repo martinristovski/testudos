@@ -10,6 +10,7 @@ runs and knows nothing about how they are displayed.
 import asyncio
 import contextlib
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NoReturn, TypeAlias
@@ -497,36 +498,54 @@ def run_workspace(request: WorkspaceRequest) -> None:
         results = next(iter(workspace_result.package_results.values())).results
         print_warning("Interrupted: reporting the versions that finished")
     # A cancelled CI job's SIGTERM follows its SIGINT within seconds; held off
-    # while the results are written, or it would throw them away. An interrupt
-    # during coverage reporting holds it off from then on.
+    # while the results are written, or it would throw them away.
     with contextlib.ExitStack() as reporting:
         if interrupted:
             reporting.enter_context(ignoring_termination_signals())
-        wall_clock_time = time.monotonic() - start_time
 
-        if not stdout_json:
-            print_info("")
-            if single_run is not None:
-                display_results(results, wall_clock_time=wall_clock_time)
-            else:
-                display_multi_package_results(workspace_result, wall_clock_time=wall_clock_time)
-            if not request.quiet:
-                _show_failed_output(
-                    workspace_result, single_run[2] if single_run else None, options
-                )
-        _warn_about_stray_processes(workspace_result, single)
+        @contextlib.contextmanager
+        def reporting_step() -> Iterator[None]:
+            """One step of reporting what ran.
+
+            The first interrupt -- during the tests or here -- is reported, not
+            obeyed: it ends the step it arrives in, the steps after it still
+            write what they can, and SIGTERM is held off from then on. An
+            interrupt after that stops the run at once.
+            """
+            nonlocal interrupted
+            try:
+                yield
+            except KeyboardInterrupt:
+                if interrupted:
+                    raise
+                interrupted = True
+                reporting.enter_context(ignoring_termination_signals())
+                github.end_open_verbatim()
+                print_warning("Interrupted while reporting: writing what is left of the report")
+
+        wall_clock_time = time.monotonic() - start_time
+        coverage_failed = False
+        package_coverage_results: dict[str, CoverageResult] = {}
+
+        with reporting_step():
+            if not stdout_json:
+                print_info("")
+                if single_run is not None:
+                    display_results(results, wall_clock_time=wall_clock_time)
+                else:
+                    display_multi_package_results(workspace_result, wall_clock_time=wall_clock_time)
+                if not request.quiet:
+                    _show_failed_output(
+                        workspace_result, single_run[2] if single_run else None, options
+                    )
+            _warn_about_stray_processes(workspace_result, single)
+            _warn_about_online_tests(workspace_result, single)
 
         # Coverage is reported whether or not every package passed, so an
         # unrelated failure never hides a --coverage-fail-under miss.
-        coverage_failed = False
-        package_coverage_results: dict[str, CoverageResult] = {}
-        if any_coverage and not stdout_json and not interrupted:
-            print_info("" if single else "\n[bold]Coverage Reports:[/bold]")
-        # Coverage is the slow part of reporting -- combine and a report per
-        # format, per package -- so an interrupt here is caught like one during
-        # the tests: what was reported is kept, and the JUnit reports, summary
-        # and JSON below are still written.
-        try:
+        with reporting_step():
+            if any_coverage and not stdout_json and not interrupted:
+                print_info("" if single else "\n[bold]Coverage Reports:[/bold]")
             for pkg_name, pkg_result in workspace_result.package_results.items():
                 settings = package_coverage[pkg_name]
                 # A package that could not be planned never ran and has no data.
@@ -557,93 +576,92 @@ def run_workspace(request: WorkspaceRequest) -> None:
                 package_coverage_results[pkg_name] = coverage_result
                 if not coverage_result.success:
                     coverage_failed = True
-        except KeyboardInterrupt:
-            interrupted = True
-            reporting.enter_context(ignoring_termination_signals())
-            print_warning("Interrupted while reporting coverage: reporting the results without it")
 
         # A JUnit report for every version that ran or was meant to: pytest wrote
         # its own where it could, and testudos fills in the rest.
-        for pkg_name, pkg_result in workspace_result.package_results.items():
-            junit_dir = options.junit_xml or multi_runner.get_package_config(pkg_name).junit_xml
-            if not junit_dir:
-                continue
-            for version, result in pkg_result.results.items():
-                package = multi_runner.junit_package(pkg_name)
-                report = junit_path(
-                    pkg_result.package.path, Path(junit_dir).expanduser(), version, package
-                )
-                if not report.exists():
-                    write_fallback_report(report, result, package)
-                result.junit_xml = str(report)
+        with reporting_step():
+            for pkg_name, pkg_result in workspace_result.package_results.items():
+                junit_dir = options.junit_xml or multi_runner.get_package_config(pkg_name).junit_xml
+                if not junit_dir:
+                    continue
+                for version, result in pkg_result.results.items():
+                    package = multi_runner.junit_package(pkg_name)
+                    report = junit_path(
+                        pkg_result.package.path, Path(junit_dir).expanduser(), version, package
+                    )
+                    if not report.exists():
+                        write_fallback_report(report, result, package)
+                    result.junit_xml = str(report)
 
         # GitHub Actions: annotations for what failed, and the summary table.
         # The tests that failed come from the JUnit reports; a version they
         # account for needs no annotation of its own, and the tests take what
         # is left of GitHub's per-step limit.
-        source = single_run[1].version_source if single_run else multi_runner.version_source
-        failed = (
-            github.failed_tests(
-                {
-                    name: (p.package.path, p.results)
-                    for name, p in workspace_result.package_results.items()
-                },
-                single=single,
+        with reporting_step():
+            source = single_run[1].version_source if single_run else multi_runner.version_source
+            failed = (
+                github.failed_tests(
+                    {
+                        name: (p.package.path, p.results)
+                        for name, p in workspace_result.package_results.items()
+                    },
+                    single=single,
+                )
+                if github.enabled()
+                else []
             )
-            if github.enabled()
-            else []
-        )
-        explained = github.explained_versions(failed)
-        for pkg_name, pkg_result in workspace_result.package_results.items():
-            label = None if single else pkg_name
-            github.annotate_results(pkg_result.results, label, explained.get(label, set()))
-            if pkg_result.errored:
-                github.annotate("error", f"{pkg_name}: not run", pkg_result.error or "")
-        for pkg_name, coverage_result in package_coverage_results.items():
-            github.annotate_coverage(coverage_result, None if single else pkg_name)
-        if interrupted:
-            github.annotate("error", "Interrupted", "The run was stopped before it finished")
-        github.annotate_failed_tests(failed)
-        github.write_summary(
-            {name: p.results for name, p in workspace_result.package_results.items()},
-            single=single,
-            coverage=package_coverage_results,
-            errors={
-                name: p.error or ""
-                for name, p in workspace_result.package_results.items()
-                if p.errored
-            },
-            version_source=source.value if source else None,
-            wall_clock_time=wall_clock_time,
-            interrupted=interrupted,
-            failed=failed,
-        )
+            explained = github.explained_versions(failed)
+            for pkg_name, pkg_result in workspace_result.package_results.items():
+                label = None if single else pkg_name
+                github.annotate_results(pkg_result.results, label, explained.get(label, set()))
+                if pkg_result.errored:
+                    github.annotate("error", f"{pkg_name}: not run", pkg_result.error or "")
+            for pkg_name, coverage_result in package_coverage_results.items():
+                github.annotate_coverage(coverage_result, None if single else pkg_name)
+            if interrupted:
+                github.annotate("error", "Interrupted", "The run was stopped before it finished")
+            github.annotate_failed_tests(failed)
+            github.write_summary(
+                {name: p.results for name, p in workspace_result.package_results.items()},
+                single=single,
+                coverage=package_coverage_results,
+                errors={
+                    name: p.error or ""
+                    for name, p in workspace_result.package_results.items()
+                    if p.errored
+                },
+                version_source=source.value if source else None,
+                wall_clock_time=wall_clock_time,
+                interrupted=interrupted,
+                failed=failed,
+            )
 
         if json_mode:
-            if single_run is not None:
-                only, runner, _ = single_run
-                payload = build_run_result_json(
-                    results,
-                    wall_clock_time=wall_clock_time,
-                    coverage=package_coverage_results.get(only.display_name),
-                    coverage_fail_under=package_coverage[only.display_name].fail_under,
-                    version_source=runner.version_source,
-                    unpinned_dependencies=unpinned.get(only.display_name),
-                )
-            else:
-                payload = build_workspace_result_json(
-                    workspace_result,
-                    wall_clock_time=wall_clock_time,
-                    version_source=multi_runner.version_source,
-                    package_coverage=package_coverage_results,
-                    package_fail_under={
-                        name: settings.fail_under for name, settings in package_coverage.items()
-                    },
-                    package_unpinned=unpinned,
-                )
-            if interrupted:
-                payload["interrupted"] = True
-            write_json_or_exit(_with_not_affected(payload, request), request.output)
+            with reporting_step():
+                if single_run is not None:
+                    only, runner, _ = single_run
+                    payload = build_run_result_json(
+                        results,
+                        wall_clock_time=wall_clock_time,
+                        coverage=package_coverage_results.get(only.display_name),
+                        coverage_fail_under=package_coverage[only.display_name].fail_under,
+                        version_source=runner.version_source,
+                        unpinned_dependencies=unpinned.get(only.display_name),
+                    )
+                else:
+                    payload = build_workspace_result_json(
+                        workspace_result,
+                        wall_clock_time=wall_clock_time,
+                        version_source=multi_runner.version_source,
+                        package_coverage=package_coverage_results,
+                        package_fail_under={
+                            name: settings.fail_under for name, settings in package_coverage.items()
+                        },
+                        package_unpinned=unpinned,
+                    )
+                if interrupted:
+                    payload["interrupted"] = True
+                write_json_or_exit(_with_not_affected(payload, request), request.output)
 
         if interrupted:
             raise typer.Exit(EXIT_INTERRUPTED) from None
@@ -661,6 +679,23 @@ def _warn_about_stray_processes(workspace_result: WorkspaceResult, single: bool)
                     f"{label} left processes running after its tests finished, and testudos "
                     "stopped them. A test or fixture starts a process it does not stop."
                 )
+
+
+def _warn_about_online_tests(workspace_result: WorkspaceResult, single: bool) -> None:
+    """Name the versions whose tests ran online, with uv's credentials."""
+    labels = [
+        f"Python {version}" if single else f"{pkg_name} Python {version}"
+        for pkg_name, pkg_result in workspace_result.package_results.items()
+        for version in sorted(pkg_result.results, key=version_sort_key)
+        if pkg_result.results[version].ran_online
+    ]
+    if labels:
+        print_warning(
+            f"{', '.join(labels)}: the environment could not be rebuilt offline from uv's "
+            "cache -- uv keeps no cache (UV_NO_CACHE), or a requirement cannot be resolved "
+            "offline -- so the tests ran online, with uv's index credentials in their "
+            "environment"
+        )
 
 
 def _interrupted_workspace(

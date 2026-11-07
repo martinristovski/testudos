@@ -280,6 +280,10 @@ class TestResult:
         stray_processes: True when processes the suite started were still
             running after its tests finished, and testudos stopped them. The
             verdict is uv's exit code either way.
+        ran_online: True when the environment setup built could not be
+            rebuilt from uv's cache offline -- no cache to keep, or a
+            requirement uv cannot resolve offline -- so the tests ran online,
+            with uv's credentials in their environment.
     """
 
     # Not a test class, whatever pytest makes of the name. See TestStatus.
@@ -299,6 +303,7 @@ class TestResult:
     interrupted: bool = False
     allowed_failure: bool = False
     stray_processes: bool = False
+    ran_online: bool = False
 
     @property
     def failed(self) -> bool:
@@ -496,6 +501,9 @@ def run_single_test(
 
     python: str | None = None
     setup_duration: float | None = None
+    # Whether the tests run --offline: after a setup, unless the offline
+    # check that follows it shows the cache cannot rebuild the environment.
+    offline = False
     if plan.setup:
         limit, by_deadline = _capped(plan.setup_timeout, plan)
         setup = _run_process(
@@ -508,29 +516,33 @@ def run_single_test(
         failed = _setup_failure(version, setup, limit, deadline=by_deadline)
         if failed is not None:
             return _allowing(plan, version, failed)
-        python, setup_duration = _probed_python(setup.stdout), setup.duration
+        limit, _ = _capped(plan.setup_timeout, plan)
+        check = _run_process(
+            plan.offline_check_command_for(version),
+            plan.working_dir,
+            limit,
+            capture=True,
+            env=without_uv_credentials(dict(os.environ)),
+            deadline=plan.deadline_at,
+        )
+        offline = check.returncode == 0
+        python = _probed_python(setup.stdout)
+        setup_duration = setup.duration + check.duration
 
     limit, by_deadline = _capped(plan.timeout, plan)
     outcome = _run_process(
-        plan.command_for(version),
+        plan.command_for(version) if offline else plan.online_command_for(version),
         plan.working_dir,
         limit,
         capture=capture_output,
-        env=_child_environment(slots, offline=plan.setup),
+        env=_child_environment(slots, offline=offline),
         deadline=plan.deadline_at,
     )
-    return _allowing(
-        plan,
-        version,
-        _test_result(
-            version,
-            outcome,
-            limit,
-            python=python,
-            setup_duration=setup_duration,
-            deadline=by_deadline,
-        ),
+    result = _test_result(
+        version, outcome, limit, python=python, setup_duration=setup_duration, deadline=by_deadline
     )
+    result.ran_online = plan.setup and not offline
+    return _allowing(plan, version, result)
 
 
 def _test_result(
@@ -657,6 +669,7 @@ async def run_single_test_async(plan: RunPlan, version: str, *, slots: int = 1) 
 
     python: str | None = None
     setup_duration: float | None = None
+    offline = False
     if plan.setup:
         limit, by_deadline = _capped(plan.setup_timeout, plan)
         setup = await _run_process_async(
@@ -665,28 +678,31 @@ async def run_single_test_async(plan: RunPlan, version: str, *, slots: int = 1) 
         failed = _setup_failure(version, setup, limit, deadline=by_deadline)
         if failed is not None:
             return _allowing(plan, version, failed)
-        python, setup_duration = _probed_python(setup.stdout), setup.duration
+        limit, _ = _capped(plan.setup_timeout, plan)
+        check = await _run_process_async(
+            plan.offline_check_command_for(version),
+            plan.working_dir,
+            limit,
+            env=without_uv_credentials(dict(os.environ)),
+            deadline=plan.deadline_at,
+        )
+        offline = check.returncode == 0
+        python = _probed_python(setup.stdout)
+        setup_duration = setup.duration + check.duration
 
     limit, by_deadline = _capped(plan.timeout, plan)
     outcome = await _run_process_async(
-        plan.command_for(version),
+        plan.command_for(version) if offline else plan.online_command_for(version),
         plan.working_dir,
         limit,
-        env=_child_environment(slots, offline=plan.setup),
+        env=_child_environment(slots, offline=offline),
         deadline=plan.deadline_at,
     )
-    return _allowing(
-        plan,
-        version,
-        _test_result(
-            version,
-            outcome,
-            limit,
-            python=python,
-            setup_duration=setup_duration,
-            deadline=by_deadline,
-        ),
+    result = _test_result(
+        version, outcome, limit, python=python, setup_duration=setup_duration, deadline=by_deadline
     )
+    result.ran_online = plan.setup and not offline
+    return _allowing(plan, version, result)
 
 
 def _prepare_coverage(plan: RunPlan) -> None:
