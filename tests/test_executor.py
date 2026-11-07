@@ -39,6 +39,7 @@ from testudos.executor import (
     validate_test_command,
     validate_test_dependency,
 )
+from testudos.plan import python_request
 from testudos.runner import RunOptions, RunPlan
 
 
@@ -1991,6 +1992,52 @@ class TestSetupPlanning:
     )
     def test_the_probe_output_is_parsed(self, stdout, expected):
         assert testudos_executor._probed_python(stdout) == expected
+
+
+class TestAPatchFloorNarrowsThePythonRequest:
+    """``--python=3.12`` takes any installed 3.12, which a patch floor can refuse.
+
+    Ubuntu 24.04 -- ``ubuntu-latest`` -- ships 3.12.3, so ``>=3.12.4`` failed
+    every 3.12 setup there: uv found 3.12.3, then refused it.
+    """
+
+    @pytest.mark.parametrize(
+        ("version", "requires", "expected"),
+        [
+            ("3.12", ">=3.12.4", ">=3.12.4,==3.12.*"),
+            ("3.13", ">=3.12.4", "3.13"),
+            ("3.12", ">=3.11", "3.12"),
+            ("3.12", ">=3.11,!=3.12.5", "!=3.12.5,>=3.11,==3.12.*"),
+            ("3.12", None, "3.12"),
+            ("3.12", "not a specifier", "3.12"),
+            # Asked for as written.
+            ("3.12.3", ">=3.12.4", "3.12.3"),
+            ("3.13t", ">=3.13.2", "3.13t"),
+            ("pypy3.10", ">=3.10.4", "pypy3.10"),
+        ],
+    )
+    def test_the_request(self, version, requires, expected):
+        assert python_request(version, requires) == expected
+
+    def test_the_plan_reads_requires_python(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "p"\nrequires-python = ">=3.12.4"\n'
+        )
+
+        plan = RunPlan.from_options(
+            ["3.12", "3.13"], tmp_path, TestudosConfig(), RunOptions(setup=True)
+        )
+
+        assert "--python=>=3.12.4,==3.12.*" in plan.command_for("3.12")
+        assert "--python=>=3.12.4,==3.12.*" in plan.setup_command_for("3.12")
+        assert "--python=3.13" in plan.command_for("3.13")
+        assert "'--python=>=3.12.4,==3.12.*'" in plan.commands[0]
+
+    def test_no_pyproject_asks_for_the_cycle(self, tmp_path):
+        plan = RunPlan.from_options(["3.12"], tmp_path, TestudosConfig(), RunOptions())
+
+        assert plan.requires_python is None
+        assert "--python=3.12" in plan.command_for("3.12")
 
 
 class TestCredentialsAreNeverRendered:

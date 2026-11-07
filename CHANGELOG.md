@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.66.2] - 2026-11-07
+
+### Fixed
+- A `requires-python` with a patch-level floor no longer fails setup on a
+  machine whose own interpreter is older. `uv run --python=3.12` takes any
+  installed 3.12 -- Ubuntu 24.04, `ubuntu-latest` on GitHub Actions, ships
+  3.12.3 -- and then refuses it under `>=3.12.4`, so 3.12 was `SETUP FAILED`
+  (exit 1) and fail-fast skipped the rest. When `requires-python` rules out
+  any release of a cycle, testudos now asks uv for the releases it allows
+  (`--python=>=3.12.4,==3.12.*`), and uv picks or downloads one of those. A
+  patch release, a free-threaded build or PyPy named explicitly is still asked
+  for as written.
+
 ## [0.66.1] - 2026-11-07
 
 ### Fixed

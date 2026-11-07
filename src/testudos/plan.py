@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from packaging.requirements import InvalidRequirement, Requirement
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 
 from testudos.config import (
@@ -109,6 +110,62 @@ def validate_version(version: str) -> str:
         return PythonVersion.request(version)
     except InvalidPythonVersionError as e:
         raise CommandValidationError(f"Invalid Python version '{version}': {e}") from e
+
+
+# A request that names a cycle and nothing more: "3.12", not "3.12.3", "3.13t"
+# or "pypy3.10".
+_CYCLE_REQUEST = re.compile(r"(\d+)\.(\d+)")
+
+# More patch releases than any cycle has had, to ask requires-python about.
+_PATCH_RELEASES = 40
+
+
+def python_request(version: str, requires_python: str | None) -> str:
+    """What ``--python`` asks uv for when testing ``version``.
+
+    The cycle itself, unless ``requires-python`` excludes some of its
+    releases: ``uv run --python=3.12`` takes any installed 3.12 -- Ubuntu
+    24.04's own is 3.12.3 -- and then refuses it when the project says
+    ``>=3.12.4``, failing the version's setup. Asked for
+    ``>=3.12.4,==3.12.*`` instead, uv picks a release the project admits, and
+    downloads one when none is installed. A patch release, a build variant or
+    another implementation is asked for as written.
+
+    Args:
+        version: The validated request, e.g. "3.12"
+        requires_python: The project's ``requires-python``, if it has one
+
+    Returns:
+        The value for ``--python``
+    """
+    match = _CYCLE_REQUEST.fullmatch(version)
+    if not requires_python or match is None:
+        return version
+    try:
+        specifier = SpecifierSet(requires_python)
+    except InvalidSpecifier:
+        return version
+    major, minor = match.groups()
+    releases = (f"{major}.{minor}.{patch}" for patch in range(_PATCH_RELEASES))
+    if all(specifier.contains(release) for release in releases):
+        return version
+    return f"{specifier},=={major}.{minor}.*"
+
+
+def project_requires_python(working_dir: Path) -> str | None:
+    """The project's ``requires-python`` as written, or None.
+
+    Never raises: version resolution reports a missing or malformed one, and
+    a plan built for named versions does not need it.
+    """
+    try:
+        with open(working_dir / "pyproject.toml", "rb") as f:
+            data = tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    project = data.get("project")
+    value = project.get("requires-python") if isinstance(project, dict) else None
+    return value if isinstance(value, str) else None
 
 
 def validate_test_command(command: str) -> list[str]:
@@ -671,6 +728,8 @@ class RunPlan:
         editable: Whether the project is installed editable (imported from
             the source tree) or as a built wheel, so packaging mistakes --
             a module the wheel leaves out, missing data files -- fail the run
+        requires_python: The project's ``requires-python``, which narrows
+            what ``--python`` asks uv for (see :func:`python_request`)
         command_args: The argv list that will be executed, per version
         commands: Shell-quoted rendering of ``command_args``, for display
         setup_commands: Shell-quoted setup commands, per version, when
@@ -709,6 +768,7 @@ class RunPlan:
     resolution: str = "locked"
     no_sources: bool = False
     editable: bool = True
+    requires_python: str | None = None
     command_args: list[list[str]] = field(init=False, default_factory=list)
     commands: list[str] = field(init=False, default_factory=list)
     setup_commands: list[str] = field(init=False, default_factory=list)
@@ -910,6 +970,7 @@ class RunPlan:
                 prerelease_cycles,
             ),
             deadline_at=options.deadline_at,
+            requires_python=project_requires_python(working_dir),
         )
         if resolve_flag(options.require_pinned, config.require_pinned):
             unpinned = plan.unpinned_dependencies
@@ -1019,7 +1080,7 @@ def _environment_command(plan: RunPlan, version: str) -> tuple[list[str], list[s
         "uv",
         "run",
         "--isolated",
-        f"--python={validated_version}",
+        f"--python={python_request(validated_version, plan.requires_python)}",
     ]
 
     # Which interpreter satisfies --python. By default uv takes a system

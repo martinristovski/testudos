@@ -285,6 +285,12 @@ one, so the patch release tested depends on the runner image.
 `--python-preference only-managed` (config `python-preference`) makes uv use
 its own managed builds only, so every machine tests the same release.
 
+When `requires-python` rules out some releases of a cycle -- `>=3.12.4` --
+testudos asks uv for a release it allows (`--python=>=3.12.4,==3.12.*`) rather
+than for the cycle, so a machine whose own 3.12 is older (Ubuntu 24.04 ships
+3.12.3) gets a managed 3.12 instead of a failed setup. A patch release you name
+(`--python 3.12.3`) is asked for as written.
+
 Offline mode is also enabled by setting `TESTUDOS_OFFLINE` to anything except
 `0`, `false`, `no`, `off`, `n`, `f` or the empty string (case-insensitive, and
 surrounding whitespace is ignored). Those values turn it *off*, overriding a

@@ -166,6 +166,14 @@ rather than a drift.
    unconditionally answered a different question from the one that matters,
    and got patch-level bounds wrong in both directions.
 
+   uv installs the newest release only when it has no 3.12 at all: `--python=3.12`
+   takes any installed 3.12 first, and then refuses one `requires-python`
+   excludes. So when the specifier rules out any release of a cycle, the
+   command asks for the releases it allows -- `--python=>=3.12.4,==3.12.*`
+   (`plan.python_request()`, from `RunPlan.requires_python`) -- and uv picks or
+   downloads one of those. Ubuntu 24.04's 3.12.3 failed every 3.12 setup under
+   `>=3.12.4` before.
+
 The cycles `requires-python` admits below the oldest supported one are
 recorded too (`versions.untested_admitted()`, any release of each counting, so
 `>=3.10.4` admits 3.10): the package claims them and nothing tests them.
