@@ -18,7 +18,13 @@ import pytest
 
 from testudos.coverage import check_coverage_available
 from testudos.executor import check_uv_available
-from testudos.tools import START_NEW_SESSION, TOOL_CHECK_TIMEOUT, tool_available, tool_version
+from testudos.tools import (
+    START_NEW_SESSION,
+    TOOL_CHECK_TIMEOUT,
+    group_of,
+    tool_available,
+    tool_version,
+)
 
 CHECKS = [
     pytest.param(check_uv_available, id="uv"),
@@ -233,3 +239,24 @@ def _kill_survivors(tmp_path) -> None:
         with contextlib.suppress(OSError):
             if str(tmp_path) in (entry / "cmdline").read_bytes().decode(errors="replace"):
                 os.kill(int(entry.name), signal.SIGKILL)
+
+
+class TestGroupOfOnlyNamesARealChild:
+    """A pid that is not a real child's must never reach killpg.
+
+    killpg(0) signals testudos' own group and killpg(1) init's; a test
+    double's pid converts to 1, and cleanup now runs after every run.
+    """
+
+    @pytest.mark.parametrize("pid", [0, 1, -5])
+    def test_reserved_pids(self, pid: int):
+        assert group_of(pid) is None
+
+    def test_a_test_double(self):
+        assert group_of(MagicMock().pid) is None
+
+    def test_our_own_group(self):
+        assert group_of(os.getpgrp()) is None
+
+    def test_a_child_pid(self):
+        assert group_of(os.getpgrp() + 100_000) == os.getpgrp() + 100_000

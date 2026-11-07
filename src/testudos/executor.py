@@ -341,6 +341,9 @@ class TestResult:
             it reached no verdict, so counts treat it as one that did not run.
         allowed_failure: True when the version failed but was allowed to
             (``allow-failure``): reported, and kept out of the verdict
+        stray_processes: True when processes the suite started were still
+            running after its tests finished, and testudos stopped them. The
+            verdict is uv's exit code either way.
     """
 
     # Not a test class, whatever pytest makes of the name. See TestStatus.
@@ -359,6 +362,7 @@ class TestResult:
     junit_xml: str | None = None
     interrupted: bool = False
     allowed_failure: bool = False
+    stray_processes: bool = False
 
     @property
     def failed(self) -> bool:
@@ -551,7 +555,13 @@ def run_single_test(
     setup_duration: float | None = None
     if plan.setup:
         limit, by_deadline = _capped(plan.setup_timeout, plan)
-        setup = _run_process(plan.setup_command_for(version), plan.working_dir, limit, capture=True)
+        setup = _run_process(
+            plan.setup_command_for(version),
+            plan.working_dir,
+            limit,
+            capture=True,
+            deadline=plan.deadline_at,
+        )
         failed = _setup_failure(version, setup, limit, deadline=by_deadline)
         if failed is not None:
             return _allowing(plan, version, failed)
@@ -564,6 +574,7 @@ def run_single_test(
         limit,
         capture=capture_output,
         env=_child_environment(slots),
+        deadline=plan.deadline_at,
     )
     return _allowing(
         plan,
@@ -628,6 +639,7 @@ def _test_result(
         duration=outcome.duration,
         python=python,
         setup_duration=setup_duration,
+        stray_processes=outcome.stray,
     )
 
 
@@ -702,7 +714,9 @@ async def run_single_test_async(plan: RunPlan, version: str, *, slots: int = 1) 
     setup_duration: float | None = None
     if plan.setup:
         limit, by_deadline = _capped(plan.setup_timeout, plan)
-        setup = await _run_process_async(plan.setup_command_for(version), plan.working_dir, limit)
+        setup = await _run_process_async(
+            plan.setup_command_for(version), plan.working_dir, limit, deadline=plan.deadline_at
+        )
         failed = _setup_failure(version, setup, limit, deadline=by_deadline)
         if failed is not None:
             return _allowing(plan, version, failed)
@@ -710,7 +724,11 @@ async def run_single_test_async(plan: RunPlan, version: str, *, slots: int = 1) 
 
     limit, by_deadline = _capped(plan.timeout, plan)
     outcome = await _run_process_async(
-        plan.command_for(version), plan.working_dir, limit, env=_child_environment(slots)
+        plan.command_for(version),
+        plan.working_dir,
+        limit,
+        env=_child_environment(slots),
+        deadline=plan.deadline_at,
     )
     return _allowing(
         plan,

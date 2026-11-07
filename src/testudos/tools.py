@@ -57,13 +57,38 @@ def group_of(pid: int) -> int | None:
 
     ``start_new_session`` makes the child its own group leader, so the group
     id *is* the child's pid. Deriving it that way rather than asking
-    ``os.getpgid()`` matters: ``uv`` exits as soon as it has handed off to the
-    interpreter, and once the leader is reaped ``getpgid`` raises — precisely
-    when the surviving grandchild still needs killing. It is also the safer
-    failure mode, since a pid that leads no group resolves to no group at all
-    rather than to whichever group the pid happens to sit in.
+    ``os.getpgid()`` matters: once the leader is reaped ``getpgid`` raises,
+    and that is exactly when processes the run left behind still need
+    stopping. The kernel keeps a group id allocated while any member is
+    alive; once none is, the id is free for reuse, so a caller signalling a
+    group after its leader was reaped checks first that it is still there. It
+    is also the safer failure mode, since a pid that leads no group resolves to
+    no group at all rather than to whichever group the pid happens to sit in.
+
+    Only a real child's pid qualifies. 0 and 1 are never a child: ``killpg(0)``
+    signals testudos' own group and ``killpg(1)`` init's, and an object that
+    merely converts to an int -- a test double's ``pid`` converts to 1 -- must
+    not get that far. Nor may testudos' own group.
     """
-    return pid if START_NEW_SESSION else None
+    if not START_NEW_SESSION or type(pid) is not int or pid <= 1 or pid == os.getpgrp():
+        return None
+    return pid
+
+
+def group_alive(pgid: int) -> bool:
+    """Whether any process is left in a group.
+
+    True for a group whose only members are zombies waiting to be reaped,
+    which is why every wait on this answer is bounded.
+    """
+    try:
+        os.killpg(pgid, 0)
+    except PermissionError:
+        # A member we cannot signal still exists.
+        return True
+    except OSError:
+        return False
+    return True
 
 
 def first_signal(interrupted: bool) -> int:

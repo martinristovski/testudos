@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.66.1] - 2026-11-07
+
+### Fixed
+- A suite that leaves a process running -- a server or worker a test started
+  and never stopped -- is no longer reported as a timeout. The leftover process
+  held the output pipes open, and testudos waited for them to close, so a
+  passing suite failed after the full timeout (30 minutes by default), and only
+  where output is captured: the same suite passed sequentially and failed with
+  `--parallel`, in a workspace, or with `--format json`. A version now ends when
+  `uv` exits; what is left of its process group is stopped (SIGTERM, then
+  SIGKILL) and the version keeps the suite's exit code. Its duration is the
+  suite's, to uv's exit, and stopping what it left counts against the run's
+  `--deadline`.
+- Processes a suite leaves behind no longer outlive testudos on any path,
+  sequential and streamed included.
+
+### Added
+- `"stray_processes": true` on a version in the JSON results, and a warning
+  naming the version, when testudos had to stop processes its suite left
+  running.
+
 ## [0.66.0] - 2026-11-05
 
 ### Breaking

@@ -338,6 +338,12 @@ are recorded as skipped, running ones are stopped the way a timeout stops them,
 and the results are reported as usual -- set it a few minutes inside a CI job's
 own limit, which kills the job with nothing written.
 
+A version is over when its tests are. A process the suite started and never
+stopped -- a server a fixture left running -- is stopped once the tests have
+exited, rather than waited for, and the run warns naming the version
+(`"stray_processes": true` in JSON). The version's verdict is the suite's own
+exit code.
+
 Every version runs under a timeout, 30 minutes unless you say otherwise
 (`timeout = 0` in config, or `--no-timeout`, turns it off), so a hung suite
 stops well inside a CI job's limit rather than at it.

@@ -21,6 +21,7 @@ from testudos.tools import (
     TERMINATE_GRACE_PERIOD,
     deferring_interrupts,
     first_signal,
+    group_alive,
     group_of,
     signal_group,
 )
@@ -82,6 +83,121 @@ class _Outcome:
     timed_out: bool = False
     # The program itself was not found: no uv on PATH.
     missing: bool = False
+    # Processes the run started were still running after uv exited, and were
+    # stopped.
+    stray: bool = False
+
+
+# How long the pipes may stay open after uv has exited before testudos stops
+# what is holding them. `uv run` waits for the command it runs, so once it has
+# exited the tests are over: anything still holding the output open is a
+# process the suite started and never stopped -- a server, a worker -- and
+# waiting for it would turn a finished run into a timeout.
+LEFTOVER_GRACE = 2.0
+
+# How often a wait checks whether uv has exited while the pipes stay open.
+_POLL_INTERVAL = 0.1
+
+
+def _budget(wanted: float, deadline: float | None) -> float:
+    """``wanted`` seconds, or what is left before the run's deadline if that is less.
+
+    Stopping what a suite left behind happens after its timeout has stopped
+    counting, so the deadline is what keeps it inside the run's time.
+    """
+    if deadline is None:
+        return wanted
+    return max(0.0, min(wanted, deadline - time.monotonic()))
+
+
+def _stop_leftovers(pgid: int | None, deadline: float | None = None) -> bool:
+    """Stop whatever is left in a finished run's process group.
+
+    SIGTERM first, so a server can shut down, then SIGKILL. The wait is
+    bounded: a group can hold zombies nobody reaps, which still count.
+
+    uv has been reaped by now, so the group id stays allocated only while a
+    member is alive; once the last one is gone the kernel may hand the id to an
+    unrelated process. Each signal therefore follows a check that the group is
+    still there, which leaves the gap between the two, not the wait.
+
+    Returns:
+        Whether anything was left
+    """
+    if pgid is None or not group_alive(pgid):
+        return False
+    signal_group(pgid, signal.SIGTERM)
+    end = time.monotonic() + _budget(TERMINATE_GRACE_PERIOD, deadline)
+    while time.monotonic() < end and group_alive(pgid):
+        time.sleep(_POLL_INTERVAL)
+    if group_alive(pgid):
+        signal_group(pgid, signal.SIGKILL)
+    return True
+
+
+async def _stop_leftovers_async(pgid: int | None, deadline: float | None = None) -> bool:
+    """:func:`_stop_leftovers`, without blocking the event loop."""
+    if pgid is None or not group_alive(pgid):
+        return False
+    signal_group(pgid, signal.SIGTERM)
+    end = time.monotonic() + _budget(TERMINATE_GRACE_PERIOD, deadline)
+    while time.monotonic() < end and group_alive(pgid):
+        await asyncio.sleep(_POLL_INTERVAL)
+    if group_alive(pgid):
+        signal_group(pgid, signal.SIGKILL)
+    return True
+
+
+def _communicate(
+    proc: subprocess.Popen[bytes], timeout: float | None, deadline: float | None = None
+) -> tuple[bytes | None, bytes | None, bool, float]:
+    """``proc.communicate(timeout)``, finished by uv's exit rather than the pipes'.
+
+    ``communicate()`` waits for end-of-file on both pipes, which a process the
+    suite left running holds open after uv and the tests have exited. This
+    waits in short slices instead; once uv has exited and the pipes have
+    stayed open for :data:`LEFTOVER_GRACE` (less, near the run's
+    ``deadline``), what is left of the group is stopped and the output read to
+    its end. Retrying ``communicate()`` after its own timeout loses nothing it
+    has read.
+
+    Raises:
+        subprocess.TimeoutExpired: When ``timeout`` passes with uv still running
+
+    Returns:
+        stdout, stderr, whether anything was left running, and when the run
+        ended (``time.monotonic()``): uv's exit, not the end of the cleanup
+    """
+    pgid = group_of(proc.pid)
+    end = None if timeout is None else time.monotonic() + timeout
+    exited_at: float | None = None
+    grace = LEFTOVER_GRACE
+    while True:
+        wait = (
+            _POLL_INTERVAL if end is None else max(min(_POLL_INTERVAL, end - time.monotonic()), 0)
+        )
+        try:
+            out, err = proc.communicate(timeout=wait)
+        except subprocess.TimeoutExpired:
+            now = time.monotonic()
+            if proc.poll() is None:
+                if end is not None and now >= end:
+                    raise
+                continue
+            if exited_at is None:
+                exited_at, grace = now, _budget(LEFTOVER_GRACE, deadline)
+            if now - exited_at < grace:
+                continue
+            _stop_leftovers(pgid, deadline)
+            # A process outside the group -- a double fork, start_new_session
+            # -- can still hold the pipes. Keep what was read and give up.
+            try:
+                out, err = proc.communicate(timeout=_budget(TERMINATE_GRACE_PERIOD, deadline))
+            except subprocess.TimeoutExpired as drain_timeout:
+                out, err = drain_timeout.output or b"", drain_timeout.stderr or b""
+            return out, err, True, exited_at
+        ended = time.monotonic()
+        return out, err, _stop_leftovers(pgid, deadline), ended
 
 
 def _run_process(
@@ -91,11 +207,14 @@ def _run_process(
     *,
     capture: bool,
     env: dict[str, str] | None = None,
+    deadline: float | None = None,
 ) -> _Outcome:
     """Run one command to completion, or until its timeout.
 
     The setup and the test run of a version both go through here, so they
     stop the same way: as a process group, with whatever was printed kept.
+    ``deadline`` (``time.monotonic()``) bounds stopping what the run left
+    behind, which happens after ``timeout`` has stopped counting.
     """
     # monotonic, not wall clock: an NTP step during a long run would turn a
     # duration negative or inflate it. Nothing reads these as timestamps.
@@ -128,7 +247,7 @@ def _run_process(
                 env=env,
                 start_new_session=START_NEW_SESSION,
             )
-        out_bytes, err_bytes = proc.communicate(timeout=timeout)
+        out_bytes, err_bytes, stray, ended = _communicate(proc, timeout, deadline)
     except FileNotFoundError:
         return _Outcome(-1, None, None, time.monotonic() - start_time, missing=True)
     except subprocess.TimeoutExpired:
@@ -165,7 +284,8 @@ def _run_process(
         proc.returncode,
         _decoded(out_bytes),
         _decoded(err_bytes),
-        time.monotonic() - start_time,
+        ended - start_time,
+        stray=stray,
     )
 
 
@@ -261,8 +381,12 @@ async def _drain(stream: asyncio.StreamReader | None, buf: CappedBuffer) -> None
 
 
 async def _communicate_into(
-    proc: asyncio.subprocess.Process, out: CappedBuffer, err: CappedBuffer
-) -> None:
+    proc: asyncio.subprocess.Process,
+    out: CappedBuffer,
+    err: CappedBuffer,
+    timeout: float | None = None,
+    deadline: float | None = None,
+) -> tuple[bool, float]:
     """``proc.communicate()``, but the bytes survive cancellation.
 
     ``communicate()`` accumulates each pipe into a list local to the call, so
@@ -271,9 +395,63 @@ async def _communicate_into(
     a second ``communicate()`` on the killed process returns nothing. Reading
     into buffers owned by the caller is what makes the output printed before a
     timeout still reportable, matching the sequential path.
+
+    It ends when uv does, not when the pipes do: a process the suite left
+    running holds them open after the tests are over, so once uv has exited
+    and they have stayed open for :data:`LEFTOVER_GRACE`, what is left of the
+    group is stopped (see :func:`_communicate`). ``proc.wait()`` waits for the
+    pipes too, so uv's exit is read from ``returncode``, which is set as soon
+    as the child is reaped.
+
+    Raises:
+        TimeoutError: When ``timeout`` passes with uv still running
+
+    Returns:
+        Whether anything was left running, and when the run ended
+        (``time.monotonic()``): uv's exit, not the end of the cleanup
     """
-    await asyncio.gather(_drain(proc.stdout, out), _drain(proc.stderr, err))
-    await proc.wait()
+    pgid = group_of(proc.pid)
+    end = None if timeout is None else time.monotonic() + timeout
+    reading = asyncio.ensure_future(
+        asyncio.gather(_drain(proc.stdout, out), _drain(proc.stderr, err))
+    )
+    exited_at: float | None = None
+    grace = LEFTOVER_GRACE
+    try:
+        while True:
+            await asyncio.wait({reading}, timeout=_POLL_INTERVAL)
+            now = time.monotonic()
+            if reading.done():
+                reading.result()
+                # uv may close its output a moment before it exits. A run that
+                # has already exited is never a timeout, whatever the clock
+                # says by the time this looks.
+                if proc.returncode is None:
+                    if end is not None and now >= end:
+                        raise TimeoutError
+                    await asyncio.wait_for(proc.wait(), timeout=None if end is None else end - now)
+                ended = time.monotonic()
+                return await _stop_leftovers_async(pgid, deadline), ended
+            if proc.returncode is None:
+                if end is not None and now >= end:
+                    raise TimeoutError
+                continue
+            if exited_at is None:
+                exited_at, grace = now, _budget(LEFTOVER_GRACE, deadline)
+            if now - exited_at < grace:
+                continue
+            await _stop_leftovers_async(pgid, deadline)
+            # A process outside the group can still hold the pipes: keep what
+            # was read and give up on the rest.
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(
+                    asyncio.shield(reading), timeout=_budget(TERMINATE_GRACE_PERIOD, deadline)
+                )
+            return True, exited_at
+    finally:
+        # A cancelled read leaves what it had already taken in the buffers,
+        # and the timeout path drains the rest itself.
+        reading.cancel()
 
 
 def _decoded(buf: bytes | bytearray | None) -> str | None:
@@ -301,7 +479,12 @@ def _decoded(buf: bytes | bytearray | None) -> str | None:
 
 
 async def _run_process_async(
-    cmd: list[str], cwd: Path, timeout: float | None, *, env: dict[str, str] | None = None
+    cmd: list[str],
+    cwd: Path,
+    timeout: float | None,
+    *,
+    env: dict[str, str] | None = None,
+    deadline: float | None = None,
 ) -> _Outcome:
     """:func:`_run_process`, awaited, with output always captured."""
     # monotonic, not wall clock: see _run_process.
@@ -329,7 +512,7 @@ async def _run_process_async(
             await _terminate_pending_creation(creation)
             raise
         try:
-            await asyncio.wait_for(_communicate_into(proc, stdout_buf, stderr_buf), timeout=timeout)
+            stray, ended = await _communicate_into(proc, stdout_buf, stderr_buf, timeout, deadline)
         except TimeoutError:
             # Take down the whole tree, not just `uv`: a surviving grandchild
             # holds the pipes open, and waiting on the transport would then
@@ -366,5 +549,6 @@ async def _run_process_async(
         proc.returncode or 0,
         stdout_buf.text(),
         stderr_buf.text(),
-        time.monotonic() - start_time,
+        ended - start_time,
+        stray=stray,
     )
