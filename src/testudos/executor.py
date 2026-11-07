@@ -341,6 +341,9 @@ class TestResult:
             it reached no verdict, so counts treat it as one that did not run.
         allowed_failure: True when the version failed but was allowed to
             (``allow-failure``): reported, and kept out of the verdict
+        stray_processes: True when processes the suite started were still
+            running after its tests finished, and testudos stopped them. The
+            verdict is uv's exit code either way.
     """
 
     # Not a test class, whatever pytest makes of the name. See TestStatus.
@@ -359,6 +362,7 @@ class TestResult:
     junit_xml: str | None = None
     interrupted: bool = False
     allowed_failure: bool = False
+    stray_processes: bool = False
 
     @property
     def failed(self) -> bool:
@@ -628,6 +632,7 @@ def _test_result(
         duration=outcome.duration,
         python=python,
         setup_duration=setup_duration,
+        stray_processes=outcome.stray,
     )
 
 

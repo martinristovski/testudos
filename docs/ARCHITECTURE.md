@@ -406,6 +406,21 @@ the inherited pipes — `await proc.wait()` would block forever, and the timeout
 would become the hang it is meant to prevent. Every wait on that path is
 bounded for the same reason.
 
+A run ends when `uv` exits, not when its pipes close. `uv run` waits for the
+command it runs, so once it has exited the tests are over, and anything still
+holding the output open is a process the suite started and never stopped -- a
+server, a worker. `process._communicate()` and `_communicate_into()` wait in
+short slices, watching `uv`'s exit (`returncode` on the async path, since
+`proc.wait()` waits for the pipes too); `LEFTOVER_GRACE` after it, what is left
+of the group gets SIGTERM, then SIGKILL, and the version keeps `uv`'s exit
+code, with `TestResult.stray_processes` set and a warning naming it. The group
+is checked after every run, so nothing a suite started outlives it on any
+path. Waiting for the pipes instead reported a passing suite as a timeout,
+after the full timeout -- and only where output was captured, so the same suite
+passed sequentially and failed under `--parallel`. `tools.group_of()` refuses
+any pid that is not a real child's: cleanup signals a group after every run, and
+`killpg(1)` is init's.
+
 The same session that makes the tree signallable also hides it from signals
 sent to testudos. Ctrl-C is forwarded explicitly on every path, and
 `tools.interrupt_on_termination_signals()`, held by the CLI for the whole
@@ -812,6 +827,7 @@ shipping.
 | 2026-11 | Unknown dependencies are every package | Poetry monorepos and setuptools `dynamic` dependencies were invisible to `--changed-since`, so a shared library's consumers went untested; what cannot be read is assumed to be everything (#298). |
 | 2026-11 | A ref that cannot be compared tests everything | GitHub's own `github.event.before` is the null commit on a branch's first push, so failing on it made the documented expression fail; a full run with a warning cannot miss a change (#297). |
 | 2026-11 | A rename is both of its paths | `git diff --name-only` reports a rename's new path only, so the package a file left went untested (#296). |
+| 2026-11 | A run ends when `uv` exits | `uv run` waits for its command, so a process still holding the pipes afterwards is one the suite left running. Waiting for EOF turned passing suites into timeouts under `--parallel`; it is stopped instead, and named. |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---
@@ -845,8 +861,9 @@ gap is why the timeout hang survived to release. It puts a stub `uv` on PATH
 that forks a grandchild outliving it, and asks the three questions that matter
 of every executor entry point: does the call return promptly, does the result
 name the timeout, and does the tree actually die. Both stub shapes are covered
-(`uv` waiting on the interpreter, and `uv` exiting straight after forking,
-which is what the real one does).
+(`uv` waiting on the interpreter, as the real one does, and `uv` exiting while
+a process it left holds the pipes, which is a suite that started something and
+never stopped it).
 
 `install-check.yml` covers what the lockfile hides: it builds the sdist and
 the wheel from it, installs the wheel with the declared dependency ranges resolved at their highest and

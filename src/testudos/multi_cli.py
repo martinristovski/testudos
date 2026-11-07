@@ -60,6 +60,7 @@ from testudos.output import (
     build_run_result_json,
     build_workspace_result_json,
 )
+from testudos.python_version import version_sort_key
 from testudos.runner import RunOptions, RunPlan, TestRunner
 from testudos.tools import ignoring_termination_signals
 from testudos.ui import (
@@ -508,6 +509,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
                 _show_failed_output(
                     workspace_result, single_run[2] if single_run else None, options
                 )
+        _warn_about_stray_processes(workspace_result, single)
 
         # Coverage is reported whether or not every package passed, so an
         # unrelated failure never hides a --coverage-fail-under miss.
@@ -624,6 +626,18 @@ def run_workspace(request: WorkspaceRequest) -> None:
             raise typer.Exit(EXIT_INTERRUPTED) from None
         if not workspace_result.all_passed or coverage_failed:
             raise typer.Exit(_run_exit_code(workspace_result, coverage_failed)) from None
+
+
+def _warn_about_stray_processes(workspace_result: WorkspaceResult, single: bool) -> None:
+    """Name the versions whose suite left processes running after its tests."""
+    for pkg_name, pkg_result in workspace_result.package_results.items():
+        for version in sorted(pkg_result.results, key=version_sort_key):
+            if pkg_result.results[version].stray_processes:
+                label = f"Python {version}" if single else f"{pkg_name} Python {version}"
+                print_warning(
+                    f"{label} left processes running after its tests finished, and testudos "
+                    "stopped them. A test or fixture starts a process it does not stop."
+                )
 
 
 def _interrupted_workspace(

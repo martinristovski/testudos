@@ -12,11 +12,13 @@ appending to a marker file, so "did the tree actually die?" is answered by
 whether that file stops growing rather than by inspecting process state, which
 varies with how the sandbox reaps orphans.
 
-Two stub shapes matter, and only the second catches a group id derived with
-os.getpgid(): one where `uv` waits on the interpreter, and one where it exits
-straight after forking, which is what the real `uv run` does. Once the leader
-is reaped its pid no longer resolves to a group, so the surviving tree would
-never be signalled.
+Two stub shapes matter. In one `uv` waits on the interpreter, as the real
+`uv run` does, and the timeout fires while it is still running. In the other it
+exits leaving a process behind that holds the pipes: what a suite looks like
+when a test starts a server and never stops it. uv's exit ends that run -- it
+is not a timeout -- and what was left is stopped. Only the second catches a
+group id derived with os.getpgid(): once the leader is reaped its pid no longer
+resolves to a group, so what it left would never be signalled.
 """
 
 import asyncio
@@ -109,8 +111,9 @@ UV_WAITS = (
     "sleep {lifetime}\n"
 )
 
-# `uv` hands off and exits, which is what the real one does. The leader is
-# reaped before the timeout fires, so its pid no longer resolves to a group.
+# `uv` exits, leaving a process that holds the pipes: a suite whose test
+# started something and never stopped it. The leader is reaped before anything
+# is signalled, so its pid no longer resolves to a group.
 UV_EXITS = '#!/bin/sh\n( while true; do echo tick >> "{marker}"; sleep 0.05; done ) &\nexit 0\n'
 
 
@@ -269,36 +272,126 @@ class TestMultiVersionOrchestratorsTimeOut:
         assert_tree_is_dead(marker)
 
 
-class TestLeaderExitsBeforeTheTimeout:
-    """The shape the real `uv run` has, and the one a getpgid lookup misses.
+class TestWhatTheSuiteLeftBehind:
+    """uv's exit ends a run; what it left running is stopped, not waited for.
 
-    `uv` execs the interpreter and exits, so by the time the timeout fires the
-    leader has been reaped. Deriving the group from os.getpgid(leader_pid) then
-    raises, no signal is sent to the group, and the suite runs on -- the very
-    orphan this module exists to prevent.
+    A process the suite started and never stopped holds the output pipes after
+    uv and the tests have exited. Waiting for the pipes to close turned a
+    passing run into a timeout, after the full timeout -- and only when output
+    was captured, so the same suite passed sequentially and failed with
+    --parallel.
     """
 
-    def test_sequential_kills_the_tree_after_the_leader_exits(
-        self, tmp_path: Path, stub_uv: StubFactory
-    ):
+    # Long enough that waiting for it would be unmistakable.
+    LONG_TIMEOUT = 60.0
+    # The leftover grace, the SIGTERM wait and slack: well under the timeout.
+    PROMPTLY = 15.0
+
+    def _check(self, result: TestResult, marker: Path, elapsed: float) -> None:
+        assert result.success is True, result.error
+        assert result.return_code == 0
+        assert result.stray_processes is True
+        assert elapsed < self.PROMPTLY, f"waited {elapsed:.1f}s for the leftover process"
+        assert_tree_is_dead(marker)
+
+    @pytest.mark.parametrize("capture", [True, False], ids=["captured", "streamed"])
+    def test_sequential(self, tmp_path: Path, stub_uv: StubFactory, capture: bool):
         marker = stub_uv(UV_EXITS)
+
+        start = time.monotonic()
+        result = run_single_test(
+            plan_for(tmp_path, timeout=self.LONG_TIMEOUT), "3.12", capture_output=capture
+        )
+
+        self._check(result, marker, time.monotonic() - start)
+
+    async def test_async(self, tmp_path: Path, stub_uv: StubFactory):
+        marker = stub_uv(UV_EXITS)
+
+        start = time.monotonic()
+        result = await asyncio.wait_for(
+            run_single_test_async(plan_for(tmp_path, timeout=self.LONG_TIMEOUT), "3.12"),
+            timeout=30,
+        )
+
+        self._check(result, marker, time.monotonic() - start)
+
+    async def test_parallel(self, tmp_path: Path, stub_uv: StubFactory):
+        marker = stub_uv(UV_EXITS)
+
+        start = time.monotonic()
+        plan = plan_for(
+            tmp_path, timeout=self.LONG_TIMEOUT, versions=["3.11", "3.12"], parallel=True
+        )
+        results = await asyncio.wait_for(run_tests_parallel_async(plan), timeout=30)
+
+        for result in results.values():
+            self._check(result, marker, time.monotonic() - start)
+
+    def test_the_exit_code_is_uvs(self, tmp_path: Path, stub_uv: StubFactory):
+        stub_uv("#!/bin/sh\n( sleep {lifetime} ) &\nexit 3\n")
+
+        result = run_single_test(
+            plan_for(tmp_path, timeout=self.LONG_TIMEOUT), "3.12", capture_output=True
+        )
+
+        assert result.success is False
+        assert result.return_code == 3
+        assert result.stray_processes is True
+        assert "timed out" not in (result.error or "")
+
+    def test_a_clean_run_reports_nothing_left(self, tmp_path: Path, stub_uv: StubFactory):
+        stub_uv("#!/bin/sh\necho ran\nexit 0\n")
 
         result = run_single_test(plan_for(tmp_path), "3.12", capture_output=True)
 
-        assert_timed_out(result)
-        assert_tree_is_dead(marker)
+        assert result.success is True
+        assert result.stray_processes is False
 
-    async def test_async_kills_the_tree_after_the_leader_exits(
+    async def test_a_holder_outside_the_group_is_given_up_on(
         self, tmp_path: Path, stub_uv: StubFactory
     ):
-        marker = stub_uv(UV_EXITS)
-
-        result = await asyncio.wait_for(
-            run_single_test_async(plan_for(tmp_path), "3.12"), timeout=30
+        """setsid puts it beyond the group's reach; the run still ends, output kept."""
+        stub_uv(
+            "#!/bin/sh\n"
+            "echo 'collected 3 items'\n"
+            "setsid sh -c 'while true; do echo tick >> \"{marker}\"; sleep 0.05; done' &\n"
+            "exit 0\n"
         )
 
-        assert_timed_out(result)
-        assert_tree_is_dead(marker)
+        result = await asyncio.wait_for(
+            run_single_test_async(plan_for(tmp_path, timeout=self.LONG_TIMEOUT), "3.12"),
+            timeout=30,
+        )
+
+        assert result.success is True
+        assert result.stray_processes is True
+        assert "collected 3 items" in (result.output or "")
+
+    def test_the_json_and_a_warning_name_it(self, tmp_path: Path):
+        from testudos.multi_cli import _warn_about_stray_processes
+        from testudos.output import build_run_result_json
+        from testudos.workspace import PackageResult, PackageSpec, WorkspaceResult
+
+        result = TestResult(version="3.12", success=True, return_code=0, stray_processes=True)
+        clean = TestResult(version="3.13", success=True, return_code=0)
+        workspace = WorkspaceResult(
+            package_results={
+                "pkg": PackageResult(
+                    package=PackageSpec(path=tmp_path, name="pkg"),
+                    results={"3.12": result, "3.13": clean},
+                )
+            }
+        )
+
+        payload = build_run_result_json({"3.12": result, "3.13": clean})
+        with patch("testudos.multi_cli.print_warning") as warn:
+            _warn_about_stray_processes(workspace, single=True)
+
+        assert payload["results"]["3.12"]["stray_processes"] is True  # type: ignore[index]
+        assert "stray_processes" not in payload["results"]["3.13"]  # type: ignore[operator]
+        assert warn.call_count == 1
+        assert "Python 3.12 left processes running" in warn.call_args.args[0]
 
 
 class TestTimeoutKeepsWhatWasPrinted:
