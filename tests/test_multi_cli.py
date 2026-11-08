@@ -265,8 +265,6 @@ class TestMultiPackageRouting:
                     "--parallel",
                     "--jobs",
                     "2",
-                    "--package-jobs",
-                    "3",
                     "--max-concurrency",
                     "4",
                     "--no-timeout",
@@ -277,7 +275,6 @@ class TestMultiPackageRouting:
         request = mock_run.call_args.args[0]
         assert request.options.parallel is True
         assert request.options.max_jobs == 2
-        assert request.package_jobs == 3
         assert request.options.max_concurrency == 4
         assert request.options.no_timeout is True
         assert request.quiet is True
@@ -985,8 +982,6 @@ class TestWorkspaceRequestDefaults:
     def test_defaults_are_the_cli_defaults(self):
         request = WorkspaceRequest(paths=[Path(".")], options=RunOptions())
 
-        assert request.parallel_packages is True
-        assert request.package_jobs is None
         assert request.coverage_report is None
         assert request.coverage_fail_under is None
         assert request.verbose is False

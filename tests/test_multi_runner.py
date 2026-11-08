@@ -137,26 +137,6 @@ class TestMultiPackageRunner:
         assert mock_run.call_count == 2  # Two packages
 
     @pytest.mark.asyncio
-    async def test_run_all_async_sequential(self, workspace_config: WorkspaceConfig) -> None:
-        """Test run_all_async runs packages sequentially when configured."""
-        workspace_config.parallel_packages = False
-        runner = MultiPackageRunner(config=workspace_config)
-        options = RunOptions(parallel=False)
-
-        with patch("testudos.runner.resolve_test_versions") as mock_resolve:
-            mock_resolve.return_value = ["3.11"]
-
-            with patch.object(runner, "_run_package", new_callable=AsyncMock) as mock_run:
-                mock_run.return_value = (
-                    "pkg",
-                    MagicMock(success=True, results={}),
-                )
-
-                await runner.run_all_async(options)
-
-        assert mock_run.call_count == 2
-
-    @pytest.mark.asyncio
     async def test_run_all_async_with_callback(self, workspace_config: WorkspaceConfig) -> None:
         """Test run_all_async calls status callback."""
         runner = MultiPackageRunner(config=workspace_config)
@@ -191,37 +171,6 @@ class TestMultiPackageRunner:
 
         # Should have received callbacks for both packages
         assert len(callbacks_received) >= 2
-
-    @pytest.mark.asyncio
-    async def test_run_all_async_respects_max_workers(self, sample_packages: list[Path]) -> None:
-        """Test run_all_async respects max_package_workers."""
-        # Use all 3 packages with max 1 worker
-        config = WorkspaceConfig.from_paths(sample_packages, max_workers=1)
-        runner = MultiPackageRunner(config=config)
-        options = RunOptions(parallel=True)
-
-        execution_order: list[str] = []
-        running_count = 0
-        max_concurrent = 0
-
-        async def mock_run_package(name, ctx, opts, cb, limiter):
-            nonlocal running_count, max_concurrent
-            running_count += 1
-            max_concurrent = max(max_concurrent, running_count)
-            execution_order.append(f"start:{name}")
-            await asyncio.sleep(0.01)  # Simulate some work
-            execution_order.append(f"end:{name}")
-            running_count -= 1
-            return (name, MagicMock(success=True, results={}))
-
-        with patch("testudos.runner.resolve_test_versions") as mock_resolve:
-            mock_resolve.return_value = ["3.11"]
-
-            with patch.object(runner, "_run_package", side_effect=mock_run_package):
-                await runner.run_all_async(options)
-
-        # With max_workers=1, max concurrent should be 1
-        assert max_concurrent == 1
 
     def test_run_all_sync(self, workspace_config: WorkspaceConfig) -> None:
         """Test run_all synchronous wrapper."""
@@ -292,12 +241,10 @@ class TestOnePackageDoesNotAbortTheWorkspace:
             }
         )
 
-    @pytest.mark.parametrize("parallel_packages", [True, False])
     @pytest.mark.asyncio
     async def test_good_package_still_runs_and_reports(
-        self, mixed_workspace: WorkspaceConfig, parallel_packages: bool
+        self, mixed_workspace: WorkspaceConfig
     ) -> None:
-        mixed_workspace.parallel_packages = parallel_packages
         runner = MultiPackageRunner(config=mixed_workspace)
 
         with patch("testudos.runner.TestRunner.run_async", self._passing_run()):
@@ -424,7 +371,7 @@ class TestWorkspaceConcurrencyCeiling:
 
     async def test_ceiling_holds_across_both_levels(self, sample_packages: list[Path]) -> None:
         """Three packages of three versions, ceiling two: never more than two."""
-        config = WorkspaceConfig.from_paths(sample_packages, parallel=True)
+        config = WorkspaceConfig.from_paths(sample_packages)
         options = RunOptions(parallel=True, max_concurrency=2)
 
         peak = await self._peak_for(config, options, ["3.11", "3.12", "3.13"])
@@ -435,7 +382,7 @@ class TestWorkspaceConcurrencyCeiling:
         self, sample_packages: list[Path]
     ) -> None:
         """Parallel packages with sequential versions is still one per package."""
-        config = WorkspaceConfig.from_paths(sample_packages, parallel=True)
+        config = WorkspaceConfig.from_paths(sample_packages)
         options = RunOptions(parallel=False, max_concurrency=2)
 
         peak = await self._peak_for(config, options, ["3.11", "3.12"])
@@ -450,7 +397,7 @@ class TestWorkspaceConcurrencyCeiling:
         Nine version-jobs are available across three packages; with the
         default pinned to two, at most two ever run.
         """
-        config = WorkspaceConfig.from_paths(sample_packages, parallel=True)
+        config = WorkspaceConfig.from_paths(sample_packages)
         options = RunOptions(parallel=True)
 
         with patch("testudos.cpus._usable_cpus", return_value=2):
@@ -462,7 +409,7 @@ class TestWorkspaceConcurrencyCeiling:
         self, sample_packages: list[Path]
     ) -> None:
         """Bounding concurrency must not drop work."""
-        config = WorkspaceConfig.from_paths(sample_packages, parallel=True)
+        config = WorkspaceConfig.from_paths(sample_packages)
         options = RunOptions(parallel=True, max_concurrency=1)
 
         async def fake_run(_plan: object, version: str, **_kwargs: object) -> TestResult:
@@ -551,12 +498,6 @@ class TestPackageLevelConcurrency:
         elapsed = await self._elapsed_for(workspace_config, versions_parallel=False)
         assert elapsed < 0.5
 
-    async def test_sequential_packages_do_not_overlap(self, sample_packages: list[Path]) -> None:
-        """--no-parallel-packages must still serialise them."""
-        config = WorkspaceConfig.from_paths(sample_packages[:2], parallel=False)
-        elapsed = await self._elapsed_for(config, versions_parallel=False)
-        assert elapsed >= 0.55
-
 
 class TestAnErrorAlwaysHasAReason:
     """A package rendered NOT PLANNED has to say why.
@@ -643,7 +584,6 @@ class TestAMessagelessFailureIsStillDescribed:
 
     @pytest.mark.asyncio
     async def test_a_run_that_raises_without_a_message(self, workspace_config) -> None:
-        workspace_config.parallel_packages = False
         runner = MultiPackageRunner(config=workspace_config, explicit_versions=["3.11"])
 
         with patch("testudos.runner.TestRunner.run_async", side_effect=RuntimeError()):

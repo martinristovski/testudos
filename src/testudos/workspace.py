@@ -396,13 +396,9 @@ class WorkspaceConfig:
 
     Attributes:
         packages: List of package specifications to test
-        parallel_packages: Whether to run packages in parallel
-        max_package_workers: Maximum number of packages to test concurrently
     """
 
     packages: list[PackageSpec] = field(default_factory=list)
-    parallel_packages: bool = True
-    max_package_workers: int | None = None
 
     def __post_init__(self) -> None:
         """Make every package's display name unique."""
@@ -412,8 +408,6 @@ class WorkspaceConfig:
     def from_paths(
         cls,
         paths: list[Path],
-        parallel: bool = True,
-        max_workers: int | None = None,
     ) -> WorkspaceConfig:
         """Create configuration from explicit paths.
 
@@ -423,8 +417,6 @@ class WorkspaceConfig:
 
         Args:
             paths: List of paths to package directories
-            parallel: Whether to run packages in parallel
-            max_workers: Maximum concurrent packages
 
         Returns:
             WorkspaceConfig instance
@@ -445,19 +437,13 @@ class WorkspaceConfig:
             seen.add(resolved)
             packages.append(PackageSpec(path=resolved))
 
-        return cls(
-            packages=packages,
-            parallel_packages=parallel,
-            max_package_workers=max_workers,
-        )
+        return cls(packages=packages)
 
     @classmethod
     def auto_discover(
         cls,
         root: Path,
         exclude_patterns: list[str] | None = None,
-        parallel: bool = True,
-        max_workers: int | None = None,
     ) -> WorkspaceConfig:
         """Find the packages under a directory.
 
@@ -473,8 +459,6 @@ class WorkspaceConfig:
         Args:
             root: Root directory to search
             exclude_patterns: Path globs for directories that are not packages
-            parallel: Whether to run packages in parallel
-            max_workers: Maximum concurrent packages
 
         Returns:
             WorkspaceConfig with discovered packages
@@ -503,11 +487,7 @@ class WorkspaceConfig:
                 continue
             packages.append(PackageSpec(path=directory))
 
-        return cls(
-            packages=packages,
-            parallel_packages=parallel,
-            max_package_workers=max_workers,
-        )
+        return cls(packages=packages)
 
     def validate(self) -> list[str]:
         """Validate the workspace configuration.
@@ -533,9 +513,6 @@ class WorkspaceConfig:
             if name in seen:
                 errors.append(f"Duplicate package name: {name}")
             seen.add(name)
-
-        if self.max_package_workers is not None and self.max_package_workers < 1:
-            errors.append("max_package_workers must be at least 1")
 
         return errors
 

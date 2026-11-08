@@ -580,11 +580,11 @@ already running before the first failure is known.
 ## Multi-package runs
 
 `MultiPackageRunner` composes one `TestRunner` per package; single-package
-behaviour is unchanged. Concurrency is hierarchical and the two levels are
-independent:
+behaviour is unchanged. Every package runs at once, each package's versions
+run at once or in turn, and one limiter bounds the whole:
 
 ```
-                    MultiPackageRunner        --parallel-packages / --package-jobs
+                    MultiPackageRunner        every package at once
                            │
            ┌───────────────┼───────────────┐
            ▼               ▼               ▼
@@ -600,18 +600,17 @@ independent:
 | Flag | Scope |
 |---|---|
 | `--parallel` (`-P`), `--jobs` (`-j`) | Python versions within a package |
-| `--parallel-packages`, `--package-jobs` (`-J`) | packages |
 | `--max-concurrency` (`-C`) | `uv` processes anywhere in the run |
 
-The first two levels multiply, and until a shared limiter existed nothing
-bounded their product: each semaphore defaulted to "all of them", so twenty
-packages across four versions asked for eighty simultaneous environment
-builds. `MultiPackageRunner.run_all_async()` creates one
-`asyncio.Semaphore` and hands it to every package's `TestRunner`, which
-passes it to whichever executor path it uses; both async paths take it,
-since sequential-within-a-package is still one process per package. The
-per-level semaphores stay, nested inside it, so `--jobs` and
-`--package-jobs` can lower a level's share but never raise the total.
+Packages and versions multiply, so twenty packages across four versions would
+ask for eighty simultaneous environment builds. `MultiPackageRunner.run_all_async()`
+creates one `asyncio.Semaphore` and hands it to every package's `TestRunner`,
+which passes it to whichever executor path it uses; both async paths take it,
+since sequential-within-a-package is still one process per package. `--jobs`
+stays as a semaphore nested inside it, so it can lower a package's share but
+never raise the total. The packages themselves have no level of their own:
+`--parallel-packages` and `--package-jobs` only lowered a share under this
+same ceiling, and `-C` already says "fewer at once".
 
 The default is one process per *usable* CPU, which is not what
 `os.cpu_count()` reports: that is the host's logical CPU count, blind to both
@@ -916,6 +915,7 @@ shipping.
 | 2026-11 | `.testudos/` ignores itself | Run output showed in `git status`, was committed by mistake, and made `--changed-since` test every package after any local run at a root package. |
 | 2026-11 | The credential protection is against accidents, and the online fallback stays | Setup runs the project's build backend with the credentials, so no offline phase stops a hostile pull request, and the docs had claimed otherwise. Refusing to fall back online when credentials are set was considered: it closes nothing a build hook leaves open, and it fails every version for a private index in a container with no cache. |
 | 2026-11 | No deprecation period | Keeping the surface small means being able to remove from it. A team pinning testudos learns what a bump breaks from the CHANGELOG's `### Breaking` section, which stays, as does the surface record that makes a removal deliberate; the three-minor-release warning period goes. Supersedes the deprecation half of "A recorded stable surface". |
+| 2026-11 | No `plan` command, and no package-level concurrency | `plan` printed the matrix `run --matrix` prints, from a smaller set of options, and the two had already drifted (#293); `run --dry-run --format json` carries what its `--format json` added. `--parallel-packages` and `--package-jobs` only lowered the packages' share of the one limiter; `--max-concurrency` covers both. |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---

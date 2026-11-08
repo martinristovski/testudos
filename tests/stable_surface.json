@@ -20,27 +20,6 @@
         "-f"
       ]
     },
-    "plan": {
-      "options": [
-        "--changed-since",
-        "--discover",
-        "--exclude",
-        "--format",
-        "--include-prerelease",
-        "--matrix",
-        "--no-include-prerelease",
-        "--no-offline",
-        "--no-strict-versions",
-        "--offline",
-        "--package",
-        "--python",
-        "--strict-versions",
-        "-d",
-        "-k",
-        "-p",
-        "-x"
-      ]
-    },
     "run": {
       "options": [
         "--allow-failure",
@@ -80,7 +59,6 @@
         "--no-locked",
         "--no-offline",
         "--no-parallel",
-        "--no-parallel-packages",
         "--no-require-pinned",
         "--no-setup",
         "--no-sources",
@@ -89,9 +67,7 @@
         "--offline",
         "--output",
         "--package",
-        "--package-jobs",
         "--parallel",
-        "--parallel-packages",
         "--python",
         "--python-preference",
         "--quiet",
@@ -108,7 +84,6 @@
         "--with",
         "-C",
         "-F",
-        "-J",
         "-P",
         "-c",
         "-d",
@@ -204,7 +179,6 @@
     "TESTUDOS_NO_TIMEOUT",
     "TESTUDOS_OFFLINE",
     "TESTUDOS_OUTPUT",
-    "TESTUDOS_PACKAGE_JOBS",
     "TESTUDOS_PARALLEL",
     "TESTUDOS_PYTHON_PREFERENCE",
     "TESTUDOS_PYTHON_VERSIONS",
