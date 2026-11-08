@@ -538,6 +538,20 @@ credentials (`online_command_for()`, `TestResult.ran_online`, a warning).
 Without the check, a cache miss failed every version, as a test failure. It
 costs one more environment build from a warm cache, under a second.
 
+What this protects against is accidental exposure: a test, a plugin or a crash
+report that dumps `os.environ`. It is not a boundary against a hostile pull
+request. Setup installs the project, which runs its build backend -- a
+`setup.py`, a hatch build hook, whatever `[build-system]` names -- with the
+environment, credentials included. A job that tests untrusted code should hold
+no credential that matters: a read-only, short-lived token, or none.
+
+That is also why the online fallback stays. The project decides whether the
+offline check passes (`no-cache` in its own `[tool.uv]` fails it), so failing
+the version instead would look like closing a hole, but a hostile pull request
+has the build backend anyway. What failing closed would really do is fail every
+version for an organisation with a private index in a container with no cache,
+the breakage the check exists to prevent.
+
 The default `timeout` is 30 minutes (`DEFAULT_TIMEOUT`), so a hung suite fails
 well before the CI job's own limit. TOML has no null, so `timeout = 0` in
 configuration disables it.
@@ -900,6 +914,8 @@ shipping.
 | 2026-11 | Setup checks the offline phase will work | With no cache (`UV_NO_CACHE`) the offline tests failed every version, reported as a test failure. One more probe, offline, decides; a version it fails runs online and says so, which keeps tests passing and the credentials out of the suite wherever the cache allows. |
 | 2026-11 | Reporting gets two minutes past the deadline, and every step survives an interrupt | Bounded at the deadline itself, coverage was never reported for the runs the deadline cut short; protected only around coverage, an interrupt elsewhere in reporting still lost the summary and JSON. |
 | 2026-11 | `.testudos/` ignores itself | Run output showed in `git status`, was committed by mistake, and made `--changed-since` test every package after any local run at a root package. |
+| 2026-11 | The credential protection is against accidents, and the online fallback stays | Setup runs the project's build backend with the credentials, so no offline phase stops a hostile pull request, and the docs had claimed otherwise. Refusing to fall back online when credentials are set was considered: it closes nothing a build hook leaves open, and it fails every version for a private index in a container with no cache. |
+| 2026-11 | No deprecation period | Keeping the surface small means being able to remove from it. A team pinning testudos learns what a bump breaks from the CHANGELOG's `### Breaking` section, which stays, as does the surface record that makes a removal deliberate; the three-minor-release warning period goes. Supersedes the deprecation half of "A recorded stable surface". |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---
