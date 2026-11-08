@@ -2444,10 +2444,6 @@ class TestAWorkspaceSizesXdistFromItsWholeDemand:
 
         assert runner.concurrent_demand(RunOptions(parallel=True)) == 6
         assert runner.concurrent_demand(RunOptions(parallel=False)) == 3
-        limited = MultiPackageRunner(
-            WorkspaceConfig.from_paths(paths, max_workers=2), explicit_versions=["3.12", "3.13"]
-        )
-        assert limited.concurrent_demand(RunOptions(parallel=True)) == 4
 
 
 class TestAllowedFailures:

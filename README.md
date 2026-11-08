@@ -209,7 +209,7 @@ CI it also prints JSON or a plain list:
 ```bash
 testudos versions --format json     # {"versions": [...], "version_source": "api", "supported": [...]}
 testudos versions --format plain    # 3.11 3.12 3.13 3.14
-testudos plan --discover             # a GitHub Actions matrix: one entry per package and version
+testudos run --discover --matrix package-version   # a GitHub Actions matrix, running nothing
 uv python install $(testudos versions --format plain)
 ```
 
@@ -389,8 +389,6 @@ is already running by the time the first failure is known.
 testudos run --package ./pkg1 --package ./pkg2   # explicit packages (-k)
 testudos run ./monorepo --discover               # every package in the workspace (-d)
 testudos run ./monorepo --discover -x 'examples/**'   # leave some out (--exclude)
-testudos run ./pkg1 --package ./pkg2 --package-jobs 2   # cap package concurrency (-J)
-testudos run --package ./pkg1 --package ./pkg2 --no-parallel-packages   # one at a time
 ```
 
 `--discover` takes the workspace's own word for what its packages are:
@@ -410,24 +408,27 @@ reaches in. `--dry-run` names the inherited settings.
 only when you name it (`testudos run . --package ./other`), so the first
 example above tests exactly the two packages it lists.
 
-Package-level and version-level concurrency are independent: `--parallel` /
-`--jobs` control versions within a package, `--parallel-packages` /
-`--package-jobs` control packages. Each package keeps its own configuration,
-results and coverage data.
+Packages run alongside each other, and `--parallel` / `--jobs` run each
+package's versions alongside each other too. Each package keeps its own
+configuration, results and coverage data.
 
-Those two multiply, so a run is bounded by a third number that does not:
+Those multiply, so a run is bounded by one number that does not:
 
 ```bash
 testudos run ./monorepo --discover --parallel --max-concurrency 4   # (-C)
 ```
 
 **At most `--max-concurrency` `uv` processes run at any moment, however many
-packages and versions there are.** It defaults to one per CPU. `--jobs` and
-`--package-jobs` remain per-level caps within it: they can lower a level's
-share, never raise the total. Without it, twenty packages across four Python
-versions would ask for eighty simultaneous environment builds, which on a
-laptop or a 2-core runner shows up as timeouts and OOM kills that look like
-flaky tests.
+packages and versions there are.** It defaults to one per CPU; `-C 1` tests
+one version of one package at a time. `--jobs` remains a per-package cap
+within it: it can lower a package's share, never raise the total. Without it,
+twenty packages across four Python versions would ask for eighty simultaneous
+environment builds, which on a laptop or a 2-core runner shows up as timeouts
+and OOM kills that look like flaky tests.
+
+Suites that share something -- one database, a fixed port, a fixture
+directory -- must not overlap, across packages or across one package's
+versions alike: run them with `-C 1`.
 
 A package's own `max-concurrency` setting applies when it is tested on its
 own. In a workspace the packages share one machine, so only `--max-concurrency`
@@ -670,9 +671,9 @@ with `python: all`) prints `{"include": [{"package", "path", "python", "id",
 `--allow-failure` shape the matrix exactly as they would a run. An entry whose
 version may fail has `"allow-failure": true`, for `continue-on-error`. GitHub
 caps a matrix at 256 jobs; past that, `package-version` falls back to one entry
-per package and says so. `testudos plan` prints the same matrix from its own,
-smaller set of options, and its `--format json` adds the packages, their
-versions, which may fail, and what `--changed-since` left out.
+per package and says so. `--format json` does not change this output: for the
+packages, their versions, which may fail and what `--changed-since` left out,
+run the same command with `--dry-run --format json` in place of `--matrix`.
 
 With one job per version, each job's coverage covers one version, so code
 gated on the version reads as uncovered in every job. Run those jobs without a
@@ -865,7 +866,7 @@ templates are usually configured; a flag on the command line still wins.
 `TESTUDOS_WITH`, `TESTUDOS_GROUP`, `TESTUDOS_EXTRA`, `TESTUDOS_LOCKED`,
 `TESTUDOS_FROZEN`, `TESTUDOS_EXCLUDE_NEWER`, `TESTUDOS_PYTHON_PREFERENCE`,
 `TESTUDOS_SETUP`, `TESTUDOS_SETUP_TIMEOUT`, `TESTUDOS_DEFAULT_INDEX`,
-`TESTUDOS_INDEX`, `TESTUDOS_TEST_ARGS`, `TESTUDOS_ALLOW_FAILURE`, `TESTUDOS_COVERAGE_VERSION`, `TESTUDOS_DEADLINE`, `TESTUDOS_FORMAT`, `TESTUDOS_OUTPUT`, `TESTUDOS_PACKAGE_JOBS`, `TESTUDOS_REQUIRE_PINNED`,
+`TESTUDOS_INDEX`, `TESTUDOS_TEST_ARGS`, `TESTUDOS_ALLOW_FAILURE`, `TESTUDOS_COVERAGE_VERSION`, `TESTUDOS_DEADLINE`, `TESTUDOS_FORMAT`, `TESTUDOS_OUTPUT`, `TESTUDOS_REQUIRE_PINNED`,
 `TESTUDOS_RESOLUTION`, `TESTUDOS_NO_SOURCES`, `TESTUDOS_EDITABLE`.
 `TESTUDOS_UNTESTED_FLOOR` (`warn`, `ignore`, `error`) is read the same way, below a
 project's own `untested-floor`.

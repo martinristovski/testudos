@@ -12,12 +12,12 @@ only in a new major version (below):
 
 | Surface | What that covers |
 |---|---|
-| Commands and options | `run`, `plan`, `versions`, `coverage combine/report/clean`, the global `--color`/`--debug`, and every option of each, with its default |
+| Commands and options | `run`, `versions`, `coverage combine/report/clean`, the global `--color`/`--debug`, and every option of each, with its default |
 | Environment variables | Every `TESTUDOS_*` variable, and how its value is read (the falsey set for flags, space-separated lists) |
 | Exit codes | 0 passed, 1 failed, 2 interrupted, 3 could not run, 4 usage or configuration -- and which outcome gets which code |
 | `[tool.testudos]` | Every key, its type and its default; how a workspace member inherits its root's |
-| JSON documents | Every field of the `--format json` payloads (run, dry run, workspace, error, `versions`, `plan`), per `schema` version |
-| CI matrix | The `include` entries of `testudos plan` and `run --matrix`: `package`, `path`, `python`, `id`, `versions`, `allow-failure` |
+| JSON documents | Every field of the `--format json` payloads (run, dry run, workspace, error, `versions`), per `schema` version |
+| CI matrix | The `include` entries of `run --matrix`: `package`, `path`, `python`, `id`, `versions`, `allow-failure` |
 
 `tests/stable_surface.json` records the names, and `tests/test_stability.py`
 fails when one disappears.

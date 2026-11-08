@@ -119,8 +119,8 @@ than in a sweeping pass.
    `run_tests_sequential_async()` when a caller runs several `TestRunner`s at
    once (a blocking `subprocess.run()` in a coroutine serialises them)
 
-7. **One concurrency ceiling:** package-level and version-level semaphores
-   multiply, so both async paths also take a shared `limiter`
+7. **One concurrency ceiling:** every package runs at once, and its versions
+   may too, so both async paths take a shared `limiter`
    (`--max-concurrency`, default one per CPU) created once per run by
    `MultiPackageRunner.run_all_async()`. At most that many `uv` processes run
    at any moment, whatever the workspace looks like.
@@ -158,8 +158,7 @@ than in a sweeping pass.
 ```bash
 testudos run [PATH]           # Run tests across versions
 testudos versions [PATH]      # Show which versions would be tested
-testudos plan [PATH]          # A CI matrix: packages x versions a run would test
-testudos run --matrix MODE    # The same matrix, from every run option (what CI uses)
+testudos run --matrix MODE    # A CI matrix: packages x versions a run would test
 testudos coverage combine     # Combine coverage data
 testudos coverage report      # Generate coverage reports
 testudos coverage clean       # Clean coverage files

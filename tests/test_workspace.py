@@ -300,17 +300,6 @@ class TestWorkspaceConfig:
 
         config = WorkspaceConfig.from_paths([pkg1, pkg2])
         assert len(config.packages) == 2
-        assert config.parallel_packages is True
-        assert config.max_package_workers is None
-
-    def test_from_paths_with_options(self, tmp_path: Path) -> None:
-        """Test from_paths with parallelism options."""
-        pkg1 = tmp_path / "pkg1"
-        pkg1.mkdir()
-
-        config = WorkspaceConfig.from_paths([pkg1], parallel=False, max_workers=2)
-        assert config.parallel_packages is False
-        assert config.max_package_workers == 2
 
     def test_from_paths_nonexistent(self, tmp_path: Path) -> None:
         """Test from_paths with nonexistent path raises error."""
@@ -399,19 +388,6 @@ class TestWorkspaceConfig:
             "same-name (pkg1)",
             "same-name (pkg2)",
         ]
-
-    def test_validate_invalid_max_workers(self, tmp_path: Path) -> None:
-        """Test validate catches invalid max_package_workers."""
-        pkg = tmp_path / "pkg"
-        pkg.mkdir()
-        (pkg / "pyproject.toml").touch()
-
-        config = WorkspaceConfig(
-            packages=[PackageSpec(path=pkg, name="pkg")],
-            max_package_workers=0,
-        )
-        errors = config.validate()
-        assert any("at least 1" in e for e in errors)
 
 
 class TestDiscoveryIncludesTheRoot:

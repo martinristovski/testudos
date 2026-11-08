@@ -408,10 +408,10 @@ class MultiPackageRunner:
         """How many suites this workspace would run at once with no ceiling.
 
         Each package overlaps its versions when it runs them in parallel
-        (bounded by its jobs) and runs one at a time otherwise; packages
-        overlap with each other up to the package jobs, the largest first.
-        The ceiling then caps this, and the result sizes pytest-xdist so the
-        suites share the CPUs rather than each claiming all of them.
+        (bounded by its jobs) and runs one at a time otherwise; packages all
+        overlap with each other. The ceiling then caps this, and the result
+        sizes pytest-xdist so the suites share the CPUs rather than each
+        claiming all of them.
 
         Args:
             options: The run options the workspace will be run with
@@ -425,12 +425,7 @@ class MultiPackageRunner:
             parallel = resolve_flag(options.parallel, ctx.config.parallel)
             jobs = options.max_jobs if options.max_jobs is not None else ctx.config.max_jobs
             per_package.append(min(count, jobs or count) if parallel else 1)
-        if not per_package:
-            return 1
-        if not self.config.parallel_packages:
-            return max(per_package)
-        overlapping = self.config.max_package_workers or len(per_package)
-        return sum(sorted(per_package, reverse=True)[:overlapping])
+        return sum(per_package) or 1
 
     async def run_all_async(
         self,
@@ -457,35 +452,21 @@ class MultiPackageRunner:
         limit = self.max_concurrency(options)
         limiter = make_limiter(limit, slots=self.concurrent_demand(options))
 
-        if self.config.parallel_packages:
-            return await self._run_packages_parallel(options, on_status_change, limiter)
-        else:
-            return await self._run_packages_sequential(options, on_status_change, limiter)
+        return await self._run_packages(options, on_status_change, limiter)
 
-    async def _run_packages_parallel(
+    async def _run_packages(
         self,
         options: RunOptions,
         on_status_change: PackageStatusCallback | None,
         limiter: asyncio.Semaphore,
     ) -> WorkspaceResult:
-        """Run packages in parallel.
-
-        Uses an asyncio semaphore to limit concurrent packages, within the
-        run-wide ``limiter`` that bounds uv processes.
-        """
-        max_workers = self.config.max_package_workers or len(self._contexts)
-        semaphore = asyncio.Semaphore(max_workers)
-
-        async def run_single_package(
-            name: str,
-            ctx: PackageRunContext,
-        ) -> tuple[str, PackageResult]:
-            async with semaphore:
-                return await self._run_package(name, ctx, options, on_status_change, limiter)
-
-        # Create tasks for all packages
+        """Run every package at once, within the run-wide ``limiter`` that
+        bounds uv processes: the limiter is the only ceiling a run needs."""
         names = list(self._contexts)
-        tasks = [run_single_package(name, self._contexts[name]) for name in names]
+        tasks = [
+            self._run_package(name, self._contexts[name], options, on_status_change, limiter)
+            for name in names
+        ]
 
         # return_exceptions keeps one package's failure from cancelling its
         # siblings and discarding every result already collected.
@@ -502,21 +483,6 @@ class MultiPackageRunner:
                 )
             else:
                 package_results[name] = outcome[1]
-
-        return WorkspaceResult(package_results=package_results)
-
-    async def _run_packages_sequential(
-        self,
-        options: RunOptions,
-        on_status_change: PackageStatusCallback | None,
-        limiter: asyncio.Semaphore,
-    ) -> WorkspaceResult:
-        """Run packages sequentially."""
-        package_results: dict[str, PackageResult] = {}
-
-        for name, ctx in self._contexts.items():
-            _, result = await self._run_package(name, ctx, options, on_status_change, limiter)
-            package_results[name] = result
 
         return WorkspaceResult(package_results=package_results)
 

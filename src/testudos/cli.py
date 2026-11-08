@@ -219,8 +219,6 @@ def _workspace_request(
     include_prerelease: bool | None,
     offline: bool | None,
     strict_versions: bool | None,
-    parallel_packages: bool,
-    package_jobs: int | None,
     coverage_report: list[str] | None,
     coverage_fail_under: float | None,
     verbose: bool,
@@ -236,9 +234,8 @@ def _workspace_request(
 
     ``RunOptions`` exists so that a new option is added in one place, so
     this function takes it whole rather than re-packing its fields. What is
-    left here is what is genuinely workspace-scoped -- the packages,
-    how they are scheduled against each other, and how the run reports
-    itself. Everything about a single package's run travels in ``options``.
+    left here is what is genuinely workspace-scoped -- the packages and
+    how the run reports itself. Everything about a single package's run travels in ``options``.
 
     Args:
         paths: The packages to test
@@ -247,8 +244,6 @@ def _workspace_request(
         include_prerelease: Whether to include pre-release cycles
         offline: Whether to skip the endoflife.date call
         strict_versions: Whether a fallback matrix fails the run
-        parallel_packages: Whether packages run concurrently
-        package_jobs: Ceiling on concurrent packages
         coverage_report: Report formats from ``--coverage-report``
         coverage_fail_under: Threshold from ``--coverage-fail-under``
         verbose: Whether to show verbose output
@@ -267,8 +262,6 @@ def _workspace_request(
         include_prerelease=include_prerelease,
         offline=offline,
         strict_versions=strict_versions,
-        parallel_packages=parallel_packages,
-        package_jobs=package_jobs,
         coverage_report=coverage_report,
         coverage_fail_under=coverage_fail_under,
         verbose=verbose,
@@ -295,8 +288,8 @@ def _select_packages(
 ) -> tuple[list[Path], list[Path], dict[Path, str]]:
     """The packages a command works on: discovered or named, then narrowed.
 
-    ``run`` and ``plan`` select the same way, so a planned matrix holds
-    exactly the packages a run would have tested.
+    A run and ``run --matrix`` select the same way, so a matrix holds exactly
+    the packages a run would have tested.
 
     Returns:
         The packages, those --changed-since left out, and why each kept one
@@ -455,23 +448,6 @@ def run(
             envvar="TESTUDOS_JOBS",
             help="Maximum number of parallel jobs; requires --parallel "
             "(default: number of versions)",
-            min=1,
-        ),
-    ] = None,
-    parallel_packages: Annotated[
-        bool,
-        typer.Option(
-            "--parallel-packages/--no-parallel-packages",
-            help="Run packages in parallel (default: True when multiple packages)",
-        ),
-    ] = True,
-    package_jobs: Annotated[
-        int | None,
-        typer.Option(
-            "--package-jobs",
-            "-J",
-            envvar="TESTUDOS_PACKAGE_JOBS",
-            help="Maximum number of packages to test in parallel",
             min=1,
         ),
     ] = None,
@@ -815,12 +791,10 @@ def run(
     Multi-package examples (the current directory is tested only when named):
         testudos run --package ./pkg1 --package ./pkg2
         testudos run . --package ./other-pkg
-        testudos run --package ./pkg1 --package ./pkg2 --parallel-packages
-        testudos run --package ./pkg1 --package ./pkg2 --package-jobs 2
+        testudos run --package ./pkg1 --package ./pkg2 --max-concurrency 4
 
     Auto-discover packages in a directory:
         testudos run ./monorepo --discover
-        testudos run --discover --parallel-packages
 
     Other options:
         testudos run --dry-run
@@ -948,16 +922,12 @@ def run(
     if matrix is not None:
         _emit_matrix(
             paths,
-            not_affected,
-            affected_by,
-            changed_since=changed_since,
             python=python,
             include_prerelease=include_prerelease,
             offline=requested_offline,
             strict_versions=requested_strict,
             options=options,
             granularity=matrix,
-            format="github-matrix",
         )
         return
     if changed_since:
@@ -995,8 +965,6 @@ def run(
             include_prerelease=include_prerelease,
             offline=requested_offline,
             strict_versions=requested_strict,
-            parallel_packages=parallel_packages,
-            package_jobs=package_jobs,
             coverage_report=coverage_report,
             coverage_fail_under=coverage_fail_under,
             verbose=verbose,
@@ -1036,19 +1004,15 @@ def _display_path(path: Path) -> str:
 
 def _emit_matrix(
     paths: list[Path],
-    not_affected: list[Path],
-    affected_by: dict[Path, str],
     *,
-    changed_since: str | None,
     python: list[str] | None,
     include_prerelease: bool | None,
     offline: bool | None,
     strict_versions: bool | None,
     options: RunOptions,
     granularity: str,
-    format: str,
 ) -> None:
-    """Print the CI matrix for the selected packages, for `plan` and `run --matrix`.
+    """Print the CI matrix for the selected packages, for `run --matrix`.
 
     Each entry says whether its job may fail (``allow-failure``): every
     version it tests is one the run would let fail, from ``allow-failure`` in
@@ -1056,7 +1020,6 @@ def _emit_matrix(
     """
     # (name, path, versions, allowed to fail) for each package, in workspace order.
     planned: list[tuple[str, str, list[str], list[str]]] = []
-    version_source = None
     if paths:
         try:
             workspace = WorkspaceConfig.from_paths(paths=paths)
@@ -1094,7 +1057,6 @@ def _emit_matrix(
                     allowed,
                 )
             )
-        version_source = multi_runner.version_source
 
     jobs = sum(len(versions) for _, _, versions, _ in planned)
     if granularity == "package-version" and jobs > GITHUB_MATRIX_LIMIT:
@@ -1134,167 +1096,8 @@ def _emit_matrix(
                 }
             )
 
-    document: dict[str, object] = {"include": include}
-    if format == "json":
-        document = {
-            "schema": SCHEMA_VERSION,
-            "matrix": {"include": include},
-            "granularity": granularity,
-            "packages": [
-                {"name": name, "path": where, "versions": versions, "allow_failure": allowed}
-                for name, where, versions, allowed in planned
-            ],
-        }
-        if version_source is not None:
-            document["version_source"] = version_source.value
-        if changed_since:
-            document["not_affected"] = [_display_path(p) for p in not_affected]
-            document["affected_by"] = {_display_path(p): why for p, why in affected_by.items()}
-    # Compact for github-matrix: it goes into $GITHUB_OUTPUT on one line.
-    if format == "github-matrix":
-        sys.stdout.write(json.dumps(document, separators=(",", ":")) + "\n")
-    else:
-        write_json_or_exit(document, None)
-
-
-@app.command()
-@_interruptible
-def plan(
-    path: Annotated[
-        Path | None,
-        typer.Argument(
-            help="Path to the package, or the root to discover packages under",
-            exists=True,
-            file_okay=False,
-            dir_okay=True,
-            resolve_path=True,
-            show_default=".",
-        ),
-    ] = None,
-    package: Annotated[
-        list[Path] | None,
-        typer.Option(
-            "--package",
-            "-k",
-            help="Additional package path(s) (can be repeated)",
-            exists=True,
-            file_okay=False,
-            dir_okay=True,
-            resolve_path=True,
-        ),
-    ] = None,
-    discover: Annotated[
-        bool,
-        typer.Option("--discover", "-d", help="Discover every package under path"),
-    ] = False,
-    exclude: Annotated[
-        list[str] | None,
-        typer.Option(
-            "--exclude",
-            "-x",
-            help="With --discover, a path glob (relative to path) for directories that are "
-            "not packages: fixtures, examples, templates (repeatable)",
-        ),
-    ] = None,
-    changed_since: Annotated[
-        str | None,
-        typer.Option(
-            "--changed-since",
-            envvar="TESTUDOS_CHANGED_SINCE",
-            help="Only the packages affected by changes since this git ref",
-        ),
-    ] = None,
-    python: Annotated[
-        list[str] | None,
-        typer.Option("--python", "-p", help="Python version(s) to plan (can be repeated)"),
-    ] = None,
-    include_prerelease: Annotated[
-        bool | None,
-        typer.Option(
-            "--include-prerelease/--no-include-prerelease",
-            help="Include pre-release Python versions during auto-detection",
-        ),
-    ] = None,
-    offline: Annotated[
-        bool | None,
-        typer.Option("--offline/--no-offline", help="Skip the endoflife.date API call"),
-    ] = None,
-    strict_versions: Annotated[
-        bool | None,
-        typer.Option(
-            "--strict-versions/--no-strict-versions",
-            help="Fail instead of planning the bundled fallback list",
-            show_default=False,
-        ),
-    ] = None,
-    matrix: Annotated[
-        str,
-        typer.Option(
-            "--matrix",
-            help="One entry per package and Python version ('package-version'), or one per "
-            "package testing all its versions ('package')",
-        ),
-    ] = "package-version",
-    format: Annotated[
-        str,
-        typer.Option(
-            "--format",
-            help="'github-matrix' (for strategy.matrix) or 'json' (the matrix, the packages "
-            "and their versions, and what --changed-since left out)",
-        ),
-    ] = "github-matrix",
-) -> None:
-    """Plan a CI matrix: the packages and Python versions a run would test.
-
-    The packages are selected exactly as `testudos run` selects them -- named,
-    discovered, narrowed by --changed-since -- so each matrix job runs
-    `testudos run <path> --python <version>` and the jobs together test what
-    one run would have. An empty matrix means nothing to test.
-
-    Examples:
-        testudos plan --discover --changed-since origin/main
-        testudos plan --discover --matrix package --format json
-    """
-    if format not in ("github-matrix", "json"):
-        fail(f"Invalid --format '{format}'. Must be 'github-matrix' or 'json'.", code=EXIT_USAGE)
-    if matrix not in MATRIX_GRANULARITIES:
-        fail(
-            f"Invalid --matrix '{matrix}'. Must be one of: {', '.join(MATRIX_GRANULARITIES)}",
-            code=EXIT_USAGE,
-        )
-    # stdout is the document whatever the format, so errors write one too.
-    expect_json(True, None)
-    path_given = path is not None
-    path = path if path is not None else Path.cwd()
-
-    paths, not_affected, affected_by = _select_packages(
-        path,
-        path_given=path_given,
-        discover=discover,
-        package=package,
-        changed_since=changed_since,
-        json_mode=True,
-        output=None,
-        exclude=exclude,
-    )
-
-    _emit_matrix(
-        paths,
-        not_affected,
-        affected_by,
-        changed_since=changed_since,
-        python=python,
-        include_prerelease=include_prerelease,
-        offline=offline if offline is not None else _offline_from_env(),
-        strict_versions=(
-            strict_versions
-            if strict_versions is not None
-            else _flag_from_env("TESTUDOS_STRICT_VERSIONS")
-        ),
-        options=RunOptions(),
-        granularity=matrix,
-        format=format,
-    )
+    # Compact: it goes into $GITHUB_OUTPUT on one line.
+    sys.stdout.write(json.dumps({"include": include}, separators=(",", ":")) + "\n")
 
 
 @app.command()

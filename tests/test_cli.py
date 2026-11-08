@@ -2735,7 +2735,10 @@ class TestChangedSinceReasons:
         with patch("testudos.cli.change_impact", return_value=impact):
             result = runner.invoke(
                 app,
-                ["plan", str(temp_project), "-p", "3.12", "--changed-since", "0000"],
+                [
+                    *("run", str(temp_project), "-p", "3.12", "--changed-since", "0000"),
+                    *("--matrix", "package-version"),
+                ],
             )
 
         assert result.exit_code == 0
@@ -2821,7 +2824,7 @@ class TestAnInterruptedRunReportsWhatFinished:
                 app,
                 [
                     *("run", "--package", str(paths[0]), "--package", str(paths[1])),
-                    *("-p", "3.11", "-p", "3.12", "--no-parallel-packages", "--format", "json"),
+                    *("-p", "3.11", "-p", "3.12", "--format", "json"),
                 ],
             )
 
@@ -2832,134 +2835,6 @@ class TestAnInterruptedRunReportsWhatFinished:
         assert alpha["3.11"]["success"] is True
         assert alpha["3.12"]["interrupted"] is True
         assert all(r["interrupted"] for r in payload["packages"]["beta"]["results"].values())
-
-
-class TestPlan:
-    """`testudos plan` emits the matrix a run would test (#261)."""
-
-    @pytest.fixture
-    def workspace(self, tmp_path, monkeypatch):
-        for name in ("alpha", "beta"):
-            pkg = tmp_path / name
-            pkg.mkdir()
-            (pkg / "pyproject.toml").write_text(
-                f'[project]\nname = "{name}"\nversion = "0"\nrequires-python = ">=3.11"\n'
-            )
-        monkeypatch.chdir(tmp_path)
-        return tmp_path
-
-    def test_one_entry_per_package_and_version(self, workspace):
-        result = runner.invoke(app, ["plan", "--discover", "-p", "3.12", "-p", "3.13"])
-
-        assert result.exit_code == 0, result.output
-        assert json.loads(result.stdout) == {
-            "include": [
-                {
-                    "package": "alpha",
-                    "path": "alpha",
-                    "python": "3.12",
-                    "id": "alpha-3.12",
-                    "allow-failure": False,
-                },
-                {
-                    "package": "alpha",
-                    "path": "alpha",
-                    "python": "3.13",
-                    "id": "alpha-3.13",
-                    "allow-failure": False,
-                },
-                {
-                    "package": "beta",
-                    "path": "beta",
-                    "python": "3.12",
-                    "id": "beta-3.12",
-                    "allow-failure": False,
-                },
-                {
-                    "package": "beta",
-                    "path": "beta",
-                    "python": "3.13",
-                    "id": "beta-3.13",
-                    "allow-failure": False,
-                },
-            ]
-        }
-
-    def test_one_entry_per_package(self, workspace):
-        result = runner.invoke(
-            app, ["plan", "--discover", "-p", "3.12", "-p", "3.13", "--matrix", "package"]
-        )
-
-        entries = json.loads(result.stdout)["include"]
-        assert [(e["package"], e["python"], e["versions"]) for e in entries] == [
-            ("alpha", "all", "3.12 3.13"),
-            ("beta", "all", "3.12 3.13"),
-        ]
-
-    def test_too_many_jobs_falls_back_to_packages(self, workspace, monkeypatch):
-        monkeypatch.setattr("testudos.cli.GITHUB_MATRIX_LIMIT", 3)
-
-        result = runner.invoke(app, ["plan", "--discover", "-p", "3.12", "-p", "3.13"])
-
-        assert [e["python"] for e in json.loads(result.stdout)["include"]] == ["all", "all"]
-        assert "GitHub's limit" in strip_ansi(result.stderr)
-
-    def test_nothing_affected_is_an_empty_matrix(self, workspace):
-        impact = ChangeImpact([], [workspace / "alpha", workspace / "beta"])
-        with patch("testudos.cli.change_impact", return_value=impact):
-            result = runner.invoke(app, ["plan", "--discover", "--changed-since", "main"])
-
-        assert result.exit_code == 0
-        assert json.loads(result.stdout) == {"include": []}
-
-    def test_the_json_format_says_what_was_left_out(self, workspace):
-        impact = ChangeImpact(
-            [workspace / "alpha"],
-            [workspace / "beta"],
-            {(workspace / "alpha").resolve(): "alpha/x.py changed"},
-        )
-        with patch("testudos.cli.change_impact", return_value=impact):
-            result = runner.invoke(
-                app,
-                ["plan", "--discover", "-p", "3.12", "--changed-since", "main", "--format", "json"],
-            )
-
-        payload = json.loads(result.stdout)
-        assert payload["packages"] == [
-            {"name": "alpha", "path": "alpha", "versions": ["3.12"], "allow_failure": []}
-        ]
-        assert payload["not_affected"] == ["beta"]
-        assert payload["affected_by"] == {"alpha": "alpha/x.py changed"}
-        assert payload["matrix"]["include"][0]["id"] == "alpha-3.12"
-
-    def test_a_package_that_cannot_be_planned_fails(self, workspace):
-        (workspace / "beta" / "pyproject.toml").write_text(
-            '[project]\nname = "beta"\nrequires-python = ">=3.11"\n'
-            "[tool.testudos]\ntimeout = true\n"
-        )
-
-        result = runner.invoke(app, ["plan", "--discover", "-p", "3.12"])
-
-        assert result.exit_code == 4
-        assert json.loads(result.stdout)["success"] is False
-
-    def test_an_unknown_granularity_is_a_usage_error(self, workspace):
-        assert runner.invoke(app, ["plan", "--matrix", "nope"]).exit_code == 4
-
-    def test_configured_allowed_failures_are_marked(self, workspace):
-        (workspace / "beta" / "pyproject.toml").write_text(
-            '[project]\nname = "beta"\nversion = "0"\nrequires-python = ">=3.11"\n'
-            '[tool.testudos]\nallow-failure = ["3.13"]\n'
-        )
-
-        result = runner.invoke(
-            app, ["plan", "--discover", "-p", "3.12", "-p", "3.13", "--format", "json"]
-        )
-
-        entries = json.loads(result.stdout)["matrix"]["include"]
-        assert [e["id"] for e in entries if e["allow-failure"]] == ["beta-3.13"]
-        packages = json.loads(result.stdout)["packages"]
-        assert [p["allow_failure"] for p in packages] == [[], ["3.13"]]
 
 
 class TestRunMatrix:
@@ -3037,6 +2912,73 @@ class TestRunMatrix:
         result = runner.invoke(app, ["run", "--matrix", "nope"])
         assert result.exit_code == 4
         assert json.loads(result.stdout)["success"] is False
+
+    def test_one_entry_per_package_and_version(self, workspace):
+        entries = self._matrix(
+            "-p", "3.12", "-p", "3.13", "-x", "legacy", "--matrix", "package-version"
+        )
+
+        assert entries == [
+            {"package": p, "path": p, "python": v, "id": f"{p}-{v}", "allow-failure": False}
+            for p in ("alpha", "beta")
+            for v in ("3.12", "3.13")
+        ]
+
+    def test_one_entry_per_package(self, workspace):
+        entries = self._matrix("-p", "3.12", "-p", "3.13", "-x", "legacy", "--matrix", "package")
+
+        assert [(e["package"], e["python"], e["versions"]) for e in entries] == [
+            ("alpha", "all", "3.12 3.13"),
+            ("beta", "all", "3.12 3.13"),
+        ]
+
+    def test_too_many_jobs_falls_back_to_packages(self, workspace, monkeypatch):
+        monkeypatch.setattr("testudos.cli.GITHUB_MATRIX_LIMIT", 3)
+
+        result = runner.invoke(
+            app, ["run", "--discover", "-p", "3.12", "-p", "3.13", "--matrix", "package-version"]
+        )
+
+        assert [e["python"] for e in json.loads(result.stdout)["include"]] == ["all"] * 3
+        assert "GitHub's limit" in strip_ansi(result.stderr)
+
+    def test_a_package_that_cannot_be_planned_fails(self, workspace):
+        (workspace / "beta" / "pyproject.toml").write_text(
+            '[project]\nname = "beta"\nrequires-python = ">=3.11"\n'
+            "[tool.testudos]\ntimeout = true\n"
+        )
+
+        result = runner.invoke(app, ["run", "--discover", "-p", "3.12", "--matrix", "package"])
+
+        assert result.exit_code == 4
+        assert json.loads(result.stdout)["success"] is False
+
+    def test_configured_allowed_failures_are_marked(self, workspace):
+        (workspace / "beta" / "pyproject.toml").write_text(
+            '[project]\nname = "beta"\nversion = "0"\nrequires-python = ">=3.11"\n'
+            '[tool.testudos]\nallow-failure = ["3.13"]\n'
+        )
+
+        entries = self._matrix("-p", "3.12", "-p", "3.13", "--matrix", "package-version")
+
+        assert [e["id"] for e in entries if e["allow-failure"]] == ["beta-3.13"]
+
+    def test_the_dry_run_says_what_may_fail(self, workspace):
+        """What `plan --format json` reported beside the matrix: the dry run has it."""
+        (workspace / "beta" / "pyproject.toml").write_text(
+            '[project]\nname = "beta"\nversion = "0"\nrequires-python = ">=3.11"\n'
+            '[tool.testudos]\nallow-failure = ["3.13"]\n'
+        )
+
+        result = runner.invoke(
+            app,
+            ["run", "--discover", "-p", "3.12", "-p", "3.13", "--dry-run", "--format", "json"],
+        )
+
+        packages = json.loads(result.stdout)["packages"]
+        assert packages["alpha"]["allow_failure"] == []
+        assert packages["beta"]["allow_failure"] == ["3.13"]
+        assert packages["beta"]["versions"] == ["3.12", "3.13"]
 
 
 class TestExtraTestArguments:

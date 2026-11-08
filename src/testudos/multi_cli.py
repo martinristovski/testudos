@@ -101,8 +101,6 @@ class WorkspaceRequest:
         include_prerelease: Whether --include-prerelease was passed
         offline: Whether the endoflife.date call is skipped
         strict_versions: Whether a fallback matrix fails the run
-        parallel_packages: Whether packages run concurrently
-        package_jobs: Ceiling on concurrent packages
         coverage_report: Report formats from --coverage-report
         coverage_fail_under: Threshold from --coverage-fail-under
         verbose: Show per-version status and extra detail
@@ -125,8 +123,6 @@ class WorkspaceRequest:
     include_prerelease: bool | None = None
     offline: bool | None = None
     strict_versions: bool | None = None
-    parallel_packages: bool = True
-    package_jobs: int | None = None
     coverage_report: list[str] | None = None
     coverage_fail_under: float | None = None
     verbose: bool = False
@@ -239,11 +235,7 @@ def run_workspace(request: WorkspaceRequest) -> None:
 
     # Create workspace config
     try:
-        workspace_config = WorkspaceConfig.from_paths(
-            paths=request.paths,
-            parallel=request.parallel_packages,
-            max_workers=request.package_jobs,
-        )
+        workspace_config = WorkspaceConfig.from_paths(paths=request.paths)
     except ValueError as e:
         stop(str(e), code=EXIT_USAGE)
 
@@ -816,11 +808,8 @@ def _announce_workspace(
 ) -> None:
     """The header of a workspace run."""
     pkg_names = [pkg.display_name for pkg in multi_runner.packages]
-    pkg_mode = "parallel" if request.parallel_packages else "sequential"
     print_info(f"[bold]Testing {len(pkg_names)} packages:[/bold] {escape(', '.join(pkg_names))}")
-    print_info(
-        f"[bold]Mode:[/bold] packages={pkg_mode}, versions={_version_mode_label(version_modes)}"
-    )
+    print_info(f"[bold]Mode:[/bold] versions={_version_mode_label(version_modes)}")
     if coverage:
         print_info("[bold]Coverage:[/bold] enabled")
     timeout_label = _timeout_label(multi_runner, options)
@@ -828,8 +817,6 @@ def _announce_workspace(
         print_info(f"[bold]Timeout:[/bold] {timeout_label}")
     print_info(f"[bold]Max concurrent uv processes:[/bold] {multi_runner.max_concurrency(options)}")
     if request.verbose:
-        if request.parallel_packages and request.package_jobs:
-            print_info(f"[dim]Max parallel packages:[/dim] {request.package_jobs}")
         if options.max_jobs and True in version_modes:
             print_info(f"[dim]Max parallel versions per package:[/dim] {options.max_jobs}")
     print_info("")
@@ -980,14 +967,6 @@ def _display_multi_package_dry_run(
     # Summary
     packages = multi_runner.packages
     ui.console.print(f"[bold]Packages to test:[/bold] {len(packages)}")
-    ui.console.print(
-        f"[bold]Package parallelism:[/bold] "
-        f"{'parallel' if multi_runner.config.parallel_packages else 'sequential'}"
-    )
-    if multi_runner.config.max_package_workers:
-        ui.console.print(
-            f"[bold]Max parallel packages:[/bold] {multi_runner.config.max_package_workers}"
-        )
     ui.console.print(f"[bold]Version parallelism:[/bold] {_version_mode_label(version_modes)}")
     if options.max_jobs:
         ui.console.print(f"[bold]Max parallel versions:[/bold] {options.max_jobs}")

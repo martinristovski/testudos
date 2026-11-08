@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.70.0] - 2026-11-08
+
+### Breaking
+- `testudos plan` is removed. `testudos run --matrix package-version` (or
+  `package`) prints the same matrix and takes every option a run takes; swap
+  `plan` for `run --matrix <granularity>`, where `--matrix` names the
+  granularity as it did for `plan`. For what `plan --format json` added beside
+  the matrix -- each package's versions, which may fail, and what
+  `--changed-since` left out -- run the same selection with
+  `--dry-run --format json`.
+- `--parallel-packages` / `--no-parallel-packages`, `--package-jobs` (`-J`) and
+  `TESTUDOS_PACKAGE_JOBS` are removed. Packages always run alongside each
+  other, under the run's one ceiling, `--max-concurrency` (`-C`): use `-C`
+  where you used `--package-jobs`, and `-C 1` for one package at a time. Each
+  of these options now fails as unknown (exit 4).
+  If your packages' tests share something -- one database, a fixed port, a
+  fixture directory -- and you used `--no-parallel-packages` to keep them
+  apart, use `-C 1` (or `TESTUDOS_MAX_CONCURRENCY=1`). It runs one suite at a
+  time, which such suites already needed: a package's own versions clash over
+  a shared resource the same way, so they could not run in parallel either,
+  and the run takes as long as it did.
+
+### Added
+- The dry run's JSON gives each package's `allow_failure`: the versions whose
+  failure is reported without failing the run.
+
 ## [0.69.0] - 2026-11-08
 
 ### Breaking

@@ -316,6 +316,7 @@ def build_dry_run_json(
         "schema": SCHEMA_VERSION,
         "dry_run": True,
         "versions": plan.versions,
+        "allow_failure": plan.allow_failure,
         "test_command": redact_credentials(plan.test_command),
         "test_args": [redact_credentials(arg) for arg in plan.test_args],
         "working_dir": str(plan.working_dir),
