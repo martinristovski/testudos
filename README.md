@@ -536,15 +536,27 @@ document, error messages -- its userinfo is written `****`.
 The suite never sees those variables. After setup, the tests run with `uv run
 --offline` from what setup put in uv's cache, so uv needs no credentials, and
 testudos leaves `UV_INDEX_<NAME>_USERNAME`, `UV_INDEX_<NAME>_PASSWORD` and
-`UV_PUBLISH_*` out of the test process's environment. On a pull request the
-suite and its plugins are the pull request's code, and a token that can read a
-private index can often publish to it. What this does not cover: credentials
-written into a URL (uv's cache is keyed on the whole URL, so they stay), and
-`.netrc` or a keyring, which any process can read. A suite that needs a
-credential itself gets it under a name of its own (`TEST_INDEX_TOKEN`). With
-`--no-setup` the tests build their own environment, online and with the
-credentials; so does a version whose environment uv's cache cannot rebuild
-offline (no cache, under `UV_NO_CACHE`), which testudos warns about.
+`UV_PUBLISH_*` out of the test process's environment. A suite that needs a
+credential itself gets it under a name of its own (`TEST_INDEX_TOKEN`).
+
+The tests run online, with the credentials, when uv's cache cannot rebuild
+the environment offline -- no cache to keep (`UV_NO_CACHE`, or `no-cache` in
+`[tool.uv]`), or a requirement uv cannot resolve offline -- and testudos warns
+naming the version (`"ran_online": true` in JSON). Under `--no-setup` they
+always run online with the credentials, and `ran_online` is not set: nothing
+fell back. Keep a uv cache, with setup on, if you want the credentials kept
+from the suite.
+
+This keeps a token from being exposed **by accident** -- a test, a plugin or a
+crash report that dumps `os.environ`. It is not a defence against a hostile
+pull request: setup installs the project, which runs the pull request's build
+code (a `setup.py`, a hatch build hook, whatever `[build-system]` names) with
+the credentials in its environment. Nor does it cover credentials written into
+a URL (uv's cache is keyed on the whole URL, so they stay), or `.netrc` or a
+keyring, which any process can read. A job that tests pull requests from
+outside the organisation should hold no credential that matters: a read-only,
+short-lived token, or none -- a token that can read a private index can often
+publish to it.
 
 ### Colour
 
@@ -561,7 +573,11 @@ These are options on `testudos` itself, so they go **before** the subcommand.
 #### GitHub Actions
 
 testudos is a command, so a job is uv plus one step. Pin each action by commit
-SHA, and testudos and uv by version:
+SHA, and testudos and uv by version. The examples leave the pins to you:
+`<sha>` is the action's commit, `<version>` the testudos release (the newest
+on [PyPI](https://pypi.org/project/testudos/)), `<upload-time>` a timestamp
+after that release's upload, such as `2026-11-08T00:00:00Z`, and
+`<uv-version>` a uv release.
 
 ```yaml
 test:
@@ -574,9 +590,9 @@ test:
     - uses: actions/checkout@<sha>
       with: { persist-credentials: false }   # keep the token out of .git/config
     - uses: astral-sh/setup-uv@<sha>
-      with: { version: "0.13.6", enable-cache: true }
+      with: { version: "<uv-version>", enable-cache: true }
     - run: >-
-        uvx --exclude-newer 2026-11-06T00:00:00Z testudos@0.66.0
+        uvx --exclude-newer <upload-time> testudos@<version>
         run --parallel --no-fail-fast --strict-versions --python-preference only-managed
         --junit-xml .testudos/junit --coverage --coverage-fail-under 80
     - uses: actions/upload-artifact@<sha>
@@ -603,9 +619,14 @@ plan:
     - uses: actions/checkout@<sha>
       with: { fetch-depth: 0, persist-credentials: false }   # history for --changed-since
     - uses: astral-sh/setup-uv@<sha>
-      with: { version: "0.13.6" }
+      with: { version: "<uv-version>" }
     - id: p
-      run: echo "matrix=$(uvx --exclude-newer 2026-11-06T00:00:00Z testudos@0.66.0 run --matrix package-version --discover --strict-versions --changed-since origin/main)" >> "$GITHUB_OUTPUT"
+      # Assigned first: a command substituted into echo's argument loses its
+      # exit code, so a failure would pass the step and skip the test job --
+      # which required checks count as passing.
+      run: |
+        matrix=$(uvx --exclude-newer <upload-time> testudos@<version> run --matrix package-version --discover --strict-versions --changed-since origin/main)
+        echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 test:
   needs: plan
   if: fromJSON(needs.plan.outputs.matrix).include[0] != null   # nothing to test
@@ -623,9 +644,9 @@ test:
     - uses: actions/checkout@<sha>
       with: { persist-credentials: false }
     - uses: astral-sh/setup-uv@<sha>
-      with: { version: "0.13.6", enable-cache: true }
+      with: { version: "<uv-version>", enable-cache: true }
     - run: >-
-        uvx --exclude-newer 2026-11-06T00:00:00Z testudos@0.66.0
+        uvx --exclude-newer <upload-time> testudos@<version>
         run ${{ matrix.path }} --python ${{ matrix.python }} --locked
         --python-preference only-managed --junit-xml .testudos/junit
     - uses: actions/upload-artifact@<sha>
@@ -714,13 +735,15 @@ What each line buys, and the rest of the baseline:
 
 Whatever the CI system:
 
-- **Pin testudos** (`uvx testudos@0.66.0`): every change merged here is
-  published, so an unpinned install changes under you. Bumps are safe to
-  automate within what [docs/STABILITY.md](docs/STABILITY.md) calls stable; a
-  release that breaks any of it says so under `### Breaking` in the CHANGELOG. Pin its dependencies
+- **Pin testudos** (`uvx testudos@<version>`): every change merged here is
+  published, so an unpinned install changes under you. A release that changes
+  or removes anything [docs/STABILITY.md](docs/STABILITY.md) calls stable says
+  so under `### Breaking` in the CHANGELOG, with no deprecation period before
+  it, so have automated bumps hold back a release with that section for a
+  person to read. Pin its dependencies
   as well, by excluding anything published after the release:
-  `uvx --exclude-newer 2026-11-06T00:00:00Z testudos@0.66.0` (any time after
-  its upload to PyPI).
+  `uvx --exclude-newer <upload-time> testudos@<version>`, with any time after
+  the release's upload to PyPI.
 - **Pin uv** (`astral-sh/setup-uv` with `version:`, or `[tool.uv]
   required-version`): uv is still 0.x, and its behaviour changes between
   releases.
@@ -962,7 +985,7 @@ arrives as the literal string `$PWD`, not as your working directory.
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md) — how the pieces fit together, and the decisions behind them
-- [Stability](docs/STABILITY.md) — what a version bump can and cannot change, and how deprecations work
+- [Stability](docs/STABILITY.md) — what a version bump can and cannot change, and how breaking changes are announced
 
 ## Development
 

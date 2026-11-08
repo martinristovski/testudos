@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.69.0] - 2026-11-08
+
+### Breaking
+- No deprecation period. Removing or changing anything `docs/STABILITY.md`
+  calls stable is announced under `### Breaking` in the release that does it,
+  with no warnings in the releases before. If you automate testudos bumps, hold
+  back a release with a `### Breaking` section for a person to read. Nothing
+  stable changes in this release.
+
+### Fixed
+- The README's fan-out example lost a failing `run --matrix`: inside
+  `echo "matrix=$(...)"` the command's exit code is discarded, the step passed,
+  and the test job was skipped -- which required checks count as passing. The
+  example assigns the matrix first, so the step fails, and a docs test rejects
+  the pattern.
+- The README's examples pinned testudos 0.66.0, older than 0.68.0's credential
+  protection. They now write `testudos@<version>`, `--exclude-newer
+  <upload-time>` and uv's `<uv-version>` as placeholders, as they already did
+  `<sha>` for actions: a concrete pin went stale with every release, and a
+  copied example installed it without a word.
+- The README and architecture notes overstated what the offline test phase
+  protects against. It keeps a token from being exposed by accident (a test,
+  plugin or crash report that dumps `os.environ`); it is not a boundary against
+  a hostile pull request, since setup installs the project, which runs its
+  build backend (`setup.py`, build hooks) with the credentials. A job testing
+  untrusted code should hold no credential that matters. The README also says
+  when the tests do get the credentials: with no uv cache to keep
+  (`UV_NO_CACHE`, `no-cache`), or under `--no-setup`.
+
 ## [0.68.1] - 2026-11-07
 
 ### Fixed

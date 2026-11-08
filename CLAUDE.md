@@ -237,8 +237,8 @@ group (uv's default). Anything else the suite needs comes from `test-groups` /
 `docs/STABILITY.md` lists what callers may rely on -- commands and options,
 `TESTUDOS_*` variables, `[tool.testudos]` keys, exit codes, JSON fields. Adding is fine; refresh the record with
 `uv run python tests/test_stability.py --write`. Removing or changing any of it
-needs a deprecation first (warn for three minor releases) and a `### Breaking`
-section in the CHANGELOG entry; `tests/test_stability.py` fails otherwise.
+needs a `### Breaking` section in the CHANGELOG entry (no deprecation period)
+and a refreshed record; `tests/test_stability.py` fails otherwise.
 
 ## Important Notes
 

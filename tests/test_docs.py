@@ -1,4 +1,4 @@
-"""The Markdown documentation renders: every code block closes."""
+"""The Markdown documentation renders, and its CI examples fail when they should."""
 
 import re
 from pathlib import Path
@@ -29,3 +29,12 @@ def test_every_code_block_closes(document):
             assert CLOSING.match(line), f"{document.name}:{number}: text after a closing fence"
             open_at = None
     assert open_at is None, f"{document.name}:{open_at}: code block never closes"
+
+
+def test_no_example_hides_a_failing_command_in_echo():
+    """`echo "x=$(cmd)"` exits 0 when cmd fails, even under `bash -e`: a failed
+    `run --matrix` became a skipped test job, which required checks pass.
+    Assign the substitution to a variable first, so the failure stops the step."""
+    for document in (ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))):
+        for number, line in enumerate(document.read_text().splitlines(), start=1):
+            assert not re.search(r"\b(?:echo|printf)\b.*\$\(", line), f"{document.name}:{number}"

@@ -6,8 +6,9 @@ automation can be built on the parts that hold still.
 
 ## What is stable
 
-Within a major version, these do not lose anything, change meaning, or become
-errors where they were not, except through the deprecation policy below:
+These do not lose anything, change meaning, or become errors where they were
+not, except in a release that says so under `### Breaking` -- from 1.0 on,
+only in a new major version (below):
 
 | Surface | What that covers |
 |---|---|
@@ -27,9 +28,9 @@ recognise.
 
 ### Adding to it
 
-An addition is free to make and costly to keep: once released it can only go
-through the deprecation below, and every option, variable and key is one more
-thing each release must keep working. So a new one needs:
+An addition is free to make and costly to keep: once released, removing it is
+a breaking change, and every option, variable and key is one more thing each
+release must keep working. So a new one needs:
 
 - a need an existing option, variable or key cannot meet, alone or combined --
   a value for an existing option, or a JSON field, before a new flag;
@@ -53,21 +54,14 @@ thing each release must keep working. So a new one needs:
 - Anything in a release while the project is below 1.0, *only* as far as this
   page says -- see "Before 1.0".
 
-## Deprecation
-
-1. A deprecated option, variable, key, field or input keeps working, and warns
-   on stderr (and as a GitHub annotation) naming its replacement, for at least
-   **three minor releases**.
-2. The CHANGELOG lists it under `### Deprecated` in the release that deprecates
-   it, and under `### Removed` in the release that removes it.
-3. Removing it updates `tests/stable_surface.json` in the same change.
-
 ## Breaking changes
 
 A release that changes or removes anything stable has a `### Breaking` section
 at the top of its CHANGELOG entry, saying what to change. It bumps the major
 version from 1.0 on, and the minor version before it. Dependabot and Renovate
-show that section in the PR that bumps testudos.
+show that section in the PR that bumps testudos. There is no deprecation
+period: a removal takes effect in the release that announces it, and updates
+`tests/stable_surface.json` in the same change.
 
 ## The JSON schema
 
@@ -78,9 +72,8 @@ changes meaning; adding a field does not change it. A consumer that sees a
 ## Before 1.0
 
 testudos is at 0.x and every merged change is released. Until 1.0 a breaking
-change may come in a minor release, but always under `### Breaking`, and the
-deprecation period above still applies to everything in the table. The criteria
-for 1.0:
+change may come in a minor release, but always under `### Breaking`. The
+criteria for 1.0:
 
 - the surface above has gone a few months without a breaking change;
 - testudos is used in CI outside this repository;

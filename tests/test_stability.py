@@ -1,11 +1,11 @@
-"""The stable surface only grows, except through a deprecation (#309).
+"""The stable surface only grows, except through a breaking release (#309).
 
 docs/STABILITY.md names what callers can build on: commands and their
 options, environment variables, `[tool.testudos]` keys, exit codes and the JSON
 schema.
 `tests/stable_surface.json` records it. Anything added is fine; anything
-missing from the record fails here, so a removal is a decision made through
-the deprecation policy, not an accident.
+missing from the record fails here, so a removal is a decision -- announced
+under `### Breaking` in the CHANGELOG -- not an accident.
 
 After adding to the surface, refresh the record:
 
@@ -93,7 +93,7 @@ def test_nothing_stable_has_gone():
     assert not missing, (
         "Removed from the stable surface (docs/STABILITY.md): "
         + "; ".join(missing)
-        + ". Deprecate first; once it is removed, refresh tests/stable_surface.json"
+        + ". Say so under ### Breaking in the CHANGELOG, then refresh tests/stable_surface.json"
     )
     assert current_schema >= recorded_schema, "the JSON schema version only goes up"
 
