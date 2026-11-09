@@ -840,7 +840,13 @@ to exit 1. `fail()` takes the code; an exception recorded rather than handled
 errors, except `VersionDataUnavailableError` (strict mode with no data), which
 nothing in a project fixes. A setup failure is a failure (1), like a test
 failure: it is almost always the project's lockfile, requirements or build,
-which no retry fixes (#247).
+which no retry fixes (#247). So is a version the run's deadline kept from
+starting, though it is `skipped` rather than `failed`: the run did not test
+every version in the time it had, as with one the deadline stopped (already a
+failure), and a retry overruns the same way. `TestResult.deadline_reached`
+marks both, so `multi_cli._run_exit_code()`, the annotations and the step
+summary tell such a skip from a fail-fast one (which always comes with the
+failure that caused it) without reading the message.
 `cli.entrypoint()` is the console script: click exits 2 for a usage error, the
 code an interrupted run has, so it runs the app outside click's standalone
 mode and maps that to 4. click's exception classes are read off
@@ -957,6 +963,7 @@ shipping.
 | 2026-11 | Releases are batched | Every PR bumped the version and opened its own CHANGELOG section, so any two open PRs conflicted on the same three lines, and an evening's work shipped as four releases for pinned users to review one by one. A PR adds to `## [Unreleased]`; `just release X.Y.Z` files it under a version, and merging that PR is the release -- `release.yml` already released only versions with no tag, so the publishing path is unchanged. `scripts/check_changelog.py` holds both kinds of PR to it. The yearly fallback job adds to `[Unreleased]` too, rather than releasing itself. |
 | 2026-11 | Host-side coverage runs as `uv run --no-project`, not `uv tool run` | uv's tool commands ignore `[tool.uv]` and `[[tool.uv.index]]`, so combine and report fetched coverage from PyPI while the environments used the project's index: behind a firewall `--coverage` failed after the whole suite ran. `uv run --no-project --with coverage==V coverage` finds configuration the way the environment builds and the rcfile reader do, and is still a console script, so a project's `coverage/` cannot shadow it. |
 | 2026-11 | No options that only pass a value through to uv | `default-index`, `index`, `find-links`, `no-index`, `index-strategy`, `exclude-newer` and `python-preference` copied uv's configuration through the CLI, variables, config, plan and every host coverage call; that parallel path missed the host's coverage, and a bare-URL `--index` could not name an index for `UV_INDEX_<NAME>_*` credentials. Every uv testudos starts inherits the environment and runs in the package's directory, so uv's own settings reach all of them. The removed keys and variables are errors naming uv's spelling, not ignored, since ignoring one could send installs to PyPI or drop a cutoff. An index URL now comes through `UV_DEFAULT_INDEX` / `UV_INDEX`, where the suite would read its credentials, so the offline test phase takes the userinfo out of those variables' URLs: uv keys its index cache on the URL without it (uv 0.4.27 to 0.13.4 alike), and the setup's offline check runs the same way. |
+| 2026-11 | A missed deadline exits 1 | A run whose `--deadline` kept versions from starting fell through to 3, "could not run, retry", because those versions are skipped, not failed; a retry overruns the same way, and a version the deadline stopped mid-run was already a failure. `TestResult.deadline_reached` marks both, so the exit code, the annotations (one per package for the versions not started) and the summary tell a deadline skip from a fail-fast one without matching the message. |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---

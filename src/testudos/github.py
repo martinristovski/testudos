@@ -222,7 +222,12 @@ def annotate_results(
     package: str | None = None,
     explained: Iterable[str] = (),
 ) -> None:
-    """Annotate every version that failed, or whose setup failed.
+    """Annotate every version that failed, or whose setup failed, and those
+    the run's deadline kept from starting.
+
+    The versions the deadline kept from starting are one annotation for the
+    package rather than one each: GitHub shows ten errors a step, and the
+    failing tests (:func:`annotate_failed_tests`) get what is left.
 
     Args:
         results: The package's results
@@ -234,8 +239,12 @@ def annotate_results(
     if not _current().enabled:
         return
     skip = set(explained)
+    not_started = []
     for version in sorted(results, key=version_sort_key):
         result = results[version]
+        if result.skipped and result.deadline_reached:
+            not_started.append(version)
+            continue
         if result.success or result.skipped or version in skip:
             continue
         label = _label(package, version)
@@ -247,9 +256,21 @@ def annotate_results(
         if result.setup_failed:
             annotate(level, f"{label}: setup failed{allowed}", first_line or "uv could not set up")
             continue
-        duration = f" after {result.duration:.1f}s" if result.duration else ""
-        detail = first_line if "timed out" in first_line else f"exit code {result.return_code}"
-        annotate(level, f"{label} failed{allowed}", f"{detail}{duration}")
+        if result.deadline_reached or "timed out" in first_line:
+            # The message says what stopped it, and after how long.
+            detail = first_line
+        else:
+            duration = f" after {result.duration:.1f}s" if result.duration else ""
+            detail = f"exit code {result.return_code}{duration}"
+        annotate(level, f"{label} failed{allowed}", detail)
+    if not_started:
+        which = "this version" if len(not_started) == 1 else "these versions"
+        annotate(
+            "error",
+            f"{_label(package, ', '.join(not_started))}: not started",
+            f"The run's deadline passed before {which} started: raise --deadline "
+            "(and the job's time limit with it), or split the run across jobs.",
+        )
 
 
 @dataclass
@@ -518,8 +539,10 @@ def annotate_coverage(coverage: CoverageResult, package: str | None = None) -> N
 def _status(result: TestResult) -> str:
     if result.interrupted:
         return "⏹️ interrupted"
+    if result.skipped and result.deadline_reached:
+        return "⏰ skipped: deadline passed"
     if result.skipped:
-        return "⏭️ skipped"
+        return "⏭️ skipped: fail-fast"
     if result.allowed_failure:
         return f"⚠️ failed, allowed (exit {result.return_code})"
     if result.setup_failed:

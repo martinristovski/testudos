@@ -344,14 +344,18 @@ lines; they do not turn the live table on.
 version: `90`, `90s`, `50m`, `1h30m`. When it passes, versions not yet started
 are recorded as skipped, running ones are stopped the way a timeout stops them,
 and the results are reported as usual -- set it a few minutes inside a CI job's
-own limit, which kills the job with nothing written. Reporting what ran gets two
-minutes past the deadline: coverage still reported for a run the deadline cut
-short, but no longer than that -- a package whose coverage is not reported by
-then fails it (a threshold nobody checked has not passed), and the JUnit
-reports, step summary and JSON are still written. So leave the job at least
-that much more than the deadline. An interrupt while results are being
-reported ends only the step it arrives in: the rest are written, and the run
-exits 2.
+own limit, which kills the job with nothing written. A run the deadline cut
+short exits 1, as a failing one does: not every version was tested in the time
+it had, and a retry would overrun the same way. The versions it cut short say
+so (`"deadline_reached": true` in JSON, beside `"skipped": true` for those that
+never started), and on GitHub Actions the ones that never started get an error
+annotation, one per package. Reporting what ran gets two minutes past the
+deadline: coverage still reported for a run the deadline cut short, but no
+longer than that -- a package whose coverage is not reported by then fails it
+(a threshold nobody checked has not passed), and the JUnit reports, step
+summary and JSON are still written. So leave the job at least that much more
+than the deadline. An interrupt while results are being reported ends only the
+step it arrives in: the rest are written, and the run exits 2.
 
 A version is over when its tests are. A process the suite started and never
 stopped -- a server a fixture left running -- is stopped once the tests have
@@ -767,8 +771,8 @@ What each line buys, and the rest of the baseline:
   (`[tool.uv.workspace]`, or `[tool.testudos.workspace]`), and put shared
   settings in the root's `[tool.testudos]`, which members inherit.
 - **Routing failures.** Elsewhere than GitHub, use the exit code: 1 is the
-  answer (tests, setup or coverage failed), 3 is worth a retry, 4 goes to
-  whoever owns the configuration.
+  answer (tests, setup or coverage failed, or the deadline passed), 3 is worth
+  a retry, 4 goes to whoever owns the configuration.
 
 Whatever the CI system:
 
@@ -811,12 +815,13 @@ writes what GitHub reads from a job:
   (`tests.test_x::test_parse -- fails on 3.12, 3.13`): a test that fails
   everywhere is one annotation, not one per version;
 - an `::error` annotation for each failed version the tests do not account
-  for -- a setup failure, a timeout, a suite that is not pytest -- and for a
-  missed coverage threshold, and a `::warning` for each warning (a fallback
-  matrix, an unknown config key). These show on the run's summary page and the
-  pull request's checks. GitHub shows at most ten error annotations per step,
-  so the tests failing on the most versions come first and the last annotation
-  says how many more there are;
+  for (a setup failure, a timeout, a stop at `--deadline`, a suite that is not
+  pytest), one per package naming the versions `--deadline` kept from
+  starting, one for a missed coverage threshold, and a `::warning` for each
+  warning (a fallback matrix, an unknown config key). These show on the run's
+  summary page and the pull request's checks. GitHub shows at most ten error
+  annotations per step, so the tests failing on the most versions come first
+  and the last annotation says how many more there are;
 - a results table appended to `$GITHUB_STEP_SUMMARY`, with a grid of the
   failing tests by Python version (❌ failed, ✅ passed, – not run),
   cut to fit GitHub's 1 MiB per step -- the tests failing most widely kept, and
@@ -883,7 +888,7 @@ every package, with a warning saying why, rather than failing the run.
 | Code | Meaning |
 |---|---|
 | 0 | Every version passed, and coverage met its threshold |
-| 1 | Tests failed, an environment could not be set up (a stale lock under `--locked`, requirements that do not resolve, a build that fails), or coverage missed `--coverage-fail-under` |
+| 1 | Tests failed, an environment could not be set up (a stale lock under `--locked`, requirements that do not resolve, a build that fails), `--deadline` passed before every version had run, or coverage missed `--coverage-fail-under` |
 | 2 | Interrupted: Ctrl-C, `SIGTERM` or `SIGHUP` |
 | 3 | testudos could not run: uv missing or older than 0.4.27, no version data under `--strict-versions`, an unwritable `--output`, or testudos itself crashed |
 | 4 | The command line or a configuration is wrong: an unknown option or value, an invalid `[tool.testudos]`, a `requires-python` nothing satisfies, a missing coverage source |
@@ -891,6 +896,9 @@ every package, with a warning saying why, rather than failing the run.
 CI can retry on 3, send 4 to whoever owns the configuration, and treat 1 as
 the result. A setup failure is a 1 rather than a 3 because retrying it almost
 never helps: the lockfile, the requirements or the build is what needs fixing.
+Nor does retrying a run that ran out of time: it overruns the same way, so a
+missed deadline is a 1 too, whether it stopped a version or kept one from
+starting.
 
 ### Environment variables
 

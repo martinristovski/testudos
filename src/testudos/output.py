@@ -52,6 +52,8 @@ def _version_results_json(results: dict[str, TestResult]) -> dict[str, object]:
             entry["skipped"] = True
         if result.interrupted:
             entry["interrupted"] = True
+        if result.deadline_reached:
+            entry["deadline_reached"] = True
         if result.allowed_failure:
             entry["allowed_failure"] = True
         if result.duration is not None:

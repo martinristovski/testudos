@@ -160,7 +160,9 @@ class PlainProgress:
                 return
             self._running.pop(label, None)
             self.done += 1
-            if status == TestStatus.SKIPPED:
+            if status == TestStatus.SKIPPED and result is not None and result.deadline_reached:
+                outcome = Text("skipped (deadline passed)", style="yellow")
+            elif status == TestStatus.SKIPPED:
                 outcome = Text("skipped", style="dim")
             elif status == TestStatus.PASSED:
                 outcome = Text("passed", style="green")
@@ -513,6 +515,8 @@ def display_results(
         result = results[version]
         if result.interrupted:
             status = "[yellow]INTERRUPTED[/yellow]"
+        elif result.skipped and result.deadline_reached:
+            status = "[yellow]SKIPPED[/yellow] (deadline passed)"
         elif result.skipped:
             status = "[dim]SKIPPED[/dim]"
         elif result.allowed_failure:

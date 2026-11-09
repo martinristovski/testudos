@@ -113,6 +113,30 @@ class TestCoverageMissingLinesInJson:
         assert "missing_lines" not in payload["coverage"]
 
 
+class TestTheDeadlineInThePayload:
+    """A consumer tells what the deadline cut short from a fail-fast skip."""
+
+    def test_a_version_it_cut_short_says_so(self):
+        from testudos.executor import deadline_skipped
+
+        payload = build_run_result_json(
+            {
+                "3.11": TestResult(
+                    version="3.11", success=False, return_code=-1, deadline_reached=True
+                ),
+                "3.12": deadline_skipped("3.12"),
+                "3.13": TestResult(version="3.13", success=False, return_code=-2, skipped=True),
+            }
+        )
+
+        results = payload["results"]
+        assert results["3.11"]["deadline_reached"] is True
+        assert "skipped" not in results["3.11"]
+        assert results["3.12"]["deadline_reached"] is True
+        assert results["3.12"]["skipped"] is True
+        assert "deadline_reached" not in results["3.13"]
+
+
 class TestEveryPayloadCarriesTheSchema:
     """One machine-readable shape means every shape is version-checkable.
 

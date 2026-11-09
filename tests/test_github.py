@@ -12,7 +12,7 @@ from typer.testing import CliRunner
 from testudos import github, ui
 from testudos.cli import app
 from testudos.coverage import CoverageResult, CoverageSummary
-from testudos.executor import TestResult
+from testudos.executor import TestResult, deadline_skipped
 from testudos.multi_cli import _show_failed_output
 from testudos.runner import RunOptions, RunPlan
 from testudos.workspace import PackageResult, PackageSpec, WorkspaceResult
@@ -104,6 +104,75 @@ class TestResultAnnotations:
             "::error title=pkg-a Python 3.14 failed::Test timed out after 60 seconds",
         ]
 
+    def test_versions_the_deadline_kept_from_starting_are_one_error(self, capsys):
+        """They fail the run, so the checks page says why -- once for the package."""
+        github.configure("github")
+
+        github.annotate_results(
+            {
+                "3.11": TestResult("3.11", success=True, return_code=0),
+                "3.12": deadline_skipped("3.12"),
+                "3.13": deadline_skipped("3.13"),
+                "3.14": TestResult("3.14", success=False, return_code=-2, skipped=True),
+            },
+            package="pkg-a",
+        )
+
+        lines = capsys.readouterr().out.splitlines()
+        assert lines == [
+            "::error title=pkg-a Python 3.12%2C 3.13%3A not started::The run's deadline passed "
+            "before these versions started: raise --deadline (and the job's time limit with "
+            "it), or split the run across jobs.",
+        ]
+        assert github._current().errors_emitted == 1
+
+    def test_one_version_not_started(self, capsys):
+        github.configure("github")
+
+        github.annotate_results({"3.13": deadline_skipped("3.13")})
+
+        out = capsys.readouterr().out
+        assert out.startswith("::error title=Python 3.13%3A not started::")
+        assert "before this version started" in out
+
+    def test_a_stop_at_the_deadline_says_so(self, capsys):
+        github.configure("github")
+        stopped = TestResult(
+            "3.12",
+            success=False,
+            return_code=-1,
+            duration=50.0,
+            deadline_reached=True,
+            error="Stopped at the run's deadline after 50 seconds\nstderr",
+        )
+
+        github.annotate_results({"3.12": stopped})
+
+        assert capsys.readouterr().out == (
+            "::error title=Python 3.12 failed::Stopped at the run's deadline after 50 seconds\n"
+        )
+
+    def test_the_failing_tests_get_what_the_deadline_left(self, capsys):
+        github.configure("github")
+        failed = [
+            github.FailedTest(None, "tests.t", f"test_{i}", "boom", failed_on=["3.12"])
+            for i in range(12)
+        ]
+
+        github.annotate_results(
+            {
+                "3.12": TestResult("3.12", success=False, return_code=1),
+                "3.13": deadline_skipped("3.13"),
+            },
+            explained={"3.12"},
+        )
+        github.annotate_failed_tests(failed)
+
+        lines = capsys.readouterr().out.splitlines()
+        assert len(lines) == github.ERROR_ANNOTATION_LIMIT
+        assert "not started" in lines[0]
+        assert "4 more failing tests" in lines[-1]
+
     def test_coverage(self, capsys):
         github.configure("github")
 
@@ -146,6 +215,30 @@ class TestStepSummary:
         assert "| pkg-c | – | ❌ not run: Configuration 'timeout' has wrong type | – |" in text
         assert "| pkg-a | 90.0% (9/10 lines) | ✅ |" in text
         assert f"· testudos {version('testudos')}, uv 0.11.0" in text
+
+    def test_a_deadline_skip_is_told_from_a_fail_fast_one(self, tmp_path, monkeypatch):
+        summary = tmp_path / "summary.md"
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+        github.configure("github")
+
+        github.write_summary(
+            {
+                "pkg-a": {
+                    "3.12": TestResult("3.12", success=False, return_code=1),
+                    "3.13": TestResult("3.13", success=False, return_code=-2, skipped=True),
+                },
+                "pkg-b": {"3.13": deadline_skipped("3.13")},
+            },
+            single=False,
+            coverage={},
+            errors={},
+            version_source=None,
+            wall_clock_time=3.0,
+        )
+
+        text = summary.read_text()
+        assert "| pkg-a | 3.13 | ⏭️ skipped: fail-fast | – |" in text
+        assert "| pkg-b | 3.13 | ⏰ skipped: deadline passed | – |" in text
 
     def test_no_file_no_summary(self, tmp_path, monkeypatch):
         monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
@@ -391,6 +484,39 @@ class TestReplayedOutputIsReadVerbatim:
         github.end_open_verbatim()  # once only
 
         assert capsys.readouterr().out.splitlines()[1:] == [f"::{token}::"]
+
+    def test_a_version_the_deadline_skipped_as_it_started_closes_its_block(self):
+        """The sequential executor announces a version, then finds the deadline
+        passed: the block opened for its output is closed, so the annotations
+        written after it are still read as commands."""
+        from unittest.mock import MagicMock
+
+        from testudos.executor import TestStatus
+        from testudos.multi_cli import _run_sequential_with_display
+
+        github.configure("github")
+        skipped = deadline_skipped("3.12")
+
+        def run(_options, on_status_change):
+            on_status_change("3.12", TestStatus.RUNNING, None)
+            on_status_change("3.12", TestStatus.SKIPPED, skipped)
+            return {"3.12": skipped}
+
+        test_runner = MagicMock()
+        test_runner.run.side_effect = run
+
+        buffer = StringIO()
+        with (
+            patch.object(ui, "console", Console(file=buffer, force_terminal=False)),
+            patch("sys.stdout", buffer),
+        ):
+            _run_sequential_with_display(test_runner, RunOptions(), ["3.12"], quiet=False)
+
+        out = buffer.getvalue().splitlines()
+        token = next(line for line in out if line.startswith("::stop-commands::")).split("::")[2]
+        assert out.index(f"::{token}::") < out.index("::endgroup::")
+        assert "- Skipped (deadline passed)  (1/1 completed)" in out
+        assert github._current().open_token is None
 
     def test_failed_output_is_replayed_inside_the_fence(self):
         """The CLI's failed-output section wraps what the suite printed."""

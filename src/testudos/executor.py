@@ -241,9 +241,10 @@ class TestResult:
         output: Captured stdout from the test run (if captured)
         error: Captured stderr from the test run (if captured)
         duration: How long the test took in seconds (if measured)
-        skipped: True when fail-fast stopped the run before this version
-            was reached. Skipped versions are not successes, but they are
-            not failures either, and reports distinguish the two.
+        skipped: True when the version reached no verdict: fail-fast or the
+            run's deadline kept it from starting, or an interrupt stopped it.
+            Skipped versions are not successes, but they are not failures
+            either, and reports distinguish the two.
         python: The exact interpreter the tests ran on, e.g. "3.12.11", as
             the setup phase reported it (None without one)
         setup_duration: How long the setup phase took, in seconds -- not part
@@ -264,6 +265,11 @@ class TestResult:
             rebuilt from uv's cache offline -- no cache to keep, or a
             requirement uv cannot resolve offline -- so the tests ran online,
             with uv's credentials in their environment.
+        deadline_reached: True when the run's deadline passed before this
+            version finished. One it kept from starting is also ``skipped``;
+            one it stopped, in setup or its tests, failed, as a timeout does.
+            Either way it was not tested in the time the run had, so a run
+            with a skip of this kind exits 1, as one with a failure does.
     """
 
     # Not a test class, whatever pytest makes of the name. See TestStatus.
@@ -284,6 +290,7 @@ class TestResult:
     allowed_failure: bool = False
     stray_processes: bool = False
     ran_online: bool = False
+    deadline_reached: bool = False
 
     @property
     def failed(self) -> bool:
@@ -432,6 +439,7 @@ def deadline_skipped(version: str) -> TestResult:
         success=False,
         return_code=SKIPPED_RETURN_CODE,
         skipped=True,
+        deadline_reached=True,
         error=DEADLINE_SKIP_MESSAGE,
     )
 
@@ -490,6 +498,7 @@ def _test_result(
             duration=outcome.duration,
             python=python,
             setup_duration=setup_duration,
+            deadline_reached=deadline,
         )
     return TestResult(
         version=version,
@@ -538,6 +547,7 @@ def _setup_failure(
         error=f"{reason}\n{setup.stderr}" if setup.stderr else reason,
         setup_duration=setup.duration,
         setup_failed=True,
+        deadline_reached=setup.timed_out and deadline,
     )
 
 
@@ -738,9 +748,7 @@ async def run_tests_sequential_async(
         _notify(on_status_change, version, _completion_status(result), result)
 
         if _past_deadline(plan):
-            _record_skipped(
-                plan.versions[index + 1 :], results, on_status_change, DEADLINE_SKIP_MESSAGE
-            )
+            _record_skipped(plan.versions[index + 1 :], results, on_status_change, deadline=True)
             break
         if plan.fail_fast and result.failed:
             _record_skipped(plan.versions[index + 1 :], results, on_status_change)
@@ -842,20 +850,25 @@ def _record_skipped(
     versions: list[str],
     results: dict[str, TestResult],
     on_status_change: StatusCallback | None,
-    reason: str = "Skipped: an earlier Python version failed and fail-fast is enabled",
+    *,
+    deadline: bool = False,
 ) -> None:
-    """Record versions that fail-fast prevented from running.
+    """Record versions that fail-fast, or the run's deadline, kept from running.
 
     Skipped versions stay in the results so reports and JSON output can say
     "3 requested, 1 failed, 2 skipped" instead of quietly losing them.
     """
     for version in versions:
-        result = TestResult(
-            version=version,
-            success=False,
-            return_code=SKIPPED_RETURN_CODE,
-            skipped=True,
-            error=reason,
+        result = (
+            deadline_skipped(version)
+            if deadline
+            else TestResult(
+                version=version,
+                success=False,
+                return_code=SKIPPED_RETURN_CODE,
+                skipped=True,
+                error="Skipped: an earlier Python version failed and fail-fast is enabled",
+            )
         )
         results[version] = result
         _notify(on_status_change, version, TestStatus.SKIPPED, result)

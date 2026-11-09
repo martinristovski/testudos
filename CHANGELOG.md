@@ -42,6 +42,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the four removed `TESTUDOS_*` variables set to a value stops
   `testudos run`; both exit 4 and name the replacement. The flags fail as
   unknown options (exit 4).
+- A run whose `--deadline` kept versions from running exits 1, not 3. Exit 3
+  means testudos could not run and a retry may help; a run that ran out of
+  time overruns the same way when retried, so it is now reported as the
+  result, like a version the deadline stopped mid-run already was. If your CI
+  retries on 3 to cover deadline overruns, raise `--deadline` (and the job's
+  time limit) or split the run across jobs instead.
+
+### Added
+- `"deadline_reached": true` on a version in the JSON results when the run's
+  deadline cut it short: beside `"skipped": true` for one it kept from
+  starting, alone for one it stopped.
 
 ### Changed
 - Releases are batched. A merged change no longer publishes a release on its
@@ -73,6 +84,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Reports now run with that threshold switched off (`--fail-under=0`), so any
   non-zero exit is a failure. The project's own `fail_under` never decided the
   run; `--coverage-fail-under` still does.
+- On GitHub Actions, versions `--deadline` kept from starting had no
+  annotation, so the run failed with nothing on the checks page saying why.
+  They now get one error annotation per package naming them. A version
+  stopped mid-run at the deadline was annotated "exit code -1"; it now says it
+  was stopped at the deadline. The step summary, the results table and the
+  progress lines tell a deadline skip from a fail-fast one.
+- In a sequential run on GitHub Actions, a version the deadline skipped just as
+  it was about to start left its log group open, and the annotations written
+  after it appeared as plain text.
 
 ### Security
 - Credentials written into an index URL no longer reach the suite. After

@@ -237,6 +237,17 @@ class TestPlainProgress:
 
         assert output.strip() == "Python 3.13 skipped  1/1"
 
+    def test_a_deadline_skip_says_so(self):
+        from testudos.executor import deadline_skipped
+
+        plain = ui_module.PlainProgress(total=1)
+
+        output = capture_console_output(
+            plain.update, "Python 3.13", TestStatus.SKIPPED, deadline_skipped("3.13")
+        )
+
+        assert output.strip() == "Python 3.13 skipped (deadline passed)  1/1"
+
     def test_heartbeat_names_what_is_still_running(self, monkeypatch):
         monkeypatch.setattr(ui_module, "HEARTBEAT_INTERVAL", 0.05)
         plain = ui_module.PlainProgress()

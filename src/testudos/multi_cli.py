@@ -952,16 +952,18 @@ def _run_exit_code(workspace_result: WorkspaceResult, coverage_failed: bool) -> 
     missed coverage threshold is the answer CI asked for: EXIT_FAILED. A setup
     failure counts because it is almost always the project's own doing: a
     stale lock under --locked, requirements that do not resolve, a build that
-    no longer compiles. Retrying fixes none of those. Otherwise something kept
-    a package from running at all -- a configuration that will not load, a
-    matrix that could not be resolved.
+    no longer compiles. Retrying fixes none of those. A version the run's
+    deadline kept from starting counts too: the run did not test every version
+    in the time it had, as with one the deadline stopped, and a retry overruns
+    the same way. Otherwise something kept a package from running at all -- a
+    configuration that will not load, a matrix that could not be resolved.
     """
     results = [
         result
         for package in workspace_result.package_results.values()
         for result in package.results.values()
     ]
-    if coverage_failed or any(r.failed for r in results):
+    if coverage_failed or any(r.failed or (r.skipped and r.deadline_reached) for r in results):
         return EXIT_FAILED
     errored = [p for p in workspace_result.package_results.values() if p.errored]
     if errored:
@@ -1446,13 +1448,17 @@ def _run_sequential_with_display(
                 ui.console.print(f"[bold]Testing Python {version}...[/bold]")
             verbatim = github.start_verbatim()
         elif result is not None:
-            if not result.skipped:
+            # Open only if this version started: fail-fast skips a version
+            # before it does, but the deadline can pass as one starts.
+            if verbatim is not None:
                 github.end_verbatim(verbatim)
                 verbatim = None
                 github.end_group()
             completed += 1
             duration = f" ({result.duration:.1f}s)" if result.duration else ""
-            if result.skipped:
+            if result.skipped and result.deadline_reached:
+                marker = "[yellow]- Skipped (deadline passed)[/yellow]"
+            elif result.skipped:
                 # A fail-fast skip is not a success, and not a failure either:
                 # one failure must not be announced as several.
                 marker = "[dim]- Skipped[/dim]"

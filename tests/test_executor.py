@@ -2496,6 +2496,72 @@ class TestDeadlines:
 
         never.assert_not_called()
         assert result.skipped and "deadline" in (result.error or "")
+        assert result.deadline_reached
+
+    def test_the_versions_after_the_deadline_are_marked(self, tmp_path):
+        """What the sequential executor records once the deadline passes mid-run."""
+        import time
+
+        plan = RunPlan(
+            versions=["3.11", "3.12", "3.13"],
+            working_dir=tmp_path,
+            deadline_at=time.monotonic() + 3600,
+        )
+
+        async def first_runs_past_it(_plan, version, **_kwargs):
+            plan.deadline_at = time.monotonic() - 1
+            return TestResult(version=version, success=True, return_code=0)
+
+        with patch("testudos.executor.run_single_test_async", side_effect=first_runs_past_it):
+            results = run_tests_sequential(plan)
+
+        assert not results["3.11"].deadline_reached
+        for version in ("3.12", "3.13"):
+            assert results[version].skipped and results[version].deadline_reached
+            assert not results[version].failed
+
+    def test_a_fail_fast_skip_is_not_marked(self, tmp_path):
+        plan = RunPlan(versions=["3.11", "3.12"], working_dir=tmp_path, fail_fast=True)
+
+        with patch(
+            "testudos.executor._run_process_async",
+            new=AsyncMock(return_value=_Outcome(1, None, None, 0.1)),
+        ):
+            results = run_tests_sequential(plan)
+
+        assert results["3.12"].skipped and not results["3.12"].deadline_reached
+
+    @pytest.mark.parametrize("setup", [True, False])
+    def test_a_stop_at_the_deadline_is_marked(self, tmp_path, setup):
+        """In setup or in the tests, a phase the deadline cut short is a failure."""
+        import time
+
+        plan = RunPlan(
+            versions=["3.12"], working_dir=tmp_path, setup=setup, deadline_at=time.monotonic() + 5
+        )
+        stopped = _Outcome(-1, None, None, 5.0, timed_out=True)
+
+        with patch("testudos.executor._run_process_async", new=AsyncMock(return_value=stopped)):
+            result = run_tests_sequential(plan)["3.12"]
+
+        assert result.deadline_reached and result.failed and not result.skipped
+        assert result.setup_failed is setup
+        assert "Stopped at the run's deadline" in (result.error or "")
+
+    def test_a_timeout_is_not_marked(self, tmp_path):
+        """A version's own timeout, well inside the deadline, is not the deadline's."""
+        import time
+
+        plan = RunPlan(
+            versions=["3.12"], working_dir=tmp_path, timeout=5, deadline_at=time.monotonic() + 3600
+        )
+        stopped = _Outcome(-1, None, None, 5.0, timed_out=True)
+
+        with patch("testudos.executor._run_process_async", new=AsyncMock(return_value=stopped)):
+            result = run_tests_sequential(plan)["3.12"]
+
+        assert not result.deadline_reached
+        assert "timed out" in (result.error or "")
 
     def test_the_cli_rejects_a_bad_deadline(self, tmp_path):
         from typer.testing import CliRunner
