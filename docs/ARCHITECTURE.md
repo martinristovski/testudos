@@ -376,7 +376,7 @@ checked against what was left.
 tests run in pytest-xdist workers would report 0% from a passing run. coverage
 measures subprocesses with `[run] patch = ["subprocess"]`, which is only a
 config-file setting, and `--rcfile` replaces the project's configuration rather
-than adding to it. So `coverage.write_run_config()` reads the project's config
+than adding to it. So `coverage.write_run_config_async()` reads the project's config
 with coverage's own reader -- the same files, in the same order -- by running
 `testudos/_rcfile.py` under `uv run --with coverage==V python -I`, and writes
 it to `.testudos/coverage/coveragerc` with `patch` extended, once per run; the
@@ -441,9 +441,19 @@ letting it reach a coverage verdict on no data.
 
 | Entry point | Concurrency | Output |
 |---|---|---|
-| `run_tests_sequential` | one version at a time | streamed to the terminal |
-| `run_tests_sequential_async` | one at a time, awaited | captured |
+| `run_tests_sequential_async` | one version at a time | captured, or streamed to the terminal |
 | `run_tests_parallel_async` | semaphore-bounded | captured |
+
+There is one execution path, and it is async: every version, setup and
+test, runs through `run_single_test_async()` and `process._run_process_async()`.
+`run_tests_sequential()` and `run_single_test()` are the same calls under
+`asyncio.run()`, for a caller outside an event loop -- `TestRunner.run()` for
+one package run sequentially. Streaming is not a second implementation:
+`capture=False` spawns the child with the terminal as its stdout and stderr,
+so pytest keeps its colours, and the same waits, timeouts and cleanup apply
+with no pipes to read. Two copies of this path -- one on `subprocess.Popen`,
+one on asyncio -- took every fix twice, and drifted: a suite passed on one
+and timed out on the other.
 
 Every test process is spawned as its own process-group leader
 (`start_new_session=True`), and a timeout signals the whole group rather than
@@ -456,15 +466,21 @@ bounded for the same reason.
 A run ends when `uv` exits, not when its pipes close. `uv run` waits for the
 command it runs, so once it has exited the tests are over, and anything still
 holding the output open is a process the suite started and never stopped -- a
-server, a worker. `process._communicate()` and `_communicate_into()` wait in
-short slices, watching `uv`'s exit (`returncode` on the async path, since
-`proc.wait()` waits for the pipes too); `LEFTOVER_GRACE` after it, what is left
+server, a worker. `process._communicate_into()` waits in short slices,
+watching `uv`'s exit through `returncode`, since `proc.wait()` waits for the
+pipes too; `LEFTOVER_GRACE` after it, what is left
 of the group gets SIGTERM, then SIGKILL, and the version keeps `uv`'s exit
 code, with `TestResult.stray_processes` set and a warning naming it. The group
 is checked after every run, so nothing a suite started outlives it on any
 path. Waiting for the pipes instead reported a passing suite as a timeout,
-after the full timeout -- and only where output was captured, so the same suite
-passed sequentially and failed under `--parallel`. `tools.group_of()` refuses
+after the full timeout. Stopping a version (`_terminate_process_group_async()`)
+gives the whole group, not just `uv`, `TERMINATE_GRACE_PERIOD` after the first
+signal -- on an interrupt the suite's workers and fixtures are still tearing
+down, writing coverage data, after `uv` has gone -- reading `uv`'s exit from
+`returncode` and the group's from `group_alive()`, never from `proc.wait()`:
+a process outside the group can hold the pipes indefinitely. The run's
+deadline caps that wait, as it caps the cleanup of leftovers.
+`tools.group_of()` refuses
 any pid that is not a real child's: cleanup signals a group after every run, and
 `killpg(1)` is init's.
 
@@ -472,18 +488,17 @@ The same session that makes the tree signallable also hides it from signals
 sent to testudos. Ctrl-C is forwarded explicitly on every path, and
 `tools.interrupt_on_termination_signals()`, held by the CLI for the whole
 command, turns `SIGTERM` and `SIGHUP` into a `SIGINT` so they take that same
-path rather than a second one: the sync executor catches `KeyboardInterrupt`,
-and `asyncio.run()`'s own handler cancels the async ones. Without it, Python's
+path rather than a second one: `asyncio.run()`'s own handler cancels the
+run, and the cancellation stops each running group. Without it, Python's
 default action for `SIGTERM` ended testudos at once and orphaned every running
 suite -- the signal a cancelled CI job, `docker stop` and `timeout(1)` send.
 A signal that is already ignored (`SIGHUP` under `nohup`) is left ignored.
 
-Both executors also guard the moment of spawning. The child is forked before
-`Popen()` or `create_subprocess_exec()` hands it back, so an interrupt raised
-in between would leave a running tree with no handle to stop it by. The sync
-path spawns inside `tools.deferring_interrupts()`, which holds `SIGINT` back
-until `proc` is bound; the async path shields the creation and, if cancelled,
-waits for it and kills what it made (`_terminate_pending_creation()`).
+The moment of spawning is guarded too. The child is forked before
+`create_subprocess_exec()` hands it back, so a cancellation in between would
+leave a running tree with no handle to stop it by: the creation is shielded
+and, if cancelled, waited for, and what it made is killed
+(`_terminate_pending_creation()`).
 
 An interrupt does not lose the run. `run_workspace()` records every result as
 its status callback delivers it, because the interrupt unwinds the executors
@@ -501,8 +516,8 @@ timeout can leave the interpreter it started running; testudos supports Linux
 and macOS, and warns at the start of a run on anything else.
 
 A timed-out version still reports what the suite printed before it was
-stopped, on both paths — usually the only clue to where it hung. The async
-executor reads the two pipes into buffers it owns rather than calling
+stopped -- usually the only clue to where it hung. The executor reads the
+two pipes into buffers it owns rather than calling
 `proc.communicate()`, because cancelling `communicate()` discards everything
 it had accumulated and leaves nothing in the reader to recover afterwards.
 
@@ -516,7 +531,7 @@ of the suite. It downloads the interpreter and installs the environment into
 uv's cache under `setup_timeout`, so `timeout` measures the tests, and it reports
 the exact interpreter (`TestResult.python`), which the cycle alone does not
 say. A setup that fails or times out ends the version as `setup_failed`, with
-uv's output, and no test runs. Both phases go through `_run_process()` /
+uv's output, and no test runs. Both phases go through
 `_run_process_async()`, so they stop the same way.
 
 After a setup, the test command carries `--offline` (`_environment_command(...,
@@ -557,17 +572,12 @@ well before the CI job's own limit. TOML has no null, so `timeout = 0` in
 configuration disables it.
 
 Whether output is captured is the sequential path's argument, not a field of
-the plan. The async paths always pipe -- concurrent runs would interleave --
-so only `run_single_test()` has a choice to make, and only it takes the
-argument. As a `RunPlan` field it read as a property of the run while two of
-the three paths ignored it, in an object `--dry-run` renders and that is
-exported publicly. `RunOptions.capture_output` still carries what the user
-asked for; `TestRunner.run()` hands it to the path that can act on it.
-
-The async sequential variant exists so several `TestRunner`s can make
-progress at once. A blocking `subprocess.run()` inside a coroutine would stall
-the event loop, serialising the packages the multi-package runner is trying to
-overlap and freezing the live display along with them.
+the plan. The parallel path always pipes -- concurrent runs would interleave
+-- and so does a workspace, whose packages share one event loop and one
+terminal. As a `RunPlan` field it read as a property of the run while most
+paths ignored it, in an object `--dry-run` renders and that is exported
+publicly. `RunOptions.capture_output` still carries what the user asked for;
+`TestRunner.run()` hands it to the path that can act on it.
 
 Fail-fast applies to the sequential modes. Versions it skips are recorded with
 `TestStatus.SKIPPED` and a `skipped` flag rather than being omitted, so the
@@ -916,6 +926,7 @@ shipping.
 | 2026-11 | The credential protection is against accidents, and the online fallback stays | Setup runs the project's build backend with the credentials, so no offline phase stops a hostile pull request, and the docs had claimed otherwise. Refusing to fall back online when credentials are set was considered: it closes nothing a build hook leaves open, and it fails every version for a private index in a container with no cache. |
 | 2026-11 | No deprecation period | Keeping the surface small means being able to remove from it. A team pinning testudos learns what a bump breaks from the CHANGELOG's `### Breaking` section, which stays, as does the surface record that makes a removal deliberate; the three-minor-release warning period goes. Supersedes the deprecation half of "A recorded stable surface". |
 | 2026-11 | No `plan` command, and no package-level concurrency | `plan` printed the matrix `run --matrix` prints, from a smaller set of options, and the two had already drifted (#293); `run --dry-run --format json` carries what its `--format json` added. `--parallel-packages` and `--package-jobs` only lowered the packages' share of the one limiter; `--max-concurrency` covers both. |
+| 2026-11 | One execution path, async | The sync path (`Popen`, `deferring_interrupts`, its own drain and cleanup) duplicated the async one line for line for a single caller, a package run sequentially with output streamed. Inheriting the terminal is a spawn argument, so that caller runs the async path under `asyncio.run()`; every fix to a version's run now lands once. Moving it over showed that neither path kept the README's promise of five seconds' teardown after an interrupt: the group was killed once `uv` exited, except where `proc.wait()` (Python 3.14) happened to wait for the pipes. A stop now waits for the group itself. |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---

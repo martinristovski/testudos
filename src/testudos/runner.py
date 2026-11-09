@@ -358,8 +358,8 @@ class TestRunner:
 
         if plan.parallel:
             return asyncio.run(run_tests_parallel_async(plan, on_status_change))
-        # Only the sequential path can honour it: the async ones would
-        # interleave concurrent runs, so they always capture.
+        # Only a sequential run can honour it: concurrent versions would
+        # interleave on the terminal, so the parallel path always captures.
         return run_tests_sequential(plan, on_status_change, capture_output=options.capture_output)
 
     async def run_async(

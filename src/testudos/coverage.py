@@ -17,7 +17,6 @@ import os
 import re
 import shutil
 import signal
-import subprocess
 import tomllib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -588,7 +587,7 @@ def _install_rcfile(working_dir: Path, body: str | None, reason: list[str]) -> P
     return target
 
 
-def write_run_config(
+async def write_run_config_async(
     working_dir: Path,
     installed_roots: list[str] | None = None,
     *,
@@ -606,6 +605,11 @@ def write_run_config(
     with ``patch`` extended. When that cannot run, the file holds subprocess
     measurement alone, and says why.
 
+    Awaited because a blocking subprocess in a coroutine serialises every
+    package of a workspace behind it and freezes the live display. The script
+    runs in its own process group, so a timeout or a cancellation (Ctrl-C)
+    stops it and what ``uv run`` started under it.
+
     Args:
         working_dir: Project working directory
         installed_roots: The source roots of a run that tests the installed
@@ -616,36 +620,6 @@ def write_run_config(
 
     Returns:
         The file written
-    """
-    try:
-        completed = subprocess.run(
-            _rcfile_argv(working_dir, installed_roots, uv_options),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            cwd=working_dir,
-            check=False,
-        )
-        body = completed.stdout if completed.returncode == 0 else None
-        reason = (completed.stderr or "").strip().splitlines()[-1:] if body is None else []
-    except (OSError, subprocess.SubprocessError) as e:
-        body, reason = None, [str(e)]
-    return _install_rcfile(working_dir, body, reason)
-
-
-async def write_run_config_async(
-    working_dir: Path,
-    installed_roots: list[str] | None = None,
-    *,
-    timeout: float = RCFILE_TIMEOUT,
-    uv_options: Sequence[str] = (),
-) -> Path:
-    """:func:`write_run_config`, awaited, for the async executors.
-
-    A blocking ``subprocess.run()`` in a coroutine serialises every package
-    of a workspace behind it and freezes the live display. The script runs in
-    its own process group, so a timeout or a cancellation (Ctrl-C) stops it
-    and what ``uv run`` started under it.
     """
     try:
         returncode, out, err = await _run_coverage(

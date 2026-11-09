@@ -448,9 +448,9 @@ def run_workspace(request: WorkspaceRequest) -> None:
             def record_single(version: str, _status: TestStatus, result: TestResult | None) -> None:
                 record(only.display_name, version, result)
 
-            # One package runs through its own TestRunner: sequential output is
-            # streamed to the terminal, which the shared async path cannot do,
-            # and the package's own max-concurrency applies.
+            # One package runs through its own TestRunner: sequential output
+            # can stream to the terminal, since nothing else shares it, and the
+            # package's own max-concurrency applies.
             if stdout_json:
                 results = runner.run(options, on_status_change=record_single)
             elif plan.parallel:

@@ -23,7 +23,6 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
-from pathlib import Path
 from typing import TypeAlias
 
 from packaging.version import InvalidVersion, Version
@@ -37,7 +36,6 @@ from testudos.coverage import (
     ignore_state_dir_of,
     installed_sources,
     run_config_path,
-    write_run_config,
     write_run_config_async,
 )
 
@@ -165,9 +163,6 @@ from testudos.process import (
 )
 from testudos.process import (
     _Outcome as _Outcome,
-)
-from testudos.process import (
-    _run_process as _run_process,
 )
 from testudos.process import (
     _run_process_async as _run_process_async,
@@ -407,26 +402,13 @@ def _installed_roots(plan: RunPlan) -> list[str] | None:
     return installed_sources(plan.working_dir, sources)[1]
 
 
-def prepare_coverage_run(plan: RunPlan) -> None:
+async def prepare_coverage_run_async(plan: RunPlan) -> None:
     """Make what a coverage run's command refers to exist.
 
     The data directory, and the config ``--rcfile`` names. The executors
-    write the config once per run (:func:`_prepare_coverage`); this writes it
-    only when it is missing, for a version run on its own.
+    write the config once per run (:func:`_prepare_coverage_async`); this
+    writes it only when it is missing, for a version run on its own.
     """
-    ensure_coverage_dir(plan.working_dir)
-    if not run_config_path(plan.working_dir).exists():
-        limit, _ = _capped(RCFILE_TIMEOUT, plan)
-        write_run_config(
-            plan.working_dir,
-            _installed_roots(plan),
-            timeout=limit or RCFILE_TIMEOUT,
-            uv_options=plan.host_uv_options,
-        )
-
-
-async def prepare_coverage_run_async(plan: RunPlan) -> None:
-    """:func:`prepare_coverage_run`, without blocking the event loop."""
     ensure_coverage_dir(plan.working_dir)
     if not run_config_path(plan.working_dir).exists():
         limit, _ = _capped(RCFILE_TIMEOUT, plan)
@@ -473,76 +455,16 @@ def deadline_skipped(version: str) -> TestResult:
 def run_single_test(
     plan: RunPlan, version: str, *, capture_output: bool = False, slots: int = 1
 ) -> TestResult:
-    """Run tests for a single Python version.
+    """Run tests for a single Python version, outside any event loop.
 
-    Args:
-        plan: The execution plan
-        version: Python version to test (e.g., "3.11")
-        capture_output: Capture stdout/stderr rather than streaming it to
-            the terminal. Only this path has the choice -- the async paths
-            always capture, since concurrent runs would interleave -- so it is
-            an argument here rather than a field of the plan.
-        slots: How many suites run at the same time as this one, counting
-            it, which sizes pytest-xdist (:func:`xdist_workers`)
-
-    Returns:
-        TestResult with the outcome
+    :func:`run_single_test_async` under ``asyncio.run()``, with one
+    difference: ``capture_output`` defaults to False here, so output streams to
+    the terminal, and to True there. Inside a running event loop, await the
+    async version.
     """
-    if _past_deadline(plan):
-        return deadline_skipped(version)
-    if plan.coverage:
-        prepare_coverage_run(plan)
-    if plan.junit_dir is not None:
-        # Gone before the run, so a report that exists afterwards is this
-        # run's: a version whose suite never wrote one gets testudos' own.
-        report = junit_path(plan.working_dir, plan.junit_dir, version, plan.package)
-        ignore_state_dir_of(report)
-        report.unlink(missing_ok=True)
-
-    python: str | None = None
-    setup_duration: float | None = None
-    # Whether the tests run --offline: after a setup, unless the offline
-    # check that follows it shows the cache cannot rebuild the environment.
-    offline = False
-    if plan.setup:
-        limit, by_deadline = _capped(plan.setup_timeout, plan)
-        setup = _run_process(
-            plan.setup_command_for(version),
-            plan.working_dir,
-            limit,
-            capture=True,
-            deadline=plan.deadline_at,
-        )
-        failed = _setup_failure(version, setup, limit, deadline=by_deadline)
-        if failed is not None:
-            return _allowing(plan, version, failed)
-        limit, _ = _capped(plan.setup_timeout, plan)
-        check = _run_process(
-            plan.offline_check_command_for(version),
-            plan.working_dir,
-            limit,
-            capture=True,
-            env=without_uv_credentials(dict(os.environ)),
-            deadline=plan.deadline_at,
-        )
-        offline = check.returncode == 0
-        python = _probed_python(setup.stdout)
-        setup_duration = setup.duration + check.duration
-
-    limit, by_deadline = _capped(plan.timeout, plan)
-    outcome = _run_process(
-        plan.command_for(version) if offline else plan.online_command_for(version),
-        plan.working_dir,
-        limit,
-        capture=capture_output,
-        env=_child_environment(slots, offline=offline),
-        deadline=plan.deadline_at,
+    return asyncio.run(
+        run_single_test_async(plan, version, slots=slots, capture_output=capture_output)
     )
-    result = _test_result(
-        version, outcome, limit, python=python, setup_duration=setup_duration, deadline=by_deadline
-    )
-    result.ran_online = plan.setup and not offline
-    return _allowing(plan, version, result)
 
 
 def _test_result(
@@ -643,15 +565,20 @@ def _probed_python(stdout: str | None) -> str | None:
     return None
 
 
-async def run_single_test_async(plan: RunPlan, version: str, *, slots: int = 1) -> TestResult:
-    """Run tests for a single Python version asynchronously.
-
-    Uses asyncio.create_subprocess_exec() for non-blocking subprocess execution.
-    Output is always captured, since concurrent runs would otherwise interleave.
+async def run_single_test_async(
+    plan: RunPlan, version: str, *, slots: int = 1, capture_output: bool = True
+) -> TestResult:
+    """Run tests for a single Python version: setup, then the tests.
 
     Args:
         plan: The execution plan
         version: Python version to test (e.g., "3.11")
+        slots: How many suites run at the same time as this one, counting
+            it, which sizes pytest-xdist (:func:`xdist_workers`)
+        capture_output: Keep the tests' output in the result. Off streams it to
+            the terminal instead, which only a caller running one version at
+            a time can do -- concurrent runs would interleave. Setup is
+            always captured: what uv printed is the failure's explanation.
 
     Returns:
         TestResult with the outcome
@@ -695,6 +622,7 @@ async def run_single_test_async(plan: RunPlan, version: str, *, slots: int = 1) 
         plan.command_for(version) if offline else plan.online_command_for(version),
         plan.working_dir,
         limit,
+        capture=capture_output,
         env=_child_environment(slots, offline=offline),
         deadline=plan.deadline_at,
     )
@@ -705,38 +633,22 @@ async def run_single_test_async(plan: RunPlan, version: str, *, slots: int = 1) 
     return _allowing(plan, version, result)
 
 
-def _prepare_coverage(plan: RunPlan) -> None:
+async def _prepare_coverage_async(plan: RunPlan) -> None:
     """Make the coverage directory this run's, before any version runs.
 
     Data left by an earlier run is deleted here rather than left to be
     overwritten: only the versions that execute overwrite theirs, so a
     skipped or timed-out version would otherwise contribute stale numbers to
     this run's report. After this, a data file exists only if this run wrote
-    it.
+    it. Awaited: several packages share one event loop, and a blocking
+    subprocess would serialise them.
     """
-    if not plan.coverage:
-        return
-    working_dir = plan.working_dir or Path(".")
-    ensure_coverage_dir(working_dir)
-    clear_coverage_data(working_dir, plan.versions)
-    # Once per run, so it reflects the project's coverage settings as they
-    # are now, and concurrent versions do not each rewrite it.
-    limit, _ = _capped(RCFILE_TIMEOUT, plan)
-    write_run_config(
-        working_dir,
-        _installed_roots(plan),
-        timeout=limit or RCFILE_TIMEOUT,
-        uv_options=plan.host_uv_options,
-    )
-
-
-async def _prepare_coverage_async(plan: RunPlan) -> None:
-    """:func:`_prepare_coverage`, awaited: the async executors run several
-    packages on one event loop, and a blocking subprocess would serialise them."""
     if not plan.coverage:
         return
     ensure_coverage_dir(plan.working_dir)
     clear_coverage_data(plan.working_dir, plan.versions)
+    # Once per run, so it reflects the project's coverage settings as they
+    # are now, and concurrent versions do not each rewrite it.
     limit, _ = _capped(RCFILE_TIMEOUT, plan)
     await write_run_config_async(
         plan.working_dir,
@@ -780,58 +692,35 @@ def run_tests_sequential(
     *,
     capture_output: bool = False,
 ) -> dict[str, TestResult]:
-    """Run tests one Python version at a time.
+    """Run tests one Python version at a time, outside any event loop.
 
-    Unlike the async variants, this streams test output straight to the
-    terminal unless the caller asks for it to be captured. The async paths
-    have no such choice -- concurrent runs would interleave -- so they always
-    capture, and the decision belongs to this path rather than to the plan.
-
-    Args:
-        plan: The execution plan
-        on_status_change: Optional callback for progress updates.
-            Called with (version, status, result) where result is None for
-            RUNNING status and TestResult for PASSED/FAILED.
-        capture_output: Capture stdout/stderr rather than streaming it
+    :func:`run_tests_sequential_async` under ``asyncio.run()``, with one
+    difference: ``capture_output`` defaults to False here, so output streams to
+    the terminal, and to True there. Inside a running event loop, await the
+    async version.
 
     Returns:
         Dictionary mapping version to TestResult. Versions skipped by
         fail-fast are recorded with :attr:`TestStatus.SKIPPED`, not omitted.
     """
-    results: dict[str, TestResult] = {}
-    _prepare_coverage(plan)
-
-    for index, version in enumerate(plan.versions):
-        _notify(on_status_change, version, TestStatus.RUNNING)
-
-        result = run_single_test(plan, version, capture_output=capture_output)
-        results[version] = result
-
-        _notify(on_status_change, version, _completion_status(result), result)
-
-        if _past_deadline(plan):
-            _record_skipped(
-                plan.versions[index + 1 :], results, on_status_change, DEADLINE_SKIP_MESSAGE
-            )
-            break
-        if plan.fail_fast and result.failed:
-            _record_skipped(plan.versions[index + 1 :], results, on_status_change)
-            break
-
-    return results
+    return asyncio.run(
+        run_tests_sequential_async(plan, on_status_change, capture_output=capture_output)
+    )
 
 
 async def run_tests_sequential_async(
     plan: RunPlan,
     on_status_change: StatusCallback | None = None,
     limiter: asyncio.Semaphore | None = None,
+    *,
+    capture_output: bool = True,
 ) -> dict[str, TestResult]:
     """Run tests one version at a time without blocking the event loop.
 
-    Behaves like :func:`run_tests_sequential`, but awaits each subprocess so
-    that concurrent callers (notably the multi-package runner, which runs one
-    coroutine per package) keep making progress. Output is always captured,
-    since a shared event loop rules out streaming to the terminal.
+    Awaits each subprocess, so concurrent callers (the multi-package runner
+    runs one coroutine per package) keep making progress. Output is captured
+    unless ``capture_output`` is off, which only a caller running nothing
+    else at the same time can ask for: the tests then stream to the terminal.
 
     This path takes the run's limiter too: one version at a time is only one
     process *per package*, and a workspace running its packages in parallel
@@ -842,9 +731,12 @@ async def run_tests_sequential_async(
         on_status_change: Optional callback for progress updates
         limiter: The run's ceiling on concurrent uv processes, shared with
             every other package. One is created from the plan if omitted.
+        capture_output: Keep each version's output in its result rather
+            than streaming it
 
     Returns:
-        Dictionary mapping version to TestResult
+        Dictionary mapping version to TestResult. Versions skipped by
+        fail-fast are recorded with :attr:`TestStatus.SKIPPED`, not omitted.
     """
     results: dict[str, TestResult] = {}
     limiter = limiter or make_limiter(plan.max_concurrency)
@@ -855,7 +747,9 @@ async def run_tests_sequential_async(
     for index, version in enumerate(plan.versions):
         async with limiter:
             _notify(on_status_change, version, TestStatus.RUNNING)
-            result = await run_single_test_async(plan, version, slots=slots)
+            result = await run_single_test_async(
+                plan, version, slots=slots, capture_output=capture_output
+            )
         results[version] = result
 
         _notify(on_status_change, version, _completion_status(result), result)

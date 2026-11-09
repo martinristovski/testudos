@@ -871,8 +871,8 @@ class TestSubprocessMeasurementConfig:
         assert config.from_file(str(rcfile), lambda _msg: None, our_file=True)
         return config
 
-    def test_project_settings_survive(self, tmp_path):
-        from testudos.coverage import write_run_config
+    async def test_project_settings_survive(self, tmp_path):
+        from testudos.coverage import write_run_config_async
 
         (tmp_path / "pyproject.toml").write_text(
             "[tool.coverage.run]\n"
@@ -885,7 +885,7 @@ class TestSubprocessMeasurementConfig:
             'source = ["src/", "*/site-packages/"]\n'
         )
 
-        rcfile = write_run_config(tmp_path)
+        rcfile = await write_run_config_async(tmp_path)
 
         assert rcfile is not None
         config = self._read_back(rcfile)
@@ -897,54 +897,54 @@ class TestSubprocessMeasurementConfig:
         assert "subprocess" in config.patch
         assert "no-data-collected" in config.disable_warnings
 
-    def test_coveragerc_is_read_too(self, tmp_path):
-        from testudos.coverage import write_run_config
+    async def test_coveragerc_is_read_too(self, tmp_path):
+        from testudos.coverage import write_run_config_async
 
         (tmp_path / ".coveragerc").write_text("[run]\nomit = */vendored/*\n")
 
-        rcfile = write_run_config(tmp_path)
+        rcfile = await write_run_config_async(tmp_path)
 
         assert rcfile is not None
         assert self._read_back(rcfile).run_omit == ["*/vendored/*"]
 
-    def test_existing_patches_are_kept(self, tmp_path):
-        from testudos.coverage import write_run_config
+    async def test_existing_patches_are_kept(self, tmp_path):
+        from testudos.coverage import write_run_config_async
 
         (tmp_path / "pyproject.toml").write_text('[tool.coverage.run]\npatch = ["_exit"]\n')
 
-        rcfile = write_run_config(tmp_path)
+        rcfile = await write_run_config_async(tmp_path)
 
         assert rcfile is not None
         assert self._read_back(rcfile).patch == ["_exit", "subprocess"]
 
-    def test_an_unreadable_project_config_still_gets_a_file(self, tmp_path):
+    async def test_an_unreadable_project_config_still_gets_a_file(self, tmp_path):
         """The command names the file, so it must exist; combine reports the error."""
-        from testudos.coverage import write_run_config
+        from testudos.coverage import write_run_config_async
 
         (tmp_path / "pyproject.toml").write_text('[tool.coverage.report]\nexclude_also = ["("]\n')
 
-        rcfile = write_run_config(tmp_path)
+        rcfile = await write_run_config_async(tmp_path)
 
         assert rcfile is not None
         assert "was not used" in rcfile.read_text()
         assert self._read_back(rcfile).patch == ["subprocess"]
 
-    def test_a_reader_that_fails_still_writes_subprocess_measurement(self, tmp_path):
+    async def test_a_reader_that_fails_still_writes_subprocess_measurement(self, tmp_path):
         from testudos import coverage
 
         failing = [sys.executable, "-c", "import sys; sys.exit('no coverage here')"]
         with patch.object(coverage, "coverage_python", return_value=failing):
-            written = coverage.write_run_config(tmp_path)
+            written = await coverage.write_run_config_async(tmp_path)
 
         text = written.read_text()
         assert "no coverage here" in text
         assert "subprocess" in text
 
-    def test_no_uv_still_writes_it(self, tmp_path):
+    async def test_no_uv_still_writes_it(self, tmp_path):
         from testudos import coverage
 
         with patch.object(coverage, "coverage_python", return_value=["/nonexistent/uv"]):
-            text = coverage.write_run_config(tmp_path).read_text()
+            text = (await coverage.write_run_config_async(tmp_path)).read_text()
 
         assert "could not be read" in text and "subprocess" in text
 
@@ -1179,11 +1179,11 @@ class TestHostCoverageUsesTheRunsIndex:
         assert command[: command.index("--from")][-2:] == self.OPTIONS
         assert python[: python.index("--with")][-2:] == self.OPTIONS
 
-    def test_the_rcfile_reader_gets_them(self, tmp_path):
+    async def test_the_rcfile_reader_gets_them(self, tmp_path):
         from testudos import coverage
 
         with patch.object(coverage, "coverage_python", return_value=["/nonexistent/uv"]) as python:
-            coverage.write_run_config(tmp_path, uv_options=self.OPTIONS)
+            await coverage.write_run_config_async(tmp_path, uv_options=self.OPTIONS)
 
         python.assert_called_once_with(self.OPTIONS)
 
@@ -1208,18 +1208,18 @@ class TestHostCoverageUsesTheRunsIndex:
 
 
 class TestAnUnreadProjectConfigIsReported:
-    def test_the_reason_is_found(self, tmp_path):
+    async def test_the_reason_is_found(self, tmp_path):
         from testudos import coverage
 
         with patch.object(coverage, "coverage_python", return_value=["/nonexistent/uv"]):
-            coverage.write_run_config(tmp_path)
+            await coverage.write_run_config_async(tmp_path)
 
         assert coverage.run_config_problem(tmp_path)
 
-    def test_a_config_that_was_read_has_none(self, tmp_path):
+    async def test_a_config_that_was_read_has_none(self, tmp_path):
         from testudos import coverage
 
-        coverage.write_run_config(tmp_path)
+        await coverage.write_run_config_async(tmp_path)
 
         assert coverage.run_config_problem(tmp_path) is None
 

@@ -41,9 +41,8 @@ HAVE_PROCESS_GROUPS = hasattr(os, "killpg") and hasattr(os, "getpgid")
 #
 # ``uv run`` forks the interpreter that actually runs the tests, so the tree is
 # ``testudos -> uv -> python``. Killing only ``uv`` leaves the test process
-# alive, and since it inherited the pipes they stay open: the async executor's
-# ``await proc.wait()`` then never returned, and a timeout hung the run instead
-# of ending it. A process group is what makes the whole tree signallable.
+# alive, holding the pipes it inherited, so a wait for them would never end. A
+# process group is what makes the whole tree signallable.
 #
 # ``subprocess`` accepts and ignores this on Windows, so passing False there is
 # a no-op rather than a special case at each call site.
@@ -108,7 +107,11 @@ def first_signal(interrupted: bool) -> int:
 
 
 def terminate_process_group(proc: subprocess.Popen[bytes], *, interrupted: bool = False) -> None:
-    """Stop a test run and everything it started."""
+    """Stop a subprocess and everything it started: the first signal, then SIGKILL.
+
+    For the blocking pre-flight check of a tool's version; a version's own run
+    is stopped by ``process._terminate_process_group_async()``.
+    """
     pgid = group_of(proc.pid)
     if pgid is None:
         proc.kill()
@@ -121,7 +124,10 @@ def terminate_process_group(proc: subprocess.Popen[bytes], *, interrupted: bool 
     finally:
         # In a finally so a second Ctrl-C landing in the wait above cannot
         # skip it: a tree that ignored the first signal must still be killed.
-        signal_group(pgid, signal.SIGKILL)
+        # Checked first: once the group's last member is gone its id may
+        # belong to an unrelated process.
+        if group_alive(pgid):
+            signal_group(pgid, signal.SIGKILL)
 
 
 # Signals that ask a run to stop, besides Ctrl-C: SIGTERM is what CI
@@ -140,11 +146,10 @@ def _interrupt(signum: int, _frame: FrameType | None) -> None:
 
     Test processes lead their own sessions, so a signal sent to testudos never
     reaches them, and Python's default action for SIGTERM ends testudos on the
-    spot, orphaning every running suite. Ctrl-C already stops a
-    run cleanly on every path: the sync executor catches KeyboardInterrupt and
-    the async ones are cancelled by asyncio.run()'s own SIGINT handler. Raising
-    SIGINT puts a termination signal on that same path rather than a second
-    one. Repeats are ignored: the cleanup is bounded, and a second signal
+    spot, orphaning every running suite. Ctrl-C already stops a run cleanly:
+    asyncio.run()'s own SIGINT handler cancels it, and the cancellation stops
+    each running group. Raising SIGINT puts a termination signal on that same
+    path rather than a second one. Repeats are ignored: the cleanup is bounded, and a second signal
     landing in it would only skip the graceful stop.
     """
     global _stopping_on
@@ -183,33 +188,6 @@ def interrupt_on_termination_signals() -> Iterator[None]:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
         _stopping_on = None
-
-
-@contextlib.contextmanager
-def deferring_interrupts() -> Iterator[None]:
-    """Hold an interrupt back until the block ends, then deliver it.
-
-    ``subprocess.Popen()`` forks before it returns, so a KeyboardInterrupt
-    raised inside it leaves a running child that no one holds a handle to,
-    leading a session no signal of ours reaches. Spawning inside this block
-    lets the caller bind the process before the interrupt is raised. Every
-    termination signal arrives as SIGINT (see :func:`_interrupt`), so SIGINT is
-    the one to hold. A handler that is not Python's (ignored, or the default)
-    is left alone, as is any thread but the main one.
-    """
-    previous = signal.getsignal(signal.SIGINT)
-    if threading.current_thread() is not threading.main_thread() or not callable(previous):
-        yield
-        return
-
-    pending: list[int] = []
-    signal.signal(signal.SIGINT, lambda signum, _frame: pending.append(signum))
-    try:
-        yield
-    finally:
-        signal.signal(signal.SIGINT, previous)
-        if pending:
-            signal.raise_signal(signal.SIGINT)
 
 
 @contextlib.contextmanager

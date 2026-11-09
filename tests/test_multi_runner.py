@@ -469,18 +469,10 @@ class TestPackageLevelConcurrency:
             await asyncio.sleep(delay)
             return TestResult(version=version, success=True, return_code=0, duration=delay)
 
-        def fake_sync(version: str, *args: object, **kwargs: object) -> TestResult:
-            # A blocking call, exactly like the real subprocess.run() path.
-            time.sleep(delay)
-            return TestResult(version=version, success=True, return_code=0, duration=delay)
-
         runner = MultiPackageRunner(config=workspace_config, explicit_versions=["3.11"])
         options = RunOptions(parallel=versions_parallel)
 
-        with (
-            patch("testudos.executor.run_single_test_async", fake_async),
-            patch("testudos.executor.run_single_test", fake_sync),
-        ):
+        with patch("testudos.executor.run_single_test_async", fake_async):
             start = time.monotonic()
             await runner.run_all_async(options)
             return time.monotonic() - start
