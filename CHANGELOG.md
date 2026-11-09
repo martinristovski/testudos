@@ -112,6 +112,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was first announced as started: a "started" line, a Running row, and in a
   sequential run on GitHub Actions a log group left open, so the annotations
   written after it appeared as plain text.
+- Coverage now measures what your project's own coverage configuration says to
+  measure. Without `--coverage-source` or `coverage-source` in
+  `[tool.testudos]`, testudos reads `source`, `source_pkgs` and `source_dirs`
+  from the file coverage itself would use (`$COVERAGE_RCFILE` or
+  `.coveragerc`, `.coveragerc.toml`, `setup.cfg`, `tox.ini`,
+  `pyproject.toml`), before falling back to detecting the layout. It always
+  passed its own `--source`, which overrode the project's setting: testudos
+  measured different files from your `coverage run` or `pytest --cov`, and a
+  `fail_under` calibrated there did not carry over. A package name from that
+  configuration, such as `source = ["mypkg"]` in a src layout, is no longer
+  reported as "Coverage source not found". `--coverage-source` now replaces
+  the project's `source_pkgs` rather than adding to it. If you set
+  `coverage-source` only to match your coverage configuration, you can remove
+  it.
 
 ### Security
 - Credentials written into an index URL no longer reach the suite. After

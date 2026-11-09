@@ -101,9 +101,9 @@ def resolve_coverage_settings(
         coverage_report: Report formats from --coverage-report
         coverage_fail_under: Threshold from --coverage-fail-under
         coverage_source: Source directories from --coverage-source
-        project_path: The package directory, used to detect the layout when
-            no source is configured. Without it the source stays None and the
-            executor's own fallback applies.
+        project_path: The package directory, whose coverage config or layout
+            decides when testudos is given no source. Without it the source
+            stays None and the executor's own fallback applies.
 
     Returns:
         The settings that apply to this package

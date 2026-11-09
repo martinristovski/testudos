@@ -464,18 +464,24 @@ Formats: `term`, `term-missing`, `html`, `xml`, `json`, `lcov`. Data lands in
 `.testudos/coverage/`. `.testudos/` holds what a run writes and ignores itself,
 with a `.gitignore` of its own, so it stays out of `git status` and of
 `--changed-since`. Without `--coverage-source` (or `coverage-source` in
-config), what to measure is read from the project: the packages your build
+config), what to measure is read from the project: the `source` /
+`source_pkgs` / `source_dirs` your coverage configuration sets
+(`[tool.coverage.run]`, `.coveragerc`, `setup.cfg` or `tox.ini`, whichever
+coverage itself would read), so testudos measures the same files, and gets the
+same percentage, as your own `coverage run`; else the packages your build
 backend declares, else `src/`, else the importable packages at the project
 root. A source that does not exist stops the run before any test starts, since
-coverage would measure nothing. The `--coverage-fail-under` threshold is checked
-against exact totals, so it gives the same verdict whichever report formats
-you asked for.
+coverage would measure nothing; a package name from your coverage
+configuration is left for coverage to import. The `--coverage-fail-under`
+threshold is checked against exact totals, so it gives the same verdict
+whichever report formats you asked for.
 
 Tests that run in subprocesses -- pytest-xdist workers, `multiprocessing` --
 are measured too: the run is given your project's coverage configuration plus
 coverage's `patch = ["subprocess"]`, written to `.testudos/coverage/coveragerc`
-(edit your project's own config, not that file). A run that measures 0% of its
-source says so on stderr.
+(edit your project's own config, not that file). What to measure is left out
+of it: that is the command's `--source`, which the dry run shows. A run that
+measures 0% of its source says so on stderr.
 
 Coverage is reported whenever data was collected, including when a version
 failed its tests. The two verdicts are independent and both feed the exit

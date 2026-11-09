@@ -165,6 +165,16 @@ def no_inherited_xdist_size(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_coverage_rcfile(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read each test project's own coverage config.
+
+    coverage reads the file $COVERAGE_RCFILE names ahead of a project's, and so
+    does testudos when it works out what a project measures.
+    """
+    monkeypatch.delenv("COVERAGE_RCFILE", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def local_coverage(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """Run the dev environment's coverage rather than one uv would fetch.
 

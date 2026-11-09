@@ -38,6 +38,11 @@ def _ini_value(value: object) -> str:
 # Alias names for the installed-package remapping, which reporting looks for.
 INSTALLED_ALIAS = "testudos_installed_"
 
+# What to measure is the command's --source, which testudos resolves -- from
+# these same settings when nothing overrides them -- and shows. Left in the
+# rcfile, source_pkgs and source_dirs would be measured on top of it.
+_MEASURED_BY_THE_COMMAND = frozenset({"source", "source_pkgs", "source_dirs"})
+
 
 def render(working_dir: Path, installed_roots: list[str] | None = None) -> str:
     """The rcfile's text for a project.
@@ -71,7 +76,12 @@ def render(working_dir: Path, installed_roots: list[str] | None = None) -> str:
     parser.optionxform = str  # type: ignore[assignment,method-assign]
     for attr, where, *_type in CoverageConfig.CONFIG_FILE_OPTIONS:
         value = getattr(config, attr)
-        if attr.startswith("_") or value is None or value == getattr(defaults, attr):
+        if (
+            attr.startswith("_")
+            or attr in _MEASURED_BY_THE_COMMAND
+            or value is None
+            or value == getattr(defaults, attr)
+        ):
             continue
         section, option = where.split(":")
         if not parser.has_section(section):

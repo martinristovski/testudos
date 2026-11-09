@@ -11,6 +11,7 @@ The coverage workflow:
 """
 
 import asyncio
+import configparser
 import contextlib
 import json
 import os
@@ -111,6 +112,20 @@ _NON_SOURCE_DIRS = frozenset(
 
 # Top-level modules that are project plumbing rather than the code under test.
 _NON_SOURCE_MODULES = frozenset({"conftest", "noxfile", "setup", "tasks"})
+
+# The [run] settings that say what coverage measures. coverage measures all
+# three together.
+_SOURCE_OPTIONS = ("source", "source_pkgs", "source_dirs")
+
+# The sections coverage reads its settings from.
+_COVERAGE_SECTIONS = ("run", "report", "html", "xml", "json", "lcov", "paths")
+
+# coverage's variables in a config value: $VAR, ${VAR}, ${VAR-default},
+# ${VAR?} and $$ for a literal dollar.
+_CONFIG_VARIABLE = re.compile(r"\$(?:(\$)|(\w+)|\{(\w+)(?:\?|-([^}]*))?\})")
+
+# A dotted import name: coverage imports it rather than looking on disk.
+_IMPORT_NAME = re.compile(r"[^\W\d]\w*(?:\.[^\W\d]\w*)*")
 
 
 @dataclass
@@ -267,6 +282,106 @@ def _declared_packages(pyproject: dict[str, object]) -> list[str]:
     return unique
 
 
+def _expand_variables(value: str) -> str:
+    """``value`` with environment variables substituted, as coverage reads it."""
+
+    def substitute(match: re.Match[str]) -> str:
+        dollar, word, braced, default = match.groups()
+        if dollar:
+            return "$"
+        return os.environ.get(word or braced, default or "")
+
+    return _CONFIG_VARIABLE.sub(substitute, value)
+
+
+def _config_list(value: object) -> list[str]:
+    """A list setting's entries: a TOML array, or INI text split on commas and lines."""
+    if isinstance(value, str):
+        entries = re.split(r"[,\n]", _expand_variables(value))
+    else:
+        entries = [_expand_variables(entry) for entry in _str_list(value)]
+    return [entry.strip() for entry in entries if entry.strip()]
+
+
+def _coverage_sections(path: Path, ours: bool) -> dict[str, dict[str, object]]:
+    """One config file's coverage sections, by name (``run``, ``report``, ...).
+
+    Any file may hold ``[coverage:run]`` / ``[tool.coverage.run]``, and one of
+    coverage's own files ``[run]`` too; the first of those present is the
+    section, even an empty one.
+
+    Raises:
+        OSError: The file cannot be read
+        configparser.Error, ValueError: It does not parse
+    """
+    text = path.read_text(encoding="utf-8")
+    bare: dict[str, object]
+    if path.suffix == ".toml":
+        bare = tomllib.loads(text)
+        prefixed = _table(bare, "tool", "coverage")
+    else:
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.read_string(text, source=str(path))
+        bare = {name: dict(parser[name]) for name in parser.sections()}
+        prefixed = {
+            name.removeprefix("coverage:"): table
+            for name, table in bare.items()
+            if name.startswith("coverage:")
+        }
+    sections: dict[str, dict[str, object]] = {}
+    for section in _COVERAGE_SECTIONS:
+        for tables in (prefixed, bare) if ours else (prefixed,):
+            table = tables.get(section)
+            if isinstance(table, dict):
+                sections[section] = table
+                break
+    return sections
+
+
+def _project_source_settings(project_path: Path) -> dict[str, list[str]]:
+    """The ``source``, ``source_pkgs`` and ``source_dirs`` the project's coverage config sets.
+
+    The file is the one coverage itself would read
+    (``coverage.config.config_files_to_try``): ``$COVERAGE_RCFILE`` or
+    ``.coveragerc``, then ``.coveragerc.toml``, ``setup.cfg``, ``tox.ini``
+    and ``pyproject.toml``, and only the first that applies is read. One of
+    coverage's own files applies once it exists; the others once a coverage
+    section in them holds a setting. A file that does not parse stops the
+    search, as it stops coverage, and the result is then empty.
+
+    Standard library only: testudos' interpreter does not carry coverage.
+    """
+    rcfile = os.environ.get("COVERAGE_RCFILE")
+    files = [
+        (rcfile or ".coveragerc", True, bool(rcfile)),
+        (".coveragerc.toml", True, False),
+        ("setup.cfg", False, False),
+        ("tox.ini", False, False),
+        ("pyproject.toml", False, False),
+    ]
+    for name, ours, named in files:
+        try:
+            sections = _coverage_sections(project_path / name, ours)
+        except OSError:
+            if named:
+                return {}
+            continue
+        except (configparser.Error, ValueError):
+            return {}
+        if ours or any(sections.values()):
+            run = sections.get("run", {})
+            settings = {option: _config_list(run.get(option)) for option in _SOURCE_OPTIONS}
+            return {option: entries for option, entries in settings.items() if entries}
+    return {}
+
+
+def _project_coverage_source(project_path: Path) -> list[str]:
+    """What the project's own coverage config says to measure, or nothing."""
+    settings = _project_source_settings(project_path)
+    entries = [entry for option in _SOURCE_OPTIONS for entry in settings.get(option, [])]
+    return list(dict.fromkeys(entries))
+
+
 def _source_exists(project_path: Path, source: str) -> bool:
     """Whether a ``--source`` entry names something that is actually there.
 
@@ -279,8 +394,25 @@ def _source_exists(project_path: Path, source: str) -> bool:
 
 
 def missing_coverage_sources(project_path: Path, source: list[str] | None) -> list[str]:
-    """The ``--source`` entries that do not exist under ``project_path``."""
-    return [entry for entry in source or [] if not _source_exists(project_path, entry)]
+    """The ``--source`` entries that do not exist under ``project_path``.
+
+    A package name the project's own coverage config gives -- a
+    ``source_pkgs`` entry, or a ``source`` entry that is an import name -- is
+    exempt: coverage imports it from wherever the environment has it
+    (``src/``, a ``package-dir``, another distribution), as in the project's
+    own runs, so there is no path to look for.
+    """
+    settings = _project_source_settings(project_path)
+    imported = {
+        entry
+        for entry in settings.get("source", []) + settings.get("source_pkgs", [])
+        if _IMPORT_NAME.fullmatch(entry)
+    }
+    return [
+        entry
+        for entry in source or []
+        if entry not in imported and not _source_exists(project_path, entry)
+    ]
 
 
 def _top_level_modules(project_path: Path) -> list[str]:
@@ -308,11 +440,17 @@ def _top_level_modules(project_path: Path) -> list[str]:
 
 
 def detect_coverage_source(project_path: Path) -> list[str]:
-    """Work out what to measure when no coverage source is configured.
+    """Work out what to measure when testudos is given no coverage source.
 
-    A source that does not exist measures nothing at all -- coverage collects
-    no data and every report fails without naming the source -- so the
-    layout is read rather than assumed:
+    What the project's own coverage config says to measure comes first --
+    ``source``, ``source_pkgs`` and ``source_dirs`` -- so testudos measures
+    the files the project's own coverage runs do, and a ``fail_under``
+    calibrated there carries over. The rcfile leaves those settings out, so
+    this value, passed as ``--source``, is the whole of what is measured.
+
+    Without one, the layout is read rather than assumed, since a source that
+    does not exist measures nothing at all -- coverage collects no data and
+    every report fails without naming the source:
 
     1. what the build backend has been told the packages are
     2. ``src/``, if it exists
@@ -327,6 +465,10 @@ def detect_coverage_source(project_path: Path) -> list[str]:
     Returns:
         Source arguments for ``coverage run --source``, never empty
     """
+    configured = _project_coverage_source(project_path)
+    if configured:
+        return configured
+
     pyproject_path = project_path / "pyproject.toml"
     if pyproject_path.exists():
         try:

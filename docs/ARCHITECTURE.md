@@ -395,7 +395,10 @@ with coverage's own reader -- the same files, in the same order -- by running
 `testudos/_rcfile.py` under `uv run --no-project --with coverage==V python -I`, and writes
 it to `.testudos/coverage/coveragerc` with `patch` extended, once per run; the
 command passes `--rcfile` to it, and coverage hands the merged configuration,
-CLI options included, to every subprocess. A config that will not read, or a
+CLI options included, to every subprocess. The rcfile leaves out `source`,
+`source_pkgs` and `source_dirs`: what to measure is the command's `--source`
+alone (below), since coverage adds those settings to `--source` rather than
+letting it replace them. A config that will not read, or a
 reader that cannot run, still produces the file, with subprocess measurement
 alone and the reason in a comment, since the command names it; combine and
 report then report the project's error in coverage's words. A report that covers none of its lines warns either
@@ -441,8 +444,18 @@ needs each job's rcfile with its data for the same reason.
 `--source` matters more than it looks: coverage collects nothing at all from a
 source that does not exist, the test run still exits 0, and every report format
 then fails with "No data to report" — naming nothing that would point at the
-source. So an unconfigured source is detected rather than assumed
-(`detect_coverage_source()`): the packages a build backend has been told
+source. So a source testudos is not given (`--coverage-source`, then
+`[tool.testudos] coverage-source`) is worked out rather than assumed
+(`detect_coverage_source()`). The project's own coverage configuration comes
+first: its `source`, `source_pkgs` and `source_dirs`, read from the file
+coverage itself would use -- `$COVERAGE_RCFILE` or `.coveragerc`, then
+`.coveragerc.toml`, `setup.cfg`, `tox.ini`, `pyproject.toml`; the first of
+coverage's own files that exists, or of the others that holds a coverage
+setting -- with `tomllib` and `configparser`, since testudos' interpreter does
+not carry coverage.
+Measuring anything else would give a different percentage from the
+project's own `coverage run`, and a `fail_under` calibrated there would not
+carry over. Without one, the packages a build backend has been told
 about, else `src/`, else the importable packages and modules at the project
 root. Every backend is read — hatchling (wheel target and the global
 `[tool.hatch.build]`), setuptools, Poetry, flit and PDM — because reading only
@@ -452,7 +465,11 @@ lying around. The resolution happens in `resolve_coverage_settings()`, the same
 place the value is checked against the filesystem, so what gets reported is
 what gets measured. `["src"]` remains only as the last resort, and a source
 that does not exist stops the run (`check_coverage_source()`) rather than
-letting it reach a coverage verdict on no data.
+letting it reach a coverage verdict on no data. A package name the project's
+coverage configuration gives (a `source_pkgs` entry, or a `source` entry that
+is an import name) is exempt from that check: coverage imports it from
+wherever the environment has it -- `src/`, a `package-dir`, another
+distribution -- so there is no path to look for.
 
 ### Execution modes
 
@@ -969,6 +986,7 @@ shipping.
 | 2026-11 | Host-side coverage runs as `uv run --no-project`, not `uv tool run` | uv's tool commands ignore `[tool.uv]` and `[[tool.uv.index]]`, so combine and report fetched coverage from PyPI while the environments used the project's index: behind a firewall `--coverage` failed after the whole suite ran. `uv run --no-project --with coverage==V coverage` finds configuration the way the environment builds and the rcfile reader do, and is still a console script, so a project's `coverage/` cannot shadow it. |
 | 2026-11 | No options that only pass a value through to uv | `default-index`, `index`, `find-links`, `no-index`, `index-strategy`, `exclude-newer` and `python-preference` copied uv's configuration through the CLI, variables, config, plan and every host coverage call; that parallel path missed the host's coverage, and a bare-URL `--index` could not name an index for `UV_INDEX_<NAME>_*` credentials. Every uv testudos starts inherits the environment and runs in the package's directory, so uv's own settings reach all of them. The removed keys and variables are errors naming uv's spelling, not ignored, since ignoring one could send installs to PyPI or drop a cutoff. An index URL now comes through `UV_DEFAULT_INDEX` / `UV_INDEX`, where the suite would read its credentials, so the offline test phase takes the userinfo out of those variables' URLs: uv keys its index cache on the URL without it (uv 0.4.27 to 0.13.4 alike), and the setup's offline check runs the same way. |
 | 2026-11 | A missed deadline exits 1 | A run whose `--deadline` kept versions from starting fell through to 3, "could not run, retry", because those versions are skipped, not failed; a retry overruns the same way, and a version the deadline stopped mid-run was already a failure. `TestResult.deadline_reached` marks both, and `TestResult.failed` holds the rule: such a skip fails the run unless the version is allowed to fail, and is counted as a failure, not a skip, so the counts agree with the exit code. The versions not started are one annotation for the whole run, inside GitHub's ten-error limit, and a failure in the JUnit fallback report. |
+| 2026-11 | An unconfigured coverage source comes from the project's coverage config first | testudos always passed `--source`, which overrides the project's `[run] source`, so it measured different files and a different percentage from the project's own `coverage run`. The value is read with tomllib/configparser from the file coverage would choose and passed as `--source`, so the dry run, the existence check and `--no-editable`'s import-name mapping all see it; the rcfile leaves the source settings out because coverage adds them to `--source`; package names from that config are coverage's to import and skip the existence check. |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---

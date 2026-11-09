@@ -622,7 +622,7 @@ def run(
         typer.Option(
             "--coverage-source",
             help="Source directories for coverage measurement (can be repeated; "
-            "default: detected from the project layout)",
+            "default: the project's coverage config, else detected from the layout)",
         ),
     ] = None,
     timeout: Annotated[
