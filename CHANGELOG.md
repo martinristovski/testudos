@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.70.1] - 2026-11-08
+
+### Fixed
+- Stopping a run -- Ctrl-C, or the SIGINT/SIGTERM of a cancelled CI job --
+  could wait the full five-second grace period after `uv` had already exited,
+  when a process the suite started ignored the signal or had left the process
+  group and still held the output pipes (Python 3.14 waits for the pipes; 3.15
+  does not). Those seconds are most of what a cancelled GitHub job allows
+  between its first signal and its SIGKILL, and they are when the results,
+  JUnit reports and step summary are written. testudos now moves on as soon as
+  `uv` has exited.
+
+### Changed
+- A package run sequentially with its output streamed to the terminal runs
+  through the same async code as every other run, instead of a separate
+  `subprocess.Popen` implementation of the same steps. Output, timeouts,
+  leftover processes and interrupts behave the same; the tests' output still
+  goes straight to the terminal, colours included.
+- Python API: `run_single_test()`, `run_tests_sequential()` and
+  `coverage.write_run_config()` are now `asyncio.run()` wrappers around their
+  async versions, so they cannot be called from inside a running event loop
+  (await the `_async` versions there). `tools.deferring_interrupts()` is
+  removed. The Python API is not part of the stable surface
+  (`docs/STABILITY.md`).
+
 ## [0.70.0] - 2026-11-08
 
 ### Breaking

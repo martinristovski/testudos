@@ -1,7 +1,6 @@
 """Tests for test execution."""
 
 import asyncio
-import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -43,12 +42,20 @@ from testudos.plan import python_request
 from testudos.runner import RunOptions, RunPlan
 
 
-def fake_stream(data: bytes) -> asyncio.StreamReader:
-    """A StreamReader already holding `data`, at EOF."""
-    reader = asyncio.StreamReader()
-    reader.feed_data(data)
-    reader.feed_eof()
-    return reader
+class fake_stream:  # noqa: N801 - reads as the factory it replaced
+    """A pipe already holding `data`, at EOF: all the executor calls is read(n).
+
+    Not an asyncio.StreamReader, which needs an event loop to exist: the sync
+    entry points build these before asyncio.run() starts one.
+    """
+
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+
+    async def read(self, n: int = -1) -> bytes:
+        size = len(self._data) if n < 0 else n
+        chunk, self._data = self._data[:size], self._data[size:]
+        return chunk
 
 
 def fake_proc(stdout: bytes = b"", stderr: bytes = b"", returncode: int = 0) -> MagicMock:
@@ -196,86 +203,63 @@ class TestBuildTestCommand:
 
 
 class TestRunSingleTest:
-    """Tests for run_single_test."""
+    """Tests for run_single_test: the async path under asyncio.run().
 
-    # These patch subprocess.Popen, which is what run_single_test uses: run()
-    # kills only the direct child on timeout, leaving the real test process
-    # orphaned. Every plan here is pinned to tmp_path rather than the default
-    # working directory -- with the repo root, a patch that stops matching the
-    # implementation makes these tests really invoke `uv run ... pytest` on
-    # testudos itself, and each level spawns another.
+    These patch asyncio.create_subprocess_exec. Every plan is pinned to
+    tmp_path rather than the default working directory: with the repo root, a
+    patch that stops matching the implementation makes these tests really run
+    `uv run ... pytest` on testudos itself, and each level spawns another.
+    """
 
     @staticmethod
-    def _popen(mock_popen, *, returncode=0, stdout=b"", stderr=b""):
-        """Point a patched Popen at one finished process.
-
-        The pipes carry bytes: the executor decodes them itself rather than
-        letting Popen's text mode raise on the first undecodable one.
-        """
-        proc = MagicMock()
-        proc.communicate.return_value = (stdout, stderr)
-        proc.returncode = returncode
-        mock_popen.return_value = proc
-        return proc
+    def _run(tmp_path, proc, **kwargs):
+        spawn = AsyncMock(return_value=proc)
+        with patch("asyncio.create_subprocess_exec", new=spawn):
+            result = run_single_test(
+                RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path),
+                "3.11",
+                **kwargs,
+            )
+        return result, spawn
 
     def test_successful_run(self, tmp_path):
-        """Test successful test run."""
-        with patch("subprocess.Popen") as mock_popen:
-            self._popen(mock_popen, returncode=0, stdout=b"test output", stderr=b"")
+        result, spawn = self._run(tmp_path, fake_proc(stdout=b"test output"), capture_output=True)
 
-            result = run_single_test(
-                RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path),
-                "3.11",
-                capture_output=True,
-            )
-
-            assert result.success is True
-            assert result.return_code == 0
-            assert result.version == "3.11"
-            assert result.output == "test output"
-            mock_popen.assert_called_once()
+        assert result.success is True
+        assert result.return_code == 0
+        assert result.version == "3.11"
+        assert result.output == "test output"
+        spawn.assert_called_once()
 
     def test_failed_run(self, tmp_path):
-        """Test failed test run."""
-        with patch("subprocess.Popen") as mock_popen:
-            self._popen(mock_popen, returncode=1, stdout=b"", stderr=b"test failed")
+        result, _ = self._run(
+            tmp_path, fake_proc(stderr=b"test failed", returncode=1), capture_output=True
+        )
 
-            result = run_single_test(
-                RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path),
-                "3.11",
-                capture_output=True,
-            )
-
-            assert result.success is False
-            assert result.return_code == 1
-            assert result.error == "test failed"
+        assert result.success is False
+        assert result.return_code == 1
+        assert result.error == "test failed"
 
     def test_uv_not_found(self, tmp_path):
-        """Test when uv is not found."""
-        with patch("subprocess.Popen", side_effect=FileNotFoundError):
+        with patch("asyncio.create_subprocess_exec", side_effect=FileNotFoundError):
             result = run_single_test(
                 RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path), "3.11"
             )
 
-            assert result.success is False
-            assert result.return_code == -1
-            assert "uv not found" in result.error
+        assert result.success is False
+        assert result.return_code == -1
+        assert "uv not found" in result.error
 
     def test_capture_output_disabled(self, tmp_path):
-        """Test with output capture disabled."""
-        with patch("subprocess.Popen") as mock_popen:
-            self._popen(mock_popen, returncode=0, stdout=None, stderr=None)
+        proc = fake_proc()
+        proc.stdout = proc.stderr = None
+        result, spawn = self._run(tmp_path, proc, capture_output=False)
 
-            result = run_single_test(
-                RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path),
-                "3.11",
-                capture_output=False,
-            )
-
-            assert result.output is None
-            assert result.error is None
-            # Nothing is piped when output streams to the terminal.
-            assert mock_popen.call_args.kwargs["stdout"] is None
+        assert result.output is None
+        assert result.error is None
+        # Nothing is piped when output streams to the terminal.
+        assert spawn.call_args.kwargs["stdout"] is None
+        assert spawn.call_args.kwargs["stderr"] is None
 
 
 class TestRunTestsSequential:
@@ -283,7 +267,7 @@ class TestRunTestsSequential:
 
     def test_all_pass(self):
         """Test when all versions pass."""
-        with patch("testudos.executor.run_single_test") as mock_run:
+        with patch("testudos.executor.run_single_test_async", new_callable=AsyncMock) as mock_run:
             mock_run.side_effect = [
                 TestResult(version="3.11", success=True, return_code=0),
                 TestResult(version="3.12", success=True, return_code=0),
@@ -299,7 +283,7 @@ class TestRunTestsSequential:
 
     def test_one_fails_fail_fast(self):
         """Test fail-fast behavior when one version fails."""
-        with patch("testudos.executor.run_single_test") as mock_run:
+        with patch("testudos.executor.run_single_test_async", new_callable=AsyncMock) as mock_run:
             mock_run.side_effect = [
                 TestResult(version="3.11", success=True, return_code=0),
                 TestResult(version="3.12", success=False, return_code=1),
@@ -326,7 +310,7 @@ class TestRunTestsSequential:
 
     def test_one_fails_continue(self):
         """Test continuing after failure when fail_fast=False."""
-        with patch("testudos.executor.run_single_test") as mock_run:
+        with patch("testudos.executor.run_single_test_async", new_callable=AsyncMock) as mock_run:
             mock_run.side_effect = [
                 TestResult(version="3.11", success=True, return_code=0),
                 TestResult(version="3.12", success=False, return_code=1),
@@ -365,7 +349,7 @@ class TestRunTestsSequential:
             TestResult(version="3.12", success=False, return_code=1),
         ]
 
-        with patch("testudos.executor.run_single_test") as mock_run:
+        with patch("testudos.executor.run_single_test_async", new_callable=AsyncMock) as mock_run:
             mock_run.side_effect = list(expected_results)
 
             run_tests_sequential(
@@ -389,7 +373,7 @@ class TestRunTestsSequential:
         def track_status(version, status, result):
             status_updates.append((version, status, result))
 
-        with patch("testudos.executor.run_single_test") as mock_run:
+        with patch("testudos.executor.run_single_test_async", new_callable=AsyncMock) as mock_run:
             mock_run.side_effect = [
                 TestResult(version="3.11", success=False, return_code=1),
             ]
@@ -407,7 +391,7 @@ class TestRunTestsSequential:
 
     def test_passes_plan_to_each_run(self):
         """The plan is handed to the executor whole, not unpacked field by field."""
-        with patch("testudos.executor.run_single_test") as mock_run:
+        with patch("testudos.executor.run_single_test_async", new_callable=AsyncMock) as mock_run:
             mock_run.return_value = TestResult(version="3.11", success=True, return_code=0)
             plan = RunPlan(
                 versions=["3.11"],
@@ -418,7 +402,7 @@ class TestRunTestsSequential:
 
             run_tests_sequential(plan)
 
-            mock_run.assert_called_once_with(plan, "3.11", capture_output=False)
+            mock_run.assert_called_once_with(plan, "3.11", slots=1, capture=False)
 
 
 class TestTestStatus:
@@ -1211,11 +1195,11 @@ class TestStaleCoverageDataIsCleared:
         self._stale(tmp_path)
         seen = {}
 
-        def record(plan, version, **_kwargs):
+        async def record(plan, version, **_kwargs):
             seen[version] = get_coverage_data_path(tmp_path, "3.12").exists()
             return TestResult(version=version, success=False, return_code=1)
 
-        with patch("testudos.executor.run_single_test", side_effect=record):
+        with patch("testudos.executor.run_single_test_async", side_effect=record):
             results = run_tests_sequential(self._plan(tmp_path, fail_fast=True))
 
         # 3.12 was skipped, so nothing rewrote its file: it must be gone.
@@ -1251,8 +1235,8 @@ class TestStaleCoverageDataIsCleared:
         self._stale(tmp_path)
 
         with patch(
-            "testudos.executor.run_single_test",
-            return_value=TestResult(version="3.11", success=True, return_code=0),
+            "testudos.executor.run_single_test_async",
+            new=AsyncMock(return_value=TestResult(version="3.11", success=True, return_code=0)),
         ):
             run_tests_sequential(
                 RunPlan(
@@ -1270,73 +1254,35 @@ class TestStaleCoverageDataIsCleared:
 class TestUndecodableOutputIsReported:
     """A byte the locale cannot decode is a diagnostic, not a crash.
 
-    Regression: the sync path used `text=True` with the default
-    `errors="strict"`, so `communicate()` raised UnicodeDecodeError and took
-    down the whole run -- losing the versions that had already passed. Under
-    `LC_ALL=C`, a check mark in a plugin's summary line was enough. The async
-    path was deliberately built the other way.
+    Under `LC_ALL=C`, a check mark in a plugin's summary line is enough to
+    make strict decoding raise UnicodeDecodeError and take down the whole run,
+    losing the versions that had already passed.
     """
 
     UNDECODABLE = b"collected 3 items\nok \xff\xfe done\n"
 
-    def test_the_sync_path_replaces_the_bytes(self, tmp_path):
-        proc = MagicMock()
-        proc.communicate.return_value = (self.UNDECODABLE, b"")
-        proc.returncode = 0
-
-        with patch("subprocess.Popen", return_value=proc):
-            result = run_single_test(
+    @staticmethod
+    def _output(tmp_path, stdout):
+        with patch(
+            "asyncio.create_subprocess_exec",
+            new=AsyncMock(return_value=fake_proc(stdout=stdout)),
+        ):
+            return run_single_test(
                 RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path),
                 "3.11",
                 capture_output=True,
             )
+
+    def test_the_bytes_are_replaced(self, tmp_path):
+        result = self._output(tmp_path, self.UNDECODABLE)
 
         assert result.success is True
         assert result.output is not None
         assert "collected 3 items" in result.output
 
-    def test_a_timeout_replaces_them_too(self, tmp_path):
-        """The drain after the kill is not covered by suppress(TimeoutExpired)."""
-        proc = MagicMock()
-        proc.communicate.side_effect = [
-            subprocess.TimeoutExpired(cmd="uv", timeout=1),
-            (self.UNDECODABLE, b"boom \xff"),
-        ]
-
-        with (
-            patch("subprocess.Popen", return_value=proc),
-            patch("testudos.process._terminate_process_group"),
-        ):
-            result = run_single_test(
-                RunPlan(
-                    test_command="pytest",
-                    test_args=[],
-                    working_dir=tmp_path,
-                    timeout=1,
-                ),
-                "3.11",
-                capture_output=True,
-            )
-
-        assert result.success is False
-        assert result.output is not None
-        assert "collected 3 items" in result.output
-        assert "boom" in (result.error or "")
-
     def test_carriage_returns_survive(self, tmp_path):
-        """text=True translated \r to \n; the parallel path never did."""
-        proc = MagicMock()
-        proc.communicate.return_value = (b"25%\r50%\r100%\n", b"")
-        proc.returncode = 0
-
-        with patch("subprocess.Popen", return_value=proc):
-            result = run_single_test(
-                RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path),
-                "3.11",
-                capture_output=True,
-            )
-
-        assert result.output == "25%\r50%\r100%\n"
+        """pytest's progress rewrites are kept as written."""
+        assert self._output(tmp_path, b"25%\r50%\r100%\n").output == "25%\r50%\r100%\n"
 
 
 class TestCapturedOutputIsCapped:
@@ -1385,26 +1331,6 @@ class TestCapturedOutputIsCapped:
         buf.extend(b"z" * (8 * 1024 * 1024))
 
         assert len(buf) == 2048
-
-    def test_the_sync_path_caps_what_it_retains(self, tmp_path):
-        """communicate() has already read it all; what is kept is bounded."""
-        proc = MagicMock()
-        proc.communicate.return_value = (
-            b"z" * (CAPTURE_HEAD_BYTES + CAPTURE_TAIL_BYTES + 5000),
-            b"",
-        )
-        proc.returncode = 0
-
-        with patch("subprocess.Popen", return_value=proc):
-            result = run_single_test(
-                RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path),
-                "3.11",
-                capture_output=True,
-            )
-
-        assert result.output is not None
-        assert len(result.output) < CAPTURE_HEAD_BYTES + CAPTURE_TAIL_BYTES + 200
-        assert result.output_truncated is True
 
     async def test_the_async_path_caps_as_it_reads(self, tmp_path):
         loud = b"y" * (CAPTURE_HEAD_BYTES + CAPTURE_TAIL_BYTES + 4096)
@@ -1501,31 +1427,12 @@ class TestConcurrencyHasAFloor:
 class TestDurationsAreMonotonic:
     """A wall-clock step must not turn a duration negative.
 
-    Regression: both executor paths measured with `time.time()`, so an NTP
-    step or any clock adjustment during a long matrix run produced a
-    negative or wildly inflated duration in the results table and in the
-    JSON payload -- while `cli.py` had always measured its wall clock with
-    `time.monotonic()`, so the two disagreed about what elapsed time is.
+    Measured with `time.time()`, an NTP step or any clock adjustment during a
+    long matrix run produces a negative or wildly inflated duration in the
+    results table and the JSON payload.
     """
 
-    def test_the_sync_path_is_immune_to_a_clock_step(self, tmp_path):
-        proc = MagicMock()
-        proc.communicate.return_value = (b"", b"")
-        proc.returncode = 0
-
-        # A clock that jumps an hour backwards between the two readings.
-        with (
-            patch("subprocess.Popen", return_value=proc),
-            patch("time.time", side_effect=[10_000.0, 6_400.0]),
-        ):
-            result = run_single_test(
-                RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path), "3.11"
-            )
-
-        assert result.duration is not None
-        assert result.duration >= 0
-
-    async def test_the_async_path_is_immune_too(self, tmp_path):
+    async def test_a_clock_step_does_not_reach_it(self, tmp_path):
         with (
             patch(
                 "asyncio.create_subprocess_exec",
@@ -1557,15 +1464,13 @@ class TestExecutedVersions:
         assert executed_versions({}) == []
 
 
-class TestOnlyTheSyncPathChoosesToCapture:
+class TestOnlyASequentialRunChoosesToCapture:
     """A plan field that meant "maybe" on one path and nothing on two.
 
-    Regression: `capture_output` was a `RunPlan` field, read by
-    `run_single_test` and ignored entirely by both async paths, which always
-    pipe -- concurrent runs would otherwise interleave. `--dry-run` renders a
-    plan and `RunPlan` is exported publicly, so a reader had no way to tell
-    the field was advisory. The choice now belongs to the one path that has
-    one.
+    Concurrent runs always pipe -- they would otherwise interleave -- so
+    capture is not a property of the plan, which `--dry-run` renders and
+    `RunPlan` exports: it is an argument of the sequential path, the one
+    that has the choice.
     """
 
     def test_the_plan_no_longer_carries_it(self):
@@ -1580,28 +1485,25 @@ class TestOnlyTheSyncPathChoosesToCapture:
     def test_the_sequential_path_passes_it_through(self, tmp_path):
         seen = {}
 
-        def record(plan, version, *, capture_output):
-            seen[version] = capture_output
+        async def record(plan, version, *, slots, capture):
+            seen[version] = capture
             return TestResult(version=version, success=True, return_code=0)
 
         plan = RunPlan(versions=["3.11"], test_command="pytest", working_dir=tmp_path)
-        with patch("testudos.executor.run_single_test", record):
+        with patch("testudos.executor.run_single_test_async", record):
             run_tests_sequential(plan, capture_output=True)
 
         assert seen == {"3.11": True}
 
     def test_streaming_is_the_default(self, tmp_path):
         """Nothing is piped unless a caller asks for it."""
-        with patch("subprocess.Popen") as mock_popen:
-            proc = mock_popen.return_value
-            proc.communicate.return_value = (None, None)
-            proc.returncode = 0
-
+        spawn = AsyncMock(return_value=fake_proc())
+        with patch("asyncio.create_subprocess_exec", new=spawn):
             run_single_test(
                 RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path), "3.11"
             )
 
-        assert mock_popen.call_args.kwargs["stdout"] is None
+        assert spawn.call_args.kwargs["stdout"] is None
 
 
 class TestFormatSeconds:
@@ -2037,11 +1939,11 @@ class TestCredentialsStayOutOfTheSuite:
         monkeypatch.setenv("UV_INDEX_INTERNAL_PASSWORD", "token")
         seen: list[dict[str, str] | None] = []
 
-        def fake_run(cmd, cwd, timeout, *, capture, env=None, deadline=None):
+        async def fake_run(cmd, cwd, timeout, *, capture=True, env=None, deadline=None):
             seen.append(env)
             return testudos_executor._Outcome(0, "3.12.1\n", "", 0.1)
 
-        monkeypatch.setattr(testudos_executor, "_run_process", fake_run)
+        monkeypatch.setattr(testudos_executor, "_run_process_async", fake_run)
         plan = RunPlan(versions=["3.12"], working_dir=tmp_path, setup=setup)
         testudos_executor.run_single_test(plan, "3.12", capture_output=True)
 
@@ -2066,16 +1968,12 @@ class TestCredentialsStayOutOfTheSuite:
         """Fake every phase; the offline check (the probe run --offline) exits check_code."""
         runs: list[tuple[list[str], dict[str, str] | None]] = []
 
-        def fake_run(cmd, cwd, timeout, *, capture=True, env=None, deadline=None):
+        async def fake_run(cmd, cwd, timeout, *, capture=True, env=None, deadline=None):
             runs.append((cmd, env))
             is_check = "--offline" in cmd and testudos_executor.SETUP_PROBE in cmd
             return testudos_executor._Outcome(check_code if is_check else 0, "3.12.1\n", "", 0.1)
 
-        async def fake_run_async(cmd, cwd, timeout, *, env=None, deadline=None):
-            return fake_run(cmd, cwd, timeout, env=env, deadline=deadline)
-
-        monkeypatch.setattr(testudos_executor, "_run_process", fake_run)
-        monkeypatch.setattr(testudos_executor, "_run_process_async", fake_run_async)
+        monkeypatch.setattr(testudos_executor, "_run_process_async", fake_run)
         monkeypatch.setenv("UV_INDEX_INTERNAL_PASSWORD", "token")
         return runs
 
@@ -2412,7 +2310,7 @@ class TestXdistIsSizedToTheConcurrency:
         )
         seen: list[str] = []
 
-        async def fake_process(cmd, cwd, timeout, *, env=None, deadline=None):
+        async def fake_process(cmd, cwd, timeout, *, capture=True, env=None, deadline=None):
             seen.append((env or {}).get(XDIST_WORKERS_ENV, ""))
             from testudos.executor import _Outcome
 
@@ -2543,7 +2441,9 @@ class TestAllowedFailures:
         plan = RunPlan(versions=["3.15", "3.13"], working_dir=tmp_path, allow_failure=["3.15"])
         outcomes = iter([_Outcome(1, None, None, 0.1), _Outcome(0, None, None, 0.1)])
 
-        with patch("testudos.executor._run_process", lambda *a, **k: next(outcomes)):
+        with patch(
+            "testudos.executor._run_process_async", side_effect=lambda *a, **k: next(outcomes)
+        ):
             results = run_tests_sequential(plan)
 
         assert results["3.15"].allowed_failure is True
@@ -2553,7 +2453,10 @@ class TestAllowedFailures:
     def test_a_pass_is_not_marked(self, tmp_path):
         plan = RunPlan(versions=["3.15"], working_dir=tmp_path, allow_failure=["3.15"])
 
-        with patch("testudos.executor._run_process", return_value=_Outcome(0, None, None, 0.1)):
+        with patch(
+            "testudos.executor._run_process_async",
+            new=AsyncMock(return_value=_Outcome(0, None, None, 0.1)),
+        ):
             results = run_tests_sequential(plan)
 
         assert results["3.15"].allowed_failure is False
@@ -2595,7 +2498,7 @@ class TestDeadlines:
 
         plan = RunPlan(versions=["3.12"], working_dir=tmp_path, deadline_at=time.monotonic() - 1)
 
-        with patch("testudos.executor._run_process") as never:
+        with patch("testudos.executor._run_process_async", new_callable=AsyncMock) as never:
             result = run_tests_sequential(plan)["3.12"]
 
         never.assert_not_called()

@@ -434,7 +434,7 @@ class TestTheCleanupIsCareful:
         assert out.text() == "1 passed\n"
         proc.wait.assert_not_called()
 
-    def test_a_group_seen_empty_is_not_killed(self):
+    async def test_a_group_seen_empty_is_not_killed(self):
         """Once its last member is gone the id may belong to someone else."""
         from testudos import process
 
@@ -443,7 +443,7 @@ class TestTheCleanupIsCareful:
             patch.object(process, "group_alive", side_effect=lambda _pgid: next(alive)),
             patch.object(process, "signal_group") as signalled,
         ):
-            assert process._stop_leftovers(4242) is True
+            assert await process._stop_leftovers_async(4242) is True
 
         assert [c.args[1] for c in signalled.call_args_list] == [signal.SIGTERM]
 
@@ -499,7 +499,7 @@ class TestTimeoutKeepsWhatWasPrinted:
     def test_sequential_keeps_output_when_the_drain_times_out_too(
         self, tmp_path: Path, stub_uv: StubFactory
     ):
-        """The pipes outlive the kill, so the second communicate() times out."""
+        """The pipes outlive the kill, so the drain after it times out too."""
         stub_uv(self.PRINTS_THEN_LEAVES_A_PIPE_HOLDER)
 
         result = run_single_test(plan_for(tmp_path), "3.12", capture_output=True)
@@ -561,6 +561,34 @@ class TestCancellationKillsTheTree:
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, timeout=30)
 
+        assert_tree_is_dead(marker)
+
+    async def test_stopping_does_not_wait_out_the_grace_period(
+        self, tmp_path: Path, stub_uv: StubFactory
+    ):
+        """uv exits on the interrupt; a child that ignores it holds the pipes.
+
+        The stub's grandchild is a background job of a non-interactive shell,
+        which starts with SIGINT ignored. Waiting on ``proc.wait()``, which on
+        some Python versions waits for the pipes too, spent the whole grace
+        period after uv was gone -- most of what a cancelled CI job allows
+        before its SIGKILL.
+        """
+        from testudos.tools import TERMINATE_GRACE_PERIOD
+
+        marker = stub_uv(UV_WAITS)
+        task = asyncio.create_task(run_single_test_async(plan_for(tmp_path, timeout=None), "3.12"))
+        deadline = time.monotonic() + 30
+        while not marker.exists():
+            assert time.monotonic() < deadline, "the stub never ran; is it on PATH?"
+            await asyncio.sleep(0.05)
+
+        start = time.monotonic()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=30)
+
+        assert time.monotonic() - start < TERMINATE_GRACE_PERIOD / 2
         assert_tree_is_dead(marker)
 
     async def test_cancelling_during_subprocess_creation_kills_the_tree(
@@ -737,58 +765,6 @@ class TestTerminationSignalsStopTheRun:
                 assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
         finally:
             signal.signal(signal.SIGHUP, previous)
-
-
-class TestAnInterruptDuringTheSpawn:
-    """An interrupt landing inside Popen() still stops the tree it started.
-
-    Popen() forks before it returns. Under load the suite can be running before
-    it does, so a SIGTERM sent then (a cancelled CI job) raised inside it, and
-    the child, leading its own session, was left with no handle to stop it by.
-    """
-
-    def test_the_tree_is_still_killed(self, tmp_path: Path, stub_uv: StubFactory):
-        from testudos.executor import _run_process
-
-        marker = stub_uv(UV_WAITS)
-        real_popen = subprocess.Popen
-
-        def popen_then_interrupt(*args: object, **kwargs: object) -> object:
-            proc = real_popen(*args, **kwargs)  # type: ignore[call-overload]
-            deadline = time.monotonic() + 30
-            while not marker.exists():
-                assert time.monotonic() < deadline, "the stub never ran"
-                time.sleep(0.05)
-            signal.raise_signal(signal.SIGINT)
-            return proc
-
-        with (
-            patch("testudos.process.subprocess.Popen", popen_then_interrupt),
-            pytest.raises(KeyboardInterrupt),
-        ):
-            _run_process(["uv", "run"], tmp_path, None, capture=True)
-
-        assert_tree_is_dead(marker)
-
-    def test_the_interrupt_waits_for_the_block(self):
-        from testudos.tools import deferring_interrupts
-
-        reached = False
-        with pytest.raises(KeyboardInterrupt):
-            with deferring_interrupts():
-                signal.raise_signal(signal.SIGINT)
-                reached = True
-
-        assert reached
-        assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
-
-    def test_nothing_is_raised_without_an_interrupt(self):
-        from testudos.tools import deferring_interrupts
-
-        with deferring_interrupts():
-            pass
-
-        assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
 
 
 def _setup_stub(probe: str, run: str) -> str:

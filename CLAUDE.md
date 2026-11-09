@@ -115,9 +115,11 @@ than in a sweeping pass.
 
 5. **Caching:** File-based JSON cache at `~/.cache/testudos/` with 24-hour TTL
 
-6. **Async Execution:** `run_tests_parallel_async()` for versions;
-   `run_tests_sequential_async()` when a caller runs several `TestRunner`s at
-   once (a blocking `subprocess.run()` in a coroutine serialises them)
+6. **One async execution path:** every version runs through
+   `run_single_test_async()` / `process._run_process_async()`, in parallel
+   (`run_tests_parallel_async()`) or in turn (`run_tests_sequential_async()`).
+   The sync `run_single_test()` / `run_tests_sequential()` are `asyncio.run()`
+   wrappers; streaming to the terminal is `capture=False`, not a second path
 
 7. **One concurrency ceiling:** every package runs at once, and its versions
    may too, so both async paths take a shared `limiter`

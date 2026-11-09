@@ -17,7 +17,6 @@ import os
 import re
 import shutil
 import signal
-import subprocess
 import tomllib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -617,20 +616,9 @@ def write_run_config(
     Returns:
         The file written
     """
-    try:
-        completed = subprocess.run(
-            _rcfile_argv(working_dir, installed_roots, uv_options),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            cwd=working_dir,
-            check=False,
-        )
-        body = completed.stdout if completed.returncode == 0 else None
-        reason = (completed.stderr or "").strip().splitlines()[-1:] if body is None else []
-    except (OSError, subprocess.SubprocessError) as e:
-        body, reason = None, [str(e)]
-    return _install_rcfile(working_dir, body, reason)
+    return asyncio.run(
+        write_run_config_async(working_dir, installed_roots, timeout=timeout, uv_options=uv_options)
+    )
 
 
 async def write_run_config_async(
@@ -640,12 +628,12 @@ async def write_run_config_async(
     timeout: float = RCFILE_TIMEOUT,
     uv_options: Sequence[str] = (),
 ) -> Path:
-    """:func:`write_run_config`, awaited, for the async executors.
+    """:func:`write_run_config`, awaited, as the executors call it.
 
-    A blocking ``subprocess.run()`` in a coroutine serialises every package
-    of a workspace behind it and freezes the live display. The script runs in
-    its own process group, so a timeout or a cancellation (Ctrl-C) stops it
-    and what ``uv run`` started under it.
+    Awaited because a blocking subprocess in a coroutine serialises every
+    package of a workspace behind it and freezes the live display. The script
+    runs in its own process group, so a timeout or a cancellation (Ctrl-C)
+    stops it and what ``uv run`` started under it.
     """
     try:
         returncode, out, err = await _run_coverage(

@@ -1,9 +1,9 @@
 """Running one subprocess to completion, or until its timeout.
 
-Every setup and test run goes through here, synchronously or awaited. The
-process leads its own group and is signalled as a group, because ``uv run``
-forks the interpreter that runs the suite; what it prints is kept, in bounded
-buffers that survive the cancellation a timeout performs.
+Every setup and test run goes through here. The process leads its own group
+and is signalled as a group, because ``uv run`` forks the interpreter that
+runs the suite; what it prints is kept, in bounded buffers that survive the
+cancellation a timeout performs, or goes straight to the terminal.
 """
 
 from __future__ import annotations
@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import signal
-import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,14 +18,10 @@ from pathlib import Path
 from testudos.tools import (
     START_NEW_SESSION,
     TERMINATE_GRACE_PERIOD,
-    deferring_interrupts,
     first_signal,
     group_alive,
     group_of,
     signal_group,
-)
-from testudos.tools import (
-    terminate_process_group as _terminate_process_group,
 )
 
 
@@ -50,10 +45,15 @@ async def _terminate_pending_creation(
 async def _terminate_process_group_async(
     proc: asyncio.subprocess.Process, *, interrupted: bool = False
 ) -> None:
-    """Async counterpart of :func:`_terminate_process_group`.
+    """Stop a process and its group: the first signal, then SIGKILL.
 
-    Every wait here is bounded: a grandchild that survives holding the pipes
-    can otherwise block ``await proc.wait()`` forever.
+    uv gets :data:`TERMINATE_GRACE_PERIOD` to exit after the first signal.
+    Its exit is read from ``returncode``, not ``proc.wait()``, which on some
+    Python versions also waits for the pipes to close: a process the suite
+    started that ignores the signal, or left the group, holds them, and the
+    whole grace period went by after uv had gone. A cancelled CI job allows
+    seconds between its first signal and its last, and they are for writing
+    the reports.
     """
     pgid = group_of(proc.pid)
     if pgid is None:
@@ -62,11 +62,13 @@ async def _terminate_process_group_async(
     else:
         signal_group(pgid, first_signal(interrupted))
 
+    end = time.monotonic() + TERMINATE_GRACE_PERIOD
     try:
         # CancelledError is suppressed too: this runs while the task is being
         # cancelled, and a second cancellation must not skip the SIGKILL.
-        with contextlib.suppress(TimeoutError, asyncio.CancelledError):
-            await asyncio.wait_for(proc.wait(), timeout=TERMINATE_GRACE_PERIOD)
+        with contextlib.suppress(asyncio.CancelledError):
+            while proc.returncode is None and time.monotonic() < end:
+                await asyncio.sleep(_POLL_INTERVAL)
     finally:
         if pgid is not None:
             signal_group(pgid, signal.SIGKILL)
@@ -110,7 +112,7 @@ def _budget(wanted: float, deadline: float | None) -> float:
     return max(0.0, min(wanted, deadline - time.monotonic()))
 
 
-def _stop_leftovers(pgid: int | None, deadline: float | None = None) -> bool:
+async def _stop_leftovers_async(pgid: int | None, deadline: float | None = None) -> bool:
     """Stop whatever is left in a finished run's process group.
 
     SIGTERM first, so a server can shut down, then SIGKILL. The wait is
@@ -129,164 +131,10 @@ def _stop_leftovers(pgid: int | None, deadline: float | None = None) -> bool:
     signal_group(pgid, signal.SIGTERM)
     end = time.monotonic() + _budget(TERMINATE_GRACE_PERIOD, deadline)
     while time.monotonic() < end and group_alive(pgid):
-        time.sleep(_POLL_INTERVAL)
-    if group_alive(pgid):
-        signal_group(pgid, signal.SIGKILL)
-    return True
-
-
-async def _stop_leftovers_async(pgid: int | None, deadline: float | None = None) -> bool:
-    """:func:`_stop_leftovers`, without blocking the event loop."""
-    if pgid is None or not group_alive(pgid):
-        return False
-    signal_group(pgid, signal.SIGTERM)
-    end = time.monotonic() + _budget(TERMINATE_GRACE_PERIOD, deadline)
-    while time.monotonic() < end and group_alive(pgid):
         await asyncio.sleep(_POLL_INTERVAL)
     if group_alive(pgid):
         signal_group(pgid, signal.SIGKILL)
     return True
-
-
-def _communicate(
-    proc: subprocess.Popen[bytes], timeout: float | None, deadline: float | None = None
-) -> tuple[bytes | None, bytes | None, bool, float]:
-    """``proc.communicate(timeout)``, finished by uv's exit rather than the pipes'.
-
-    ``communicate()`` waits for end-of-file on both pipes, which a process the
-    suite left running holds open after uv and the tests have exited. This
-    waits in short slices instead; once uv has exited and the pipes have
-    stayed open for :data:`LEFTOVER_GRACE` (less, near the run's
-    ``deadline``), what is left of the group is stopped and the output read to
-    its end. Retrying ``communicate()`` after its own timeout loses nothing it
-    has read.
-
-    Raises:
-        subprocess.TimeoutExpired: When ``timeout`` passes with uv still running
-
-    Returns:
-        stdout, stderr, whether anything was left running, and when the run
-        ended (``time.monotonic()``): uv's exit, not the end of the cleanup
-    """
-    pgid = group_of(proc.pid)
-    end = None if timeout is None else time.monotonic() + timeout
-    exited_at: float | None = None
-    grace = LEFTOVER_GRACE
-    while True:
-        wait = (
-            _POLL_INTERVAL if end is None else max(min(_POLL_INTERVAL, end - time.monotonic()), 0)
-        )
-        try:
-            out, err = proc.communicate(timeout=wait)
-        except subprocess.TimeoutExpired:
-            now = time.monotonic()
-            if proc.poll() is None:
-                if end is not None and now >= end:
-                    raise
-                continue
-            if exited_at is None:
-                exited_at, grace = now, _budget(LEFTOVER_GRACE, deadline)
-            if now - exited_at < grace:
-                continue
-            _stop_leftovers(pgid, deadline)
-            # A process outside the group -- a double fork, start_new_session
-            # -- can still hold the pipes. Keep what was read and give up.
-            try:
-                out, err = proc.communicate(timeout=_budget(TERMINATE_GRACE_PERIOD, deadline))
-            except subprocess.TimeoutExpired as drain_timeout:
-                out, err = drain_timeout.output or b"", drain_timeout.stderr or b""
-            return out, err, True, exited_at
-        ended = time.monotonic()
-        return out, err, _stop_leftovers(pgid, deadline), ended
-
-
-def _run_process(
-    cmd: list[str],
-    cwd: Path,
-    timeout: float | None,
-    *,
-    capture: bool,
-    env: dict[str, str] | None = None,
-    deadline: float | None = None,
-) -> _Outcome:
-    """Run one command to completion, or until its timeout.
-
-    The setup and the test run of a version both go through here, so they
-    stop the same way: as a process group, with whatever was printed kept.
-    ``deadline`` (``time.monotonic()``) bounds stopping what the run left
-    behind, which happens after ``timeout`` has stopped counting.
-    """
-    # monotonic, not wall clock: an NTP step during a long run would turn a
-    # duration negative or inflate it. Nothing reads these as timestamps.
-    start_time = time.monotonic()
-    pipe = subprocess.PIPE if capture else None
-
-    # Popen rather than subprocess.run: run() kills only the direct child on
-    # timeout, which leaves the test process orphaned and still writing to the
-    # project (and, on Windows, still holding the pipes run() then waits on).
-    #
-    # Bytes rather than text=True: text mode decodes with errors="strict",
-    # and one undecodable byte -- a check mark in a plugin's summary under
-    # LC_ALL=C -- would raise out of communicate() and end the whole run.
-    # _decoded() replaces such bytes, as the async path does, and keeps
-    # pytest's \r progress rewrites intact, so captured text is the same
-    # with or without --parallel.
-    #
-    # The spawn is inside the try, and holds an interrupt back until `proc` is
-    # bound: Popen() forks before it returns, and a KeyboardInterrupt raised in
-    # that window would leave a child leading its own session with no handle
-    # to stop it by.
-    proc: subprocess.Popen[bytes] | None = None
-    try:
-        with deferring_interrupts():
-            proc = subprocess.Popen(
-                cmd,
-                stdout=pipe,
-                stderr=pipe,
-                cwd=cwd,
-                env=env,
-                start_new_session=START_NEW_SESSION,
-            )
-        out_bytes, err_bytes, stray, ended = _communicate(proc, timeout, deadline)
-    except FileNotFoundError:
-        return _Outcome(-1, None, None, time.monotonic() - start_time, missing=True)
-    except subprocess.TimeoutExpired:
-        assert proc is not None  # only communicate() times out
-        # Measured before termination: the grace period is time spent stopping
-        # the run, not running it, and reporting 310s against a 300s timeout
-        # reads as a contradiction in the results table.
-        duration = time.monotonic() - start_time
-        _terminate_process_group(proc)
-        # With the tree gone the pipes are usually closed, so this drains
-        # whatever the suite managed to print before it was stopped -- usually
-        # the only clue to where it hung.
-        #
-        # "Usually": a suite that left a process outside the group -- a
-        # double-forking daemon, a fixture using start_new_session -- still
-        # holds the inherited write ends, so this drain can time out in turn.
-        # TimeoutExpired carries every byte read before it gave up, so the
-        # output is read off the exception.
-        try:
-            out_bytes, err_bytes = proc.communicate(timeout=TERMINATE_GRACE_PERIOD)
-        except subprocess.TimeoutExpired as drain_timeout:
-            out_bytes = drain_timeout.output or b""
-            err_bytes = drain_timeout.stderr or b""
-        return _Outcome(-1, _decoded(out_bytes), _decoded(err_bytes), duration, timed_out=True)
-    except KeyboardInterrupt:
-        # The child leads its own session, so Ctrl-C at the terminal does not
-        # reach it. Forward the interrupt to the tree, so the suite shuts
-        # itself down as it would on Ctrl-C.
-        if proc is not None:
-            _terminate_process_group(proc, interrupted=True)
-        raise
-
-    return _Outcome(
-        proc.returncode,
-        _decoded(out_bytes),
-        _decoded(err_bytes),
-        ended - start_time,
-        stray=stray,
-    )
 
 
 # How much of a pipe to take per read. Large enough that a chatty suite does
@@ -394,14 +242,16 @@ async def _communicate_into(
     everything read so far, and the bytes are gone from the StreamReader too:
     a second ``communicate()`` on the killed process returns nothing. Reading
     into buffers owned by the caller is what makes the output printed before a
-    timeout still reportable, matching the sequential path.
+    timeout still reportable.
 
     It ends when uv does, not when the pipes do: a process the suite left
     running holds them open after the tests are over, so once uv has exited
     and they have stayed open for :data:`LEFTOVER_GRACE`, what is left of the
-    group is stopped (see :func:`_communicate`). ``proc.wait()`` waits for the
-    pipes too, so uv's exit is read from ``returncode``, which is set as soon
-    as the child is reaped.
+    group is stopped. ``proc.wait()`` waits for the pipes too, so uv's exit is
+    read from ``returncode``, which is set as soon as the child is reaped.
+
+    With output not captured there are no pipes to read: this waits for uv
+    to exit, under the same timeout, and stops what it left in its group.
 
     Raises:
         TimeoutError: When ``timeout`` passes with uv still running
@@ -454,41 +304,28 @@ async def _communicate_into(
         reading.cancel()
 
 
-def _decoded(buf: bytes | bytearray | None) -> str | None:
-    """Text for a captured pipe, or None if nothing was written to it.
-
-    Capped the same way the async path caps as it reads: ``communicate()``
-    has already buffered the whole stream by the time this is called, but
-    what the result *retains* -- and serialises into the JSON payload -- is
-    bounded either way.
-
-    ``errors="replace"`` because a timeout can cut the stream mid-character,
-    and because a suite's output is not guaranteed to be UTF-8 at all -- under
-    ``LC_ALL=C`` any non-ASCII byte pytest prints would otherwise raise. A
-    diagnostic with a replacement character in it is worth more than a run
-    that dies with UnicodeDecodeError and loses the versions that passed.
-
-    Both executor paths decode through here, so the captured text does not
-    depend on which one ran.
-    """
-    if not buf:
-        return None
-    capped = CappedBuffer()
-    capped.extend(bytes(buf))
-    return capped.text()
-
-
 async def _run_process_async(
     cmd: list[str],
     cwd: Path,
     timeout: float | None,
     *,
+    capture: bool = True,
     env: dict[str, str] | None = None,
     deadline: float | None = None,
 ) -> _Outcome:
-    """:func:`_run_process`, awaited, with output always captured."""
-    # monotonic, not wall clock: see _run_process.
+    """Run one command to completion, or until its timeout.
+
+    The setup and the test run of a version both go through here, so they
+    stop the same way: as a process group, with whatever was printed kept.
+    ``capture`` off sends the output to the terminal instead -- one version
+    at a time, streamed as it runs -- and the result carries none.
+    ``deadline`` (``time.monotonic()``) bounds stopping what the run left
+    behind, which happens after ``timeout`` has stopped counting.
+    """
+    # monotonic, not wall clock: an NTP step during a long run would turn a
+    # duration negative or inflate it. Nothing reads these as timestamps.
     start_time = time.monotonic()
+    pipe = asyncio.subprocess.PIPE if capture else None
     stdout_buf, stderr_buf = CappedBuffer(), CappedBuffer()
     try:
         # Kept as a future rather than awaited directly: asyncio forks the
@@ -499,8 +336,8 @@ async def _run_process_async(
         creation = asyncio.ensure_future(
             asyncio.create_subprocess_exec(
                 *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+                stdout=pipe,
+                stderr=pipe,
                 cwd=cwd,
                 env=env,
                 start_new_session=START_NEW_SESSION,
