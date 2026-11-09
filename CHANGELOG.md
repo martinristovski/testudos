@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- Releases are batched. A merged change no longer publishes a release on its
+  own: it waits under `## [Unreleased]` until a release is cut, so one release
+  can carry several changes and a single `### Breaking` section to read. Pin
+  and bump as before; releases are less frequent and fuller.
+
 ## [0.71.1] - 2026-11-08
 
 ### Fixed

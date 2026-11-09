@@ -71,7 +71,8 @@ changes meaning; adding a field does not change it. A consumer that sees a
 
 ## Before 1.0
 
-testudos is at 0.x and every merged change is released. Until 1.0 a breaking
+testudos is at 0.x. Changes are released in batches, each release's notes
+gathered from what merged since the last. Until 1.0 a breaking
 change may come in a minor release, but always under `### Breaking`. The
 criteria for 1.0:
 

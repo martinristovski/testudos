@@ -125,9 +125,9 @@ jobs:
       # dispatched run on a branch: a missing changelog entry is a policy
       # gate, and seeing it before the lint and type errors above would bury
       # them.
-      - name: Check version bump
+      - name: Check the CHANGELOG
         if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
-        run: uv run scripts/check_version_bump.py
+        run: uv run scripts/check_changelog.py
 
   dogfood:
     name: Self-Test (Dogfooding)

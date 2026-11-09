@@ -10,8 +10,8 @@ The list is resolved through testudos itself, so "supported" means exactly
 what a run means by it: not past end of life, and stable -- a bundled list
 must never push an unreleased Python into somebody's test matrix. When it
 differs from ``FALLBACK_VERSIONS``, every place the list is recorded is
-rewritten, and the release bookkeeping CI's version check requires comes
-with it: a patch bump in pyproject.toml and uv.lock, and a CHANGELOG entry.
+rewritten, and an entry is added under ``## [Unreleased]`` in CHANGELOG.md.
+It ships with the next release, which can be cut as soon as the PR merges.
 
 A list that did not come from the API is never written. The resolver falls
 back to a cache, and then to the bundled list itself, rather than fail a run;
@@ -19,8 +19,8 @@ for this script that would mean writing a guess into the source, so an
 unreachable or unparseable API fails the job instead.
 
 When ``GITHUB_OUTPUT`` is set, the outcome is written there for the
-workflow: ``changed``, and when it is true, ``versions``, ``added``,
-``removed`` and ``version``.
+workflow: ``changed``, and when it is true, ``versions``, ``added`` and
+``removed``.
 """
 
 from __future__ import annotations
@@ -32,19 +32,16 @@ import re
 import sys
 import textwrap
 from collections.abc import Callable
-from datetime import date
 from pathlib import Path
+
+from release import CHANGELOG, add_unreleased
 
 ROOT = Path(__file__).resolve().parent.parent
 VERSIONS_PY = ROOT / "src" / "testudos" / "versions.py"
 CLAUDE_MD = ROOT / "CLAUDE.md"
-PYPROJECT = ROOT / "pyproject.toml"
-UV_LOCK = ROOT / "uv.lock"
-CHANGELOG = ROOT / "CHANGELOG.md"
 
 _FALLBACK_LINE = re.compile(r"^FALLBACK_VERSIONS = (\[.*\])$", re.MULTILINE)
 _CLAUDE_LINE = re.compile(r"^(- Fallback versions `)(\[.*?\])(`)", re.MULTILINE)
-_PROJECT_VERSION = re.compile(r'^version = "([^"]+)"$', re.MULTILINE)
 
 
 def _sub_once(
@@ -92,46 +89,8 @@ def replace_claude_md(claude_md: str, versions: list[str]) -> str:
     )
 
 
-def bump_patch(version: str) -> str:
-    """0.34.0 -> 0.34.1. Only plain X.Y.Z versions are bumped."""
-    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", version)
-    if match is None:
-        raise ValueError(f"Cannot bump a version that is not X.Y.Z: {version!r}")
-    major, minor, patch = (int(part) for part in match.groups())
-    return f"{major}.{minor}.{patch + 1}"
-
-
-def project_version(pyproject: str) -> str:
-    """The ``[project]`` version: the first ``version = "..."`` line."""
-    match = _PROJECT_VERSION.search(pyproject)
-    if match is None:
-        raise ValueError("No version found in pyproject.toml")
-    return match.group(1)
-
-
-def replace_project_version(pyproject: str, old: str, new: str) -> str:
-    """pyproject.toml with its ``[project]`` version changed from ``old`` to ``new``."""
-    line = f'version = "{old}"'
-    if pyproject.count(f"\n{line}\n") != 1:
-        raise ValueError(f"Expected exactly one {line!r} in pyproject.toml")
-    return pyproject.replace(f"\n{line}\n", f'\nversion = "{new}"\n', 1)
-
-
-def replace_lock_version(uv_lock: str, old: str, new: str) -> str:
-    """uv.lock with testudos' own entry moved to ``new``.
-
-    Edited rather than regenerated with ``uv lock``, which would also be free
-    to re-resolve everything else and turn a version bump into a dependency
-    update.
-    """
-    entry = f'name = "testudos"\nversion = "{old}"'
-    if uv_lock.count(entry) != 1:
-        raise ValueError(f"Expected exactly one testudos {old} entry in uv.lock")
-    return uv_lock.replace(entry, f'name = "testudos"\nversion = "{new}"', 1)
-
-
-def changelog_entry(new_version: str, today: date, old: list[str], new: list[str]) -> str:
-    """The CHANGELOG section describing the change from ``old`` to ``new``."""
+def changelog_bullet(old: list[str], new: list[str]) -> str:
+    """The CHANGELOG entry describing the change from ``old`` to ``new``."""
     added = [v for v in new if v not in old]
     removed = [v for v in old if v not in new]
     details = []
@@ -140,7 +99,7 @@ def changelog_entry(new_version: str, today: date, old: list[str], new: list[str
     if removed:
         details.append(f"drops {', '.join(removed)}")
     reason = f" ({'; '.join(details)})" if details else ""
-    bullet = textwrap.fill(
+    return textwrap.fill(
         f"- The bundled fallback Python versions are now `{render(new)}`{reason}: "
         "the stable cycles endoflife.date supports today. Updated by the yearly "
         "`update-fallback-versions` workflow.",
@@ -148,16 +107,6 @@ def changelog_entry(new_version: str, today: date, old: list[str], new: list[str
         subsequent_indent="  ",
         break_on_hyphens=False,
     )
-    return f"## [{new_version}] - {today.isoformat()}\n\n### Changed\n{bullet}\n\n"
-
-
-def insert_changelog_entry(changelog: str, entry: str) -> str:
-    """CHANGELOG.md with ``entry`` added above the newest release."""
-    marker = "\n## ["
-    index = changelog.find(marker)
-    if index == -1:
-        raise ValueError("No release heading found in CHANGELOG.md")
-    return changelog[: index + 1] + entry + changelog[index + 1 :]
 
 
 def supported_stable_versions() -> list[str]:
@@ -203,32 +152,23 @@ def main() -> int:
         _write_outputs({"changed": "false"})
         return 0
 
-    pyproject = PYPROJECT.read_text()
-    old_version = project_version(pyproject)
-    new_version = bump_patch(old_version)
-
     # Every edit is computed before anything is written, so a file that is
     # not shaped as expected stops the run with the tree untouched.
     edits = {
         VERSIONS_PY: replace_fallback(versions_py, new),
         CLAUDE_MD: replace_claude_md(CLAUDE_MD.read_text(), new),
-        PYPROJECT: replace_project_version(pyproject, old_version, new_version),
-        UV_LOCK: replace_lock_version(UV_LOCK.read_text(), old_version, new_version),
-        CHANGELOG: insert_changelog_entry(
-            CHANGELOG.read_text(), changelog_entry(new_version, date.today(), old, new)
-        ),
+        CHANGELOG: add_unreleased(CHANGELOG.read_text(), "Changed", changelog_bullet(old, new)),
     }
     for path, text in edits.items():
         path.write_text(text)
 
-    print(f"FALLBACK_VERSIONS: {render(old)} -> {render(new)}; version {new_version}")
+    print(f"FALLBACK_VERSIONS: {render(old)} -> {render(new)}")
     _write_outputs(
         {
             "changed": "true",
             "versions": ", ".join(new),
             "added": ", ".join(v for v in new if v not in old) or "none",
             "removed": ", ".join(v for v in old if v not in new) or "none",
-            "version": new_version,
         }
     )
     return 0
