@@ -124,7 +124,10 @@ def terminate_process_group(proc: subprocess.Popen[bytes], *, interrupted: bool 
     finally:
         # In a finally so a second Ctrl-C landing in the wait above cannot
         # skip it: a tree that ignored the first signal must still be killed.
-        signal_group(pgid, signal.SIGKILL)
+        # Checked first: once the group's last member is gone its id may
+        # belong to an unrelated process.
+        if group_alive(pgid):
+            signal_group(pgid, signal.SIGKILL)
 
 
 # Signals that ask a run to stop, besides Ctrl-C: SIGTERM is what CI

@@ -633,6 +633,32 @@ class TestCancellationKillsTheTree:
         assert 1 <= elapsed < TERMINATE_GRACE_PERIOD
         assert_tree_is_dead(marker)
 
+    async def test_an_interrupt_during_a_timeouts_stop_still_ends_the_run(
+        self, tmp_path: Path, stub_uv: StubFactory
+    ):
+        """The version timed out and its group is being given its grace period
+        -- a child ignores SIGTERM -- when Ctrl-C arrives. The run ends, rather
+        than recording a timeout and going on to the next version."""
+        marker = stub_uv(
+            "#!/bin/sh\n"
+            "( trap '' TERM; while true; do echo tick >> \"{marker}\"; sleep 0.05; done ) &\n"
+            "sleep {lifetime}\n"
+        )
+        task = asyncio.create_task(run_single_test_async(plan_for(tmp_path, timeout=0.5), "3.12"))
+        deadline = time.monotonic() + 30
+        while not marker.exists():
+            assert time.monotonic() < deadline, "the stub never ran; is it on PATH?"
+            await asyncio.sleep(0.05)
+        # Past the timeout, inside the grace period the TERM-ignoring child holds.
+        await asyncio.sleep(1.5)
+        assert not task.done(), "the stop should still be waiting on the group"
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=30)
+
+        assert_tree_is_dead(marker)
+
     async def test_cancelling_during_subprocess_creation_kills_the_tree(
         self, tmp_path: Path, stub_uv: StubFactory, monkeypatch: pytest.MonkeyPatch
     ):

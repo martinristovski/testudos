@@ -85,10 +85,10 @@ async def _terminate_process_group_async(
     def running() -> bool:
         return proc.returncode is None or (pgid is not None and group_alive(pgid))
 
-    # CancelledError is suppressed: this runs while the task is being
-    # cancelled, and the caller re-raises the cancellation it is handling.
-    with contextlib.suppress(asyncio.CancelledError):
-        await _kill_after(pgid, _budget(TERMINATE_GRACE_PERIOD, deadline), running)
+    # A cancellation arriving in the wait propagates -- an interrupt during a
+    # timeout's stop still ends the run -- and _kill_after's SIGKILL is in a
+    # finally, so it cannot skip that.
+    await _kill_after(pgid, _budget(TERMINATE_GRACE_PERIOD, deadline), running)
 
 
 @dataclass
@@ -384,7 +384,7 @@ async def _run_process_async(
                     asyncio.gather(
                         _drain(proc.stdout, stdout_buf), _drain(proc.stderr, stderr_buf)
                     ),
-                    timeout=TERMINATE_GRACE_PERIOD,
+                    timeout=_budget(TERMINATE_GRACE_PERIOD, deadline),
                 )
             return _Outcome(-1, stdout_buf.text(), stderr_buf.text(), duration, timed_out=True)
         except asyncio.CancelledError:

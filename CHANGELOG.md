@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stop waited for the output pipes to close, so a cancelled job spent most of
   the seconds it has before its SIGKILL waiting -- seconds the results, JUnit
   reports and step summary are written in.
+- An interrupt that arrived while a timed-out version was being stopped was
+  lost: the version was recorded as a timeout, and the run went on to the next
+  version (with `--parallel`, the others kept running) until a second Ctrl-C.
+  It now ends the run.
 
 ### Changed
 - A package run sequentially with its output streamed to the terminal runs
@@ -33,8 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The Python API is not part of the stable surface (`docs/STABILITY.md`).
 
 ### Removed
-- Python API: `coverage.write_run_config()` (use `write_run_config_async()`)
-  and `tools.deferring_interrupts()`.
+- Python API: `coverage.write_run_config()` (use `write_run_config_async()`),
+  `executor.prepare_coverage_run()` (use `prepare_coverage_run_async()`) and
+  `tools.deferring_interrupts()`.
 
 ## [0.70.0] - 2026-11-08
 
