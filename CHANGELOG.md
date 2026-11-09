@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.71.1] - 2026-11-08
+
+### Fixed
+- After an interrupt, SIGTERM and SIGHUP are held off from the moment the
+  interrupt is caught. They were held off only once reporting began, so a
+  cancelled CI job's SIGTERM, arriving seconds after its SIGINT, could still
+  land in between and lose the results table, JUnit reports, step summary and
+  JSON.
+
+### Changed
+- Internal: the run path (`multi_cli.run_workspace()`) is split into its phases
+  -- planning, the dry run, the header, execution, and one function per
+  reporting step -- in place of one 450-line function.
+
 ## [0.71.0] - 2026-11-08
 
 ### Fixed
