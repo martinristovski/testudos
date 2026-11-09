@@ -990,16 +990,16 @@ class TestNothingMeasuredWarning:
 class TestCoverageRunsThroughUv:
     """One coverage version on both sides, run by uv (#254)."""
 
-    def test_the_host_runs_it_with_uv_tool_run(self, monkeypatch):
+    def test_the_host_runs_it_with_uv_run(self, monkeypatch):
         monkeypatch.delenv("TESTUDOS_COVERAGE_VERSION", raising=False)
         from testudos.coverage import DEFAULT_COVERAGE_VERSION
 
         assert coverage_command() == [
             "uv",
-            "tool",
             "run",
             "--quiet",
-            "--from",
+            "--no-project",
+            "--with",
             f"coverage=={DEFAULT_COVERAGE_VERSION}",
             "coverage",
         ]
@@ -1176,7 +1176,7 @@ class TestHostCoverageUsesTheRunsIndex:
         command = coverage_command(self.OPTIONS)
         python = coverage_python(self.OPTIONS)
 
-        assert command[: command.index("--from")][-2:] == self.OPTIONS
+        assert command[: command.index("--with")][-2:] == self.OPTIONS
         assert python[: python.index("--with")][-2:] == self.OPTIONS
 
     async def test_the_rcfile_reader_gets_them(self, tmp_path):

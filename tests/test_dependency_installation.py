@@ -15,6 +15,7 @@ hangs the job until CI's own limit kills it, with nothing said about why.
 Run them with: `pytest -m network`
 """
 
+import os
 import shutil
 import subprocess
 import sys
@@ -481,6 +482,43 @@ class TestCoverageThroughUv:
 
         assert result.returncode == 0, result.stderr
         assert f"version {coverage_version()}" in result.stdout
+
+    @pytest.mark.parametrize("member", [False, True], ids=["project", "workspace-member"])
+    def test_the_host_command_uses_the_projects_index(self, tmp_path, member):
+        """uv's tool commands ignore [[tool.uv.index]]; the environment builds do not.
+
+        A dead default index makes the command fail naming that index, so it
+        was asked, rather than PyPI. A workspace member picks up the root's.
+        """
+        from testudos.coverage import coverage_command
+
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "root"\nversion = "0"\n'
+            '[tool.uv.workspace]\nmembers = ["member"]\n'
+            '[[tool.uv.index]]\nname = "internal"\nurl = "http://127.0.0.1:9/simple"\n'
+            "default = true\n"
+        )
+        (tmp_path / "member").mkdir()
+        (tmp_path / "member" / "pyproject.toml").write_text(
+            '[project]\nname = "member"\nversion = "0"\n'
+        )
+        # Nothing from outside may name an index of its own, and an empty cache
+        # means coverage has to be resolved; no retries, since nothing listens.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("UV_")}
+        env |= {"UV_CACHE_DIR": str(tmp_path / "uv-cache"), "UV_HTTP_RETRIES": "0"}
+
+        result = subprocess.run(
+            [*coverage_command(), "--version"],
+            cwd=tmp_path / "member" if member else tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=NETWORK_TIMEOUT,
+            check=False,
+        )
+
+        assert result.returncode != 0, result.stdout
+        assert "http://127.0.0.1:9/simple" in result.stderr
 
     async def test_the_rcfile_is_written_with_the_projects_config(self, tmp_path):
         from testudos.coverage import write_run_config_async

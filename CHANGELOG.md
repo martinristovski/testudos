@@ -13,6 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   can carry several changes and a single `### Breaking` section to read. Pin
   and bump as before; releases are less frequent and fuller.
 
+### Fixed
+- With `--coverage`, combining and reporting on the host now install coverage
+  from the index the project configures in `[[tool.uv.index]]` or `[tool.uv]`
+  -- its own or its workspace root's -- as the test environments already did.
+  They ran through `uv tool run`, which ignores project configuration, so
+  coverage came from PyPI: behind a firewall the run failed at combine after
+  the whole suite had run, and with egress it bypassed the mirror. Nothing to
+  change; `UV_*` variables were honoured before and still are.
+
 ## [0.71.1] - 2026-11-08
 
 ### Fixed

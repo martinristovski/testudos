@@ -363,6 +363,12 @@ def coverage_command(uv_options: Sequence[str] = ()) -> list[str]:
     wrote their data with. A console script, so a project with its own
     ``coverage/`` at the root, where combine and report run, cannot shadow it.
 
+    ``uv run --no-project`` rather than ``uv tool run``: uv's tool commands
+    ignore a project's ``[tool.uv]`` and ``[[tool.uv.index]]``, so coverage
+    would come from PyPI while the environments installed from the project's
+    index. This form discovers configuration from the working directory, as
+    the environment builds and :func:`coverage_python` do.
+
     Args:
         uv_options: The run's index and ``exclude-newer`` options, so coverage
             comes from where the environments' did -- a private index, where
@@ -370,11 +376,11 @@ def coverage_command(uv_options: Sequence[str] = ()) -> list[str]:
     """
     return [
         "uv",
-        "tool",
         "run",
         "--quiet",
+        "--no-project",
         *uv_options,
-        "--from",
+        "--with",
         f"coverage=={coverage_version()}",
         "coverage",
     ]
@@ -651,7 +657,7 @@ async def _run_coverage(
 
     In its own process group, like the rcfile reader: a timeout, or a
     cancellation -- Ctrl-C, the run's deadline -- stops it and the
-    interpreter ``uv tool run`` started under it, rather than leaving them
+    interpreter ``uv run`` started under it, rather than leaving them
     writing to the coverage directory.
 
     Returns:
