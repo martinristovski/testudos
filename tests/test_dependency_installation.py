@@ -482,14 +482,14 @@ class TestCoverageThroughUv:
         assert result.returncode == 0, result.stderr
         assert f"version {coverage_version()}" in result.stdout
 
-    def test_the_rcfile_is_written_with_the_projects_config(self, tmp_path):
-        from testudos.coverage import write_run_config
+    async def test_the_rcfile_is_written_with_the_projects_config(self, tmp_path):
+        from testudos.coverage import write_run_config_async
 
         (tmp_path / "pyproject.toml").write_text(
             '[project]\nname = "p"\n[tool.coverage.run]\nomit = ["*/generated/*"]\n'
         )
 
-        text = write_run_config(tmp_path).read_text()
+        text = (await write_run_config_async(tmp_path)).read_text()
 
         assert "*/generated/*" in text
         assert "subprocess" in text

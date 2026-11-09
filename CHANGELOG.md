@@ -5,30 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.70.1] - 2026-11-08
+## [0.71.0] - 2026-11-08
 
 ### Fixed
-- Stopping a run -- Ctrl-C, or the SIGINT/SIGTERM of a cancelled CI job --
-  could wait the full five-second grace period after `uv` had already exited,
-  when a process the suite started ignored the signal or had left the process
-  group and still held the output pipes (Python 3.14 waits for the pipes; 3.15
-  does not). Those seconds are most of what a cancelled GitHub job allows
-  between its first signal and its SIGKILL, and they are when the results,
-  JUnit reports and step summary are written. testudos now moves on as soon as
-  `uv` has exited.
+- An interrupt -- Ctrl-C, or the SIGINT/SIGTERM of a cancelled CI job -- now
+  gives each running suite the five seconds of teardown the README promises.
+  The process group was killed as soon as `uv` exited, so pytest-xdist workers
+  and fixtures still shutting down, or writing coverage data, were killed
+  mid-teardown. testudos now waits for the group itself to exit, up to five
+  seconds (less near `--deadline`), then kills what is left.
+- A process outside the suite's process group that still holds its output no
+  longer adds the full five seconds to stopping a version. On Python 3.14 the
+  stop waited for the output pipes to close, so a cancelled job spent most of
+  the seconds it has before its SIGKILL waiting -- seconds the results, JUnit
+  reports and step summary are written in.
 
 ### Changed
 - A package run sequentially with its output streamed to the terminal runs
   through the same async code as every other run, instead of a separate
-  `subprocess.Popen` implementation of the same steps. Output, timeouts,
-  leftover processes and interrupts behave the same; the tests' output still
+  `subprocess.Popen` implementation of the same steps. The tests' output still
   goes straight to the terminal, colours included.
-- Python API: `run_single_test()`, `run_tests_sequential()` and
-  `coverage.write_run_config()` are now `asyncio.run()` wrappers around their
-  async versions, so they cannot be called from inside a running event loop
-  (await the `_async` versions there). `tools.deferring_interrupts()` is
-  removed. The Python API is not part of the stable surface
-  (`docs/STABILITY.md`).
+- Python API: `run_single_test()` and `run_tests_sequential()` are now
+  `asyncio.run()` wrappers around their async versions, so they cannot be
+  called from inside a running event loop; await `run_single_test_async()` /
+  `run_tests_sequential_async()` there. Those take `capture_output` too, which
+  defaults to True; the sync wrappers' defaults to False, as before.
+  The Python API is not part of the stable surface (`docs/STABILITY.md`).
+
+### Removed
+- Python API: `coverage.write_run_config()` (use `write_run_config_async()`)
+  and `tools.deferring_interrupts()`.
 
 ## [0.70.0] - 2026-11-08
 

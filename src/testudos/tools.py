@@ -41,9 +41,8 @@ HAVE_PROCESS_GROUPS = hasattr(os, "killpg") and hasattr(os, "getpgid")
 #
 # ``uv run`` forks the interpreter that actually runs the tests, so the tree is
 # ``testudos -> uv -> python``. Killing only ``uv`` leaves the test process
-# alive, and since it inherited the pipes they stay open: the async executor's
-# ``await proc.wait()`` then never returned, and a timeout hung the run instead
-# of ending it. A process group is what makes the whole tree signallable.
+# alive, holding the pipes it inherited, so a wait for them would never end. A
+# process group is what makes the whole tree signallable.
 #
 # ``subprocess`` accepts and ignores this on Windows, so passing False there is
 # a no-op rather than a special case at each call site.
@@ -108,7 +107,11 @@ def first_signal(interrupted: bool) -> int:
 
 
 def terminate_process_group(proc: subprocess.Popen[bytes], *, interrupted: bool = False) -> None:
-    """Stop a test run and everything it started."""
+    """Stop a subprocess and everything it started: the first signal, then SIGKILL.
+
+    For the blocking pre-flight check of a tool's version; a version's own run
+    is stopped by ``process._terminate_process_group_async()``.
+    """
     pgid = group_of(proc.pid)
     if pgid is None:
         proc.kill()
@@ -140,11 +143,10 @@ def _interrupt(signum: int, _frame: FrameType | None) -> None:
 
     Test processes lead their own sessions, so a signal sent to testudos never
     reaches them, and Python's default action for SIGTERM ends testudos on the
-    spot, orphaning every running suite. Ctrl-C already stops a
-    run cleanly on every path: the sync executor catches KeyboardInterrupt and
-    the async ones are cancelled by asyncio.run()'s own SIGINT handler. Raising
-    SIGINT puts a termination signal on that same path rather than a second
-    one. Repeats are ignored: the cleanup is bounded, and a second signal
+    spot, orphaning every running suite. Ctrl-C already stops a run cleanly:
+    asyncio.run()'s own SIGINT handler cancels it, and the cancellation stops
+    each running group. Raising SIGINT puts a termination signal on that same
+    path rather than a second one. Repeats are ignored: the cleanup is bounded, and a second signal
     landing in it would only skip the graceful stop.
     """
     global _stopping_on

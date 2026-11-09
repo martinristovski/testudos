@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import signal
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -42,18 +43,37 @@ async def _terminate_pending_creation(
         await _terminate_process_group_async(proc, interrupted=True)
 
 
+async def _kill_after(pgid: int | None, budget: float, running: Callable[[], bool]) -> None:
+    """Wait while ``running()`` holds, at most ``budget`` seconds, then SIGKILL the group.
+
+    The SIGKILL is in a ``finally``, so a cancellation landing in the wait
+    cannot skip it, and follows a check that the group is still there: once
+    its last member is gone the id may belong to an unrelated process.
+    """
+    end = time.monotonic() + budget
+    try:
+        while running() and time.monotonic() < end:
+            await asyncio.sleep(_POLL_INTERVAL)
+    finally:
+        if pgid is not None and group_alive(pgid):
+            signal_group(pgid, signal.SIGKILL)
+
+
 async def _terminate_process_group_async(
-    proc: asyncio.subprocess.Process, *, interrupted: bool = False
+    proc: asyncio.subprocess.Process,
+    *,
+    interrupted: bool = False,
+    deadline: float | None = None,
 ) -> None:
     """Stop a process and its group: the first signal, then SIGKILL.
 
-    uv gets :data:`TERMINATE_GRACE_PERIOD` to exit after the first signal.
-    Its exit is read from ``returncode``, not ``proc.wait()``, which on some
-    Python versions also waits for the pipes to close: a process the suite
-    started that ignores the signal, or left the group, holds them, and the
-    whole grace period went by after uv had gone. A cancelled CI job allows
-    seconds between its first signal and its last, and they are for writing
-    the reports.
+    The group, not just uv, gets :data:`TERMINATE_GRACE_PERIOD` (less near the
+    run's ``deadline``) to exit: on an interrupt the suite's workers and
+    fixtures are still tearing down, writing coverage data, after uv has
+    gone. uv's exit is read from ``returncode`` and the group's from
+    :func:`group_alive`, never from ``proc.wait()``, which on some Python
+    versions also waits for the pipes, and a process outside the group can
+    hold those indefinitely.
     """
     pgid = group_of(proc.pid)
     if pgid is None:
@@ -62,16 +82,13 @@ async def _terminate_process_group_async(
     else:
         signal_group(pgid, first_signal(interrupted))
 
-    end = time.monotonic() + TERMINATE_GRACE_PERIOD
-    try:
-        # CancelledError is suppressed too: this runs while the task is being
-        # cancelled, and a second cancellation must not skip the SIGKILL.
-        with contextlib.suppress(asyncio.CancelledError):
-            while proc.returncode is None and time.monotonic() < end:
-                await asyncio.sleep(_POLL_INTERVAL)
-    finally:
-        if pgid is not None:
-            signal_group(pgid, signal.SIGKILL)
+    def running() -> bool:
+        return proc.returncode is None or (pgid is not None and group_alive(pgid))
+
+    # CancelledError is suppressed: this runs while the task is being
+    # cancelled, and the caller re-raises the cancellation it is handling.
+    with contextlib.suppress(asyncio.CancelledError):
+        await _kill_after(pgid, _budget(TERMINATE_GRACE_PERIOD, deadline), running)
 
 
 @dataclass
@@ -129,11 +146,7 @@ async def _stop_leftovers_async(pgid: int | None, deadline: float | None = None)
     if pgid is None or not group_alive(pgid):
         return False
     signal_group(pgid, signal.SIGTERM)
-    end = time.monotonic() + _budget(TERMINATE_GRACE_PERIOD, deadline)
-    while time.monotonic() < end and group_alive(pgid):
-        await asyncio.sleep(_POLL_INTERVAL)
-    if group_alive(pgid):
-        signal_group(pgid, signal.SIGKILL)
+    await _kill_after(pgid, _budget(TERMINATE_GRACE_PERIOD, deadline), lambda: group_alive(pgid))
     return True
 
 
@@ -355,7 +368,7 @@ async def _run_process_async(
             # holds the pipes open, and waiting on the transport would then
             # never return.
             duration = time.monotonic() - start_time
-            await _terminate_process_group_async(proc)
+            await _terminate_process_group_async(proc, deadline=deadline)
             # The buffers are ours, so cancelling the read above did not take
             # what the suite had already printed with it: a cancelled
             # ``read(n)`` leaves the reader's buffer intact. Now that the tree
@@ -377,7 +390,7 @@ async def _run_process_async(
         except asyncio.CancelledError:
             # Ctrl-C, or a sibling package failing the gather. The child leads
             # its own session, so nothing else will stop it.
-            await _terminate_process_group_async(proc, interrupted=True)
+            await _terminate_process_group_async(proc, interrupted=True, deadline=deadline)
             raise
     except FileNotFoundError:
         return _Outcome(-1, None, None, time.monotonic() - start_time, missing=True)

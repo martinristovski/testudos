@@ -587,7 +587,7 @@ def _install_rcfile(working_dir: Path, body: str | None, reason: list[str]) -> P
     return target
 
 
-def write_run_config(
+async def write_run_config_async(
     working_dir: Path,
     installed_roots: list[str] | None = None,
     *,
@@ -605,6 +605,11 @@ def write_run_config(
     with ``patch`` extended. When that cannot run, the file holds subprocess
     measurement alone, and says why.
 
+    Awaited because a blocking subprocess in a coroutine serialises every
+    package of a workspace behind it and freezes the live display. The script
+    runs in its own process group, so a timeout or a cancellation (Ctrl-C)
+    stops it and what ``uv run`` started under it.
+
     Args:
         working_dir: Project working directory
         installed_roots: The source roots of a run that tests the installed
@@ -615,25 +620,6 @@ def write_run_config(
 
     Returns:
         The file written
-    """
-    return asyncio.run(
-        write_run_config_async(working_dir, installed_roots, timeout=timeout, uv_options=uv_options)
-    )
-
-
-async def write_run_config_async(
-    working_dir: Path,
-    installed_roots: list[str] | None = None,
-    *,
-    timeout: float = RCFILE_TIMEOUT,
-    uv_options: Sequence[str] = (),
-) -> Path:
-    """:func:`write_run_config`, awaited, as the executors call it.
-
-    Awaited because a blocking subprocess in a coroutine serialises every
-    package of a workspace behind it and freezes the live display. The script
-    runs in its own process group, so a timeout or a cancellation (Ctrl-C)
-    stops it and what ``uv run`` started under it.
     """
     try:
         returncode, out, err = await _run_coverage(

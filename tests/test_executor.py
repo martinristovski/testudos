@@ -402,7 +402,7 @@ class TestRunTestsSequential:
 
             run_tests_sequential(plan)
 
-            mock_run.assert_called_once_with(plan, "3.11", slots=1, capture=False)
+            mock_run.assert_called_once_with(plan, "3.11", slots=1, capture_output=False)
 
 
 class TestTestStatus:
@@ -1485,8 +1485,8 @@ class TestOnlyASequentialRunChoosesToCapture:
     def test_the_sequential_path_passes_it_through(self, tmp_path):
         seen = {}
 
-        async def record(plan, version, *, slots, capture):
-            seen[version] = capture
+        async def record(plan, version, *, slots, capture_output):
+            seen[version] = capture_output
             return TestResult(version=version, success=True, return_code=0)
 
         plan = RunPlan(versions=["3.11"], test_command="pytest", working_dir=tmp_path)

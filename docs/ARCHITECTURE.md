@@ -376,7 +376,7 @@ checked against what was left.
 tests run in pytest-xdist workers would report 0% from a passing run. coverage
 measures subprocesses with `[run] patch = ["subprocess"]`, which is only a
 config-file setting, and `--rcfile` replaces the project's configuration rather
-than adding to it. So `coverage.write_run_config()` reads the project's config
+than adding to it. So `coverage.write_run_config_async()` reads the project's config
 with coverage's own reader -- the same files, in the same order -- by running
 `testudos/_rcfile.py` under `uv run --with coverage==V python -I`, and writes
 it to `.testudos/coverage/coveragerc` with `patch` extended, once per run; the
@@ -473,10 +473,14 @@ of the group gets SIGTERM, then SIGKILL, and the version keeps `uv`'s exit
 code, with `TestResult.stray_processes` set and a warning naming it. The group
 is checked after every run, so nothing a suite started outlives it on any
 path. Waiting for the pipes instead reported a passing suite as a timeout,
-after the full timeout. Stopping a group reads `returncode` the same way
-(`_terminate_process_group_async()`): after the first signal, a child that
-ignores it would otherwise hold the pipes for the whole grace period, which a
-cancelled CI job needs for writing its reports. `tools.group_of()` refuses
+after the full timeout. Stopping a version (`_terminate_process_group_async()`)
+gives the whole group, not just `uv`, `TERMINATE_GRACE_PERIOD` after the first
+signal -- on an interrupt the suite's workers and fixtures are still tearing
+down, writing coverage data, after `uv` has gone -- reading `uv`'s exit from
+`returncode` and the group's from `group_alive()`, never from `proc.wait()`:
+a process outside the group can hold the pipes indefinitely. The run's
+deadline caps that wait, as it caps the cleanup of leftovers.
+`tools.group_of()` refuses
 any pid that is not a real child's: cleanup signals a group after every run, and
 `killpg(1)` is init's.
 
@@ -922,7 +926,7 @@ shipping.
 | 2026-11 | The credential protection is against accidents, and the online fallback stays | Setup runs the project's build backend with the credentials, so no offline phase stops a hostile pull request, and the docs had claimed otherwise. Refusing to fall back online when credentials are set was considered: it closes nothing a build hook leaves open, and it fails every version for a private index in a container with no cache. |
 | 2026-11 | No deprecation period | Keeping the surface small means being able to remove from it. A team pinning testudos learns what a bump breaks from the CHANGELOG's `### Breaking` section, which stays, as does the surface record that makes a removal deliberate; the three-minor-release warning period goes. Supersedes the deprecation half of "A recorded stable surface". |
 | 2026-11 | No `plan` command, and no package-level concurrency | `plan` printed the matrix `run --matrix` prints, from a smaller set of options, and the two had already drifted (#293); `run --dry-run --format json` carries what its `--format json` added. `--parallel-packages` and `--package-jobs` only lowered the packages' share of the one limiter; `--max-concurrency` covers both. |
-| 2026-11 | One execution path, async | The sync path (`Popen`, `deferring_interrupts`, its own drain and cleanup) duplicated the async one line for line for a single caller, a package run sequentially with output streamed. Inheriting the terminal is a spawn argument, so that caller runs the async path under `asyncio.run()`; every fix to a version's run now lands once. Moving it over exposed `proc.wait()` holding a stop for the whole grace period on Python 3.14, which `--parallel` had paid all along. |
+| 2026-11 | One execution path, async | The sync path (`Popen`, `deferring_interrupts`, its own drain and cleanup) duplicated the async one line for line for a single caller, a package run sequentially with output streamed. Inheriting the terminal is a spawn argument, so that caller runs the async path under `asyncio.run()`; every fix to a version's run now lands once. Moving it over showed that neither path kept the README's promise of five seconds' teardown after an interrupt: the group was killed once `uv` exited, except where `proc.wait()` (Python 3.14) happened to wait for the pipes. A stop now waits for the group itself. |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---

@@ -457,10 +457,14 @@ def run_single_test(
 ) -> TestResult:
     """Run tests for a single Python version, outside any event loop.
 
-    :func:`run_single_test_async` under ``asyncio.run()``. Unlike it, output
-    streams to the terminal unless ``capture_output`` asks for it to be kept.
+    :func:`run_single_test_async` under ``asyncio.run()``, with one
+    difference: ``capture_output`` defaults to False here, so output streams to
+    the terminal, and to True there. Inside a running event loop, await the
+    async version.
     """
-    return asyncio.run(run_single_test_async(plan, version, slots=slots, capture=capture_output))
+    return asyncio.run(
+        run_single_test_async(plan, version, slots=slots, capture_output=capture_output)
+    )
 
 
 def _test_result(
@@ -562,7 +566,7 @@ def _probed_python(stdout: str | None) -> str | None:
 
 
 async def run_single_test_async(
-    plan: RunPlan, version: str, *, slots: int = 1, capture: bool = True
+    plan: RunPlan, version: str, *, slots: int = 1, capture_output: bool = True
 ) -> TestResult:
     """Run tests for a single Python version: setup, then the tests.
 
@@ -571,7 +575,7 @@ async def run_single_test_async(
         version: Python version to test (e.g., "3.11")
         slots: How many suites run at the same time as this one, counting
             it, which sizes pytest-xdist (:func:`xdist_workers`)
-        capture: Keep the tests' output in the result. Off streams it to
+        capture_output: Keep the tests' output in the result. Off streams it to
             the terminal instead, which only a caller running one version at
             a time can do -- concurrent runs would interleave. Setup is
             always captured: what uv printed is the failure's explanation.
@@ -618,7 +622,7 @@ async def run_single_test_async(
         plan.command_for(version) if offline else plan.online_command_for(version),
         plan.working_dir,
         limit,
-        capture=capture,
+        capture=capture_output,
         env=_child_environment(slots, offline=offline),
         deadline=plan.deadline_at,
     )
@@ -690,8 +694,10 @@ def run_tests_sequential(
 ) -> dict[str, TestResult]:
     """Run tests one Python version at a time, outside any event loop.
 
-    :func:`run_tests_sequential_async` under ``asyncio.run()``. Output
-    streams to the terminal unless ``capture_output`` asks for it to be kept.
+    :func:`run_tests_sequential_async` under ``asyncio.run()``, with one
+    difference: ``capture_output`` defaults to False here, so output streams to
+    the terminal, and to True there. Inside a running event loop, await the
+    async version.
 
     Returns:
         Dictionary mapping version to TestResult. Versions skipped by
@@ -741,7 +747,9 @@ async def run_tests_sequential_async(
     for index, version in enumerate(plan.versions):
         async with limiter:
             _notify(on_status_change, version, TestStatus.RUNNING)
-            result = await run_single_test_async(plan, version, slots=slots, capture=capture_output)
+            result = await run_single_test_async(
+                plan, version, slots=slots, capture_output=capture_output
+            )
         results[version] = result
 
         _notify(on_status_change, version, _completion_status(result), result)
