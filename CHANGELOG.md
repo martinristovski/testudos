@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.71.1] - 2026-11-09
+
+### Changed
+- Internal: the run path (`multi_cli.run_workspace()`) is split into its phases
+  -- planning, the dry run, the header, execution, and one function per
+  reporting step -- in place of one 450-line function. Behaviour is unchanged.
+
 ## [0.71.0] - 2026-11-08
 
 ### Fixed

@@ -396,11 +396,11 @@ and all, when it times out or is cancelled. Reporting is part of the run, not
 something after it: `handle_coverage_reporting()` takes the run's deadline and
 cuts reporting off `REPORTING_GRACE` (two minutes) past it, as a failed coverage
 result -- the deadline stops the tests, and the margin before the job's own
-limit is for reporting what ran. `run_workspace()` reports in steps (results,
-coverage, JUnit, GitHub, JSON), each under `reporting_step()`: the first
-interrupt, during the tests or in a step, ends only that step, the rest still
-write what they can, and SIGTERM is held off from then on; a later interrupt
-stops at once. The tail was unprotected, and coverage is its slow part, so a
+limit is for reporting what ran. `multi_cli._report()` runs the reporting
+steps in turn (`_report_results`, `_report_coverage`, `_write_junit_reports`,
+`_report_to_github`, `_write_json`): the first interrupt, during the tests or
+in a step, ends only that step, the rest still write what they can, and
+SIGTERM is held off from then on; a later interrupt stops at once. The tail was unprotected, and coverage is its slow part, so a
 cancelled or time-boxed job could lose every report there.
 
 Every host-side coverage command -- the config reader, combine, report --
@@ -680,6 +680,14 @@ changes only how a run is shown and driven:
   streamed to the terminal and its own `max-concurrency` applies;
 - the header, the results table, the failed-output section and the JSON payload
   are the single-package ones.
+
+`run_workspace()` is the outline, and each phase is a function of its own:
+`_plan_run()` loads, resolves, checks and plans, and is where anything that
+stops a run before it starts stops it, returning a `_Run`; then `_dry_run()`,
+or `_announce()`, `_execute()` (which returns a `_Report` of what ran, an
+interrupt included) and `_report()`. `_Run.label()` and `_Run.prefix()` are
+how a message names its package -- in a workspace only -- so that choice is
+made in one place.
 
 `RunOptions` is built once in `run()` straight from the parsed arguments;
 `_workspace_request()` adds only what is workspace-scoped.
