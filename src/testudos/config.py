@@ -4,6 +4,7 @@ This module handles loading and validating configuration from pyproject.toml.
 Configuration can be specified in [tool.testudos] section.
 """
 
+import copy
 import re
 import tomllib
 from collections.abc import Mapping
@@ -504,12 +505,36 @@ def workspace_table(table: object) -> dict[str, list[str]]:
 _NOT_INHERITED = frozenset({"workspace", "changed-since"})
 
 
-def _read_toml(path: Path) -> dict[str, Any]:
+# Each TOML file read_toml() has parsed, with the (inode, mtime, size) it was
+# parsed at. Every package in a workspace looks up the root's pyproject.toml,
+# and planning any member of a uv workspace reads every member's, so a run
+# would otherwise parse the same few files once per package.
+_TOML: dict[Path, tuple[tuple[int, int, int], dict[str, Any]]] = {}
+
+
+def read_toml(path: Path) -> dict[str, Any]:
+    """A TOML file's contents, or ``{}`` when it is missing or will not parse.
+
+    Parsed once per version of the file: a changed modification time or size
+    reads it again, and so does a new inode, which is what an editor that
+    saves by replacing the file leaves. The table is shared between callers,
+    so it must not be modified.
+    """
+    try:
+        stat = path.stat()
+    except OSError:
+        return {}
+    signature = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+    cached = _TOML.get(path)
+    if cached is not None and cached[0] == signature:
+        return cached[1]
     try:
         with open(path, "rb") as f:
-            return tomllib.load(f)
+            data = tomllib.load(f)
     except (OSError, tomllib.TOMLDecodeError):
-        return {}
+        data = {}
+    _TOML[path] = (signature, data)
+    return data
 
 
 def declares_workspace(pyproject: dict[str, Any]) -> bool:
@@ -533,7 +558,7 @@ def find_workspace_root(package_dir: Path) -> Path | None:
     """
     for directory in package_dir.resolve().parents:
         candidate = directory / "pyproject.toml"
-        if candidate.is_file() and declares_workspace(_read_toml(candidate)):
+        if candidate.is_file() and declares_workspace(read_toml(candidate)):
             return directory
     return None
 
@@ -685,15 +710,16 @@ class TestudosConfig:
 
         # A workspace root's settings are its members' defaults; a key the
         # member sets replaces the root's outright, lists included. The
-        # root's own warnings are reported when it is loaded as itself.
+        # root's own warnings are reported when it is loaded as itself. Its
+        # values are copied: the table is read_toml()'s, shared by every member.
         inherited_from: Path | None = None
         inherited_keys: list[str] = []
         root = find_workspace_root(path.parent)
         if root is not None:
             root_path = root / "pyproject.toml"
             root_config = {
-                k: v
-                for k, v in _testudos_table(_read_toml(root_path), root_path).items()
+                k: copy.deepcopy(v)
+                for k, v in _testudos_table(read_toml(root_path), root_path).items()
                 if k not in _NOT_INHERITED
             }
             if validate and root_config:

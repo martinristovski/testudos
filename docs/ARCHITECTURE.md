@@ -74,7 +74,7 @@ ones that worked.
 
 Every document -- run, workspace, dry run, error -- carries `generated_by`:
 the testudos and uv versions (`tools.testudos_version()`, `tools.uv_version()`,
-the latter asked once per process), and the GitHub step summary's headline
+each read once per process), and the GitHub step summary's headline
 says the same. `testudos --version` prints both. An organisation bumping
 testudos across many repositories reads results side by side, and a result is
 only comparable with the tools that produced it.
@@ -777,6 +777,16 @@ A package inherits the `[tool.testudos]` of the nearest directory above it whose
 keys replace the root's, and `workspace` and `changed-since` are not inherited.
 The declaration is required so an unrelated parent cannot reach in (#257).
 
+Planning reads the same few files for every package: each one looks up the
+root's settings, and each uv workspace member's plan joins every member's
+`requires-python`. `config.read_toml()` parses a file once per version of it
+-- its inode, modification time and size -- and `plan._uv_workspace_of()`
+globs a uv workspace's members and joins their `requires-python` once per
+version of the root's `pyproject.toml`, so planning N members reads N files
+rather than N². A member added, removed or edited with the root left alone is
+seen by the next process: the CLI is one run per process, and the test suite
+clears these caches before every test.
+
 The root is included when its own `pyproject.toml` declares a
 package -- a `[project]` or `[tool.poetry]` table -- and skipped when it
 holds only tool configuration with the real packages underneath: a
@@ -995,6 +1005,7 @@ shipping.
 | 2026-11 | No options that only pass a value through to uv | `default-index`, `index`, `find-links`, `no-index`, `index-strategy`, `exclude-newer` and `python-preference` copied uv's configuration through the CLI, variables, config, plan and every host coverage call; that parallel path missed the host's coverage, and a bare-URL `--index` could not name an index for `UV_INDEX_<NAME>_*` credentials. Every uv testudos starts inherits the environment and runs in the package's directory, so uv's own settings reach all of them. The removed keys and variables are errors naming uv's spelling, not ignored, since ignoring one could send installs to PyPI or drop a cutoff. An index URL now comes through `UV_DEFAULT_INDEX` / `UV_INDEX`, where the suite would read its credentials, so the offline test phase takes the userinfo out of those variables' URLs: uv keys its index cache on the URL without it (uv 0.4.27 to 0.13.4 alike), and the setup's offline check runs the same way. |
 | 2026-11 | A missed deadline exits 1 | A run whose `--deadline` kept versions from starting fell through to 3, "could not run, retry", because those versions are skipped, not failed; a retry overruns the same way, and a version the deadline stopped mid-run was already a failure. `TestResult.deadline_reached` marks both, and `TestResult.failed` holds the rule: such a skip fails the run unless the version is allowed to fail, and is counted as a failure, not a skip, so the counts agree with the exit code. The versions not started are one annotation for the whole run, inside GitHub's ten-error limit, and a failure in the JUnit fallback report. |
 | 2026-11 | What coverage measures follows the project's coverage config, as coverage reads it | testudos always passed `--source`, which overrides the project's `[run] source`, so it measured different files and a different percentage from the project's own `coverage run`. The rcfile writer already runs coverage's own reader once per run, so the choice is made there: testudos' own source replaces the project's `source`, `source_pkgs`, `source_dirs` and `include`; else the project's choice stands as coverage read it; else the detected layout. Reading the files a second time with tomllib/configparser diverged from coverage (which file counts, list syntax, variables, older coverage versions) and could not keep `source_pkgs` apart from `source`. The command carries no `--source`, so the dry run cannot differ from the run on it; only testudos' own source is checked for existence, since a project's stale entry is a warning in coverage. |
+| 2026-11 | pyproject.toml files are read once per version, and a uv workspace once per root | Every member's plan joined the workspace's requires-python by globbing and parsing every member, so planning N packages parsed N² files (7 s at 400 members, twice per run). Parses are keyed on inode, mtime and size like the lockfile's; a workspace on its root's parsed table, so a member changed with the root left alone is seen by the next process: checking every member on every plan would be N² stats again. |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---

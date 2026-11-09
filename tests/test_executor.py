@@ -2169,6 +2169,56 @@ class TestTheLockIsReadOncePerVersion:
         assert locked_names(tmp_path) == frozenset()
 
 
+class TestAUvWorkspaceIsReadOncePerVersion:
+    """Every member's plan joins the whole workspace's requires-python, so the
+    members are globbed and read once for all of them, and again when the
+    root's pyproject.toml changes."""
+
+    @staticmethod
+    def _workspace(root, count):
+        root.joinpath("pyproject.toml").write_text(
+            '[tool.uv.workspace]\nmembers = ["packages/*"]\n'
+        )
+        members = []
+        for i in range(count):
+            member = root / "packages" / f"p{i}"
+            member.mkdir(parents=True)
+            member.joinpath("pyproject.toml").write_text(
+                f'[project]\nname = "p{i}"\nrequires-python = ">=3.{11 + i % 3}"\n'
+            )
+            members.append(member)
+        return members
+
+    def test_planning_every_member_parses_each_pyproject_once(self, tmp_path):
+        import tomllib
+        from collections import Counter
+
+        members = self._workspace(tmp_path, 30)
+
+        with patch("testudos.config.tomllib.load", wraps=tomllib.load) as load:
+            plans = [
+                RunPlan.from_options(["3.12"], member, TestudosConfig(), RunOptions())
+                for member in members
+            ]
+
+        parsed = Counter(Path(c.args[0].name).resolve() for c in load.call_args_list)
+        expected = [tmp_path, *members]
+        assert parsed == {(d / "pyproject.toml").resolve(): 1 for d in expected}
+        assert {plan.requires_python for plan in plans} == {">=3.11,>=3.12,>=3.13"}
+
+    def test_a_changed_root_is_read_again(self, tmp_path):
+        members = self._workspace(tmp_path, 3)
+        first = RunPlan.from_options(["3.12"], members[0], TestudosConfig(), RunOptions())
+
+        tmp_path.joinpath("pyproject.toml").write_text(
+            '[tool.uv.workspace]\nmembers = ["packages/*"]\nexclude = ["packages/p2"]\n'
+        )
+        second = RunPlan.from_options(["3.12"], members[0], TestudosConfig(), RunOptions())
+
+        assert first.requires_python == ">=3.11,>=3.12,>=3.13"
+        assert second.requires_python == ">=3.11,>=3.12"
+
+
 class TestCredentialsAreNeverRendered:
     """A URL's credentials stay out of every rendering (#252)."""
 

@@ -14,6 +14,7 @@ Security note:
 
 from __future__ import annotations
 
+import functools
 import re
 import shlex
 import tomllib
@@ -29,6 +30,7 @@ from testudos.config import (
     TestudosConfig,
     find_workspace_root,
     is_valid_dependency_name,
+    read_toml,
 )
 from testudos.coverage import (
     coverage_version,
@@ -146,6 +148,9 @@ _CYCLE_REQUEST = re.compile(r"(\d+)\.(\d+)")
 _PATCH_RELEASES = 40
 
 
+# Cached: every plan asks once per version for each command it renders, and
+# every member of a uv workspace asks with the same requires-python.
+@functools.cache
 def python_request(version: str, requires_python: str | None) -> str:
     """What ``--python`` asks uv for when testing ``version``.
 
@@ -178,14 +183,6 @@ def python_request(version: str, requires_python: str | None) -> str:
     return f"{specifier},=={major}.{minor}.*"
 
 
-def _toml(path: Path) -> dict[str, object]:
-    try:
-        with open(path, "rb") as f:
-            return tomllib.load(f)
-    except (OSError, tomllib.TOMLDecodeError):
-        return {}
-
-
 def _requires_python(pyproject: dict[str, object]) -> str | None:
     project = pyproject.get("project")
     value = project.get("requires-python") if isinstance(project, dict) else None
@@ -214,25 +211,66 @@ def _glob_dirs(root: Path, patterns: object) -> set[Path]:
     return found
 
 
-def _uv_workspace_members(working_dir: Path) -> list[Path] | None:
-    """The uv workspace a project belongs to, as its members' directories.
+@dataclass(frozen=True, eq=False)
+class _UvWorkspace:
+    """A uv workspace's members, and the ``requires-python`` they join to.
+
+    Attributes:
+        root_pyproject: The root's pyproject.toml, as :func:`read_toml`
+            returned it when this was computed
+        members: The members' directories, the root's included
+        requires_python: Every member's ``requires-python``, joined
+    """
+
+    root_pyproject: dict[str, object]
+    members: frozenset[Path]
+    requires_python: str | None
+
+
+# Each uv workspace, by root. Every member's plan asks for its workspace, and
+# working one out globs the members and reads each one's pyproject.toml, so
+# planning N members would read N * N files. read_toml() returns a new table
+# when the root's pyproject.toml changes, and that recomputes the entry; a
+# member added, removed or edited with the root left alone is seen by the next
+# process.
+_UV_WORKSPACES: dict[Path, _UvWorkspace] = {}
+
+
+def _joined_requires_python(directories: list[Path]) -> str | None:
+    """The projects' ``requires-python``, joined with commas, which intersects them.
+
+    A missing or malformed one is left out.
+    """
+    found = (_requires_python(read_toml(d / "pyproject.toml")) for d in directories)
+    return ",".join(dict.fromkeys(spec for spec in found if spec)) or None
+
+
+def _uv_workspace_of(working_dir: Path) -> _UvWorkspace | None:
+    """The uv workspace a project belongs to, or None for one in no uv workspace.
 
     The nearest directory at or above the project whose pyproject.toml has
     ``[tool.uv.workspace]``, when the project is that root or one of its
-    members. None for a project in no uv workspace.
+    members.
     """
     working_dir = working_dir.resolve()
     for root in (working_dir, *working_dir.parents):
-        workspace = _uv_workspace(_toml(root / "pyproject.toml"))
-        if workspace is None:
+        pyproject = read_toml(root / "pyproject.toml")
+        table = _uv_workspace(pyproject)
+        if table is None:
             continue
-        members = {
-            d
-            for d in _glob_dirs(root, workspace.get("members"))
-            if (d / "pyproject.toml").is_file()
-        }
-        members = (members - _glob_dirs(root, workspace.get("exclude"))) | {root}
-        return sorted(members) if working_dir in members else None
+        workspace = _UV_WORKSPACES.get(root)
+        if workspace is None or workspace.root_pyproject is not pyproject:
+            members = {
+                d
+                for d in _glob_dirs(root, table.get("members"))
+                if (d / "pyproject.toml").is_file()
+            }
+            members = (members - _glob_dirs(root, table.get("exclude"))) | {root}
+            workspace = _UvWorkspace(
+                pyproject, frozenset(members), _joined_requires_python(sorted(members))
+            )
+            _UV_WORKSPACES[root] = workspace
+        return workspace if working_dir in workspace.members else None
     return None
 
 
@@ -248,10 +286,10 @@ def project_requires_python(working_dir: Path) -> str | None:
 
     Never raises.
     """
-    members = _uv_workspace_members(working_dir) or [working_dir]
-    found = [_requires_python(_toml(member / "pyproject.toml")) for member in members]
-    specifiers = list(dict.fromkeys(spec for spec in found if spec))
-    return ",".join(specifiers) or None
+    workspace = _uv_workspace_of(working_dir)
+    if workspace is None:
+        return _joined_requires_python([working_dir])
+    return workspace.requires_python
 
 
 def validate_test_command(command: str) -> list[str]:

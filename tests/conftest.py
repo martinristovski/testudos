@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 
+from testudos import config as testudos_config
 from testudos import coverage, github, plan, tools, versions
 from testudos.versions import CacheConfig, cache_config_context
 
@@ -187,14 +188,21 @@ def local_coverage(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(coverage, "coverage_python", lambda: [sys.executable, "-I"])
 
 
+def _clear_file_caches() -> None:
+    plan._LOCK_NAMES.clear()
+    plan._UV_WORKSPACES.clear()
+    testudos_config._TOML.clear()
+
+
 @pytest.fixture(autouse=True)
-def fresh_lock_cache() -> Iterator[None]:
-    """Each test reads lockfiles afresh: the cache is per process, and a test
-    that rewrites a lock within one mtime tick at the same size would
-    otherwise see the last test's answer."""
-    plan._LOCK_NAMES.clear()
+def fresh_file_caches() -> Iterator[None]:
+    """Each test reads lockfiles, pyproject.toml files and uv workspaces
+    afresh: the caches are per process, and a test that rewrites a file
+    within one mtime tick at the same size, or adds a workspace member,
+    would otherwise see the last test's answer."""
+    _clear_file_caches()
     yield
-    plan._LOCK_NAMES.clear()
+    _clear_file_caches()
 
 
 # What the stubbed `uv --version` reports in documents and the step summary.

@@ -618,6 +618,47 @@ class TestWorkspaceVersionPolicy:
                 assert "strict-versions" in (runner.get_package_error(pkg.display_name) or "")
 
 
+class TestPlanningAWorkspaceReadsEachFileABoundedNumberOfTimes:
+    """Every member inherits the root's settings and joins every member's
+    requires-python, so a per-member reading of the workspace made planning
+    N packages parse N * N files."""
+
+    @staticmethod
+    def _most_parses_of_one_file(root: Path, count: int) -> int:
+        import tomllib
+        from collections import Counter
+
+        root.mkdir()
+        root.joinpath("pyproject.toml").write_text(
+            '[tool.uv.workspace]\nmembers = ["packages/*"]\n[tool.testudos]\ntest-args = ["-v"]\n'
+        )
+        members = []
+        for i in range(count):
+            member = root / "packages" / f"p{i}"
+            member.mkdir(parents=True)
+            member.joinpath("pyproject.toml").write_text(
+                f'[project]\nname = "p{i}"\nrequires-python = ">=3.11"\n'
+            )
+            members.append(member)
+
+        with patch("tomllib.load", wraps=tomllib.load) as load:
+            runner = MultiPackageRunner(
+                config=WorkspaceConfig.from_paths(members), explicit_versions=["3.12"]
+            )
+            for pkg in runner.packages:
+                package_runner = runner.get_package_runner(pkg.display_name)
+                assert package_runner is not None
+                package_runner.plan(RunOptions())
+
+        return max(Counter(c.args[0].name for c in load.call_args_list).values())
+
+    def test_it_does_not_grow_with_the_workspace(self, tmp_path: Path) -> None:
+        small = self._most_parses_of_one_file(tmp_path / "small", 3)
+        large = self._most_parses_of_one_file(tmp_path / "large", 12)
+
+        assert large == small
+
+
 class TestARunnerThatCannotBeBuiltIsThatPackagesError:
     """Construction failures are recorded like config failures (#216).
 
