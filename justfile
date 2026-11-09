@@ -1,5 +1,5 @@
-# Run all CI checks (lint, type-check, test, network-test, dogfood, check-version)
-ci: install lint type-check test network-test dogfood check-version
+# Run all CI checks (lint, type-check, test, network-test, dogfood, check-changelog)
+ci: install lint type-check test network-test dogfood check-changelog
 
 # Run linting checks (ruff check + format check)
 lint:
@@ -39,9 +39,13 @@ fix:
     uv run ruff check --fix src tests
     uv run ruff format src tests
 
-# Check version bump and changelog entry
-check-version:
-    uv run scripts/check_version_bump.py
+# Check the CHANGELOG: an entry under [Unreleased], or a release's notes filed
+check-changelog:
+    uv run scripts/check_changelog.py
+
+# Cut a release: file [Unreleased] under VERSION and bump to it (then open a PR)
+release version:
+    uv run python scripts/release.py {{version}}
 
 # Record the stable surface after adding to it (docs/STABILITY.md)
 stable-surface:

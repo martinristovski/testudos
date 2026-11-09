@@ -55,6 +55,25 @@ jobs:
             echo "Tag v${{ steps.version.outputs.version }} does not exist"
           fi
 
+      # A release PR files every waiting entry under its version, and its CI
+      # checks that. A change merged after that CI ran adds to [Unreleased]
+      # again without conflicting, and its code would ship with its note left
+      # behind. Refused here rather than tagged.
+      - name: Check every change has its note in the release
+        if: steps.check_tag.outputs.exists == 'false'
+        run: |
+          python3 - <<'EOF'
+          import sys
+          sys.path.insert(0, "scripts")
+          from release import unreleased
+          if unreleased(open("CHANGELOG.md").read()):
+              sys.exit(
+                  "::error::CHANGELOG.md has entries under [Unreleased]: a change merged "
+                  "after the release PR's checks ran. Not tagged. Cut the release again "
+                  "(just release with the next version) so its notes include them."
+              )
+          EOF
+
       - name: Create tag and release
         if: steps.check_tag.outputs.exists == 'false'
         env:

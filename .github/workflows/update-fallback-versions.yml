@@ -6,8 +6,9 @@
 # (3.15 on 2026-10-09), and the oldest reaches end of life during October
 # (3.10 on 2026-10-01, 3.11 due 2027-10-31).
 # scripts/update_fallback_versions.py works out the list through testudos
-# itself, writes it and the release bookkeeping, and fails rather than write a
-# list that did not come from the API. This job turns its edit into a PR.
+# itself, writes it and an entry under [Unreleased] in CHANGELOG.md, and fails
+# rather than write a list that did not come from the API. This job turns its
+# edit into a PR; cut a release after merging it, so the list ships.
 #
 # Runs on 31 October, once both of those have happened, and on demand. A
 # cycle reaches end of life on its EOL date itself, so an EOL of 31 October is
@@ -68,7 +69,6 @@ jobs:
           VERSIONS: ${{ steps.update.outputs.versions }}
           ADDED: ${{ steps.update.outputs.added }}
           REMOVED: ${{ steps.update.outputs.removed }}
-          VERSION: ${{ steps.update.outputs.version }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -87,7 +87,9 @@ jobs:
               "- **Fallback versions:** $VERSIONS" \
               "- **Added:** $ADDED" \
               "- **Removed:** $REMOVED" \
-              "- **Version:** $VERSION" \
+              "" \
+              "It is recorded under \`## [Unreleased]\`; cut a release once it is" \
+              "merged (\`just release X.Y.Z\`), so the new list reaches users." \
               "" \
               "Opened by the \`update-fallback-versions\` workflow, which runs every" \
               "31 October. CI is dispatched on this branch rather than triggered by the" \

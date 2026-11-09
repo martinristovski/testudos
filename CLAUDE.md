@@ -27,7 +27,8 @@
 Use `just` for all development tasks:
 
 ```bash
-just ci              # Full CI: lint, type-check, test, network-test, dogfood, check-version
+just ci              # Full CI: lint, type-check, test, network-test, dogfood, check-changelog
+just release X.Y.Z   # Prepare a release PR: file [Unreleased] under X.Y.Z, bump to it
 just lint            # ruff check + format check
 just type-check      # mypy src/
 just test            # pytest with coverage
@@ -213,8 +214,13 @@ group (uv's default). Anything else the suite needs comes from `test-groups` /
 
 ## CI/CD
 
-- **Version Check:** PRs must bump version in pyproject.toml and update CHANGELOG.md,
-  except one that changes only `uv.lock` (Dependabot's weekly lock update)
+- **Changelog check:** a PR adds its entry under `## [Unreleased]` in
+  CHANGELOG.md and leaves the version alone -- except one that changes only
+  `uv.lock` (Dependabot's weekly lock update), which needs nothing
+- **Releases are batched:** merging a change publishes nothing. A release is a
+  PR made by `just release X.Y.Z` (version in pyproject.toml and uv.lock, and
+  `[Unreleased]` filed under `[X.Y.Z]`); merging it tags and publishes, since
+  `release.yml` releases any version that has no tag yet
 - **Test Matrix:** the suite runs on 3.11 with an 80% coverage gate, as a step
   of the Checks job; dogfood covers every version endoflife.date supports that
   `requires-python` admits

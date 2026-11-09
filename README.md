@@ -736,8 +736,8 @@ What each line buys, and the rest of the baseline:
 
 Whatever the CI system:
 
-- **Pin testudos** (`uvx testudos@<version>`): every change merged here is
-  published, so an unpinned install changes under you. A release that changes
+- **Pin testudos** (`uvx testudos@<version>`): an unpinned install changes
+  under you with each release. A release that changes
   or removes anything [docs/STABILITY.md](docs/STABILITY.md) calls stable says
   so under `### Breaking` in the CHANGELOG, with no deprecation period before
   it, so have automated bumps hold back a release with that section for a
@@ -995,7 +995,7 @@ git clone https://github.com/martinristovski/testudos.git
 cd testudos
 uv sync --extra dev
 
-just ci            # lint, type-check, test, network tests, dogfood, version check
+just ci            # lint, type-check, test, network tests, dogfood, changelog check
 just test          # pytest with coverage
 just fix           # auto-fix lint and formatting
 just dogfood       # run testudos on itself

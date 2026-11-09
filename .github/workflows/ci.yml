@@ -37,8 +37,8 @@ on:
 
 # Every job runs the pull request's code -- the suite, and testudos on itself --
 # so the token it could read is read-only, and checkout does not leave it in
-# .git/config. The version check reads origin/main, which checkout has already
-# fetched.
+# .git/config. The CHANGELOG check reads origin/main, which checkout has
+# already fetched.
 permissions:
   contents: read
 
@@ -49,7 +49,7 @@ concurrency:
 
 jobs:
   # Lint, type-check, the suite with its coverage gate, the network tests, the
-  # vulnerability scan and the version check: one job, so checkout, uv and
+  # vulnerability scan and the CHANGELOG check: one job, so checkout, uv and
   # `uv sync` are paid once. They stay separate *steps*, which is what makes a
   # failure name its own cause, and a lint failure still stops before the
   # suite runs.
@@ -61,8 +61,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The version check diffs against origin/main. It costs a second on
-          # a repo this size.
+          # The CHANGELOG check compares with where the branch left
+          # origin/main. It costs a second on a repo this size.
           fetch-depth: 0
           persist-credentials: false
 
@@ -125,9 +125,9 @@ jobs:
       # dispatched run on a branch: a missing changelog entry is a policy
       # gate, and seeing it before the lint and type errors above would bury
       # them.
-      - name: Check version bump
+      - name: Check the CHANGELOG
         if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
-        run: uv run scripts/check_version_bump.py
+        run: uv run scripts/check_changelog.py
 
   dogfood:
     name: Self-Test (Dogfooding)
