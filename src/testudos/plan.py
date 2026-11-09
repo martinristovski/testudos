@@ -25,7 +25,6 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 
 from testudos.config import (
-    PYTHON_PREFERENCES,
     RESOLUTIONS,
     TestudosConfig,
     find_workspace_root,
@@ -64,12 +63,6 @@ def _names_a_file(program: str) -> bool:
     """
     return "/" in program or "\\" in program
 
-
-# Values that become part of a `uv` flag rather than being passed through to
-# the test command: index URLs and --find-links paths. A malformed one produces
-# a confusing uv failure, so they are still checked. Test arguments are not —
-# see validate_test_command for why.
-DANGEROUS_ARG_PATTERN = re.compile(r"[`$]|\$\(|;\s*[a-zA-Z]|&&|\|\|")
 
 # The userinfo of a URL: `https://user:token@host`, `git+https://token@host`.
 # A slash before the `@` means it is in the path (`repo.git@main`), not here.
@@ -489,86 +482,6 @@ def validate_dependency_name(name: str, kind: str) -> str:
     return name
 
 
-def validate_exclude_newer(value: str) -> str:
-    """Validate an ``--exclude-newer`` value.
-
-    uv accepts a date or a timestamp, and parses it itself; what is caught
-    here is a value it would read as one of its own options.
-
-    Raises:
-        CommandValidationError: If the value is empty or starts with ``-``
-    """
-    value = value.strip()
-    if not value or value.startswith("-"):
-        raise CommandValidationError(
-            f"Invalid --exclude-newer value: '{value}'. Expected a date like 2026-10-01."
-        )
-    return value
-
-
-def validate_index_url(url: str) -> str:
-    """Validate a package index URL.
-
-    Args:
-        url: URL string to validate
-
-    Returns:
-        The validated URL
-
-    Raises:
-        CommandValidationError: If the URL is invalid
-    """
-    if not url.startswith(("http://", "https://")):
-        raise CommandValidationError(
-            f"Index URL must start with http:// or https://, got: {redact_credentials(url)}"
-        )
-    if DANGEROUS_ARG_PATTERN.search(url):
-        raise CommandValidationError(
-            f"Index URL contains potentially dangerous characters: {redact_credentials(url)}"
-        )
-    return url
-
-
-def validate_find_links(path: str) -> str:
-    """Validate a find-links path or URL.
-
-    Args:
-        path: Path or URL string to validate
-
-    Returns:
-        The validated path/URL
-
-    Raises:
-        CommandValidationError: If the path contains dangerous patterns
-    """
-    if DANGEROUS_ARG_PATTERN.search(path):
-        raise CommandValidationError(
-            f"Find-links path contains potentially dangerous characters: {redact_credentials(path)}"
-        )
-    return path
-
-
-def validate_index_strategy(strategy: str) -> str:
-    """Validate an index strategy.
-
-    Args:
-        strategy: Strategy string to validate
-
-    Returns:
-        The validated strategy
-
-    Raises:
-        CommandValidationError: If the strategy is not valid
-    """
-    valid_strategies = {"first-index", "unsafe-first-match", "unsafe-best-match"}
-    if strategy not in valid_strategies:
-        raise CommandValidationError(
-            f"Invalid index-strategy: '{strategy}'. "
-            f"Valid strategies are: {', '.join(sorted(valid_strategies))}"
-        )
-    return strategy
-
-
 @dataclass
 class RunOptions:
     """Options for a test run.
@@ -606,15 +519,6 @@ class RunOptions:
             the configuration says
         frozen: Use uv.lock without checking it, or None to take whatever the
             configuration says
-        exclude_newer: Ignore packages released after this date
-        python_preference: Which interpreters uv may use (``only-managed``,
-            ``managed``, ``system``, ``only-system``)
-        default_index: URL of the default package index (replaces PyPI)
-        index: List of additional package index URLs
-        find_links: List of local/remote directories for packages
-        no_index: Whether to disable registry indexes, or None to take
-            whatever the configuration says
-        index_strategy: Strategy for resolving across multiple indexes
         capture_output: Capture stdout/stderr instead of streaming to the
             terminal (sequential mode only; parallel mode always captures)
         setup: Whether to run the setup phase before each version's tests,
@@ -654,13 +558,6 @@ class RunOptions:
     extras: list[str] | None = None
     locked: bool | None = None
     frozen: bool | None = None
-    exclude_newer: str | None = None
-    python_preference: str | None = None
-    default_index: str | None = None
-    index: list[str] | None = None
-    find_links: list[str] | None = None
-    no_index: bool | None = None
-    index_strategy: str | None = None
     capture_output: bool = False
     setup: bool | None = None
     setup_timeout: float | None = None
@@ -796,8 +693,6 @@ class RunPlan:
         extras: Optional-dependency extras to install
         locked: Fail when uv.lock is out of date
         frozen: Use uv.lock without checking it
-        exclude_newer: Ignore packages released after this date
-        python_preference: Which interpreters uv may use for ``--python``
         working_dir: Working directory for test execution
         parallel: Whether tests will run in parallel
         max_jobs: Maximum parallel jobs (None = one per version)
@@ -809,11 +704,6 @@ class RunPlan:
         fail_fast: Stop after the first failing version (sequential modes only)
         coverage: Whether coverage collection is enabled
         coverage_source: Source directories for coverage
-        default_index: URL of the default package index (replaces PyPI)
-        index: List of additional package index URLs
-        find_links: List of local/remote directories for packages
-        no_index: Whether to disable registry indexes
-        index_strategy: Strategy for resolving across multiple indexes
         setup: Whether each version first runs the setup phase: the same
             ``uv run`` with a probe instead of the suite, which installs the
             interpreter and environment and reports the exact interpreter.
@@ -853,8 +743,6 @@ class RunPlan:
     extras: list[str] = field(default_factory=list)
     locked: bool = False
     frozen: bool = False
-    exclude_newer: str | None = None
-    python_preference: str | None = None
     working_dir: Path = Path(".")
     parallel: bool = False
     max_jobs: int | None = None
@@ -863,11 +751,6 @@ class RunPlan:
     fail_fast: bool = True
     coverage: bool = False
     coverage_source: list[str] | None = None
-    default_index: str | None = None
-    index: list[str] | None = None
-    find_links: list[str] | None = None
-    no_index: bool = False
-    index_strategy: str | None = None
     setup: bool = False
     setup_timeout: float | None = None
     junit_dir: Path | None = None
@@ -896,26 +779,14 @@ class RunPlan:
         # it to an absolute path once, here.
         self.working_dir = self.working_dir.resolve()
         self.command_args = [build_test_command(self, version) for version in self.versions]
-        # Renderings, for display and the JSON payload: an index URL with
-        # credentials in it is redacted here, and only here; the argv is not.
+        # Renderings, for display and the JSON payload: a URL with credentials
+        # in it is redacted here, and only here; the argv is not.
         self.commands = [redact_credentials(shlex.join(args)) for args in self.command_args]
         if self.setup:
             self.setup_commands = [
                 redact_credentials(shlex.join(build_setup_command(self, version)))
                 for version in self.versions
             ]
-
-    @property
-    def host_uv_options(self) -> list[str]:
-        """The index and ``exclude-newer`` options of every uv command this run makes."""
-        return uv_index_options(
-            exclude_newer=self.exclude_newer,
-            no_index=self.no_index,
-            default_index=self.default_index,
-            index=self.index,
-            find_links=self.find_links,
-            index_strategy=self.index_strategy,
-        )
 
     def setup_command_for(self, version: str) -> list[str]:
         """Return the setup argv for one Python version."""
@@ -1074,8 +945,6 @@ class RunPlan:
             resolution=resolution,
             no_sources=no_sources,
             editable=resolve_flag(options.editable, config.editable),
-            exclude_newer=options.exclude_newer or config.exclude_newer,
-            python_preference=options.python_preference or config.python_preference,
             working_dir=working_dir,
             parallel=resolve_flag(options.parallel, config.parallel),
             max_jobs=options.max_jobs if options.max_jobs is not None else config.max_jobs,
@@ -1086,11 +955,6 @@ class RunPlan:
             fail_fast=options.fail_fast,
             coverage=resolve_flag(options.coverage, config.coverage),
             coverage_source=_copy_list(options.coverage_source or config.coverage_source),
-            default_index=options.default_index or config.default_index,
-            index=_copy_list(options.index or config.index),
-            find_links=_copy_list(options.find_links or config.find_links),
-            no_index=resolve_flag(options.no_index, config.no_index),
-            index_strategy=options.index_strategy or config.index_strategy,
             setup=resolve_flag(options.setup, config.setup),
             setup_timeout=options.setup_timeout or config.setup_timeout or DEFAULT_SETUP_TIMEOUT,
             junit_dir=_junit_dir(options.junit_xml or config.junit_xml),
@@ -1180,64 +1044,18 @@ def allowed_failures(
     return allowed
 
 
-def uv_index_options(
-    *,
-    exclude_newer: str | None = None,
-    no_index: bool = False,
-    default_index: str | None = None,
-    index: list[str] | None = None,
-    find_links: list[str] | None = None,
-    index_strategy: str | None = None,
-) -> list[str]:
-    """The uv options that say where packages come from, and how new they may be.
-
-    Every uv command a run makes takes these -- each test environment, and
-    the coverage testudos runs on the host to read the project's
-    configuration, combine and report -- so a private index or an
-    ``exclude-newer`` reaches all of them, not only the environments.
-
-    Raises:
-        CommandValidationError: If any value fails validation
-    """
-    options: list[str] = []
-    if exclude_newer:
-        options.extend(["--exclude-newer", validate_exclude_newer(exclude_newer)])
-    if no_index:
-        options.append("--no-index")
-    if default_index:
-        options.extend(["--default-index", validate_index_url(default_index)])
-    for url in index or []:
-        options.extend(["--index", validate_index_url(url)])
-    for location in find_links or []:
-        options.extend(["--find-links", validate_find_links(location)])
-    if index_strategy:
-        options.extend(["--index-strategy", validate_index_strategy(index_strategy)])
-    return options
-
-
-def config_uv_options(config: TestudosConfig) -> list[str]:
-    """:func:`uv_index_options` from a package's configuration alone.
-
-    For the ``coverage`` subcommands, which have no run to take them from.
-    """
-    return uv_index_options(
-        exclude_newer=config.exclude_newer,
-        no_index=bool(config.no_index),
-        default_index=config.default_index,
-        index=config.index,
-        find_links=config.find_links,
-        index_strategy=config.index_strategy,
-    )
-
-
 def _environment_command(
     plan: RunPlan, version: str, *, offline: bool = False
 ) -> tuple[list[str], list[str]]:
     """The ``uv run`` that builds one version's environment, up to the command.
 
-    Everything that decides what the environment holds -- the interpreter,
-    the lockfile, groups, extras, indexes, ``--with`` packages -- and where it
-    runs. :func:`build_test_command` appends the test command to it, and
+    Everything testudos decides about what the environment holds -- the
+    interpreter, the lockfile, groups, extras, ``--with`` packages -- and
+    where it runs. Where packages come from, how new they may be and which
+    interpreter satisfies ``--python`` are uv's own configuration, which it
+    reads from the environment and the project.
+
+    :func:`build_test_command` appends the test command to it, and
     :func:`build_setup_command` a probe, so the setup phase builds exactly the
     environment the tests then run in.
 
@@ -1269,17 +1087,6 @@ def _environment_command(
         *(["--offline"] if offline else []),
         f"--python={python_request(validated_version, plan.requires_python)}",
     ]
-
-    # Which interpreter satisfies --python. By default uv takes a system
-    # Python of the right minor version if one is installed, so the patch
-    # release tested -- 3.12.3 or 3.12.11 -- depends on the runner image.
-    if plan.python_preference:
-        if plan.python_preference not in PYTHON_PREFERENCES:
-            raise CommandValidationError(
-                f"Invalid python-preference: '{plan.python_preference}'. "
-                f"Valid values are: {', '.join(sorted(PYTHON_PREFERENCES))}"
-            )
-        cmd.extend(["--python-preference", plan.python_preference])
 
     # The lockfile and what to install from it. Groups and extras come from
     # uv.lock, pinned; --with packages below do not.
@@ -1314,8 +1121,6 @@ def _environment_command(
         cmd.extend(["--group", validate_dependency_name(group, "group")])
     for extra in plan.extras:
         cmd.extend(["--extra", validate_dependency_name(extra, "extra")])
-    # Where packages come from, and how new they may be.
-    cmd.extend(plan.host_uv_options)
 
     # Ensure the test command is installed in the isolated environment.
     # Without --with, uv may use a globally installed tool (e.g., pytest from uv tool)

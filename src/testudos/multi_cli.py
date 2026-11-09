@@ -737,7 +737,6 @@ def _report_coverage(report: _Report) -> None:
                 "defaults plus subprocess measurement: its plugins, concurrency and "
                 "other [run] settings were not applied"
             )
-        package_plan = run.planned.get(pkg_name)
         coverage_result = handle_coverage_reporting(
             pkg_result.package.path,
             # Only the versions that ran: a fail-fast skip measured nothing.
@@ -746,7 +745,6 @@ def _report_coverage(report: _Report) -> None:
             settings.fail_under,
             settings.combine,
             quiet=run.stdout_json,
-            uv_options=package_plan.host_uv_options if package_plan is not None else (),
             deadline_at=report.options.deadline_at,
         )
         report.coverage[pkg_name] = coverage_result
@@ -1170,8 +1168,8 @@ def _display_multi_package_dry_run(
     ui.console.print("")
 
     # Per-package details. The commands matter most here: per-package
-    # configuration -- a differing test-command, test-dependencies or index
-    # setting -- is exactly what a workspace dry-run is for, and it is
+    # configuration -- a differing test-command, test-dependencies or
+    # resolution -- is exactly what a workspace dry-run is for, and it is
     # invisible in the settings above. The JSON rendering carries them too.
     for pkg in packages:
         plan, error = plans[pkg.display_name]

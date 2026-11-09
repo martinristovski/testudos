@@ -115,9 +115,9 @@ lists them as `unpinned_dependencies`, and `--dry-run` as "Unpinned --with". A
 package `uv.lock` pins is not counted: the environment already has it at its
 locked version. `--require-pinned` (`require-pinned = true`,
 `TESTUDOS_REQUIRE_PINNED=1`) refuses to run with any, exit 4. Prefer a
-group or an extra; otherwise pin them, or pass `--exclude-newer 2026-10-01`
-(config `exclude-newer`) so resolution ignores anything released after that
-date. The same applies to a project with no `uv.lock` -- a Poetry or setuptools
+group or an extra; otherwise pin them, or set uv's own `exclude-newer`
+(`exclude-newer = "2026-10-01"` in `[tool.uv]`, or `UV_EXCLUDE_NEWER`) so
+resolution ignores anything released after that date. The same applies to a project with no `uv.lock` -- a Poetry or setuptools
 project, say -- whose whole dependency tree is resolved fresh each run, since uv
 does not read other tools' lock files.
 
@@ -281,9 +281,11 @@ an error instead.
 #### Which interpreter
 
 `uv run --python=3.12` uses a 3.12 already installed on the machine if there is
-one, so the patch release tested depends on the runner image.
-`--python-preference only-managed` (config `python-preference`) makes uv use
-its own managed builds only, so every machine tests the same release.
+one, so the patch release tested depends on the runner image. uv's own
+`python-preference` decides that: `UV_PYTHON_PREFERENCE=only-managed` (or
+`python-preference = "only-managed"` in `[tool.uv]`) makes uv use its managed
+builds only, so every machine tests the same release. Newer uv releases also
+spell it `UV_MANAGED_PYTHON=1`, which is the one `uv help run` lists.
 
 When `requires-python` rules out some releases of a cycle -- `>=3.12.4` --
 testudos asks uv for a release it allows (`--python=>=3.12.4,==3.12.*`) rather
@@ -513,26 +515,39 @@ person can read.
 
 ### Private indexes
 
-```bash
-testudos run --default-index https://pypi.internal.example.com/simple
-testudos run --index https://extra.example.com/simple
-testudos run --find-links /path/to/wheels
-testudos run --no-index --find-links /path/to/wheels
-testudos run --index-strategy first-index
+Indexes are uv's configuration, not testudos'. Every uv command a run makes --
+each test environment, and the coverage testudos runs on the host to read your
+coverage configuration, combine and report -- inherits the environment and runs
+in the package's directory, so uv finds the same settings it would for a `uv
+run` of your own. With `--coverage`, nothing goes to PyPI behind your back.
+
+Name the index in the project, or in a workspace's root `pyproject.toml`, which
+its members pick up:
+
+```toml
+[[tool.uv.index]]
+name = "internal"
+url = "https://pypi.internal.example.com/simple"
+default = true            # in place of PyPI; without it, ahead of PyPI
 ```
 
-These reach every uv command a run makes: each test environment, and the
-coverage testudos runs on the host to read your coverage configuration, combine
-and report -- so with `--coverage` nothing goes to PyPI behind your back. The
-`[tool.testudos]` keys apply to `testudos coverage combine` and `report` too.
-`exclude-newer` travels the same way.
+Or set it for a job, which is how a shared CI template does it: `UV_DEFAULT_INDEX`
+(in place of PyPI), `UV_INDEX` (more indexes, space-separated), `UV_FIND_LINKS`,
+`UV_INDEX_STRATEGY`. Both of the index variables take `name=url`
+(`UV_DEFAULT_INDEX=internal=https://pypi.internal.example.com/simple`), which
+names the index for its credentials. To install from `find-links` alone, set
+`no-index = true` in `[tool.uv]` or a `uv.toml`; uv has no variable for it.
+A `[tool.testudos]` key or `TESTUDOS_*` variable for one of these
+(`default-index`, `TESTUDOS_INDEX`, ...) is refused, exit 4, with a message
+naming uv's spelling.
 
-Keep credentials out of the URLs. uv reads them from the environment for an
-index the project names in `[[tool.uv.index]]` (`UV_INDEX_<NAME>_USERNAME`,
-`UV_INDEX_<NAME>_PASSWORD`), from `.netrc`, or from a keyring, and the setup
-phase gets the environment as it is. A URL with credentials in it still works,
-but anywhere testudos renders a command or a URL -- `--dry-run`, the JSON
-document, error messages -- its userinfo is written `****`.
+Keep credentials out of the URLs. uv reads them from the environment for a
+named index (`UV_INDEX_<NAME>_USERNAME`, `UV_INDEX_<NAME>_PASSWORD`, the name
+upper-cased with anything else written `_`), from `.netrc`, or from a keyring,
+and the setup phase gets the environment as it is. A URL with credentials in
+it still works, and where testudos renders one -- a `--with` requirement or a
+test argument, in `--dry-run`, the JSON document or an error message -- its
+userinfo is written `****`.
 
 The suite never sees those variables. After setup, the tests run with `uv run
 --offline` from what setup put in uv's cache, so uv needs no credentials, and
@@ -587,6 +602,7 @@ test:
   permissions: { contents: read }       # the suite is code from the pull request
   env:
     TESTUDOS_DEADLINE: 55m              # stop and report inside the job's limit
+    UV_PYTHON_PREFERENCE: only-managed  # the same interpreter on every runner
   steps:
     - uses: actions/checkout@<sha>
       with: { persist-credentials: false }   # keep the token out of .git/config
@@ -594,7 +610,7 @@ test:
       with: { version: "<uv-version>", enable-cache: true }
     - run: >-
         uvx --exclude-newer <upload-time> testudos@<version>
-        run --parallel --no-fail-fast --strict-versions --python-preference only-managed
+        run --parallel --no-fail-fast --strict-versions
         --junit-xml .testudos/junit --coverage --coverage-fail-under 80
     - uses: actions/upload-artifact@<sha>
       if: always()                      # failed and interrupted runs most of all
@@ -636,6 +652,7 @@ test:
   permissions: { contents: read }
   env:
     TESTUDOS_DEADLINE: 25m
+    UV_PYTHON_PREFERENCE: only-managed
   strategy:
     fail-fast: false
     matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -649,7 +666,7 @@ test:
     - run: >-
         uvx --exclude-newer <upload-time> testudos@<version>
         run ${{ matrix.path }} --python ${{ matrix.python }} --locked
-        --python-preference only-managed --junit-xml .testudos/junit
+        --junit-xml .testudos/junit
     - uses: actions/upload-artifact@<sha>
       if: always()
       with:
@@ -696,13 +713,14 @@ permissions: { contents: read }
 env:
   TESTUDOS_PYTHON_VERSIONS: ${{ vars.PYTHON_MATRIX }}   # one org-level variable decides the matrix
   TESTUDOS_STRICT_VERSIONS: "1"                          # never test the bundled guess
-  TESTUDOS_PYTHON_PREFERENCE: only-managed               # the same interpreter on every runner
   TESTUDOS_LOCKED: "1"                                   # a stale uv.lock fails
   TESTUDOS_REQUIRE_PINNED: "1"                           # no test dependency outside the lock
   TESTUDOS_PARALLEL: "1"
   TESTUDOS_FAIL_FAST: "0"                                # one run reports every failing version
   TESTUDOS_JUNIT_XML: .testudos/junit                    # per-test annotations, and the reports
   TESTUDOS_DEADLINE: 55m                                 # inside timeout-minutes: 60
+  UV_PYTHON_PREFERENCE: only-managed                     # the same interpreter on every runner
+  UV_DEFAULT_INDEX: internal=${{ vars.INDEX_URL }}       # every uv command testudos runs uses it
   UV_INDEX_INTERNAL_USERNAME: ${{ secrets.INDEX_USER }}  # credentials via env, never in URLs:
   UV_INDEX_INTERNAL_PASSWORD: ${{ secrets.INDEX_TOKEN }} # setup uses them, the suite never sees them
 ```
@@ -715,7 +733,7 @@ What each line buys, and the rest of the baseline:
 - **Reproducible runs.** Pin actions by commit SHA, and testudos and uv by
   version. Keep test dependencies in a locked group or extra (`--group test`)
   rather than `--with`; a project without a `uv.lock` resolves fresh every run,
-  so give it `exclude-newer`.
+  so give it uv's `exclude-newer` (`[tool.uv]`, or `UV_EXCLUDE_NEWER`).
 - **Time limits.** `timeout-minutes` above the worst case, and a deadline a
   few minutes inside it, so a run that would overrun stops itself and reports.
 - **Early warning, not blocked merges.** `--include-prerelease --allow-failure
@@ -754,7 +772,7 @@ Whatever the CI system:
   from the lockfile; `--require-pinned` makes that a rule.
 - `--strict-versions`, or a central `TESTUDOS_PYTHON_VERSIONS`, so the matrix
   is never the bundled guess.
-- `--python-preference only-managed` for the same interpreter everywhere.
+- `UV_PYTHON_PREFERENCE=only-managed` for the same interpreter everywhere.
 - The default 30-minute timeout, or a `--timeout` sized for your suite; the
   setup phase keeps interpreter downloads out of it.
 - `--format json --output results.json` for a machine-readable record next to
@@ -864,16 +882,16 @@ templates are usually configured; a flag on the command line still wins.
 `TESTUDOS_JOBS`, `TESTUDOS_MAX_CONCURRENCY`, `TESTUDOS_FAIL_FAST`,
 `TESTUDOS_COVERAGE`, `TESTUDOS_COVERAGE_REPORT`, `TESTUDOS_COVERAGE_FAIL_UNDER`,
 `TESTUDOS_WITH`, `TESTUDOS_GROUP`, `TESTUDOS_EXTRA`, `TESTUDOS_LOCKED`,
-`TESTUDOS_FROZEN`, `TESTUDOS_EXCLUDE_NEWER`, `TESTUDOS_PYTHON_PREFERENCE`,
-`TESTUDOS_SETUP`, `TESTUDOS_SETUP_TIMEOUT`, `TESTUDOS_DEFAULT_INDEX`,
-`TESTUDOS_INDEX`, `TESTUDOS_TEST_ARGS`, `TESTUDOS_ALLOW_FAILURE`, `TESTUDOS_COVERAGE_VERSION`, `TESTUDOS_DEADLINE`, `TESTUDOS_FORMAT`, `TESTUDOS_OUTPUT`, `TESTUDOS_REQUIRE_PINNED`,
+`TESTUDOS_FROZEN`, `TESTUDOS_SETUP`, `TESTUDOS_SETUP_TIMEOUT`,
+`TESTUDOS_TEST_ARGS`, `TESTUDOS_ALLOW_FAILURE`, `TESTUDOS_COVERAGE_VERSION`, `TESTUDOS_DEADLINE`, `TESTUDOS_FORMAT`, `TESTUDOS_OUTPUT`, `TESTUDOS_REQUIRE_PINNED`,
 `TESTUDOS_RESOLUTION`, `TESTUDOS_NO_SOURCES`, `TESTUDOS_EDITABLE`.
 `TESTUDOS_UNTESTED_FLOOR` (`warn`, `ignore`, `error`) is read the same way, below a
 project's own `untested-floor`.
 Repeatable options take a space-separated list (`TESTUDOS_GROUP="test lint"`).
 `TESTUDOS_OFFLINE`, `TESTUDOS_STRICT_VERSIONS`, `TESTUDOS_PYTHON_VERSIONS`,
 `TESTUDOS_ENDOFLIFE_URL` and `TESTUDOS_TRACEBACK` are described with their
-features above.
+features above. uv's own variables (`UV_DEFAULT_INDEX`, `UV_EXCLUDE_NEWER`,
+`UV_PYTHON_PREFERENCE`, ...) reach every uv command testudos starts.
 
 ### Proxies and certificates
 
@@ -899,7 +917,6 @@ include-variants = ["freethreaded"]           # add 3.13t, 3.14t, ... to auto-de
 allow-failure = ["prerelease", "freethreaded"] # report these, but do not fail on them
 offline = false                               # never call endoflife.date
 strict-versions = false                       # fail rather than test the bundled list
-python-preference = "only-managed"            # uv-managed interpreters only
 
 # What to run
 test-command = "pytest"
@@ -919,7 +936,6 @@ untested-floor = "warn"                       # requires-python admitting EOL ve
 resolution = "locked"                         # or highest / lowest-direct, resolved outside uv.lock
 no-sources = false                            # ignore [tool.uv.sources]
 editable = true                               # false: test the built wheel
-exclude-newer = "2026-10-01"                  # ignore releases after this date
 
 # How to run it
 junit-xml = ".testudos/junit"                 # a JUnit XML report per version
@@ -934,13 +950,6 @@ coverage-report = ["term"]
 coverage-fail-under = 80
 coverage-source = ["src"]
 
-# Package indexes
-default-index = "https://pypi.internal.example.com/simple"
-index = ["https://extra.example.com/simple"]
-find-links = ["/path/to/wheels"]
-no-index = false
-index-strategy = "first-index"
-
 # --changed-since rules (read from the repository root's pyproject.toml)
 # The workspace's packages, for a monorepo uv does not manage
 [tool.testudos.workspace]
@@ -954,7 +963,9 @@ global = []                                   # changes that affect every packag
 
 CLI options win over configuration. Values are validated on load: a wrong
 type or an out-of-range value is an error, and an unrecognised key is a
-warning.
+warning. Indexes, `exclude-newer` and `python-preference` are uv's settings,
+in `[tool.uv]` or `uv.toml` (see [Private indexes](#private-indexes)); the
+`[tool.testudos]` keys of those names are an error.
 
 `test-command` is a command line, not just a program name, so a runner that
 needs arguments to name itself fits in one setting:

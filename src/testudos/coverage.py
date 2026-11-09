@@ -356,7 +356,7 @@ def coverage_version() -> str:
     return os.environ.get(COVERAGE_VERSION_ENV, "").strip() or DEFAULT_COVERAGE_VERSION
 
 
-def coverage_command(uv_options: Sequence[str] = ()) -> list[str]:
+def coverage_command() -> list[str]:
     """The argv prefix that runs coverage on the host, through uv.
 
     testudos requires uv already, so coverage needs no install of its own --
@@ -368,39 +368,31 @@ def coverage_command(uv_options: Sequence[str] = ()) -> list[str]:
     ignore a project's ``[tool.uv]`` and ``[[tool.uv.index]]``, so coverage
     would come from PyPI while the environments installed from the project's
     index. This form discovers configuration from the working directory, as
-    the environment builds and :func:`coverage_python` do.
-
-    Args:
-        uv_options: The run's index and ``exclude-newer`` options, so coverage
-            comes from where the environments' did -- a private index, where
-            PyPI is out of reach
+    the environment builds and :func:`coverage_python` do, so coverage comes
+    from where the environments' did -- a private index, where PyPI is out of
+    reach.
     """
     return [
         "uv",
         "run",
         "--quiet",
         "--no-project",
-        *uv_options,
         "--with",
         f"coverage=={coverage_version()}",
         "coverage",
     ]
 
 
-def coverage_python(uv_options: Sequence[str] = ()) -> list[str]:
+def coverage_python() -> list[str]:
     """The argv prefix of a Python with that coverage importable.
 
     ``-I`` keeps the working directory and the user's site off its path.
-
-    Args:
-        uv_options: As for :func:`coverage_command`
     """
     return [
         "uv",
         "run",
         "--quiet",
         "--no-project",
-        *uv_options,
         "--with",
         f"coverage=={coverage_version()}",
         "python",
@@ -571,11 +563,9 @@ def run_config_problem(working_dir: Path) -> str | None:
     return None
 
 
-def _rcfile_argv(
-    working_dir: Path, installed_roots: list[str] | None, uv_options: Sequence[str]
-) -> list[str]:
+def _rcfile_argv(working_dir: Path, installed_roots: list[str] | None) -> list[str]:
     script = Path(__file__).with_name("_rcfile.py")
-    return [*coverage_python(uv_options), str(script), str(working_dir), *(installed_roots or [])]
+    return [*coverage_python(), str(script), str(working_dir), *(installed_roots or [])]
 
 
 def _install_rcfile(working_dir: Path, body: str | None, reason: list[str]) -> Path:
@@ -599,7 +589,6 @@ async def write_run_config_async(
     installed_roots: list[str] | None = None,
     *,
     timeout: float = RCFILE_TIMEOUT,
-    uv_options: Sequence[str] = (),
 ) -> Path:
     """Write the project's coverage config, plus subprocess measurement.
 
@@ -623,14 +612,13 @@ async def write_run_config_async(
             package (``--no-editable``), mapped back to with ``[paths]``
         timeout: How long reading the config may take: the first run
             downloads coverage. A run's deadline caps it
-        uv_options: As for :func:`coverage_command`
 
     Returns:
         The file written
     """
     try:
         returncode, out, err = await _run_coverage(
-            _rcfile_argv(working_dir, installed_roots, uv_options), working_dir, timeout
+            _rcfile_argv(working_dir, installed_roots), working_dir, timeout
         )
     # TimeoutError first: it is an OSError too.
     except TimeoutError:
@@ -751,7 +739,6 @@ async def run_coverage_combine(
     target: Path | None = None,
     keep: bool = True,
     rcfile: Path | None = None,
-    uv_options: Sequence[str] = (),
 ) -> CoverageResult:
     """Combine multiple coverage data files into one.
 
@@ -772,7 +759,6 @@ async def run_coverage_combine(
             accumulate in the coverage directory run after run.
         rcfile: A config to combine with, for its ``[paths]`` remapping (see
             :func:`installed_paths_rcfile`); the project's own otherwise
-        uv_options: As for :func:`coverage_command`
 
     Returns:
         CoverageResult with the combined data file path
@@ -802,7 +788,7 @@ async def run_coverage_combine(
     try:
         returncode, stdout, stderr = await _run_coverage(
             [
-                *coverage_command(uv_options),
+                *coverage_command(),
                 "combine",
                 *(["--keep"] if keep else []),
                 *([f"--rcfile={rcfile}"] if rcfile is not None else []),
@@ -854,8 +840,6 @@ async def generate_coverage_report(
     data_file: Path,
     formats: list[str],
     fail_under: float | None = None,
-    *,
-    uv_options: Sequence[str] = (),
 ) -> CoverageResult:
     """Generate coverage reports in specified formats.
 
@@ -864,7 +848,6 @@ async def generate_coverage_report(
         data_file: Path to coverage data file
         formats: List of report formats (term, html, xml, json, lcov)
         fail_under: Minimum coverage percentage (optional)
-        uv_options: As for :func:`coverage_command`
 
     Returns:
         CoverageResult with report paths and summary
@@ -879,7 +862,7 @@ async def generate_coverage_report(
 
     terminal_reports: list[str] = []
     for fmt in formats:
-        result = await _generate_single_report(working_dir, data_file, fmt, uv_options)
+        result = await _generate_single_report(working_dir, data_file, fmt)
         if not result.success:
             return result
         if result.report_paths:
@@ -892,7 +875,7 @@ async def generate_coverage_report(
     # Always read the summary from the JSON report. The terminal report rounds
     # its percentage to a whole number -- 79.6% reads as 80% -- so the
     # fail-under verdict must not depend on which formats were requested.
-    summary = await _get_coverage_summary(working_dir, data_file, uv_options)
+    summary = await _get_coverage_summary(working_dir, data_file)
 
     # Check fail-under threshold
     if fail_under is not None:
@@ -930,7 +913,6 @@ async def _generate_single_report(
     working_dir: Path,
     data_file: Path,
     fmt: str,
-    uv_options: Sequence[str] = (),
 ) -> CoverageResult:
     """Generate a single coverage report.
 
@@ -949,7 +931,7 @@ async def _generate_single_report(
     coverage_dir = ensure_coverage_dir(working_dir)
     report_paths: dict[str, Path] = {}
 
-    cmd = coverage_command(uv_options)
+    cmd = coverage_command()
 
     if fmt in ("term", "term-missing"):
         cmd.append("report")
@@ -1010,9 +992,7 @@ async def _generate_single_report(
         )
 
 
-async def _get_coverage_summary(
-    working_dir: Path, data_file: Path, uv_options: Sequence[str] = ()
-) -> CoverageSummary | None:
+async def _get_coverage_summary(working_dir: Path, data_file: Path) -> CoverageSummary | None:
     """Get coverage summary from a data file.
 
     Args:
@@ -1025,7 +1005,7 @@ async def _get_coverage_summary(
     try:
         returncode, stdout, _ = await _run_coverage(
             [
-                *coverage_command(uv_options),
+                *coverage_command(),
                 "json",
                 f"--data-file={data_file}",
                 "-o",

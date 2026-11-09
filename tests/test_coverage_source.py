@@ -380,7 +380,6 @@ class TestThePlanOwnsItsLists:
     In a workspace that config is held for the whole run and re-read
     afterwards for coverage settings, so one `plan.test_args.append(...)`
     would quietly rewrite the package's configuration for every later reader.
-    `test_dependencies` already copied; nothing else did.
     """
 
     @staticmethod
@@ -389,8 +388,6 @@ class TestThePlanOwnsItsLists:
             test_args=["-v"],
             test_dependencies=["pytest-mock"],
             coverage_source=["src"],
-            index=["https://index.example"],
-            find_links=["./wheels"],
         )
 
     @pytest.mark.parametrize(
@@ -399,8 +396,6 @@ class TestThePlanOwnsItsLists:
             ("test_args", "test_args"),
             ("test_dependencies", "test_dependencies"),
             ("coverage_source", "coverage_source"),
-            ("index", "index"),
-            ("find_links", "find_links"),
         ],
     )
     def test_mutating_the_plan_leaves_the_config_alone(self, field, config_attr):
@@ -427,24 +422,20 @@ class TestThePlanOwnsItsLists:
         assert plan.test_args == ["-v"]
         assert plan.test_dependencies == ["pytest-mock"]
         assert plan.coverage_source == ["src"]
-        assert plan.index == ["https://index.example"]
-        assert plan.find_links == ["./wheels"]
 
     def test_an_empty_config_list_still_reads_as_absent(self):
         plan = RunPlan.from_options(["3.12"], Path("."), TestudosConfig(), RunOptions())
 
         assert plan.coverage_source is None
-        assert plan.index is None
-        assert plan.find_links is None
 
     def test_a_cli_list_is_copied_too(self):
-        options = RunOptions(index=["https://cli.example"])
+        options = RunOptions(coverage_source=["cli"])
         plan = RunPlan.from_options(["3.12"], Path("."), TestudosConfig(), options)
 
-        assert plan.index is not None
-        plan.index.append("mutated")
+        assert plan.coverage_source is not None
+        plan.coverage_source.append("mutated")
 
-        assert options.index == ["https://cli.example"]
+        assert options.coverage_source == ["cli"]
 
 
 class TestRunPlanWithCoverageSource:

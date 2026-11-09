@@ -7,11 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+- The options that only passed a value through to uv are removed. uv reads its
+  own configuration -- the environment, `[tool.uv]`, `[[tool.uv.index]]`,
+  `uv.toml` -- for every command testudos runs, the test environments and the
+  host's coverage alike, so set uv's spelling instead:
+  - `--default-index`, `TESTUDOS_DEFAULT_INDEX`, `default-index`:
+    `UV_DEFAULT_INDEX`, or a `[[tool.uv.index]]` with `default = true`
+  - `--index`, `TESTUDOS_INDEX`, `index`: `UV_INDEX` (space-separated;
+    `name=url` names the index, which `UV_INDEX_<NAME>_USERNAME` / `_PASSWORD`
+    credentials need), or `[[tool.uv.index]]`
+  - `--find-links`, `find-links`: `UV_FIND_LINKS`, or `find-links` in
+    `[tool.uv]`
+  - `--no-index` / `--use-index`, `no-index`: `no-index = true` in `[tool.uv]`
+    or `uv.toml` (uv has no variable for it)
+  - `--index-strategy`, `index-strategy`: `UV_INDEX_STRATEGY`, or
+    `index-strategy` in `[tool.uv]`
+  - `--exclude-newer`, `TESTUDOS_EXCLUDE_NEWER`, `exclude-newer`:
+    `UV_EXCLUDE_NEWER`, or `exclude-newer` in `[tool.uv]`
+  - `--python-preference`, `TESTUDOS_PYTHON_PREFERENCE`, `python-preference`:
+    `UV_PYTHON_PREFERENCE`, or `python-preference` in `[tool.uv]`
+
+  None of them is ignored, since that could send installs to PyPI or drop a
+  cutoff without a word: a removed `[tool.testudos]` key -- the package's own,
+  or one inherited from a workspace root -- is a configuration error, and one
+  of the four removed `TESTUDOS_*` variables set to a value stops
+  `testudos run`; both exit 4 and name the replacement. The flags fail as
+  unknown options (exit 4).
+
 ### Changed
 - Releases are batched. A merged change no longer publishes a release on its
   own: it waits under `## [Unreleased]` until a release is cut, so one release
   can carry several changes and a single `### Breaking` section to read. Pin
   and bump as before; releases are less frequent and fuller.
+- Python API: `RunOptions`, `RunPlan` and `TestudosConfig` lose their index,
+  `exclude_newer` and `python_preference` fields; `validate_index_url`,
+  `validate_find_links`, `validate_index_strategy`, `validate_exclude_newer`,
+  `DANGEROUS_ARG_PATTERN`, `PYTHON_PREFERENCES`, `uv_index_options`,
+  `config_uv_options`, `RunPlan.host_uv_options` and
+  `coverage_cli.package_uv_options` are gone, and the coverage functions no
+  longer take `uv_options`. The Python API is not part of the stable surface
+  (`docs/STABILITY.md`).
 
 ### Fixed
 - With `--coverage`, combining and reporting on the host now install coverage

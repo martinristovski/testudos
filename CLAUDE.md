@@ -186,7 +186,6 @@ include-variants = ["freethreaded"]          # Add X.Yt builds to auto-detection
 allow-failure = ["prerelease"]               # Report, but never fail the run on, these
 offline = false                              # Never call endoflife.date
 strict-versions = false                      # Fail rather than use the fallback list
-python-preference = "only-managed"           # uv-managed interpreters only
 test-command = "pytest"
 test-args = ["-v", "--tb=short"]
 test-dependencies = ["pytest-asyncio"]       # Extra packages per isolated env
@@ -198,7 +197,6 @@ untested-floor = "warn"                      # requires-python admitting EOL cyc
 resolution = "locked"                        # or highest / lowest-direct
 no-sources = false                           # ignore [tool.uv.sources]
 editable = true                              # false: test the built wheel
-exclude-newer = "2026-10-01"                 # Ignore newer releases
 parallel = true
 max-jobs = 4
 coverage = true
@@ -211,6 +209,13 @@ setup-timeout = 900
 group (uv's default). Anything else the suite needs comes from `test-groups` /
 `test-extras` (installed from `uv.lock`, pinned) or `test-dependencies` /
 `--with` (resolved fresh, unpinned). This project uses `test-extras = ["dev"]`.
+
+Indexes, `exclude-newer` and `python-preference` are uv's own settings
+(`[tool.uv]`, `[[tool.uv.index]]`, `uv.toml`, `UV_*`): every uv testudos starts
+inherits the environment and runs in the package's directory, so uv reads them
+itself. Do not add a testudos option that only passes a value through to uv.
+A `[tool.testudos]` key or `TESTUDOS_*` variable named for one of them is
+refused with exit 4 (`config.REMOVED_UV_SETTINGS`).
 
 ## CI/CD
 

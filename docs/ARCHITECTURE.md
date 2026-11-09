@@ -300,12 +300,11 @@ timeout would win. An absence and a refusal are different pieces of intent, and
 only the merge point may collapse them.
 
 The boolean settings say the same thing with a tri-state instead of a second
-field: `parallel`, `coverage` and `no_index` are `bool | None`, `None`
-meaning "the user said nothing", so a configured `true` can still be refused
-(merged with `or`, no value the CLI passed could mean no). `resolve_flag()`
-collapses them at the merge point, and the CLI
-spells the refusal `--no-parallel`, `--no-coverage` and `--use-index` (the
-last because `--index` already names an extra index URL).
+field: `parallel`, `coverage`, `locked` and the rest are `bool | None`,
+`None` meaning "the user said nothing", so a configured `true` can still be
+refused (merged with `or`, no value the CLI passed could mean no).
+`resolve_flag()` collapses them at the merge point, and the CLI spells the
+refusal `--no-parallel`, `--no-coverage`, `--no-locked`.
 
 `RunPlan.__post_init__` builds the argv for every version through
 `executor.build_test_command()` and stores it, alongside a `shlex`-quoted
@@ -344,9 +343,20 @@ root's and a 5 MB lock took most of a minute to plan fifty packages against) --
 and a run warns about them, the
 JSON lists them and `require-pinned` refuses them, since an unpinned plugin is
 how a run changes with no change to the project.
-`--locked` / `--frozen` and `--exclude-newer` pass straight through: without
-`--locked`, a `uv.lock` older than `pyproject.toml` is re-resolved in memory,
-silently.
+`--locked` / `--frozen` pass straight through: without `--locked`, a
+`uv.lock` older than `pyproject.toml` is re-resolved in memory, silently.
+
+Where packages come from, how new they may be and which interpreter satisfies
+`--python` are uv's own configuration -- `[tool.uv]`, `[[tool.uv.index]]`,
+`uv.toml`, `UV_*` -- and testudos has no options for them. Every uv it starts
+inherits the environment and runs in the package's directory, so uv reads that
+configuration for itself, a workspace root's included. Options of testudos'
+own were a second, narrower path to the same settings (an index given as a bare
+URL has no name, and uv's `UV_INDEX_<NAME>_*` credentials need one), and a
+path that reached the environments but not the host's coverage. Their
+`[tool.testudos]` keys and `TESTUDOS_*` variables are refused, exit 4, naming
+uv's spelling (`config.REMOVED_UV_SETTINGS`): ignored, they would send
+installs to PyPI, or drop an `exclude-newer` cutoff, without a word.
 
 `RunPlan.resolution` other than `locked` adds `--upgrade --resolution
 highest|lowest-direct`, and `no_sources` adds `--no-sources`: a fresh
@@ -409,19 +419,14 @@ execution and reporting; a later interrupt stops at once. Coverage is the slow
 part of reporting, so this is what keeps a cancelled or time-boxed job's
 reports.
 
-Every host-side coverage command -- the config reader, combine, report --
-is `uv run --no-project --with coverage==V`, run in the package's directory,
-so uv finds the same `[tool.uv]`, `[[tool.uv.index]]` and `uv.toml` (a uv
-workspace root's included) that the environment builds do. Not `uv tool run`:
-uv's tool commands ignore project configuration, so coverage came from PyPI
-while the environments installed from the project's index -- behind a
-firewall, combine failed after the whole suite had run. Each also takes the
-run's index and `exclude-newer` options (`RunPlan.host_uv_options`, built by
-`plan.uv_index_options()`, which builds the environments' too), and the
-`coverage` subcommands take the package's configured ones
-(`config_uv_options()`). Without them a private index reached the environments
-and not the host, which went to PyPI: behind a firewall, combine and report
-failed and the config reader fell back in silence.
+Every host-side coverage command -- the config reader, combine, report, in
+a run or a `coverage` subcommand -- is `uv run --no-project --with
+coverage==V`, run in the package's directory, so uv finds the same
+`[tool.uv]`, `[[tool.uv.index]]`, `uv.toml` and `UV_*` variables (a uv
+workspace root's included) that the environment builds do. Not `uv tool run`: uv's tool
+commands ignore project configuration, so coverage would come from PyPI while
+the environments installed from the project's index -- behind a firewall,
+combine would fail after the whole suite had run.
 
 With `--no-editable` (`RunPlan.editable` off) the project is installed as a
 built wheel into the temporary environment, and the code under test runs from
@@ -779,7 +784,6 @@ plan time. What is checked, and why:
 | Python version | yes | becomes `--python=`; a malformed value fails deep inside uv |
 | `test-command` | program only | a program starting with `-` is read by `uv run` as one of its own options, which answers with a usage error |
 | `test-args` | **no** | they sit after the command name, where uv stops parsing its own flags, and pass through verbatim |
-| index URLs, `--find-links` | yes | become values of uv flags |
 | `test-dependencies` | yes | become `--with` values, so they must look like requirements |
 
 Credentials in a URL never reach a rendering. `redact_credentials()` writes
@@ -950,6 +954,7 @@ shipping.
 | 2026-11 | One execution path, async | The sync path (`Popen`, `deferring_interrupts`, its own drain and cleanup) duplicated the async one line for line for a single caller, a package run sequentially with output streamed. Inheriting the terminal is a spawn argument, so that caller runs the async path under `asyncio.run()`; every fix to a version's run now lands once. Moving it over showed that neither path kept the README's promise of five seconds' teardown after an interrupt: the group was killed once `uv` exited, except where `proc.wait()` (Python 3.14) happened to wait for the pipes. A stop now waits for the group itself. |
 | 2026-11 | Releases are batched | Every PR bumped the version and opened its own CHANGELOG section, so any two open PRs conflicted on the same three lines, and an evening's work shipped as four releases for pinned users to review one by one. A PR adds to `## [Unreleased]`; `just release X.Y.Z` files it under a version, and merging that PR is the release -- `release.yml` already released only versions with no tag, so the publishing path is unchanged. `scripts/check_changelog.py` holds both kinds of PR to it. The yearly fallback job adds to `[Unreleased]` too, rather than releasing itself. |
 | 2026-11 | Host-side coverage runs as `uv run --no-project`, not `uv tool run` | uv's tool commands ignore `[tool.uv]` and `[[tool.uv.index]]`, so combine and report fetched coverage from PyPI while the environments used the project's index: behind a firewall `--coverage` failed after the whole suite ran. `uv run --no-project --with coverage==V coverage` finds configuration the way the environment builds and the rcfile reader do, and is still a console script, so a project's `coverage/` cannot shadow it. |
+| 2026-11 | No options that only pass a value through to uv | `default-index`, `index`, `find-links`, `no-index`, `index-strategy`, `exclude-newer` and `python-preference` copied uv's configuration through the CLI, variables, config, plan and every host coverage call; that parallel path missed the host's coverage, and a bare-URL `--index` could not name an index for `UV_INDEX_<NAME>_*` credentials. Every uv testudos starts inherits the environment and runs in the package's directory, so uv's own settings reach all of them. The removed keys and variables are errors naming uv's spelling, not ignored, since ignoring one could send installs to PyPI or drop a cutoff. |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---

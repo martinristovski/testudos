@@ -62,9 +62,6 @@ from testudos.plan import (
     ALLOW_FAILURE_KEYWORDS as ALLOW_FAILURE_KEYWORDS,
 )
 from testudos.plan import (
-    DANGEROUS_ARG_PATTERN as DANGEROUS_ARG_PATTERN,
-)
-from testudos.plan import (
     DEFAULT_SETUP_TIMEOUT as DEFAULT_SETUP_TIMEOUT,
 )
 from testudos.plan import (
@@ -123,18 +120,6 @@ from testudos.plan import (
 )
 from testudos.plan import (
     validate_dependency_name as validate_dependency_name,
-)
-from testudos.plan import (
-    validate_exclude_newer as validate_exclude_newer,
-)
-from testudos.plan import (
-    validate_find_links as validate_find_links,
-)
-from testudos.plan import (
-    validate_index_strategy as validate_index_strategy,
-)
-from testudos.plan import (
-    validate_index_url as validate_index_url,
 )
 from testudos.plan import (
     validate_test_command as validate_test_command,
@@ -416,7 +401,6 @@ async def prepare_coverage_run_async(plan: RunPlan) -> None:
             plan.working_dir,
             _installed_roots(plan),
             timeout=limit or RCFILE_TIMEOUT,
-            uv_options=plan.host_uv_options,
         )
 
 
@@ -654,7 +638,6 @@ async def _prepare_coverage_async(plan: RunPlan) -> None:
         plan.working_dir,
         _installed_roots(plan),
         timeout=limit or RCFILE_TIMEOUT,
-        uv_options=plan.host_uv_options,
     )
 
 
