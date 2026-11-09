@@ -2771,6 +2771,32 @@ class TestAnInterruptedRunReportsWhatFinished:
         assert payload["results"]["3.11"]["success"] is True
         assert payload["results"]["3.12"]["interrupted"] is True
 
+    def test_sigterm_is_held_off_before_reporting_starts(self, temp_project, mock_runner):
+        """A cancelled CI job's SIGTERM follows its SIGINT within seconds. It is
+        ignored from the moment the interrupt is caught, not only once
+        reporting has begun."""
+        import signal
+
+        from testudos import multi_cli
+
+        mock_runner.run.side_effect = self._finish_one_then_interrupt
+        seen = []
+        real_report = multi_cli._report
+
+        def report(report, held):
+            seen.append(signal.getsignal(signal.SIGTERM))
+            real_report(report, held)
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+            patch("testudos.multi_cli._report", side_effect=report),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--format", "json"])
+
+        assert result.exit_code == 2
+        assert seen == [signal.SIG_IGN]
+
     def test_the_table_shows_it(self, temp_project, mock_runner):
         mock_runner.run.side_effect = self._finish_one_then_interrupt
 

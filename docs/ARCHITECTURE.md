@@ -400,8 +400,10 @@ limit is for reporting what ran. `multi_cli._report()` runs the reporting
 steps in turn (`_report_results`, `_report_coverage`, `_write_junit_reports`,
 `_report_to_github`, `_write_json`): the first interrupt, during the tests or
 in a step, ends only that step, the rest still write what they can, and
-SIGTERM is held off from then on; a later interrupt stops at once. The tail was unprotected, and coverage is its slow part, so a
-cancelled or time-boxed job could lose every report there.
+SIGTERM is held off from the moment it is caught -- one `ExitStack` spans
+execution and reporting; a later interrupt stops at once. Coverage is the slow
+part of reporting, so this is what keeps a cancelled or time-boxed job's
+reports.
 
 Every host-side coverage command -- the config reader, combine, report --
 takes the run's index and `exclude-newer` options (`RunPlan.host_uv_options`,
@@ -685,9 +687,10 @@ changes only how a run is shown and driven:
 `_plan_run()` loads, resolves, checks and plans, and is where anything that
 stops a run before it starts stops it, returning a `_Run`; then `_dry_run()`,
 or `_announce()`, `_execute()` (which returns a `_Report` of what ran, an
-interrupt included) and `_report()`. `_Run.label()` and `_Run.prefix()` are
-how a message names its package -- in a workspace only -- so that choice is
-made in one place.
+interrupt included) and `_report()`. `WorkspaceRequest.label()` and
+`prefix()` are how a message names its package -- in a workspace only -- and
+`json_mode` / `stdout_json` whether stdout is the document's, so each choice
+is made in one place.
 
 `RunOptions` is built once in `run()` straight from the parsed arguments;
 `_workspace_request()` adds only what is workspace-scoped.

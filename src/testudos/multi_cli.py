@@ -135,6 +135,28 @@ class WorkspaceRequest:
     not_affected: list[Path] = field(default_factory=list)
     affected_by: dict[Path, str] = field(default_factory=dict)
 
+    @property
+    def json_mode(self) -> bool:
+        """Whether a JSON document is produced, to stdout or --output."""
+        return self.format == "json"
+
+    @property
+    def stdout_json(self) -> bool:
+        """Whether stdout carries the JSON document and nothing else.
+
+        Only without --output: with it, the terminal gets the human-readable
+        run as well.
+        """
+        return self.json_mode and self.output is None
+
+    def label(self, name: str) -> str | None:
+        """A package's name where a workspace names it; None for a single package."""
+        return None if self.single else name
+
+    def prefix(self, name: str) -> str:
+        """The start of a message about one package: its name, in a workspace."""
+        return "" if self.single else f"{name}: "
+
 
 def _timeout_label(multi_runner: MultiPackageRunner, options: RunOptions) -> str | None:
     """How to describe the per-version timeout a workspace run will use.
@@ -232,7 +254,10 @@ def run_workspace(request: WorkspaceRequest) -> None:
         _dry_run(run)
         return
     _announce(run)
-    _report(_execute(run))
+    # Spans both: an interrupt during the tests holds SIGTERM off from the
+    # moment it is caught until the last report is written.
+    with contextlib.ExitStack() as held:
+        _report(_execute(run, held), held)
 
 
 @dataclass
@@ -249,7 +274,6 @@ class _Run:
         multi_runner: The packages, their configuration and their versions
         version_modes: Whether each package runs its versions in parallel
         package_coverage: Each package's coverage settings
-        planned: Each package's plan, for those that could be planned
         workspace_plans: A workspace's plans, the unplannable included with
             their errors; None for a single package
         single_run: The one package, its runner and its plan
@@ -260,7 +284,6 @@ class _Run:
     multi_runner: MultiPackageRunner
     version_modes: set[bool]
     package_coverage: dict[str, CoverageSettings]
-    planned: dict[str, RunPlan]
     workspace_plans: PackagePlans | None
     single_run: tuple[PackageSpec, TestRunner, RunPlan] | None
 
@@ -270,16 +293,19 @@ class _Run:
 
     @property
     def json_mode(self) -> bool:
-        return self.request.format == "json"
+        return self.request.json_mode
 
     @property
     def stdout_json(self) -> bool:
-        """Whether stdout carries the JSON document and nothing else.
+        return self.request.stdout_json
 
-        Only without --output: with it, the terminal gets the human-readable
-        run as well.
-        """
-        return self.json_mode and self.request.output is None
+    @property
+    def planned(self) -> dict[str, RunPlan]:
+        """Each package's plan, for those that could be planned."""
+        if self.single_run is not None:
+            return {self.single_run[0].display_name: self.single_run[2]}
+        plans = self.workspace_plans or {}
+        return {name: plan for name, (plan, _) in plans.items() if plan is not None}
 
     @property
     def any_coverage(self) -> bool:
@@ -290,12 +316,10 @@ class _Run:
         return {name: plan.unpinned_dependencies for name, plan in self.planned.items()}
 
     def label(self, name: str) -> str | None:
-        """A package's name where a workspace names it; None for a single package."""
-        return None if self.single else name
+        return self.request.label(name)
 
     def prefix(self, name: str) -> str:
-        """The start of a message about one package: its name, in a workspace."""
-        return "" if self.single else f"{name}: "
+        return self.request.prefix(name)
 
 
 def _stop(
@@ -304,7 +328,7 @@ def _stop(
     cause: BaseException | None = None,
     code: int = EXIT_ERROR,
 ) -> NoReturn:
-    fail(message, json_mode=request.format == "json", output=request.output, cause=cause, code=code)
+    fail(message, json_mode=request.json_mode, output=request.output, cause=cause, code=code)
 
 
 def _plan_run(request: WorkspaceRequest) -> _Run:
@@ -314,7 +338,7 @@ def _plan_run(request: WorkspaceRequest) -> _Run:
     """
     options = request.options
     single = request.single
-    stdout_json = request.format == "json" and request.output is None
+    stdout_json = request.stdout_json
 
     try:
         workspace_config = WorkspaceConfig.from_paths(paths=request.paths)
@@ -372,8 +396,7 @@ def _plan_run(request: WorkspaceRequest) -> _Run:
     for pkg in workspace_config.packages:
         if multi_runner.get_package_error(pkg.display_name) is None:
             warn_about_untested_floor(
-                multi_runner.get_package_runner(pkg.display_name),
-                None if single else pkg.display_name,
+                multi_runner.get_package_runner(pkg.display_name), request.label(pkg.display_name)
             )
 
     # Resolve coverage settings per package: CLI options win, and each
@@ -397,7 +420,7 @@ def _plan_run(request: WorkspaceRequest) -> _Run:
     # one run names all of them.
     checked = [
         check_coverage_source(
-            pkg.path, settings.source, package_name=None if single else pkg.display_name
+            pkg.path, settings.source, package_name=request.label(pkg.display_name)
         )
         for pkg in workspace_config.packages
         if (settings := package_coverage[pkg.display_name]).enabled
@@ -437,11 +460,6 @@ def _plan_run(request: WorkspaceRequest) -> _Run:
 
     # Built once: the workspace dry run renders these same plans.
     workspace_plans = None if single_run is not None else _package_plans(multi_runner, options)
-    if workspace_plans is None:
-        assert single_run is not None
-        planned = {single_run[0].display_name: single_run[2]}
-    else:
-        planned = {name: plan for name, (plan, _) in workspace_plans.items() if plan is not None}
 
     run = _Run(
         request=request,
@@ -449,13 +467,12 @@ def _plan_run(request: WorkspaceRequest) -> _Run:
         multi_runner=multi_runner,
         version_modes=version_modes,
         package_coverage=package_coverage,
-        planned=planned,
         workspace_plans=workspace_plans,
         single_run=single_run,
     )
     # lowest-direct's oldest releases are worth a warning in a dry run too,
     # which is where such a job is previewed.
-    for name, plan in planned.items():
+    for name, plan in run.planned.items():
         if plan.unbounded_requirements:
             print_warning(
                 f"{run.prefix(name)}--resolution lowest-direct installs the oldest "
@@ -546,7 +563,6 @@ class _Report:
         interrupted: Whether an interrupt stopped the run or a step of
             reporting it
         coverage: Each package's coverage result, once reported
-        coverage_failed: Whether any package missed its coverage threshold
     """
 
     run: _Run
@@ -555,16 +571,26 @@ class _Report:
     wall_clock_time: float
     interrupted: bool
     coverage: dict[str, CoverageResult] = field(default_factory=dict)
-    coverage_failed: bool = False
+
+    @property
+    def coverage_failed(self) -> bool:
+        """Whether any package missed its coverage threshold, or failed to report."""
+        return any(not result.success for result in self.coverage.values())
 
     @property
     def results(self) -> dict[str, TestResult]:
-        """A single package's results."""
-        return next(iter(self.workspace_result.package_results.values())).results
+        """The one package's results, in a single-package run."""
+        assert self.run.single_run is not None, "a workspace has a result per package"
+        return self.workspace_result.package_results[self.run.single_run[0].display_name].results
 
 
-def _execute(run: _Run) -> _Report:
-    """Run the tests, keeping what finished when an interrupt stops them."""
+def _execute(run: _Run, held: contextlib.ExitStack) -> _Report:
+    """Run the tests, keeping what finished when an interrupt stops them.
+
+    On an interrupt, SIGTERM and SIGHUP are held off at once, in ``held``,
+    which stays open while the results are reported: a cancelled CI job's
+    SIGTERM follows its SIGINT within seconds.
+    """
     multi_runner = run.multi_runner
 
     # Every result as it arrives, so an interrupted run can still report what
@@ -623,6 +649,7 @@ def _execute(run: _Run) -> _Report:
         # Ctrl-C, or SIGTERM / SIGHUP turned into one: the executors have
         # stopped every test process. What finished is reported, the rest is
         # recorded as interrupted, and the run exits EXIT_INTERRUPTED.
+        held.enter_context(ignoring_termination_signals())
         interrupted = True
         github.end_open_verbatim()
         workspace_result = _interrupted_workspace(
@@ -638,48 +665,35 @@ def _execute(run: _Run) -> _Report:
     )
 
 
-def _report(report: _Report) -> None:
+def _report(report: _Report, held: contextlib.ExitStack) -> None:
     """Report what ran, one step at a time, and exit with the run's code.
 
     The first interrupt -- during the tests or in a step -- is reported, not
     obeyed: it ends the step it arrives in, the steps after it still write
-    what they can, and SIGTERM and SIGHUP are held off from then on, since a
-    cancelled CI job's SIGTERM follows its SIGINT within seconds. An
-    interrupt after that stops the run at once.
+    what they can, and SIGTERM and SIGHUP are held off from then on, in
+    ``held``, since a cancelled CI job's SIGTERM follows its SIGINT within
+    seconds. An interrupt after that stops the run at once.
 
     Raises:
         typer.Exit: With the run's exit code, when it is not 0
     """
-    steps: list[Callable[[_Report], None]] = [
-        _report_results,
-        # Whether or not every package passed, so an unrelated failure never
-        # hides a --coverage-fail-under miss.
-        _report_coverage,
-        _write_junit_reports,
-        _report_to_github,
-    ]
-    if report.run.json_mode:
-        steps.append(_write_json)
-
-    with contextlib.ExitStack() as held:
-        if report.interrupted:
+    steps = _REPORTING_STEPS if report.run.json_mode else _REPORTING_STEPS[:-1]
+    for step in steps:
+        try:
+            step(report)
+        except KeyboardInterrupt:
+            if report.interrupted:
+                raise
+            report.interrupted = True
             held.enter_context(ignoring_termination_signals())
-        for step in steps:
-            try:
-                step(report)
-            except KeyboardInterrupt:
-                if report.interrupted:
-                    raise
-                report.interrupted = True
-                held.enter_context(ignoring_termination_signals())
-                github.end_open_verbatim()
-                print_warning("Interrupted while reporting: writing what is left of the report")
+            github.end_open_verbatim()
+            print_warning("Interrupted while reporting: writing what is left of the report")
 
-        if report.interrupted:
-            raise typer.Exit(EXIT_INTERRUPTED) from None
-        result = report.workspace_result
-        if not result.all_passed or report.coverage_failed:
-            raise typer.Exit(_run_exit_code(result, report.coverage_failed)) from None
+    if report.interrupted:
+        raise typer.Exit(EXIT_INTERRUPTED) from None
+    result = report.workspace_result
+    if not result.all_passed or report.coverage_failed:
+        raise typer.Exit(_run_exit_code(result, report.coverage_failed)) from None
 
 
 def _report_results(report: _Report) -> None:
@@ -736,8 +750,6 @@ def _report_coverage(report: _Report) -> None:
             deadline_at=report.options.deadline_at,
         )
         report.coverage[pkg_name] = coverage_result
-        if not coverage_result.success:
-            report.coverage_failed = True
 
 
 def _write_junit_reports(report: _Report) -> None:
@@ -828,6 +840,18 @@ def _write_json(report: _Report) -> None:
     if report.interrupted:
         payload["interrupted"] = True
     write_json_or_exit(_with_not_affected(payload, run.request), run.request.output)
+
+
+# In order. Coverage is reported whether or not every package passed, so an
+# unrelated failure never hides a --coverage-fail-under miss. The JSON
+# document is last, and written only in JSON mode.
+_REPORTING_STEPS: tuple[Callable[[_Report], None], ...] = (
+    _report_results,
+    _report_coverage,
+    _write_junit_reports,
+    _report_to_github,
+    _write_json,
+)
 
 
 def _warn_about_stray_processes(workspace_result: WorkspaceResult, single: bool) -> None:
