@@ -62,14 +62,24 @@ def replace_lock_version(uv_lock: str, old: str, new: str) -> str:
     return uv_lock.replace(entry, f'name = "testudos"\nversion = "{new}"', 1)
 
 
+_UNRELEASED_HEADING = re.compile(r"^## \[Unreleased\][^\n]*\n", re.MULTILINE)
+_NEXT_HEADING = re.compile(r"^## \[", re.MULTILINE)
+
+
+def _section_bounds(changelog: str, heading: re.Pattern[str]) -> tuple[int, int] | None:
+    """Where the body under ``heading`` starts and ends: up to the next ``## [``."""
+    match = heading.search(changelog)
+    if match is None:
+        return None
+    following = _NEXT_HEADING.search(changelog, match.end())
+    return match.end(), following.start() if following else len(changelog)
+
+
 def _unreleased_bounds(changelog: str) -> tuple[int, int]:
-    """Where ``## [Unreleased]``'s body starts and ends."""
-    heading = changelog.find(f"\n{UNRELEASED}\n")
-    if heading == -1:
+    bounds = _section_bounds(changelog, _UNRELEASED_HEADING)
+    if bounds is None:
         raise ValueError(f"No {UNRELEASED!r} heading in CHANGELOG.md")
-    start = heading + len(UNRELEASED) + 2
-    end = changelog.find("\n## [", start - 1)
-    return start, len(changelog) if end == -1 else end + 1
+    return bounds
 
 
 def unreleased(changelog: str) -> str:
@@ -78,16 +88,29 @@ def unreleased(changelog: str) -> str:
     return changelog[start:end].strip()
 
 
+def release_notes(changelog: str, version: str) -> str | None:
+    """What ``## [version]`` holds, stripped, or None without that heading."""
+    heading = re.compile(rf"^## \[{re.escape(version)}\][^\n]*\n", re.MULTILINE)
+    bounds = _section_bounds(changelog, heading)
+    return None if bounds is None else changelog[bounds[0] : bounds[1]].strip()
+
+
+def entries(section: str) -> set[str]:
+    """The first line of each entry in a section: what identifies it."""
+    return {line.strip() for line in section.splitlines() if line.startswith("- ")}
+
+
 def add_unreleased(changelog: str, section: str, bullet: str) -> str:
     """CHANGELOG.md with ``bullet`` added under ``### section`` in ``## [Unreleased]``."""
     start, end = _unreleased_bounds(changelog)
-    body = changelog[start:end].strip("\n")
+    lines = changelog[start:end].strip("\n").splitlines()
     heading = f"### {section}"
-    if heading in body.splitlines():
-        index = body.index(heading) + len(heading)
-        body = f"{body[:index]}\n{bullet}{body[index:]}"
+    if heading in lines:
+        index = lines.index(heading) + 1
+        lines[index:index] = bullet.splitlines()
     else:
-        body = f"{body}\n\n{heading}\n{bullet}" if body else f"{heading}\n{bullet}"
+        lines += ([""] if lines else []) + [heading, *bullet.splitlines()]
+    body = "\n".join(lines)
     return f"{changelog[:start]}\n{body}\n\n{changelog[end:]}"
 
 

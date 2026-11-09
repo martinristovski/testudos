@@ -53,6 +53,15 @@ class TestUnreleased:
         with pytest.raises(ValueError, match="Unreleased"):
             release.unreleased(CHANGELOG.replace("## [Unreleased]\n", ""))
 
+    def test_a_heading_with_more_on_its_line(self):
+        assert release.unreleased(
+            CHANGELOG.replace("## [Unreleased]", "## [Unreleased] - TBD")
+        ) == ("### Fixed\n- A fix.")
+
+    def test_release_notes(self):
+        assert release.release_notes(CHANGELOG, "0.71.1") == "### Changed\n- Old."
+        assert release.release_notes(CHANGELOG, "9.9.9") is None
+
     def test_last_in_the_file(self):
         assert release.unreleased("# Changelog\n\n## [Unreleased]\n\n- Only.\n") == "- Only."
 
@@ -66,6 +75,15 @@ class TestAddUnreleased:
         changelog = release.add_unreleased(CHANGELOG, "Changed", "- New.")
         assert release.unreleased(changelog) == "### Fixed\n- A fix.\n\n### Changed\n- New."
         assert "## [0.71.1] - 2026-11-08" in changelog
+
+    def test_a_heading_mentioned_inside_a_line_is_not_the_heading(self):
+        tricky = CHANGELOG.replace(
+            "### Fixed\n- A fix.\n",
+            "#### Changed internals\n- About ### Changed.\n\n### Changed\n- Old.\n",
+        )
+        changelog = release.add_unreleased(tricky, "Changed", "- New.")
+        assert "### Changed\n- New.\n- Old." in changelog
+        assert "#### Changed internals\n- About ### Changed." in changelog
 
     def test_to_an_empty_section(self):
         empty = CHANGELOG.replace("### Fixed\n- A fix.\n\n", "")

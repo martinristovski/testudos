@@ -7,13 +7,16 @@
 # ///
 """Check a pull request's CHANGELOG.md against what it changes.
 
-Two kinds of pull request, told apart by the version in pyproject.toml:
+Two kinds of pull request, told apart by the version in pyproject.toml, both
+compared with where the branch left main (the merge base), not main's tip:
+main moves while a branch is open.
 
-- An ordinary change leaves the version alone and adds its entry under
-  ``## [Unreleased]``. Merging it publishes nothing.
+- An ordinary change leaves the version alone and adds an entry under
+  ``## [Unreleased]``, keeping every entry already there. Merging it
+  publishes nothing.
 - A release raises the version (``just release X.Y.Z``) and files every
-  entry under ``## [X.Y.Z]``, leaving ``## [Unreleased]`` empty, so nothing
-  ships without its notes. Merging it is the release.
+  waiting entry under ``## [X.Y.Z]``, leaving ``## [Unreleased]`` empty, so
+  nothing ships without its notes. Merging it is the release.
 
 A change to ``uv.lock`` alone needs neither: the lock is not in the wheel's
 metadata, so it changes nothing a release would install. That is Dependabot's
@@ -27,10 +30,9 @@ from __future__ import annotations
 
 import subprocess
 import sys
-import tomllib
 
 from packaging.version import Version
-from release import project_version, unreleased
+from release import entries, project_version, release_notes, unreleased
 
 # Files a change to which alone releases nothing.
 RELEASES_NOTHING = frozenset({"uv.lock"})
@@ -56,34 +58,47 @@ def releases_nothing(changed: list[str] | None) -> bool:
 def problems(
     *,
     version: str,
-    main_version: str,
+    base_version: str,
     changelog: str,
-    main_changelog: str,
+    base_changelog: str,
 ) -> list[str]:
-    """What is wrong with a pull request's version and CHANGELOG, if anything."""
-    if Version(version) < Version(main_version):
-        return [f"The version went backwards: {main_version} -> {version}"]
+    """What is wrong with a pull request's version and CHANGELOG, if anything.
+
+    ``base_*`` are the files where the branch left main.
+    """
+    if Version(version) < Version(base_version):
+        return [f"The version went backwards: {base_version} -> {version}"]
     try:
         waiting = unreleased(changelog)
     except ValueError as e:
         return [str(e)]
+    try:
+        before = entries(unreleased(base_changelog))
+    except ValueError:
+        before = set()
 
-    if Version(version) > Version(main_version):
+    if Version(version) > Version(base_version):
+        notes = release_notes(changelog, version)
+        if not notes:
+            return [f"A release to {version} needs its notes under a '## [{version}]' heading"]
         found = []
-        if f"## [{version}]" not in changelog:
-            found.append(f"A release to {version} needs a '## [{version}]' section in CHANGELOG.md")
         if waiting:
             found.append(
                 f"'## [Unreleased]' still has entries; a release files them under "
                 f"'## [{version}]' (just release {version} does)"
             )
+        if missing := before - entries(notes):
+            found.append(
+                f"Entries waiting on main are not under '## [{version}]': {sorted(missing)}"
+            )
         return found
 
-    try:
-        before = unreleased(main_changelog)
-    except ValueError:
-        before = ""
-    if waiting == before:
+    after = entries(waiting)
+    if removed := before - after:
+        return [
+            f"This removes entries other changes left under '## [Unreleased]': {sorted(removed)}"
+        ]
+    if not after - before:
         return [
             "Add an entry under '## [Unreleased]' in CHANGELOG.md saying what this "
             "change does for someone using testudos"
@@ -92,33 +107,37 @@ def problems(
 
 
 def main() -> int:
-    with open("pyproject.toml", "rb") as f:
-        version = tomllib.load(f)["project"]["version"]
-    main_pyproject = _git("show", "origin/main:pyproject.toml")
-    if main_pyproject is None:
-        print("No origin/main to compare with; nothing to check")
-        return 0
-    main_version = project_version(main_pyproject)
+    base = (_git("merge-base", "origin/main", "HEAD") or "").strip()
+    base_pyproject = _git("show", f"{base}:pyproject.toml") if base else None
+    if base_pyproject is None:
+        print(
+            "❌ Cannot find where this branch left origin/main: fetch it "
+            "(git fetch origin main) and run the check again"
+        )
+        return 1
 
     if releases_nothing(changed_files()):
         print("✓ Only uv.lock changed: nothing reaches a release, so no CHANGELOG entry is needed")
         return 0
 
+    with open("pyproject.toml") as f:
+        version = project_version(f.read())
+    base_version = project_version(base_pyproject)
     with open("CHANGELOG.md") as f:
         changelog = f.read()
     found = problems(
         version=version,
-        main_version=main_version,
+        base_version=base_version,
         changelog=changelog,
-        main_changelog=_git("show", "origin/main:CHANGELOG.md") or "",
+        base_changelog=_git("show", f"{base}:CHANGELOG.md") or "",
     )
     if found:
         print("❌ CHANGELOG check failed:\n")
         for problem in found:
             print(f"   • {problem}")
         return 1
-    if version != main_version:
-        print(f"✓ Release {main_version} -> {version}, its notes filed under '## [{version}]'")
+    if version != base_version:
+        print(f"✓ Release {base_version} -> {version}, its notes filed under '## [{version}]'")
     else:
         print("✓ Added to '## [Unreleased]'")
     return 0
