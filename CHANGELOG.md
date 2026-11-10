@@ -143,7 +143,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`UV_PYTHON_INSTALL_MIRROR`, `UV_PYPY_INSTALL_MIRROR`); that interpreters
   are best left uncached on GitHub-hosted runners, and which `cache-suffix` to
   give setup-uv's `cache-python` elsewhere; and that per-test annotations need
-  `--junit-xml`.
+  a JUnit directory.
 
 ### Fixed
 - With `--coverage`, combining and reporting on the host now install coverage

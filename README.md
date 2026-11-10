@@ -861,19 +861,20 @@ Whatever the CI system:
   `testudos --version` prints both for a log.
 
 On GitHub Actions (`GITHUB_ACTIONS=true`, which the runner sets) testudos also
-writes what GitHub reads from a job. The per-test annotations and the grid of
-failing tests are read from JUnit reports, so they need `--junit-xml` (or
-`TESTUDOS_JUNIT_XML`), as in the examples above; without it, each failing
-version gets one annotation for the whole version. It writes:
+writes what GitHub reads from a job:
 
 - each version's output inside a `::group::`, so the log folds to one line
   per version, and inside a `::stop-commands::` block with a random token, so
   a line the suite prints that starts with `::` -- a fake `::error`, an
   `::add-mask::` -- is shown as text rather than obeyed;
-- with `--junit-xml`, an `::error` annotation for each failing test, on its
-  line in the pull request's diff and naming every version it fails on
+- an `::error` annotation for each failing test, on its line in the pull
+  request's diff and naming every version it fails on
   (`tests.test_x::test_parse -- fails on 3.12, 3.13`): a test that fails
-  everywhere is one annotation, not one per version;
+  everywhere is one annotation, not one per version. These, and the grid in
+  the step summary below, are read from the JUnit reports, so they need
+  `--junit-xml` (or `TESTUDOS_JUNIT_XML`, or `junit-xml` in `[tool.testudos]`),
+  as in the examples above; without it, a failing version gets one annotation
+  for the whole version;
 - an `::error` annotation for each failed version the tests do not account
   for (a setup failure, a uv too old to download that Python, a timeout, a
   stop at `--deadline`, a suite that is not pytest), one naming every version
