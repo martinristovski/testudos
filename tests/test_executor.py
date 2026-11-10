@@ -1,7 +1,9 @@
 """Tests for test execution."""
 
 import asyncio
+import json
 import re
+import threading
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1827,6 +1829,38 @@ class TestUvVersion:
         assert pinned == [str(MIN_UV_VERSION)]
 
 
+def _listing(*entries):
+    """`uv python list --output-format json` output, one entry per (implementation,
+    version, variant, installed)."""
+    return json.dumps(
+        [
+            {
+                "key": f"{impl}-{version}-linux-x86_64-gnu",
+                "version": version,
+                "path": f"/usr/bin/python{version}" if installed else None,
+                "variant": variant,
+                "implementation": impl,
+            }
+            for impl, version, variant, installed in entries
+        ]
+    )
+
+
+# What uv 0.13.0 lists, trimmed: its newest downloads, and an installed 3.12.
+UV_0_13_0_PYTHONS = _listing(
+    ("cpython", "3.15.0", "default", False),
+    ("cpython", "3.15.0", "freethreaded", False),
+    ("cpython", "3.14.8", "default", False),
+    ("cpython", "3.13.16", "freethreaded", False),
+    ("cpython", "3.12.15", "default", False),
+    ("cpython", "3.12.3", "default", True),
+    ("cpython", "3.8.20", "default", False),
+    ("cpython", "3.15.0", "debug", False),
+    ("pypy", "3.12.14", "default", False),
+    ("graalpy", "3.13.0", "default", False),
+)
+
+
 class TestUvOutdated:
     """A Python released after the uv in use is uv's to fix, not the project's."""
 
@@ -1836,14 +1870,31 @@ class TestUvOutdated:
         "hint: uv embeds available Python downloads and may require an update to install "
         "new versions. Consider retrying on a newer version of uv."
     )
+    ERROR = (
+        "error: No interpreter found for Python {} in virtual environments, managed "
+        "installations, or search path"
+    )
 
-    @staticmethod
-    def _setup(plan, stderr):
-        with patch(
-            "testudos.executor._run_process_async",
-            new=AsyncMock(return_value=_Outcome(2, None, stderr, 0.1)),
-        ):
-            return run_tests_sequential(plan)[plan.versions[0]]
+    @classmethod
+    def _failing_setup(cls, version, stderr=None):
+        """A `_run_process_async` whose setup of ``version`` fails as uv's does,
+        and whose `uv python list` prints what uv 0.13.0 does."""
+        if stderr is None:
+            stderr = f"{cls.ERROR.format(version)}\n\n{cls.HINT}\n"
+
+        async def run(cmd, cwd, timeout, **_kwargs):
+            if cmd == testudos_executor._PYTHON_LIST_COMMAND:
+                return _Outcome(0, UV_0_13_0_PYTHONS, "", 0.01)
+            if any(arg.startswith(f"--python={version}") for arg in cmd):
+                return _Outcome(2, None, stderr, 0.1)
+            return _Outcome(0, "3.12.1\n", "", 0.1)
+
+        return patch("testudos.executor._run_process_async", new=AsyncMock(side_effect=run))
+
+    def _setup(self, tmp_path, version, stderr=None, **plan):
+        plan = RunPlan(versions=[version], working_dir=tmp_path, setup=True, **plan)
+        with self._failing_setup(version, stderr):
+            return run_tests_sequential(plan)[version]
 
     @pytest.mark.parametrize(
         "error",
@@ -1853,28 +1904,101 @@ class TestUvOutdated:
             # uv's default preference
             "No interpreter found for Python 3.16 in virtual environments, managed "
             "installations, or search path",
-            # A cycle requires-python narrows, and a free-threaded build
+            # A cycle requires-python narrows
             "No interpreter found for Python ==3.16.*, >=3.16.1 in virtual environments, "
-            "managed installations, or search path",
-            "No interpreter found for Python 3.16+freethreaded in virtual environments, "
             "managed installations, or search path",
         ],
     )
     def test_both_wordings_are_recognised(self, tmp_path, error):
-        plan = RunPlan(versions=["3.16"], working_dir=tmp_path, setup=True)
-
-        result = self._setup(plan, f"error: {error}\n\n{self.HINT}\n")
+        result = self._setup(tmp_path, "3.16", f"error: {error}\n\n{self.HINT}\n")
 
         assert result.uv_outdated and result.setup_failed and result.failed
         first = (result.error or "").splitlines()[0]
         assert "uv 0.13.4" in first and "Python 3.16" in first and "uv self update" in first
+        assert "the newest it can download is 3.15.0" in first
         assert self.HINT in (result.error or ""), "what uv said is kept"
 
+    @pytest.mark.parametrize(
+        ("version", "newest"),
+        [("3.16t", "3.15.0t"), ("pypy3.13", "pypy3.12.14"), ("3.16rc1", "3.15.0")],
+    )
+    def test_a_build_is_measured_against_its_own_downloads(self, tmp_path, version, newest):
+        result = self._setup(tmp_path, version)
+
+        assert result.uv_outdated
+        assert f"the newest it can download is {newest}." in (result.error or "")
+
+    def test_a_patch_release_past_them_is_not_said_to_exist(self, tmp_path):
+        first = (self._setup(tmp_path, "3.16.1").error or "").splitlines()[0]
+
+        assert first.startswith(
+            "Setup failed: uv 0.13.4 has no download for Python 3.16.1; "
+            "the newest it can download is 3.15.0."
+        )
+        assert "3.16.1 was" not in first and "3.16.1 is" not in first
+
     def test_a_hint_wrapped_across_lines_still_matches(self, tmp_path):
-        plan = RunPlan(versions=["3.16"], working_dir=tmp_path, setup=True)
         wrapped = self.HINT.replace(" may require", "\n  may require")
 
-        assert self._setup(plan, f"error: No interpreter found\n{wrapped}\n").uv_outdated
+        result = self._setup(tmp_path, "3.16", f"error: No interpreter found\n{wrapped}\n")
+
+        assert result.uv_outdated
+
+    @pytest.mark.parametrize(
+        "version",
+        [
+            # Older than every download: a newer uv has fewer, not more.
+            "3.7",
+            "pypy3.7",
+            # A patch of a cycle uv has: whether it exists cannot be told.
+            "3.12.99",
+            "3.15.99",
+            # A free-threaded build of a cycle that has none.
+            "3.12t",
+        ],
+    )
+    def test_uv_says_the_same_of_pythons_no_newer_uv_has(self, tmp_path, version):
+        result = self._setup(tmp_path, version)
+
+        assert result.setup_failed and not result.uv_outdated
+        assert (result.error or "").startswith("Setup failed: uv could not provide")
+
+    @pytest.mark.parametrize(
+        "listing",
+        [
+            # Downloads off, or only-system: uv lists none.
+            _listing(("cpython", "3.12.3", "default", True)),
+            # An interpreter of that cycle is installed.
+            _listing(
+                ("cpython", "3.15.0", "default", False), ("cpython", "3.16.2", "default", True)
+            ),
+            # Something other than the listing expected.
+            "not json",
+            '{"version": "3.15.0"}',
+        ],
+        ids=["no-downloads", "installed", "unreadable", "not-a-list"],
+    )
+    def test_only_a_listing_that_agrees_marks_it(self, tmp_path, listing):
+        async def run(cmd, cwd, timeout, **_kwargs):
+            if cmd == testudos_executor._PYTHON_LIST_COMMAND:
+                return _Outcome(0, listing, "", 0.01)
+            return _Outcome(2, None, f"{self.ERROR.format('3.16')}\n\n{self.HINT}\n", 0.1)
+
+        plan = RunPlan(versions=["3.16"], working_dir=tmp_path, setup=True)
+        with patch("testudos.executor._run_process_async", new=AsyncMock(side_effect=run)):
+            result = run_tests_sequential(plan)["3.16"]
+
+        assert result.setup_failed and not result.uv_outdated
+
+    def test_a_listing_that_fails_marks_nothing(self, tmp_path):
+        async def run(cmd, cwd, timeout, **_kwargs):
+            if cmd == testudos_executor._PYTHON_LIST_COMMAND:
+                return _Outcome(2, UV_0_13_0_PYTHONS, "error: unexpected argument", 0.01)
+            return _Outcome(2, None, f"{self.ERROR.format('3.16')}\n\n{self.HINT}\n", 0.1)
+
+        plan = RunPlan(versions=["3.16"], working_dir=tmp_path, setup=True)
+        with patch("testudos.executor._run_process_async", new=AsyncMock(side_effect=run)):
+            assert not run_tests_sequential(plan)["3.16"].uv_outdated
 
     @pytest.mark.parametrize(
         "stderr",
@@ -1884,6 +2008,9 @@ class TestUvOutdated:
             "error: No interpreter found for Python 3.16 in virtual environments, managed "
             "installations, or search path\n",
             "error: No interpreter found for Python 3.16 in virtual environments or search path\n",
+            # A hint uv rewords is an ordinary setup failure.
+            "error: No interpreter found for Python 3.16\n\n"
+            "hint: uv ships its Python downloads; a newer uv may have this one.\n",
             # Resolution failures, the exclude-newer hint included.
             "error: No solution found when resolving `--with` dependencies\n"
             "hint: `coverage` was filtered by `exclude-newer` to only include packages "
@@ -1893,7 +2020,7 @@ class TestUvOutdated:
         ],
     )
     def test_other_setup_failures_are_not(self, tmp_path, stderr):
-        result = self._setup(RunPlan(versions=["3.16"], working_dir=tmp_path, setup=True), stderr)
+        result = self._setup(tmp_path, "3.16", stderr)
 
         assert result.setup_failed and not result.uv_outdated
         assert result.error is not None and result.error.startswith("Setup failed: uv could not")
@@ -1902,9 +2029,32 @@ class TestUvOutdated:
         """Only setup is read: what a suite prints is its own."""
         plan = RunPlan(versions=["3.16"], working_dir=tmp_path)
 
-        result = self._setup(plan, self.HINT)
+        with self._failing_setup("3.16", self.HINT):
+            result = run_tests_sequential(plan)["3.16"]
 
         assert not result.uv_outdated and not result.setup_failed
+
+    async def test_the_list_is_read_once_and_not_on_the_event_loop(self, tmp_path):
+        """Two versions failing at once wait for one read, a later one reuses
+        it, and `uv --version` is asked off the loop: its cache may be cold."""
+        threads = []
+
+        def uv_version():
+            threads.append(threading.current_thread())
+            return "0.13.4"
+
+        plan = RunPlan(versions=["3.16", "3.16t"], working_dir=tmp_path, setup=True)
+        with (
+            self._failing_setup("3.16") as run,
+            patch("testudos.tools.uv_version", side_effect=uv_version),
+        ):
+            results = await run_tests_parallel_async(plan)
+            later = await run_single_test_async(plan, "3.16")
+
+        assert all(r.uv_outdated for r in [*results.values(), later])
+        listed = [c for c in run.await_args_list if c.args[0][:3] == ["uv", "python", "list"]]
+        assert len(listed) == 1
+        assert threads and threading.main_thread() not in threads
 
 
 class TestDefaultTimeout:

@@ -17,13 +17,15 @@ Process lifecycle:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import json
 import os
 import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
-from typing import TypeAlias
+from typing import NamedTuple, TypeAlias
 
 from packaging.version import InvalidVersion, Version
 
@@ -150,6 +152,7 @@ from testudos.process import (
 from testudos.process import (
     _run_process_async as _run_process_async,
 )
+from testudos.python_version import InvalidPythonVersionError, PythonVersion
 from testudos.tools import tool_available
 
 # Called with (version, status, result); result is None until the run finishes.
@@ -530,31 +533,163 @@ def _test_result(
     )
 
 
-# What uv prints when the Python asked for is not among the downloads it was
-# built with, and it was allowed to download one. With downloads disabled,
-# --offline or only-system interpreters it prints no such hint: a newer uv
-# would not help those.
+# What uv prints when it found no interpreter for the request and was allowed
+# to download one, but has no download for it. With downloads disabled,
+# --offline or only-system interpreters it prints no such hint, and a newer uv
+# would not help those. uv prints it as well for a Python older than its
+# downloads (3.7) or one that does not exist (3.12.99), so the hint alone
+# decides nothing: see _no_download_reason().
 _NO_DOWNLOAD_HINT = "uv embeds available Python downloads and may require an update"
 
+# The interpreters uv finds and the downloads it embeds, the newest release of
+# each cycle; uv 0.13.0 has the JSON output. It honours the same settings and
+# environment the setup ran under: no downloads are listed when they are off.
+_PYTHON_LIST_COMMAND = ["uv", "python", "list", "--output-format", "json"]
 
-def _uv_lacks_download(stderr: str | None) -> bool:
-    """Whether uv said it failed because it has no download for the Python asked for.
 
-    Whitespace is normalised, so a hint wrapped across lines still matches.
+class _Listed(NamedTuple):
+    """One interpreter ``uv python list`` printed."""
+
+    # The cycle, build and implementation, as a request names them.
+    python: PythonVersion
+    # The release, as uv printed it: "3.15.0".
+    release: str
+    installed: bool
+
+    def __str__(self) -> str:
+        """The release in testudos' notation: ``3.15.0``, ``3.15.0t``, ``pypy3.11.13``."""
+        prefix = "pypy" if self.python.implementation == "pypy" else ""
+        return f"{prefix}{self.release}{'t' if self.python.freethreaded else ''}"
+
+
+def _listed_pythons(printed: str | None) -> list[_Listed]:
+    """What ``uv python list --output-format json`` printed, as far as it can be read.
+
+    Implementations a request cannot name (GraalPy) and builds other than the
+    default and the free-threaded one (debug) are left out; so is anything
+    that does not read, and output that is not the JSON expected is nothing.
     """
-    return _NO_DOWNLOAD_HINT in " ".join((stderr or "").split())
+    try:
+        entries = json.loads(printed or "")
+    except ValueError:
+        return []
+    listed: list[_Listed] = []
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict) or entry.get("variant") not in ("default", "freethreaded"):
+            continue
+        release = str(entry.get("version"))
+        try:
+            python = dataclasses.replace(
+                PythonVersion.parse(release),
+                freethreaded=entry["variant"] == "freethreaded",
+                implementation=str(entry.get("implementation")),
+            )
+        except InvalidPythonVersionError:
+            continue
+        listed.append(_Listed(python, release, entry.get("path") is not None))
+    return listed
+
+
+async def _read_python_list(plan: RunPlan) -> list[_Listed]:
+    """Run ``uv python list``; nothing when it fails or prints something else."""
+    limit, _ = _capped(tools.TOOL_CHECK_TIMEOUT, plan)
+    outcome = await _run_process_async(
+        _PYTHON_LIST_COMMAND, plan.working_dir, limit, deadline=plan.deadline_at
+    )
+    return _listed_pythons(outcome.stdout) if outcome.returncode == 0 else []
+
+
+# The listing, read once per process, by the first setup failure that needs it.
+_python_list: asyncio.Task[list[_Listed]] | None = None
+
+
+async def _known_pythons(plan: RunPlan) -> list[_Listed]:
+    """What ``uv python list`` says, read once per process and only when asked.
+
+    Read in the directory of the version that first asks, so a project's own
+    uv settings apply. Versions that ask while it is being read wait for the
+    same read, and one an interrupt cancelled is read again.
+    """
+    global _python_list
+    listing = _python_list
+    if (
+        listing is None
+        or listing.cancelled()
+        or (not listing.done() and listing.get_loop() is not asyncio.get_running_loop())
+    ):
+        listing = _python_list = asyncio.ensure_future(_read_python_list(plan))
+    if listing.done():
+        return listing.result()
+    return await asyncio.shield(listing)
+
+
+def _newest_download(version: str, listed: list[_Listed]) -> _Listed | None:
+    """The newest download of ``version``'s kind, if ``version`` is past all of them.
+
+    That is: this uv downloads that implementation and build, ``version`` is
+    a later cycle or pre-release than every one of them, and no installed
+    interpreter is of it. A patch release counts as its cycle: 3.12.99 is of
+    a cycle this uv has, and whether that patch exists, or a later uv has it,
+    cannot be told without the network, so it stays an ordinary failure.
+    """
+    try:
+        requested = PythonVersion.parse(version)
+    except InvalidPythonVersionError:
+        return None
+    kind = [
+        listing
+        for listing in listed
+        if listing.python.implementation == requested.implementation
+        and listing.python.freethreaded == requested.freethreaded
+    ]
+    downloads = [listing for listing in kind if not listing.installed]
+    if not downloads or any(listing.installed and listing.python == requested for listing in kind):
+        return None
+    newest = max(downloads, key=lambda listing: listing.python)
+    return newest if newest.python < requested else None
+
+
+async def _no_download_reason(plan: RunPlan, version: str, setup: _Outcome) -> str | None:
+    """Why setup failed, when it is that this uv is too old for the Python asked for.
+
+    It is when uv said it has no download for the request (the hint), and
+    its own list of Pythons agrees that the request is newer than any it can
+    download: upgrading uv is then what fixes it. None otherwise, and for a
+    hint uv rewords, which leaves an ordinary setup failure.
+    """
+    if setup.missing or setup.timed_out or setup.returncode == 0:
+        return None
+    if _NO_DOWNLOAD_HINT not in " ".join((setup.stderr or "").split()):
+        return None
+    newest = _newest_download(version, await _known_pythons(plan))
+    if newest is None:
+        return None
+    # Cached for the pre-flight check, but not for a library caller's first run.
+    uv = await asyncio.to_thread(tools.uv_version)
+    return (
+        f"Setup failed: uv {uv or '(version unknown)'} has no download for Python {version}; "
+        f"the newest it can download is {newest}. uv embeds the list of Pythons it can "
+        "install, so one released after it needs a newer uv: upgrade uv (`uv self update`, "
+        "or move the version you pin); no test ran"
+    )
 
 
 def _setup_failure(
-    version: str, setup: _Outcome, timeout: float | None, *, deadline: bool = False
+    version: str,
+    setup: _Outcome,
+    timeout: float | None,
+    *,
+    deadline: bool = False,
+    no_download: str | None = None,
 ) -> TestResult | None:
     """The result for a version whose setup failed, or None if it worked.
 
     A setup failure is uv failing to provide the interpreter or install the
     environment -- an unreachable index, a version uv cannot download, a
     dependency that will not resolve -- before any test ran. It is reported
-    as that, not as a test failure, and with what uv printed. A Python newer
-    than the uv in use is marked ``uv_outdated``, with the upgrade it needs.
+    as that, not as a test failure, and with what uv printed. ``no_download``
+    is :func:`_no_download_reason`'s: such a setup is marked ``uv_outdated``,
+    with the upgrade it needs.
     """
     outdated = False
     if setup.missing:
@@ -566,14 +701,8 @@ def _setup_failure(
             f"Setup timed out after {format_seconds(timeout or 0)} seconds, downloading "
             f"Python {version} or installing the environment; no test ran"
         )
-    elif setup.returncode != 0 and _uv_lacks_download(setup.stderr):
-        outdated = True
-        reason = (
-            f"Setup failed: uv {tools.uv_version() or '(version unknown)'} has no download "
-            f"for Python {version}: uv embeds the list of Pythons it can install, so one "
-            "released after it is out of its reach. Upgrade uv (`uv self update`, or move "
-            "the version you pin); no test ran"
-        )
+    elif no_download is not None:
+        outdated, reason = True, no_download
     elif setup.returncode != 0:
         reason = (
             f"Setup failed: uv could not provide Python {version} or install the "
@@ -641,7 +770,13 @@ async def run_single_test_async(
         setup = await _run_process_async(
             plan.setup_command_for(version), plan.working_dir, limit, deadline=plan.deadline_at
         )
-        failed = _setup_failure(version, setup, limit, deadline=by_deadline)
+        failed = _setup_failure(
+            version,
+            setup,
+            limit,
+            deadline=by_deadline,
+            no_download=await _no_download_reason(plan, version, setup),
+        )
         if failed is not None:
             return _allowing(plan, version, failed)
         limit, _ = _capped(plan.setup_timeout, plan)
