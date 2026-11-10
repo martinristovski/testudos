@@ -117,18 +117,62 @@ class TestThePlanSitsWithItsConsumer:
         assert "runner" not in type_only
 
     def test_the_plan_is_defined_below_its_consumer(self):
-        """In testudos.plan since executor.py was split (#310), and still
-        nothing it needs sits above it."""
-        from testudos import executor
-
-        assert executor.RunPlan.__module__ == "testudos.plan"
-        assert executor.RunOptions.__module__ == "testudos.plan"
+        """The executor imports the plan, and nothing the plan needs sits above it."""
+        assert "plan" in _imports("executor")[0]
         runtime, type_only = _imports("plan")
         assert not {"executor", "runner"} & (runtime | type_only)
 
-    def test_the_old_import_path_still_works(self):
-        """Re-exported, so no caller has to move."""
-        from testudos.executor import RunPlan as FromExecutor
-        from testudos.runner import RunPlan as FromRunner
 
-        assert FromRunner is FromExecutor
+def _defined(module: str) -> set[str]:
+    """The names a module binds at top level itself, rather than imports."""
+    names: set[str] = set()
+
+    def visit(body: list[ast.stmt]) -> None:
+        for node in body:
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                names.add(node.name)
+            elif isinstance(node, ast.Assign | ast.AnnAssign):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
+                    names.update(n.id for n in ast.walk(target) if isinstance(n, ast.Name))
+            elif isinstance(node, ast.If):
+                visit(node.body)
+                visit(node.orelse)
+            elif isinstance(node, ast.Try):
+                visit(node.body)
+                visit(node.orelse)
+                visit(node.finalbody)
+                for handler in node.handlers:
+                    visit(handler.body)
+
+    visit(ast.parse((SRC / f"{module}.py").read_text()).body)
+    return names
+
+
+class TestNamesAreImportedFromWhereTheyAreDefined:
+    """No module re-exports another's names.
+
+    Each import then names the module the code lives in, so the graph tested
+    above is the real one, and a name bound in a module is one its own code
+    uses -- where a test's patch on it takes effect. `__init__.py` gathers the
+    public API, importing each name from its home.
+    """
+
+    def test_every_internal_import_names_the_defining_module(self):
+        defined = {m: _defined(m) for m in modules()}
+        files = [*SRC.glob("*.py"), *sorted((SRC.parent.parent / "tests").glob("*.py"))]
+        misplaced = []
+        for path in files:
+            for node in ast.walk(ast.parse(path.read_text())):
+                if not isinstance(node, ast.ImportFrom) or not node.module:
+                    continue
+                if not node.module.startswith("testudos."):
+                    continue
+                module = node.module.removeprefix("testudos.")
+                misplaced += [
+                    f"{path.name}:{node.lineno}: {alias.name} from {module}"
+                    for alias in node.names
+                    if alias.name not in defined[module]
+                ]
+
+        assert misplaced == []

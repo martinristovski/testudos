@@ -26,7 +26,7 @@ from testudos.coverage import (
     ensure_coverage_dir,
     get_coverage_data_path,
 )
-from testudos.executor import CommandValidationError, TestResult, TestStatus, deadline_skipped
+from testudos.executor import TestResult, TestStatus, deadline_skipped
 from testudos.multi_cli import (
     WorkspaceRequest,
     _package_plans,
@@ -35,7 +35,8 @@ from testudos.multi_cli import (
 )
 from testudos.multi_runner import MultiPackageRunner
 from testudos.output import SCHEMA_VERSION, build_dry_run_json
-from testudos.runner import RunOptions, RunPlan, TestRunner
+from testudos.plan import CommandValidationError, RunOptions, RunPlan
+from testudos.runner import TestRunner
 from testudos.versions import SupportedVersion, VersionSource
 from testudos.workspace import PackageResult, PackageSpec, WorkspaceConfig, WorkspaceResult
 

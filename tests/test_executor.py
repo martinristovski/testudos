@@ -17,33 +17,40 @@ from testudos.coverage import (
     get_coverage_data_path,
     run_config_path,
 )
-from testudos.cpus import _cgroup_cpu_quota
-from testudos.executor import (
-    CAPTURE_HEAD_BYTES,
-    CAPTURE_TAIL_BYTES,
+from testudos.cpus import (
     FALLBACK_MAX_CONCURRENCY,
-    CappedBuffer,
-    CommandValidationError,
+    _cgroup_cpu_quota,
+    default_max_concurrency,
+    resolve_max_concurrency,
+)
+from testudos.executor import (
     TestResult,
     TestStatus,
-    _Outcome,
-    build_test_command,
     check_uv_available,
-    default_max_concurrency,
     executed_versions,
     format_seconds,
     make_limiter,
-    resolve_max_concurrency,
     run_single_test,
     run_single_test_async,
     run_tests_parallel_async,
     run_tests_sequential,
     run_tests_sequential_async,
+)
+from testudos.plan import (
+    DEFAULT_SETUP_TIMEOUT,
+    DEFAULT_TIMEOUT,
+    SETUP_PROBE,
+    CommandValidationError,
+    RunOptions,
+    RunPlan,
+    UvWorkspaces,
+    build_test_command,
+    python_request,
     validate_test_command,
     validate_test_dependency,
+    without_uv_credentials,
 )
-from testudos.plan import UvWorkspaces, python_request
-from testudos.runner import RunOptions, RunPlan
+from testudos.process import CAPTURE_HEAD_BYTES, CAPTURE_TAIL_BYTES, CappedBuffer, _Outcome
 
 
 class fake_stream:  # noqa: N801 - reads as the factory it replaced
@@ -663,8 +670,8 @@ class TestConcurrencyCeiling:
     def test_affinity_beats_the_host_cpu_count(self):
         """A pinned process must not size its ceiling from the whole host."""
         with (
-            patch("testudos.executor.os.cpu_count", return_value=64),
-            patch("testudos.executor.os.process_cpu_count", return_value=2, create=True),
+            patch("testudos.cpus.os.cpu_count", return_value=64),
+            patch("testudos.cpus.os.process_cpu_count", return_value=2, create=True),
             patch("testudos.cpus._cgroup_cpu_quota", return_value=None),
         ):
             assert default_max_concurrency() == 2
@@ -672,25 +679,25 @@ class TestConcurrencyCeiling:
     def test_sched_getaffinity_is_used_before_3_13(self):
         """os.process_cpu_count() only exists from 3.13."""
         with (
-            patch("testudos.executor.os.cpu_count", return_value=64),
-            patch("testudos.executor.os.sched_getaffinity", return_value={0, 1}, create=True),
+            patch("testudos.cpus.os.cpu_count", return_value=64),
+            patch("testudos.cpus.os.sched_getaffinity", return_value={0, 1}, create=True),
             patch("testudos.cpus._cgroup_cpu_quota", return_value=None),
         ):
-            with patch.object(testudos_executor.os, "process_cpu_count", None, create=True):
+            with patch("testudos.cpus.os.process_cpu_count", None, create=True):
                 assert default_max_concurrency() == 2
 
     def test_a_cgroup_quota_beats_an_unrestricted_affinity_mask(self):
         """A container CPU limit does not narrow the affinity mask."""
         with (
-            patch("testudos.executor.os.cpu_count", return_value=64),
-            patch("testudos.executor.os.process_cpu_count", return_value=64, create=True),
+            patch("testudos.cpus.os.cpu_count", return_value=64),
+            patch("testudos.cpus.os.process_cpu_count", return_value=64, create=True),
             patch("testudos.cpus._cgroup_cpu_quota", return_value=2),
         ):
             assert default_max_concurrency() == 2
 
     def test_the_tightest_limit_wins(self):
         with (
-            patch("testudos.executor.os.process_cpu_count", return_value=2, create=True),
+            patch("testudos.cpus.os.process_cpu_count", return_value=2, create=True),
             patch("testudos.cpus._cgroup_cpu_quota", return_value=8),
         ):
             assert default_max_concurrency() == 2
@@ -723,8 +730,8 @@ class TestConcurrencyCeiling:
     def test_process_cpu_count_returning_none_falls_through(self):
         """os.process_cpu_count() is documented as possibly undeterminable."""
         with (
-            patch("testudos.executor.os.process_cpu_count", return_value=None, create=True),
-            patch("testudos.executor.os.sched_getaffinity", return_value={0, 1, 2}, create=True),
+            patch("testudos.cpus.os.process_cpu_count", return_value=None, create=True),
+            patch("testudos.cpus.os.sched_getaffinity", return_value={0, 1, 2}, create=True),
             patch("testudos.cpus._cgroup_cpu_quota", return_value=None),
         ):
             assert default_max_concurrency() == 3
@@ -860,7 +867,7 @@ class TestSingleCommandBuilder:
     """
 
     def test_plan_command_args_match_build_test_command(self, tmp_path):
-        from testudos.runner import RunPlan
+        from testudos.plan import RunPlan
 
         plan = RunPlan(
             versions=["3.11", "3.12"],
@@ -884,7 +891,7 @@ class TestSingleCommandBuilder:
             )
 
     def test_displayed_command_is_shell_quoted(self, tmp_path):
-        from testudos.runner import RunPlan
+        from testudos.plan import RunPlan
 
         plan = RunPlan(
             versions=["3.11"],
@@ -898,7 +905,7 @@ class TestSingleCommandBuilder:
         assert "'slow tests'" in plan.commands[0]
 
     def test_plan_rejects_what_execution_would_reject(self, tmp_path):
-        from testudos.runner import RunPlan
+        from testudos.plan import RunPlan
 
         with pytest.raises(CommandValidationError):
             RunPlan(
@@ -1156,7 +1163,7 @@ class TestTestDependencies:
 
     def test_cli_with_flag_adds_to_configured_dependencies(self, tmp_path):
         from testudos.config import TestudosConfig
-        from testudos.runner import RunOptions
+        from testudos.plan import RunOptions
 
         plan = RunPlan.from_options(
             versions=["3.11"],
@@ -1396,7 +1403,7 @@ class TestConcurrencyHasAFloor:
 
     def test_a_zero_reaches_the_plan_as_one(self, tmp_path):
         from testudos.config import TestudosConfig
-        from testudos.runner import RunOptions
+        from testudos.plan import RunOptions
 
         plan = RunPlan.from_options(
             versions=["3.11"],
@@ -1410,7 +1417,7 @@ class TestConcurrencyHasAFloor:
     async def test_a_zero_ceiling_still_runs_the_tests(self, tmp_path):
         """The regression: this used to hang instead of finishing."""
         from testudos.config import TestudosConfig
-        from testudos.runner import RunOptions
+        from testudos.plan import RunOptions
 
         plan = RunPlan.from_options(
             versions=["3.11", "3.12"],
@@ -1493,7 +1500,7 @@ class TestOnlyASequentialRunChoosesToCapture:
 
     def test_the_option_still_does(self):
         """It is what the user asked for; the plan is what will happen."""
-        from testudos.runner import RunOptions
+        from testudos.plan import RunOptions
 
         assert RunOptions(capture_output=True).capture_output is True
 
@@ -2092,7 +2099,7 @@ class TestDefaultTimeout:
     def test_nothing_said_is_the_default(self, tmp_path):
         plan = RunPlan.from_options(["3.12"], tmp_path, TestudosConfig(), RunOptions())
 
-        assert plan.timeout == testudos_executor.DEFAULT_TIMEOUT == 1800
+        assert plan.timeout == DEFAULT_TIMEOUT == 1800
 
     def test_zero_in_config_disables_it(self, tmp_path):
         plan = RunPlan.from_options(["3.12"], tmp_path, TestudosConfig(timeout=0), RunOptions())
@@ -2119,7 +2126,7 @@ class TestSetupPlanning:
         plan = RunPlan.from_options(["3.12"], tmp_path, TestudosConfig(), RunOptions())
 
         assert plan.setup is True
-        assert plan.setup_timeout == testudos_executor.DEFAULT_SETUP_TIMEOUT
+        assert plan.setup_timeout == DEFAULT_SETUP_TIMEOUT
         assert len(plan.setup_commands) == 1
 
     def test_config_and_option_turn_it_off(self, tmp_path):
@@ -2149,7 +2156,7 @@ class TestSetupPlanning:
         test.remove("--offline")
         directory = test.index("--directory")
         assert setup[: directory + 2] == test[: directory + 2]
-        assert setup[directory + 2 :] == ["python", "-c", testudos_executor.SETUP_PROBE]
+        assert setup[directory + 2 :] == ["python", "-c", SETUP_PROBE]
 
     def test_without_a_setup_the_tests_go_online(self, tmp_path):
         plan = RunPlan(versions=["3.12"], working_dir=tmp_path, setup=False)
@@ -2176,7 +2183,7 @@ class TestCredentialsStayOutOfTheSuite:
     }
 
     def test_only_credential_variables_are_dropped(self):
-        env = testudos_executor.without_uv_credentials({**self.CREDENTIALS, **self.KEPT})
+        env = without_uv_credentials({**self.CREDENTIALS, **self.KEPT})
         assert env == self.KEPT
 
     @pytest.mark.parametrize(
@@ -2227,7 +2234,7 @@ class TestCredentialsStayOutOfTheSuite:
 
         async def fake_run(cmd, cwd, timeout, *, capture=True, env=None, deadline=None):
             seen.append(env)
-            return testudos_executor._Outcome(0, "3.12.1\n", "", 0.1)
+            return _Outcome(0, "3.12.1\n", "", 0.1)
 
         monkeypatch.setattr(testudos_executor, "_run_process_async", fake_run)
         plan = RunPlan(versions=["3.12"], working_dir=tmp_path, setup=setup)
@@ -2256,8 +2263,8 @@ class TestCredentialsStayOutOfTheSuite:
 
         async def fake_run(cmd, cwd, timeout, *, capture=True, env=None, deadline=None):
             runs.append((cmd, env))
-            is_check = "--offline" in cmd and testudos_executor.SETUP_PROBE in cmd
-            return testudos_executor._Outcome(check_code if is_check else 0, "3.12.1\n", "", 0.1)
+            is_check = "--offline" in cmd and SETUP_PROBE in cmd
+            return _Outcome(check_code if is_check else 0, "3.12.1\n", "", 0.1)
 
         monkeypatch.setattr(testudos_executor, "_run_process_async", fake_run)
         monkeypatch.setenv("UV_INDEX_INTERNAL_PASSWORD", "token")
@@ -2508,7 +2515,7 @@ class TestCredentialsAreNeverRendered:
     SECRET = "s3cr3t-token"
 
     def _plan(self, tmp_path, **kwargs):
-        from testudos.executor import RunPlan
+        from testudos.plan import RunPlan
 
         return RunPlan(versions=["3.12"], working_dir=tmp_path, setup=True, **kwargs)
 
@@ -2584,7 +2591,7 @@ class TestCredentialsAreNeverRendered:
         ],
     )
     def test_redaction(self, text, expected):
-        from testudos.executor import redact_credentials
+        from testudos.plan import redact_credentials
 
         assert redact_credentials(text) == expected
 
@@ -2593,7 +2600,7 @@ class TestXdistIsSizedToTheConcurrency:
     """`-n auto` shares the CPUs among the suites running at once (#256)."""
 
     def test_the_cpus_are_shared_out(self):
-        from testudos.executor import xdist_workers
+        from testudos.cpus import xdist_workers
 
         with patch("testudos.cpus._usable_cpus", return_value=8):
             assert xdist_workers(1) == 8
@@ -2601,7 +2608,8 @@ class TestXdistIsSizedToTheConcurrency:
             assert xdist_workers(16) == 1
 
     def test_a_value_the_user_set_is_kept(self, monkeypatch):
-        from testudos.executor import XDIST_WORKERS_ENV, _child_environment
+        from testudos.cpus import XDIST_WORKERS_ENV
+        from testudos.executor import _child_environment
 
         monkeypatch.setenv(XDIST_WORKERS_ENV, "3")
 
@@ -2632,7 +2640,8 @@ class TestXdistIsSizedToTheConcurrency:
         )
 
     async def test_the_child_gets_the_variable(self, tmp_path):
-        from testudos.executor import XDIST_WORKERS_ENV, run_tests_parallel_async
+        from testudos.cpus import XDIST_WORKERS_ENV
+        from testudos.executor import run_tests_parallel_async
 
         plan = RunPlan(
             versions=["3.11", "3.12"], working_dir=tmp_path, parallel=True, max_concurrency=8
@@ -2641,7 +2650,7 @@ class TestXdistIsSizedToTheConcurrency:
 
         async def fake_process(cmd, cwd, timeout, *, capture=True, env=None, deadline=None):
             seen.append((env or {}).get(XDIST_WORKERS_ENV, ""))
-            from testudos.executor import _Outcome
+            from testudos.process import _Outcome
 
             return _Outcome(0, None, None, 0.1)
 
@@ -2677,7 +2686,7 @@ class TestAllowedFailures:
     """Versions that may fail report without gating the run (#266)."""
 
     def test_matching(self):
-        from testudos.executor import allowed_failures
+        from testudos.plan import allowed_failures
 
         versions = ["3.12", "3.13", "3.13t", "3.14", "3.15", "3.15.0b1"]
         assert allowed_failures(versions, ["3.15"]) == ["3.15", "3.15.0b1"]
@@ -2691,7 +2700,7 @@ class TestAllowedFailures:
 
     def test_an_unreleased_cycle_matches_by_cycle(self):
         """Its free-threaded build too, and not a PyPy of the same number (#294)."""
-        from testudos.executor import allowed_failures
+        from testudos.plan import allowed_failures
 
         versions = ["3.15", "3.16", "3.16t", "pypy3.16"]
         assert allowed_failures(versions, ["prerelease"], frozenset({"3.16"})) == [
@@ -2749,7 +2758,7 @@ class TestAllowedFailures:
         assert plan.allow_failure == []
 
     def test_a_bad_entry_is_rejected(self):
-        from testudos.executor import CommandValidationError, allowed_failures
+        from testudos.plan import CommandValidationError, allowed_failures
 
         with pytest.raises(CommandValidationError, match="allow-failure"):
             allowed_failures(["3.12"], ["nightly"])
@@ -2799,13 +2808,13 @@ class TestDeadlines:
         [("90", 90), ("90s", 90), ("50m", 3000), ("1h", 3600), ("1h30m", 5400), ("2m5s", 125)],
     )
     def test_durations(self, text, seconds):
-        from testudos.executor import parse_duration
+        from testudos.plan import parse_duration
 
         assert parse_duration(text) == seconds
 
     @pytest.mark.parametrize("text", ["", "0", "0m", "soon", "5x", "-5"])
     def test_bad_durations(self, text):
-        from testudos.executor import parse_duration
+        from testudos.plan import parse_duration
 
         with pytest.raises(ValueError):
             parse_duration(text)

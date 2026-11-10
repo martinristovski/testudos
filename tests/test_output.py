@@ -21,7 +21,7 @@ from testudos.output import (
     build_workspace_result_json,
     write_json_output,
 )
-from testudos.runner import RunPlan
+from testudos.plan import RunPlan
 from testudos.versions import VersionSource
 from testudos.workspace import PackageResult, PackageSpec, WorkspaceResult
 
@@ -398,7 +398,7 @@ class TestDocumentsSayWhatProducedThem:
             build_run_result_json,
             build_workspace_result_json,
         )
-        from testudos.runner import RunPlan
+        from testudos.plan import RunPlan
         from testudos.workspace import WorkspaceResult
 
         result = TestResult(version="3.12", success=True, return_code=0)

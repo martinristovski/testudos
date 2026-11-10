@@ -118,15 +118,15 @@ drawn here, so read the source (or `tests/test_import_graph.py`) for coupling
 and this for shape.
 
 `RunOptions` and `RunPlan` live in `plan.py`, below the executor that
-consumes them, and `executor.py` and `runner.py` re-export both. The plan is
-the executor's input contract -- every executor entry point takes one -- and
-nothing it needs sits above it. `runner.py` owns what it is for: resolving
-versions and orchestrating a run. `executor.py` was one 2,200-line module
-holding the plan, process supervision, scheduling and CPU detection; each is
-now its own module (`plan`, `process`, `executor`, `cpus`), and `executor`
-re-exports the public names it used to define so no caller had to move. Private
-names are not re-exported: a test patches a name in the module whose code uses
-it, and a patch on a re-export changes nothing.
+consumes them. The plan is the executor's input contract -- every executor
+entry point takes one -- and nothing it needs sits above it. `runner.py` owns
+what it is for: resolving versions and orchestrating a run. `executor.py` was
+one 2,200-line module holding the plan, process supervision, scheduling and
+CPU detection; each is now its own module (`plan`, `process`, `executor`,
+`cpus`). No module re-exports another's names: each is imported from the
+module that defines it, so an import shows the real dependency, and only
+`__init__.py` gathers names, for the public API. A test patches a name in the
+module whose code uses it.
 
 ### Layers
 
@@ -138,8 +138,8 @@ The runtime import graph is acyclic. Ordered by what depends on what:
 | L1 | `config`, `versions`, `coverage`, `process` |
 | L2 | `plan`, `workspace` |
 | L3 | `executor` |
-| L4 | `runner`, `github`, `junit` |
-| L5 | `ui`, `multi_runner`, `output` |
+| L4 | `runner`, `github`, `junit`, `output` |
+| L5 | `ui`, `multi_runner` |
 | L6 | `cli_common` |
 | L7 | `coverage_cli` |
 | L8 | `multi_cli` |
@@ -150,10 +150,10 @@ Two edges run the other way, and both are the same thing: `versions.py` and
 moment it happens — a version matrix that had to fall back, a package name
 that would not parse. Nothing else below L4 depends on presentation.
 
-`tests/test_import_graph.py` holds all of this to it: no runtime cycles, and
+`tests/test_import_graph.py` holds all of this to it: no runtime cycles,
 no core module importing the presentation layer except those two, named
-explicitly. A new edge fails the test, so widening the set is a decision
-rather than a drift.
+explicitly, and every import naming the module that defines the name. A new
+edge fails the test, so widening the set is a decision rather than a drift.
 
 ---
 
@@ -1045,7 +1045,7 @@ shipping.
 | 2026-11 | Some versions may fail | `--include-prerelease` let a 3.15 beta break the build, which nobody wants and is why nobody turned it on. `RunPlan.allow_failure` (from `allow-failure`, `--allow-failure`, and the cycles auto-detection found unreleased) marks a failure `allowed_failure`; `TestResult.failed` is what every verdict reads -- exit code, fail-fast, package success, counts (#266). |
 | 2026-11 | Host-side coverage runs through uv | A coverage installed next to testudos meant an extra that was easy to miss, a pin to whatever the host had, skew detection, and a degraded mode without subprocess measurement. testudos requires uv, so one pinned coverage version runs on both sides through it (#254). |
 | 2026-11 | A run can have a deadline | Per-version timeouts leave a workspace's total unbounded, so the CI job's limit ended long runs, losing their results. `--deadline` sets `RunOptions.deadline_at` once as the run starts, shared by every package; each phase's timeout is capped at the time left (`_capped()`), and versions not started are skipped for it (#267). |
-| 2026-11 | `executor.py` split in four; GitHub output state per command | One module held the plan, validation and command building, process supervision, scheduling and CPU detection, so a change to one reviewed alongside the rest. `plan`, `process`, `executor` and `cpus` each hold one, `executor` re-exporting so imports keep working; `github`'s globals became one state object in a `ContextVar`, set by each `configure()` (#310). |
+| 2026-11 | `executor.py` split in four; GitHub output state per command | One module held the plan, validation and command building, process supervision, scheduling and CPU detection, so a change to one reviewed alongside the rest. `plan`, `process`, `executor` and `cpus` each hold one, `executor` re-exporting so imports keep working; `github`'s globals became one state object in a `ContextVar`, set by each `configure()` (#310). The re-exports are superseded by "Names are imported from the module that defines them". |
 | 2026-11 | A recorded stable surface | Organisations pin and bump on a schedule and need to know what a bump can break; exit codes had changed meaning in an ordinary release. `docs/STABILITY.md` names the surface and the deprecation policy, and `tests/test_stability.py` fails when anything recorded disappears (#309). |
 | 2026-11 | The rcfile is written off the event loop | A blocking `subprocess.run()` per package serialised a workspace's coverage runs and froze the live display; the async executors await `write_run_config_async()`, in its own process group so a timeout or Ctrl-C stops it, and a run's deadline caps its timeout (#312). |
 | 2026-11 | The step summary fits GitHub's 1 MiB | Over the limit GitHub drops the whole summary, and a broken shared fixture fails thousands of tests; the results and coverage tables are kept and the failing-tests grid is cut to what fits, counting what earlier steps wrote (#313). |
@@ -1083,6 +1083,7 @@ shipping.
 | 2026-11 | The pinned coverage ignores exclude-newer; uv 0.13.0 is the floor | A project's exclude-newer before the pin's upload made `coverage==V` unresolvable, failing every setup with `--coverage`, and it would recur with each bump. `coverage_requirement()` adds `--exclude-newer-package coverage=false` wherever coverage is installed: an exact pin lifts the cutoff for nothing else. uv before 0.13.0 (bisected from 0.8.4 to 0.12.4) calls any `uv.lock` stale under `--locked` when that flag is passed, so `MIN_UV_VERSION` is 0.13.0 (also the first uv with CPython 3.15.0). `testudos coverage combine` and `report` check the floor too, since they pass the flag. An install-check leg pins uv to the floor, and a test keeps the two equal. Host coverage takes `--python` rather than the project's `.python-version`, which may name a Python coverage does not support: a run's reports the newest version it measured, since they parse source testudos' own Python may be too old for; combine, the config reader and the `coverage` subcommands testudos' own `sys.executable`. |
 | 2026-11 | A uv too old for a version's Python is exit 3 | uv embeds its Python downloads, so each October's new cycle fails a pinned uv's setup in every repository at once, which exit 1 reported as the project's fault. uv's own hint ("uv embeds available Python downloads...") and its `uv python list` together mark the result `uv_outdated`: the hint alone also comes for 3.7 and 3.12.99, and the listing alone cannot tell `--offline` (no hint) from a uv too old. A patch release counts as its cycle, since whether it exists cannot be told offline. A run whose only failures are these exits 3; any real failure or deadline skip keeps 1, a usage error 4; they neither stop fail-fast nor owe coverage. Only setup output is read, since a suite's output is its own. |
 | 2026-11 | Coverage reporting runs every package at once, and prints them in turn | Reporting a package is several coverage processes on the host, and a workspace ran them package after package on one core. `report_coverage()` runs them under one semaphore sized by the run's ceiling. Packages are printed one at a time, in workspace order, so the output is what a one-by-one run would print: the one being printed prints as it goes, so a slow combine is not a silent CI log, and each behind it holds its messages and tables (`Output`) until the packages before it have finished. An exception in one package is that package's failed result, not the run's. The deadline cut-off is per package, cancelling a package stops its coverage command's process group, and an interrupt, like the deadline, keeps the packages that had finished. |
+| 2026-11 | Names are imported from the module that defines them | `executor` re-exported about thirty names from `plan`, `process` and `cpus`, and `runner` re-exported `RunOptions` and `RunPlan`, so `multi_cli`, `output`, `junit` and others reached the plan through the executor and their real dependencies could not be read off their imports. The Python API outside `__init__.py` carries no stability promise, so the shims protected nothing; `tests/test_import_graph.py` now fails an import from a module that does not define the name. Supersedes the re-exports in "`executor.py` split in four". |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---

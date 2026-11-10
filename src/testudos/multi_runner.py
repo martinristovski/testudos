@@ -12,16 +12,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from testudos.config import TestudosConfig
-from testudos.executor import (
-    TestResult,
-    TestStatus,
-    make_limiter,
-    resolve_flag,
-    resolve_max_concurrency,
-    resolve_timeout,
-)
-from testudos.plan import UvWorkspaces
-from testudos.runner import RunOptions, TestRunner
+from testudos.cpus import resolve_max_concurrency
+from testudos.executor import TestResult, TestStatus, make_limiter
+from testudos.plan import RunOptions, UvWorkspaces, resolve_flag, resolve_timeout
+from testudos.runner import TestRunner
 from testudos.versions import (
     VersionResolution,
     VersionResolutionError,

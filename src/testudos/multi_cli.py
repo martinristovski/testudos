@@ -45,16 +45,12 @@ from testudos.coverage_cli import (
     resolve_coverage_settings,
 )
 from testudos.executor import (
-    CommandValidationError,
     StatusCallback,
     TestResult,
     TestStatus,
     executed_versions,
     format_seconds,
     interrupted_result,
-    junit_path,
-    redact_credentials,
-    resolve_flag,
 )
 from testudos.junit import write_fallback_report
 from testudos.multi_runner import MultiPackageRunner, PackageStatusCallback
@@ -65,8 +61,16 @@ from testudos.output import (
     build_workspace_result_json,
     generated_by,
 )
+from testudos.plan import (
+    CommandValidationError,
+    RunOptions,
+    RunPlan,
+    junit_path,
+    redact_credentials,
+    resolve_flag,
+)
 from testudos.python_version import version_sort_key
-from testudos.runner import RunOptions, RunPlan, TestRunner
+from testudos.runner import TestRunner
 from testudos.tools import ignoring_termination_signals
 from testudos.ui import (
     MultiPackageProgressDisplay,

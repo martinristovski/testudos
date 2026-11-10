@@ -45,8 +45,8 @@ from testudos.executor import (
     run_tests_sequential,
     run_tests_sequential_async,
 )
+from testudos.plan import RunPlan
 from testudos.process import LEFTOVER_GRACE
-from testudos.runner import RunPlan
 from testudos.tools import interrupt_on_termination_signals
 
 pytestmark = pytest.mark.skipif(

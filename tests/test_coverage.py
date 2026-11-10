@@ -1050,7 +1050,7 @@ class TestSubprocessMeasurementConfig:
         assert "was not used" in text and "subprocess" in text
 
     def test_the_command_names_the_config(self, tmp_path):
-        from testudos.runner import RunPlan
+        from testudos.plan import RunPlan
 
         plan = RunPlan(versions=["3.12"], working_dir=tmp_path, coverage=True)
 
@@ -1349,7 +1349,8 @@ class TestTheRcfileIsWrittenOffTheEventLoop:
     async def test_the_runs_deadline_caps_it(self, tmp_path, monkeypatch):
         import time
 
-        from testudos.executor import RunPlan, _prepare_coverage_async
+        from testudos.executor import _prepare_coverage_async
+        from testudos.plan import RunPlan
 
         self._slow(monkeypatch, 30)
         plan = RunPlan(

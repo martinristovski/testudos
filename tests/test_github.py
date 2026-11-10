@@ -14,7 +14,7 @@ from testudos.cli import app
 from testudos.coverage import CoverageResult, CoverageSummary
 from testudos.executor import TestResult, deadline_skipped
 from testudos.multi_cli import _show_failed_output
-from testudos.runner import RunOptions, RunPlan
+from testudos.plan import RunOptions, RunPlan
 from testudos.workspace import PackageResult, PackageSpec, WorkspaceResult
 
 runner = CliRunner()

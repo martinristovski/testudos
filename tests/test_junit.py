@@ -5,15 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from testudos.executor import (
-    TestResult,
-    deadline_skipped,
-    junit_path,
-    run_single_test,
-    runs_pytest,
-)
+from testudos.executor import TestResult, deadline_skipped, run_single_test
 from testudos.junit import write_fallback_report
-from testudos.runner import RunPlan
+from testudos.plan import RunPlan, junit_path, runs_pytest
 
 
 def _suite(path: Path) -> ET.Element:
@@ -160,7 +154,7 @@ class TestWorkspacePackagesDoNotCollide:
     """Two packages never share a report or a suite name (#253)."""
 
     def test_an_absolute_directory_is_keyed_on_the_package_name(self, tmp_path):
-        from testudos.executor import junit_path
+        from testudos.plan import junit_path
 
         shared = tmp_path / "reports"
         core_a = junit_path(tmp_path / "libs" / "core", shared, "3.12", "core")
@@ -170,21 +164,21 @@ class TestWorkspacePackagesDoNotCollide:
         assert core_b == shared / "core-services" / "3.12.xml"
 
     def test_one_package_keeps_its_directory_name(self, tmp_path):
-        from testudos.executor import junit_path
+        from testudos.plan import junit_path
 
         assert junit_path(tmp_path / "pkg", tmp_path / "r", "3.12") == tmp_path / "r" / "pkg" / (
             "3.12.xml"
         )
 
     def test_a_relative_directory_is_inside_the_package(self, tmp_path):
-        from testudos.executor import junit_path
+        from testudos.plan import junit_path
 
         report = junit_path(tmp_path / "pkg", Path(".testudos/junit"), "3.12", "pkg")
 
         assert report == tmp_path / "pkg" / ".testudos" / "junit" / "3.12.xml"
 
     def test_pytest_is_told_the_qualified_suite_name(self, tmp_path):
-        from testudos.executor import RunPlan
+        from testudos.plan import RunPlan
 
         plan = RunPlan(
             versions=["3.12"], working_dir=tmp_path, junit_dir=Path(".j"), package="core"
