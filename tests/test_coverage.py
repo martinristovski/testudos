@@ -983,6 +983,18 @@ class TestSubprocessMeasurementConfig:
         assert "no coverage here" in text
         assert "subprocess" in text
 
+    async def test_output_that_does_not_parse_still_gets_a_working_file(self, tmp_path):
+        from testudos import coverage
+
+        garbage = [sys.executable, "-c", "print('not an rcfile')"]
+        with patch.object(coverage, "coverage_python", return_value=garbage):
+            rcfile = await coverage.write_run_config_async(tmp_path, ["here"])
+
+        assert "did not parse" in rcfile.read_text()
+        config = self._read_back(rcfile)
+        assert config.patch == ["subprocess"]
+        assert config.source == ["here"]
+
     async def test_no_uv_still_writes_it(self, tmp_path):
         from testudos import coverage
 
@@ -1090,36 +1102,48 @@ class TestTheRcfileScript:
 
         assert "*$$py.class" in render(tmp_path)
 
-    def test_installed_roots_are_mapped_back_from_site_packages(self, tmp_path):
+    def test_installed_roots_are_added_to_the_projects_aliases(self, tmp_path):
         """--no-editable: the measured code lived in a deleted environment (#304)."""
         from testudos._rcfile import render
-        from testudos.coverage import INSTALLED_ALIAS
+        from testudos.coverage import INSTALLED_ALIAS, _measuring
 
+        (tmp_path / "src" / "mypkg").mkdir(parents=True)
+        (tmp_path / "src" / "mypkg" / "__init__.py").write_text("")
         (tmp_path / "pyproject.toml").write_text(
             '[tool.coverage.paths]\nsource = ["lib/", "*/lib/"]\n'
         )
 
-        text = render(tmp_path, [str(tmp_path / "src")])
+        text = _measuring(render(tmp_path), tmp_path, None, installed=True)
 
         assert f"{INSTALLED_ALIAS}0 = \n\t{tmp_path / 'src'}/\n\t*/site-packages/" in text
         assert "*/lib/" in text, "the project's own aliases stay"
 
-    def test_what_to_measure_is_left_to_the_command(self, tmp_path):
-        """The command's --source is the whole of it, so an override is not added to."""
+    def test_what_to_measure_is_written_as_coverage_read_it(self, tmp_path):
+        """testudos decides from it whether the project's choice applies."""
         import configparser
 
         from testudos._rcfile import render
 
         (tmp_path / "pyproject.toml").write_text(
             '[tool.coverage.run]\nsource = ["a"]\nsource_pkgs = ["b"]\nsource_dirs = ["c"]\n'
-            'omit = ["*/generated/*"]\n'
+            'include = ["d/*"]\n'
         )
         parser = configparser.ConfigParser(interpolation=None)
 
         parser.read_string(render(tmp_path))
 
-        assert not {"source", "source_pkgs", "source_dirs"} & set(parser.options("run"))
-        assert "*/generated/*" in parser.get("run", "omit")
+        assert {"source", "source_pkgs", "source_dirs", "include"} <= set(parser.options("run"))
+
+    def test_the_reason_a_config_was_not_used_survives_the_choice(self, tmp_path):
+        from testudos._rcfile import render
+        from testudos.coverage import _measuring
+
+        (tmp_path / "pyproject.toml").write_text('[tool.coverage.report]\nexclude_also = ["("]\n')
+
+        text = _measuring(render(tmp_path), tmp_path, ["here"], installed=False)
+
+        assert text.startswith("# The project's coverage config was not used:")
+        assert "source = \n\there" in text
 
     def test_an_unreadable_config_is_named(self, tmp_path):
         from testudos._rcfile import render
@@ -1185,7 +1209,7 @@ class TestTheRcfileIsWrittenOffTheEventLoop:
         elapsed = time.monotonic() - start
 
         assert elapsed < 1.5, f"{elapsed:.1f}s: serialised, not concurrent"
-        assert all(path.read_text().endswith("[run]\n") for path in written)
+        assert all("[run]" in path.read_text() for path in written)
 
     async def test_a_hung_reader_gives_way_to_its_timeout(self, tmp_path, monkeypatch):
         import time

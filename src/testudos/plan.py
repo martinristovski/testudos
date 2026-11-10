@@ -32,9 +32,7 @@ from testudos.config import (
 )
 from testudos.coverage import (
     coverage_version,
-    detect_coverage_source,
     get_coverage_data_path,
-    installed_sources,
     run_config_path,
 )
 from testudos.cpus import default_max_concurrency, resolve_max_concurrency
@@ -522,7 +520,8 @@ class RunOptions:
             said nothing", and only the second may fall back to config.
         coverage: Whether to collect coverage data, or None to take whatever
             the configuration says
-        coverage_source: Source directories for coverage measurement
+        coverage_source: What coverage measures (``--coverage-source``),
+            replacing the project's own coverage config's choice
         test_dependencies: Extra packages to install in each isolated
             environment, added to any configured in pyproject.toml
         test_args: Arguments for the test command, added after any configured
@@ -719,7 +718,9 @@ class RunPlan:
         timeout: Timeout in seconds per Python version (None = no timeout)
         fail_fast: Stop after the first failing version (sequential modes only)
         coverage: Whether coverage collection is enabled
-        coverage_source: Source directories for coverage
+        coverage_source: testudos' own coverage source, which replaces the
+            project's choice; None leaves it to the project's coverage config,
+            then the layout (``coverage._measuring()``)
         setup: Whether each version first runs the setup phase: the same
             ``uv run`` with a probe instead of the suite, which installs the
             interpreter and environment and reports the exact interpreter.
@@ -1224,27 +1225,15 @@ def build_test_command(plan: RunPlan, version: str, *, offline: bool | None = No
     if plan.coverage:
         # Run tests through coverage
         coverage_data_file = get_coverage_data_path(plan.working_dir or Path("."), version)
-        # The default is resolved in resolve_coverage_settings(), which
-        # detects the project's layout and warns when the result does not
-        # exist. This stays only as a backstop for a plan built directly.
-        source_dirs = plan.coverage_source or detect_coverage_source(plan.working_dir or Path("."))
-        if not plan.editable:
-            # The code runs from site-packages: measured by import name, and
-            # mapped back to these directories when combined (_installed_roots).
-            source_dirs = installed_sources(plan.working_dir, source_dirs)[0]
-
         cmd.extend(["coverage", "run"])
         # The project's config plus `patch = ["subprocess"]`, written before
         # the run, so tests run in subprocesses -- pytest-xdist workers -- are
-        # measured too.
+        # measured too. It says what to measure as well -- the plan's
+        # coverage_source, else the project's own choice, else the layout --
+        # since only coverage's reader, run when the file is written, knows
+        # whether the project's config chooses (coverage._measuring).
         cmd.append(f"--rcfile={run_config_path(plan.working_dir or Path('.'))}")
-        cmd.extend(
-            [
-                f"--data-file={coverage_data_file}",
-                f"--source={','.join(source_dirs)}",
-                "--branch",
-            ]
-        )
+        cmd.extend([f"--data-file={coverage_data_file}", "--branch"])
         cmd.extend(_coverage_target(command_parts))
     else:
         cmd.extend(command_parts)

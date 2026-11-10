@@ -456,32 +456,36 @@ testudos run --coverage                                  # collect (-c)
 testudos run --coverage --coverage-report html
 testudos run --coverage --coverage-report html --coverage-report xml
 testudos run --coverage --coverage-fail-under 80
-testudos run --coverage --coverage-source mypackage      # default: detected
+testudos run --coverage --coverage-source mypackage      # default: your coverage config
 testudos run --no-coverage                               # override a configured coverage
 ```
 
 Formats: `term`, `term-missing`, `html`, `xml`, `json`, `lcov`. Data lands in
 `.testudos/coverage/`. `.testudos/` holds what a run writes and ignores itself,
 with a `.gitignore` of its own, so it stays out of `git status` and of
-`--changed-since`. Without `--coverage-source` (or `coverage-source` in
-config), what to measure is read from the project: the `source` /
-`source_pkgs` / `source_dirs` your coverage configuration sets
-(`[tool.coverage.run]`, `.coveragerc`, `setup.cfg` or `tox.ini`, whichever
-coverage itself would read), so testudos measures the same files, and gets the
-same percentage, as your own `coverage run`; else the packages your build
-backend declares, else `src/`, else the importable packages at the project
-root. A source that does not exist stops the run before any test starts, since
-coverage would measure nothing; a package name from your coverage
-configuration is left for coverage to import. The `--coverage-fail-under`
-threshold is checked against exact totals, so it gives the same verdict
-whichever report formats you asked for.
+`--changed-since`.
+
+What is measured is what your own coverage configuration chooses -- `source`,
+`source_pkgs`, `source_dirs` or `[run] include` -- read by coverage itself, from
+the same files in the same order as `coverage run` (`$COVERAGE_RCFILE`,
+`.coveragerc`, `.coveragerc.toml`, `setup.cfg`, `tox.ini`, `pyproject.toml`),
+so testudos measures the same files, and gets the same percentage, as your own
+`coverage run` or `pytest --cov`. Without such a setting, the packages your
+build backend declares are measured, else `src/`, else the importable packages
+at the project root. `--coverage-source` (or `coverage-source` in config)
+replaces your configuration's choice entirely, `source_pkgs`, `source_dirs` and
+`include` included; one of its entries that does not exist stops the run before
+any test starts (exit 4), since coverage would measure nothing there. An entry
+in your own configuration that does not exist is coverage's to warn about, as
+in your own runs. The `--coverage-fail-under` threshold is checked against
+exact totals, so it gives the same verdict whichever report formats you asked
+for.
 
 Tests that run in subprocesses -- pytest-xdist workers, `multiprocessing` --
 are measured too: the run is given your project's coverage configuration plus
 coverage's `patch = ["subprocess"]`, written to `.testudos/coverage/coveragerc`
-(edit your project's own config, not that file). What to measure is left out
-of it: that is the command's `--source`, which the dry run shows. A run that
-measures 0% of its source says so on stderr.
+(edit your project's own config, not that file), which says what to measure as
+well. A run that measures 0% of its source says so on stderr.
 
 Coverage is reported whenever data was collected, including when a version
 failed its tests. The two verdicts are independent and both feed the exit

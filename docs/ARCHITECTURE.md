@@ -368,7 +368,7 @@ too, so `RunPlan.unbounded_requirements` names those with no floor anywhere the
 environment installs, and the run warns.
 
 With `--coverage`, the command becomes
-`coverage run --rcfile=… --data-file=… --source=… --branch -m pytest`, and
+`coverage run --rcfile=… --data-file=… --branch -m pytest`, and
 `coverage==V` is added to the environment. The host combines and reports with
 the same `V`, run by uv (`coverage.coverage_command()`: `uv run --no-project
 --with coverage==V coverage`), so there is no host copy to install, find or keep in
@@ -395,13 +395,12 @@ with coverage's own reader -- the same files, in the same order -- by running
 `testudos/_rcfile.py` under `uv run --no-project --with coverage==V python -I`, and writes
 it to `.testudos/coverage/coveragerc` with `patch` extended, once per run; the
 command passes `--rcfile` to it, and coverage hands the merged configuration,
-CLI options included, to every subprocess. The rcfile leaves out `source`,
-`source_pkgs` and `source_dirs`: what to measure is the command's `--source`
-alone (below), since coverage adds those settings to `--source` rather than
-letting it replace them. A config that will not read, or a
-reader that cannot run, still produces the file, with subprocess measurement
-alone and the reason in a comment, since the command names it; combine and
-report then report the project's error in coverage's words. A report that covers none of its lines warns either
+CLI options included, to every subprocess. The rcfile also says what to
+measure (below), so the command carries no `--source`. A config that will not
+read, or a reader that cannot run, still produces the file, with subprocess
+measurement, testudos' own source or the layout, and the reason in a comment,
+since the command names it; combine and report then report the project's error in
+coverage's words. A report that covers none of its lines warns either
 way (`_warn_if_nothing_was_measured()`). A config that could not be read is
 also a warning when the run reports (`coverage.run_config_problem()` finds the
 reason in the file): the run measured without the project's `plugins` or
@@ -431,45 +430,54 @@ commands ignore project configuration, so coverage would come from PyPI while
 the environments installed from the project's index -- behind a firewall,
 combine would fail after the whole suite had run.
 
-With `--no-editable` (`RunPlan.editable` off) the project is installed as a
-built wheel into the temporary environment, and the code under test runs from
-its site-packages, which is gone before any report is made. The sources are
-then measured by import name (`coverage.installed_sources()`), the rcfile gets
-a `[paths]` alias per source root mapping `*/site-packages/` back to it
-(`testudos_installed_N`, which `installed_paths_rcfile()` looks for), and
-reporting always combines through that rcfile -- one version included -- so
-the data names the repository's files. Combining data from separate CI jobs
-needs each job's rcfile with its data for the same reason.
+What to measure matters more than it looks: coverage collects nothing at all
+from a source that does not exist, the test run still exits 0, and every report
+format then fails with "No data to report" — naming nothing that would point at
+the source. And a project whose own coverage config chooses what to measure
+(`source`, `source_pkgs`, `source_dirs`, or `[run] include`) gets a different
+percentage from anything else, so a `fail_under` calibrated in its own CI does
+not carry over. `coverage._measuring()` settles it when the rcfile is written,
+from the project's config as `_rcfile.py` wrote it out -- coverage's own reading,
+from the same files in the same order as `coverage run`, whatever coverage
+version `TESTUDOS_COVERAGE_VERSION` pins:
 
-`--source` matters more than it looks: coverage collects nothing at all from a
-source that does not exist, the test run still exits 0, and every report format
-then fails with "No data to report" — naming nothing that would point at the
-source. So a source testudos is not given (`--coverage-source`, then
-`[tool.testudos] coverage-source`) is worked out rather than assumed
-(`detect_coverage_source()`). The project's own coverage configuration comes
-first: its `source`, `source_pkgs` and `source_dirs`, read from the file
-coverage itself would use -- `$COVERAGE_RCFILE` or `.coveragerc`, then
-`.coveragerc.toml`, `setup.cfg`, `tox.ini`, `pyproject.toml`; the first of
-coverage's own files that exists, or of the others that holds a coverage
-setting -- with `tomllib` and `configparser`, since testudos' interpreter does
-not carry coverage.
-Measuring anything else would give a different percentage from the
-project's own `coverage run`, and a `fail_under` calibrated there would not
-carry over. Without one, the packages a build backend has been told
-about, else `src/`, else the importable packages and modules at the project
-root. Every backend is read — hatchling (wheel target and the global
+1. testudos' own source (`--coverage-source`, then `[tool.testudos]
+   coverage-source`) replaces the project's whole choice -- `source`,
+   `source_pkgs`, `source_dirs` and `include` -- since coverage measures
+   `source_pkgs` and `source_dirs` beside any `source` and ignores `include`
+   once one is set;
+2. else the project's choice stands, as coverage read it;
+3. else the layout (`detect_coverage_source()`): the packages a build backend
+   has been told about, else `src/`, else the importable packages and modules
+   at the project root; with none of those, coverage's own default.
+
+Every backend is read — hatchling (wheel target and the global
 `[tool.hatch.build]`), setuptools, Poetry, flit and PDM — because reading only
 some of them sent the rest to a `src/` their layout does not have. The project
-root is never a source: `--source=.` measures `tests/` and everything else
-lying around. The resolution happens in `resolve_coverage_settings()`, the same
-place the value is checked against the filesystem, so what gets reported is
-what gets measured. `["src"]` remains only as the last resort, and a source
-that does not exist stops the run (`check_coverage_source()`) rather than
-letting it reach a coverage verdict on no data. A package name the project's
-coverage configuration gives (a `source_pkgs` entry, or a `source` entry that
-is an import name) is exempt from that check: coverage imports it from
-wherever the environment has it -- `src/`, a `package-dir`, another
-distribution -- so there is no path to look for.
+root is never a detected source: `source = .` measures `tests/` and everything
+else lying around. Detection returns only what exists, so the one value checked
+against the filesystem is testudos' own source (`check_coverage_source()`): a
+mistyped `--coverage-source` stops the run (exit 4) rather than reach a coverage
+verdict on no data. The project's entries are coverage's to warn about, as in
+its own runs: one stale entry does not stop a run that measures the rest. Only
+coverage's reader knows whether the project chooses, and it runs when the
+rcfile is written, so the dry run shows the `--rcfile` the command names rather
+than a value that could differ from what is measured.
+
+With `--no-editable` (`RunPlan.editable` off) the project is installed as a
+built wheel into the temporary environment, and the code under test runs from
+its site-packages, which is gone before any report is made. A directory or an
+`include` pattern in the source tree measures none of that, so each is matched
+against the layout's packages (`coverage._installed_copies()`): the packages a
+chosen directory holds are added to `source_pkgs` by import name -- `.` adds
+the package, not `conftest` -- and a pattern inside a package gains its
+`*/site-packages/` twin; a package named outright is measured as it is. The
+rcfile gets a `[paths]` alias per root holding the layout's packages, mapping
+`*/site-packages/` back to it (`testudos_installed_N`, which
+`installed_paths_rcfile()` looks for). Reporting always combines through that
+rcfile -- one version included -- so the data names the repository's files.
+Combining data from separate CI jobs needs each job's rcfile with its data for
+the same reason.
 
 ### Execution modes
 
@@ -675,7 +683,7 @@ one ceiling once, at the top of the payload, rather than each package's own
 value, which is not the number that will be enforced.
 
 Each package keeps its own configuration, its own results and its own
-`.testudos/coverage/`, and a coverage source that does not exist stops the
+`.testudos/coverage/`, and a `coverage-source` that does not exist stops the
 run exactly as it would on its own (`check_coverage_source()` is shared, so the
 two paths cannot drift apart again). That includes the coverage settings: report formats,
 `coverage-fail-under` and `coverage-combine` are read from the package being
@@ -986,7 +994,7 @@ shipping.
 | 2026-11 | Host-side coverage runs as `uv run --no-project`, not `uv tool run` | uv's tool commands ignore `[tool.uv]` and `[[tool.uv.index]]`, so combine and report fetched coverage from PyPI while the environments used the project's index: behind a firewall `--coverage` failed after the whole suite ran. `uv run --no-project --with coverage==V coverage` finds configuration the way the environment builds and the rcfile reader do, and is still a console script, so a project's `coverage/` cannot shadow it. |
 | 2026-11 | No options that only pass a value through to uv | `default-index`, `index`, `find-links`, `no-index`, `index-strategy`, `exclude-newer` and `python-preference` copied uv's configuration through the CLI, variables, config, plan and every host coverage call; that parallel path missed the host's coverage, and a bare-URL `--index` could not name an index for `UV_INDEX_<NAME>_*` credentials. Every uv testudos starts inherits the environment and runs in the package's directory, so uv's own settings reach all of them. The removed keys and variables are errors naming uv's spelling, not ignored, since ignoring one could send installs to PyPI or drop a cutoff. An index URL now comes through `UV_DEFAULT_INDEX` / `UV_INDEX`, where the suite would read its credentials, so the offline test phase takes the userinfo out of those variables' URLs: uv keys its index cache on the URL without it (uv 0.4.27 to 0.13.4 alike), and the setup's offline check runs the same way. |
 | 2026-11 | A missed deadline exits 1 | A run whose `--deadline` kept versions from starting fell through to 3, "could not run, retry", because those versions are skipped, not failed; a retry overruns the same way, and a version the deadline stopped mid-run was already a failure. `TestResult.deadline_reached` marks both, and `TestResult.failed` holds the rule: such a skip fails the run unless the version is allowed to fail, and is counted as a failure, not a skip, so the counts agree with the exit code. The versions not started are one annotation for the whole run, inside GitHub's ten-error limit, and a failure in the JUnit fallback report. |
-| 2026-11 | An unconfigured coverage source comes from the project's coverage config first | testudos always passed `--source`, which overrides the project's `[run] source`, so it measured different files and a different percentage from the project's own `coverage run`. The value is read with tomllib/configparser from the file coverage would choose and passed as `--source`, so the dry run, the existence check and `--no-editable`'s import-name mapping all see it; the rcfile leaves the source settings out because coverage adds them to `--source`; package names from that config are coverage's to import and skip the existence check. |
+| 2026-11 | What coverage measures follows the project's coverage config, as coverage reads it | testudos always passed `--source`, which overrides the project's `[run] source`, so it measured different files and a different percentage from the project's own `coverage run`. The rcfile writer already runs coverage's own reader once per run, so the choice is made there: testudos' own source replaces the project's `source`, `source_pkgs`, `source_dirs` and `include`; else the project's choice stands as coverage read it; else the detected layout. Reading the files a second time with tomllib/configparser diverged from coverage (which file counts, list syntax, variables, older coverage versions) and could not keep `source_pkgs` apart from `source`. The command carries no `--source`, so the dry run cannot differ from the run on it; only testudos' own source is checked for existence, since a project's stale entry is a warning in coverage. |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---

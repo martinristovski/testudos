@@ -1,11 +1,12 @@
-"""Tests for configurable coverage source directories.
+"""Tests for what coverage measures.
 
-This module tests the coverage-source configuration feature including:
-- Config validation and loading from pyproject.toml
-- Command building with custom coverage source directories
-- RunOptions/RunPlan propagation
-- Config fallback in TestRunner.plan()
-- CLI flag wiring
+This module tests:
+- coverage-source validation and loading from pyproject.toml
+- Layout detection
+- The choice the run's rcfile makes: testudos' own source, the project's
+  coverage config as coverage read it, or the layout; and --no-editable
+- The existence check on testudos' own source
+- RunOptions/RunPlan propagation and CLI flag wiring
 """
 
 import re
@@ -17,8 +18,8 @@ from typer.testing import CliRunner
 
 from testudos.cli import app
 from testudos.config import ConfigValidationError, TestudosConfig, validate_config
-from testudos.coverage import detect_coverage_source, missing_coverage_sources
-from testudos.coverage_cli import resolve_coverage_settings
+from testudos.coverage import INSTALLED_ALIAS, detect_coverage_source
+from testudos.coverage_cli import SOURCE_FROM_CLI, SOURCE_FROM_CONFIG, resolve_coverage_settings
 from testudos.executor import TestResult, build_test_command
 from testudos.runner import RunOptions, RunPlan, TestRunner
 
@@ -146,9 +147,9 @@ class TestDetectCoverageSource:
         (project / "lib").mkdir()
         assert detect_coverage_source(project) == ["lib"]
 
-    def test_nothing_detectable_falls_back_to_src(self, tmp_path):
-        """The caller then warns, because that src does not exist."""
-        assert detect_coverage_source(self._project(tmp_path)) == ["src"]
+    def test_nothing_detectable_is_nothing(self, tmp_path):
+        """Never a path that is not there: coverage would measure nothing."""
+        assert detect_coverage_source(self._project(tmp_path)) == []
 
     def test_a_malformed_pyproject_does_not_raise(self, tmp_path):
         (tmp_path / "pyproject.toml").write_text("{not toml")
@@ -256,232 +257,11 @@ class TestDetectionReadsEveryBackend:
         assert detect_coverage_source(project) == ["mypkg"]
 
 
-class TestResolvedSourceIsTheWarnedSource:
-    """One value is both checked against the filesystem and measured."""
+class TestOnlyTestudosOwnSourceIsChecked:
+    """The source testudos is given is checked; the project's own choice is coverage's."""
 
     @staticmethod
-    def _flat_project(tmp_path):
-        (tmp_path / "pyproject.toml").write_text(
-            """[project]
-name = "flatpkg"
-requires-python = ">=3.11"
-version = "0.1.0"
-
-[tool.testudos]
-python-versions = ["3.11"]
-coverage = true
-"""
-        )
-        (tmp_path / "flatpkg").mkdir()
-        (tmp_path / "flatpkg" / "__init__.py").touch()
-        return tmp_path
-
-    def test_settings_carry_the_resolved_default(self, tmp_path):
-        project = self._flat_project(tmp_path)
-        settings = resolve_coverage_settings(
-            TestudosConfig(), None, None, None, None, project_path=project
-        )
-        assert settings.source == ["flatpkg"]
-
-    def test_a_flat_project_measures_itself_not_src(self, tmp_path):
-        project = self._flat_project(tmp_path)
-        result = cli_runner.invoke(app, ["run", str(project), "--offline", "--dry-run"])
-
-        assert result.exit_code == 0, result.stdout
-        assert "--source=flatpkg" in strip_ansi(result.stdout).replace("\n", "")
-
-    def test_a_missing_source_stops_the_run_however_it_was_chosen(self, tmp_path):
-        (tmp_path / "pyproject.toml").write_text(
-            """[project]
-name = "empty"
-requires-python = ">=3.11"
-version = "0.1.0"
-
-[tool.testudos]
-python-versions = ["3.11"]
-coverage = true
-"""
-        )
-        result = cli_runner.invoke(app, ["run", str(tmp_path), "--offline", "--dry-run"])
-
-        assert result.exit_code == 4
-        output = strip_ansi(result.stderr).replace("\n", " ")
-        assert "Coverage source not found" in output
-        assert "coverage-source" in output
-
-
-def _coverage_reads(project: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """What coverage's own reader takes the project's config to measure."""
-    from coverage.config import read_coverage_config
-
-    monkeypatch.chdir(project)
-    config = read_coverage_config(True, lambda _msg: None)
-    return list(dict.fromkeys([*(config.source or []), *config.source_pkgs, *config.source_dirs]))
-
-
-_SOURCE_YES = '[tool.coverage.run]\nsource = ["yes"]\n'
-
-# (files, what the config says to measure), each checked against coverage's reader.
-_CONFIG_CASES = {
-    "pyproject.toml": ({"pyproject.toml": _SOURCE_YES}, ["yes"]),
-    "pyproject.toml, all three settings": (
-        {
-            "pyproject.toml": "[tool.coverage.run]\n"
-            'source = ["a"]\nsource_pkgs = ["b", "c.d"]\nsource_dirs = ["lib"]\n'
-        },
-        ["a", "b", "c.d", "lib"],
-    ),
-    ".coveragerc [run]": ({".coveragerc": "[run]\nsource = mypkg\n"}, ["mypkg"]),
-    ".coveragerc [coverage:run], a multi-line list": (
-        {".coveragerc": "[coverage:run]\nsource =\n    a,\n    b, c\n"},
-        ["a", "b", "c"],
-    ),
-    ".coveragerc: [coverage:run] shadows [run]": (
-        {".coveragerc": "[coverage:run]\nbranch = true\n[run]\nsource = shadowed\n"},
-        [],
-    ),
-    ".coveragerc.toml [run]": ({".coveragerc.toml": '[run]\nsource = ["mypkg"]\n'}, ["mypkg"]),
-    ".coveragerc.toml [tool.coverage.run]": (
-        {".coveragerc.toml": '[tool.coverage.run]\nsource_pkgs = ["mypkg"]\n'},
-        ["mypkg"],
-    ),
-    "setup.cfg": ({"setup.cfg": "[coverage:run]\nsource = mypkg\n"}, ["mypkg"]),
-    "tox.ini": ({"tox.ini": "[coverage:run]\nsource_pkgs = mypkg\n"}, ["mypkg"]),
-    "setup.cfg's bare [run] is not coverage's": (
-        {"setup.cfg": "[run]\nsource = no\n", "pyproject.toml": _SOURCE_YES},
-        ["yes"],
-    ),
-    "an empty .coveragerc is still the config": (
-        {".coveragerc": "", "pyproject.toml": _SOURCE_YES},
-        [],
-    ),
-    ".coveragerc before .coveragerc.toml": (
-        {".coveragerc": "[run]\nsource = rc\n", ".coveragerc.toml": '[run]\nsource = ["toml"]\n'},
-        ["rc"],
-    ),
-    "setup.cfg with any coverage setting is the config": (
-        {"setup.cfg": "[coverage:report]\nfail_under = 80\n", "pyproject.toml": _SOURCE_YES},
-        [],
-    ),
-    "setup.cfg with [coverage:paths] is the config": (
-        {
-            "setup.cfg": "[coverage:paths]\nsource =\n    src/\n    */site-packages/\n",
-            "pyproject.toml": _SOURCE_YES,
-        },
-        [],
-    ),
-    "setup.cfg without coverage settings is passed over": (
-        {
-            "setup.cfg": "[metadata]\nname = probe\n",
-            "tox.ini": "[coverage:run]\nsource = fromtox\n",
-            "pyproject.toml": _SOURCE_YES,
-        },
-        ["fromtox"],
-    ),
-    "setup.cfg before tox.ini": (
-        {
-            "setup.cfg": "[coverage:run]\nsource = cfg\n",
-            "tox.ini": "[coverage:run]\nsource = tox\n",
-        },
-        ["cfg"],
-    ),
-    "pyproject.toml without coverage": ({"pyproject.toml": '[project]\nname = "x"\n'}, []),
-    "variables, TOML": (
-        {"pyproject.toml": '[tool.coverage.run]\nsource = ["$TESTUDOS_TEST_PKG", "a$$b"]\n'},
-        ["fromenv", "a$b"],
-    ),
-    "variables, INI": (
-        {".coveragerc": "[run]\nsource = ${TESTUDOS_TEST_UNSET-fallback}, $TESTUDOS_TEST_UNSET\n"},
-        ["fallback"],
-    ),
-}
-
-
-class TestTheProjectsCoverageConfig:
-    """What the project's own coverage config says to measure is what is measured.
-
-    The file is the one coverage would read, so the files measured, the
-    percentage, and a ``fail_under`` calibrated in the project's own CI all
-    carry over.
-    """
-
-    @staticmethod
-    def _project(tmp_path, files):
-        for name, text in files.items():
-            (tmp_path / name).write_text(text)
-        return tmp_path
-
-    @pytest.mark.parametrize(("files", "expected"), _CONFIG_CASES.values(), ids=_CONFIG_CASES)
-    def test_the_file_and_values_are_the_ones_coverage_reads(
-        self, tmp_path, monkeypatch, files, expected
-    ):
-        from testudos.coverage import _project_coverage_source
-
-        monkeypatch.setenv("TESTUDOS_TEST_PKG", "fromenv")
-        monkeypatch.delenv("TESTUDOS_TEST_UNSET", raising=False)
-        project = self._project(tmp_path, files)
-
-        assert _project_coverage_source(project) == expected
-        assert _coverage_reads(project, monkeypatch) == expected, "coverage disagrees"
-
-    def test_coverage_rcfile_names_the_file(self, tmp_path, monkeypatch):
-        from testudos.coverage import _project_coverage_source
-
-        project = self._project(
-            tmp_path, {"ci.cfg": "[run]\nsource = fromci\n", ".coveragerc": "[run]\nsource = no\n"}
-        )
-        monkeypatch.setenv("COVERAGE_RCFILE", "ci.cfg")
-
-        assert _project_coverage_source(project) == ["fromci"]
-        assert _coverage_reads(project, monkeypatch) == ["fromci"]
-
-    @pytest.mark.parametrize(
-        "files",
-        [
-            {".coveragerc": "[run\nbroken", "pyproject.toml": _SOURCE_YES},
-            {"setup.cfg": "[coverage:run]\nsource = a\nsource = b\n"},
-            {"pyproject.toml": "[tool.coverage.run\n"},
-        ],
-        ids=["unparsable .coveragerc", "duplicate option", "unparsable pyproject.toml"],
-    )
-    def test_a_config_that_does_not_parse_leaves_it_to_the_layout(self, tmp_path, files):
-        """coverage stops at such a file too, rather than reading the next."""
-        project = self._project(tmp_path, files)
-        (project / "mypkg").mkdir()
-        (project / "mypkg" / "__init__.py").touch()
-
-        assert detect_coverage_source(project) == ["mypkg"]
-
-    def test_the_projects_config_wins_over_the_layout(self, tmp_path):
-        project = self._project(
-            tmp_path,
-            {
-                "pyproject.toml": '[tool.hatch.build]\npackages = ["src/probe"]\n'
-                '[tool.coverage.run]\nsource_pkgs = ["probe"]\n'
-            },
-        )
-        (project / "src" / "probe").mkdir(parents=True)
-
-        assert detect_coverage_source(project) == ["probe"]
-
-    def test_testudos_own_settings_win_over_the_projects(self, tmp_path):
-        project = self._project(
-            tmp_path, {"pyproject.toml": '[tool.coverage.run]\nsource = ["mypkg"]\n'}
-        )
-
-        def resolved(config, cli=None):
-            return resolve_coverage_settings(config, None, None, None, cli, project).source
-
-        assert resolved(TestudosConfig()) == ["mypkg"]
-        assert resolved(TestudosConfig(coverage_source=["other"])) == ["other"]
-        assert resolved(TestudosConfig(coverage_source=["other"]), cli=["cli"]) == ["cli"]
-
-
-class TestAProjectConfiguredSourceRuns:
-    """A project's own source is shown, measured and checked like any other."""
-
-    @staticmethod
-    def _project(tmp_path, coverage_run):
+    def _project(tmp_path, tool_testudos="", coverage_run=""):
         (tmp_path / "pyproject.toml").write_text(
             f"""[project]
 name = "mypkg"
@@ -491,6 +271,7 @@ version = "0.1.0"
 [tool.testudos]
 python-versions = ["3.11"]
 coverage = true
+{tool_testudos}
 
 [tool.coverage.run]
 {coverage_run}
@@ -505,54 +286,330 @@ coverage = true
         result = cli_runner.invoke(app, ["run", str(project), "--offline", "--dry-run", *args])
         return result, strip_ansi(result.stdout + result.stderr).replace("\n", "")
 
-    def test_an_import_name_in_a_src_layout(self, tmp_path):
-        """`mypkg` is no directory at the root: coverage imports it."""
-        project = self._project(tmp_path, 'source = ["mypkg"]')
+    def test_settings_carry_testudos_own_source_and_where_it_was_set(self):
+        def resolved(config, cli=None):
+            settings = resolve_coverage_settings(config, None, None, None, cli)
+            return settings.source, settings.source_option
 
-        result, output = self._dry_run(project)
+        assert resolved(TestudosConfig()) == (None, None)
+        assert resolved(TestudosConfig(coverage_source=["a"])) == (["a"], SOURCE_FROM_CONFIG)
+        assert resolved(TestudosConfig(coverage_source=["a"]), cli=["b"]) == (
+            ["b"],
+            SOURCE_FROM_CLI,
+        )
+
+    @pytest.mark.parametrize(
+        "coverage_run",
+        [
+            'source = ["src/mypkg", "src/renamed_long_ago"]',
+            'source_dirs = ["lib/gone"]',
+            'source_pkgs = ["mypkg", "mypkg_plugins.core"]',
+        ],
+    )
+    def test_the_projects_entries_never_stop_the_run(self, tmp_path, coverage_run):
+        """coverage warns about an entry it cannot find, and measures the rest."""
+        result, output = self._dry_run(self._project(tmp_path, coverage_run=coverage_run))
 
         assert result.exit_code == 0, output
-        assert "--source=mypkg " in output
-        assert missing_coverage_sources(project, ["mypkg"]) == []
+        assert "Coverage source not found" not in output
 
-    def test_source_pkgs_are_measured_and_never_looked_for(self, tmp_path):
-        """A package from another distribution has no path in the project."""
-        project = self._project(tmp_path, 'source_pkgs = ["mypkg", "mypkg_plugins.core"]')
+    def test_a_project_with_nothing_detectable_still_runs(self, tmp_path):
+        """Its coverage config may choose, which only coverage's reader can tell."""
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "empty"\nrequires-python = ">=3.11"\nversion = "0.1.0"\n'
+            '[tool.testudos]\npython-versions = ["3.11"]\ncoverage = true\n'
+        )
 
-        result, output = self._dry_run(project)
+        result, output = self._dry_run(tmp_path)
 
         assert result.exit_code == 0, output
-        assert "--source=mypkg,mypkg_plugins.core " in output
 
-    def test_a_configured_path_that_does_not_exist_still_stops_the_run(self, tmp_path):
-        project = self._project(tmp_path, 'source = ["lib/gone"]\nsource_dirs = ["missing"]')
+    def test_the_command_carries_no_source(self, tmp_path):
+        """The rcfile says what to measure, so dry run and execution cannot differ on it."""
+        result, output = self._dry_run(self._project(tmp_path), "--coverage-source", "src")
 
-        result, output = self._dry_run(project)
+        assert result.exit_code == 0, output
+        assert "--rcfile=" in output
+        assert "--source" not in output
+
+    def test_a_missing_cli_source_is_named_as_the_flags(self, tmp_path):
+        result, output = self._dry_run(
+            self._project(tmp_path, coverage_run='source_pkgs = ["mypkg"]'),
+            "--coverage-source",
+            "typo",
+        )
 
         assert result.exit_code == 4
-        assert "Coverage source not found: lib/gone, missing" in output
+        assert "Coverage source not found: typo (set by --coverage-source)" in output
 
-    def test_a_name_the_project_does_not_configure_is_still_checked(self, tmp_path):
-        project = self._project(tmp_path, 'source_pkgs = ["mypkg"]')
-
-        result, output = self._dry_run(project, "--coverage-source", "typo")
+    def test_a_missing_configured_source_is_named_as_the_configs(self, tmp_path):
+        result, output = self._dry_run(
+            self._project(tmp_path, tool_testudos='coverage-source = ["gone"]')
+        )
 
         assert result.exit_code == 4
-        assert "Coverage source not found: typo" in output
+        assert (
+            "Coverage source not found: gone (set by coverage-source in [tool.testudos])" in output
+        )
 
-    @pytest.mark.parametrize("configured", ['source = ["src/mypkg"]', 'source = ["mypkg"]'])
-    def test_no_editable_measures_it_by_import_name(self, tmp_path, configured):
-        """The installed package runs from site-packages, mapped back to src/."""
-        from testudos.executor import _installed_roots
 
-        project = self._project(tmp_path, configured)
-        plan = RunPlan(working_dir=project, versions=["3.11"], coverage=True, editable=False)
+def _write_rcfile(project: Path, source=None, *, installed=False):
+    """The run's rcfile for ``project``, read back the way coverage run reads it.
 
-        assert "--source=mypkg" in plan.command_args[0]
-        assert _installed_roots(plan) == [str(project / "src")]
-        result, output = self._dry_run(project, "--no-editable")
-        assert result.exit_code == 0, output
-        assert "--source=mypkg " in output
+    The reader runs under the dev environment's coverage (conftest's
+    ``local_coverage``): coverage's own config reader, as in a real run.
+    """
+    import asyncio
+
+    from coverage.config import CoverageConfig
+
+    from testudos.coverage import write_run_config_async
+
+    path = asyncio.run(write_run_config_async(project, source, installed=installed))
+    config = CoverageConfig()
+    assert config.from_file(str(path), lambda _msg: None, our_file=True)
+    return config, path.read_text()
+
+
+def _selection(config) -> dict[str, list[str]]:
+    """What the config chooses to measure, by setting."""
+    chosen = {
+        "source": config.source or [],
+        "source_pkgs": config.source_pkgs,
+        "source_dirs": config.source_dirs,
+        "include": config.run_include,
+    }
+    return {option: entries for option, entries in chosen.items() if entries}
+
+
+class TestWhatIsMeasured:
+    """testudos' own source, else the project's choice as coverage read it, else the layout."""
+
+    @staticmethod
+    def _project(tmp_path, files, *packages):
+        for name, text in files.items():
+            (tmp_path / name).write_text(text)
+        for package in packages:
+            (tmp_path / package).mkdir(parents=True, exist_ok=True)
+            (tmp_path / package / "__init__.py").touch()
+        return tmp_path
+
+    @pytest.mark.parametrize(
+        ("coverage_run", "expected"),
+        [
+            ('source = ["mypkg"]', {"source": ["mypkg"]}),
+            # coverage tells a package from a directory itself: a namespace
+            # package with a portion here is still a package.
+            ('source_pkgs = ["mypkg", "ns.part"]', {"source_pkgs": ["mypkg", "ns.part"]}),
+            ('source_dirs = ["src"]', {"source_dirs": ["src"]}),
+            # A project that selects files by pattern gets no source, which
+            # would make coverage ignore its include.
+            ('include = ["src/*"]', {"include": ["src/*"]}),
+        ],
+        ids=["source", "source_pkgs", "source_dirs", "include"],
+    )
+    def test_the_projects_choice_stands_as_coverage_read_it(self, tmp_path, coverage_run, expected):
+        project = self._project(
+            tmp_path, {"pyproject.toml": f"[tool.coverage.run]\n{coverage_run}\n"}, "src/mypkg"
+        )
+
+        config, _ = _write_rcfile(project)
+
+        assert _selection(config) == expected
+
+    def test_testudos_own_source_replaces_the_whole_choice(self, tmp_path):
+        """coverage measures source_pkgs and source_dirs beside any source given."""
+        project = self._project(
+            tmp_path,
+            {
+                "pyproject.toml": "[tool.coverage.run]\n"
+                'source = ["a"]\nsource_pkgs = ["b"]\nsource_dirs = ["src"]\n'
+                'include = ["x/*"]\nomit = ["*/generated/*"]\n'
+            },
+            "src/mypkg",
+        )
+
+        config, _ = _write_rcfile(project, ["src/mypkg"])
+
+        assert _selection(config) == {"source": ["src/mypkg"]}
+        assert config.run_omit == ["*/generated/*"], "the rest of the config stays"
+
+    @pytest.mark.parametrize(
+        ("files", "packages", "expected"),
+        [
+            ({"pyproject.toml": '[project]\nname = "p"\n'}, ["src/mypkg"], ["src"]),
+            ({"pyproject.toml": '[project]\nname = "p"\n'}, ["mypkg", "tests"], ["mypkg"]),
+            # An empty source chooses nothing.
+            ({"pyproject.toml": "[tool.coverage.run]\nsource = []\n"}, ["mypkg"], ["mypkg"]),
+        ],
+        ids=["src layout", "flat layout", "empty source"],
+    )
+    def test_without_a_choice_the_layout_is_measured(self, tmp_path, files, packages, expected):
+        config, _ = _write_rcfile(self._project(tmp_path, files, *packages))
+
+        assert _selection(config) == {"source": expected}
+
+    def test_with_nothing_detected_coverage_measures_by_its_own_default(self, tmp_path):
+        config, _ = _write_rcfile(self._project(tmp_path, {"pyproject.toml": "[project]\n"}))
+
+        assert _selection(config) == {}
+
+    @pytest.mark.parametrize(
+        ("files", "expected"),
+        [
+            # Unknown options do not make a file coverage's config.
+            (
+                {
+                    "setup.cfg": "[coverage:run]\nnot_an_option = 1\n",
+                    "pyproject.toml": '[tool.coverage.run]\nsource = ["yes"]\n',
+                },
+                ["yes"],
+            ),
+            ({".coveragerc.toml": '[run]\nsource = ["fromtoml"]\n'}, ["fromtoml"]),
+            ({".coveragerc": "[run]\nsource = a, $TESTUDOS_TEST_PKG\n"}, ["a", "fromenv"]),
+        ],
+        ids=["unknown option", ".coveragerc.toml", "variables"],
+    )
+    def test_coverage_reads_the_projects_config(self, tmp_path, monkeypatch, files, expected):
+        monkeypatch.setenv("TESTUDOS_TEST_PKG", "fromenv")
+
+        config, _ = _write_rcfile(self._project(tmp_path, files, "mypkg"))
+
+        assert _selection(config) == {"source": expected}
+
+    def test_coverage_rcfile_names_the_file(self, tmp_path, monkeypatch):
+        project = self._project(
+            tmp_path, {"ci.cfg": "[run]\nsource = fromci\n", ".coveragerc": "[run]\nsource = no\n"}
+        )
+        monkeypatch.setenv("COVERAGE_RCFILE", str(project / "ci.cfg"))
+
+        config, _ = _write_rcfile(project)
+
+        assert _selection(config) == {"source": ["fromci"]}
+
+    @pytest.mark.parametrize(
+        "files",
+        [
+            {"pyproject.toml": '[tool.coverage.run]\nsource = "a,b"\n'},
+            {".coveragerc": "[run]\nsource = ${TESTUDOS_TEST_UNSET?}\n"},
+        ],
+        ids=["a string where a list goes", "a required variable unset"],
+    )
+    def test_a_config_coverage_rejects_is_named_and_the_layout_measured(
+        self, tmp_path, monkeypatch, files
+    ):
+        monkeypatch.delenv("TESTUDOS_TEST_UNSET", raising=False)
+
+        config, text = _write_rcfile(self._project(tmp_path, files, "mypkg"))
+
+        assert "was not used" in text
+        assert _selection(config) == {"source": ["mypkg"]}
+
+    async def test_a_reader_that_cannot_run_still_measures_the_layout(self, tmp_path):
+        from testudos import coverage
+
+        project = self._project(tmp_path, {"pyproject.toml": "[project]\n"}, "src/mypkg")
+        with patch.object(coverage, "coverage_python", return_value=["/nonexistent/uv"]):
+            path = await coverage.write_run_config_async(project, installed=True)
+
+        text = path.read_text()
+        assert "source = \n\tsrc\n" in text
+        assert "source_pkgs = \n\tmypkg\n" in text
+        assert f"{project}/src/" in text, "mapped back from site-packages"
+
+
+class TestTheInstalledPackageIsMeasured:
+    """--no-editable runs the code from site-packages, gone before reports are made (#304)."""
+
+    @staticmethod
+    def _project(tmp_path, coverage_run="", pyproject=""):
+        (tmp_path / "pyproject.toml").write_text(
+            f'[project]\nname = "mypkg"\n{pyproject}\n[tool.coverage.run]\n{coverage_run}\n'
+        )
+        for package in ("src/mypkg", "src/mypkg/sub", "tests"):
+            (tmp_path / package).mkdir(parents=True)
+            (tmp_path / package / "__init__.py").touch()
+        (tmp_path / "conftest.py").touch()
+        return tmp_path
+
+    @staticmethod
+    def _aliases(config) -> list[list[str]]:
+        return [
+            locations
+            for alias, locations in config.paths.items()
+            if alias.startswith(INSTALLED_ALIAS)
+        ]
+
+    def test_a_src_layout_is_measured_by_import_name_and_mapped_back(self, tmp_path):
+        project = self._project(tmp_path)
+
+        config, _ = _write_rcfile(project, installed=True)
+
+        assert config.source_pkgs == ["mypkg"]
+        assert self._aliases(config) == [[f"{project}/src/", "*/site-packages/"]]
+
+    @pytest.mark.parametrize(
+        ("coverage_run", "names"),
+        [
+            ('source_pkgs = ["mypkg"]', ["mypkg"]),
+            ('source = ["src"]', ["mypkg"]),
+            ('source = ["src/mypkg"]', ["mypkg"]),
+            ('source = ["src/mypkg/sub"]', ["mypkg.sub"]),
+            # The installed package, not the plumbing beside it.
+            ('source = ["."]', ["mypkg"]),
+            ('source = ["tests"]', []),
+        ],
+    )
+    def test_the_projects_directories_measure_the_packages_they_hold(
+        self, tmp_path, coverage_run, names
+    ):
+        project = self._project(tmp_path, coverage_run)
+
+        config, _ = _write_rcfile(project, installed=True)
+
+        assert config.source_pkgs == names
+        assert self._aliases(config) == [[f"{project}/src/", "*/site-packages/"]]
+
+    @pytest.mark.parametrize(
+        ("include", "expected"),
+        [
+            ("src/mypkg/sub/*", ["src/mypkg/sub/*", "*/site-packages/mypkg/sub/*"]),
+            # Under site-packages this would take in every installed distribution.
+            ("src/*", ["src/*"]),
+        ],
+    )
+    def test_an_include_pattern_takes_in_the_installed_copy(self, tmp_path, include, expected):
+        project = self._project(tmp_path, f'include = ["{include}"]')
+
+        config, _ = _write_rcfile(project, installed=True)
+
+        assert _selection(config) == {"include": expected}, "and no source, which ignores it"
+
+    def test_a_declared_package_dir_is_where_names_map_back_to(self, tmp_path):
+        """Not src/ or the root: the directory the build backend names."""
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.setuptools.packages.find]\nwhere = ["lib"]\n'
+            '[tool.coverage.run]\nsource_pkgs = ["mypkg"]\n'
+        )
+        (tmp_path / "lib" / "mypkg").mkdir(parents=True)
+        (tmp_path / "lib" / "mypkg" / "__init__.py").touch()
+
+        config, _ = _write_rcfile(tmp_path, installed=True)
+
+        assert self._aliases(config) == [[f"{tmp_path}/lib/", "*/site-packages/"]]
+
+    def test_testudos_own_source_is_measured_by_import_name(self, tmp_path):
+        project = self._project(tmp_path, 'source_pkgs = ["other"]')
+
+        config, _ = _write_rcfile(project, ["src/mypkg"], installed=True)
+
+        assert _selection(config) == {"source": ["src/mypkg"], "source_pkgs": ["mypkg"]}
+
+    def test_an_editable_run_maps_nothing(self, tmp_path):
+        config, _ = _write_rcfile(self._project(tmp_path))
+
+        assert config.source_pkgs == []
+        assert self._aliases(config) == []
 
 
 class TestBuildTestCommand:
@@ -579,44 +636,19 @@ class TestBuildTestCommand:
         assert "coverage==7.10.2" in cmd
         assert any(a.startswith("--rcfile=") for a in cmd)
 
-    def test_build_command_default_source(self, tmp_path):
-        """With no source configured, the project's layout decides."""
+    @pytest.mark.parametrize("source", [None, ["mypackage"], ["pkg1", "pkg2"]])
+    def test_what_to_measure_is_left_to_the_rcfile(self, tmp_path, source):
+        """Only the rcfile's writer knows whether the project's config chooses."""
         (tmp_path / "src").mkdir()
         cmd = build_test_command(
-            RunPlan(test_command="pytest", test_args=[], coverage=True, working_dir=tmp_path),
-            "3.11",
-        )
-        assert "--source=src" in cmd
-
-    def test_build_command_default_source_on_a_flat_layout(self, tmp_path):
-        """A flat project measures its own module, not a src/ it lacks."""
-        (tmp_path / "mypkg").mkdir()
-        (tmp_path / "mypkg" / "__init__.py").touch()
-        cmd = build_test_command(
-            RunPlan(test_command="pytest", test_args=[], coverage=True, working_dir=tmp_path),
-            "3.11",
-        )
-        assert "--source=mypkg" in cmd
-
-    def test_build_command_custom_source(self):
-        """Test that a custom coverage source directory is used."""
-        cmd = build_test_command(
             RunPlan(
-                test_command="pytest", test_args=[], coverage=True, coverage_source=["mypackage"]
+                test_command="pytest", coverage=True, coverage_source=source, working_dir=tmp_path
             ),
             "3.11",
         )
-        assert "--source=mypackage" in cmd
 
-    def test_build_command_multiple_sources(self):
-        """Test that multiple coverage source directories are joined."""
-        cmd = build_test_command(
-            RunPlan(
-                test_command="pytest", test_args=[], coverage=True, coverage_source=["pkg1", "pkg2"]
-            ),
-            "3.11",
-        )
-        assert "--source=pkg1,pkg2" in cmd
+        assert not any(arg.startswith("--source") for arg in cmd)
+        assert any(arg.startswith("--rcfile=") for arg in cmd)
 
 
 class TestThePlanOwnsItsLists:
@@ -681,39 +713,6 @@ class TestThePlanOwnsItsLists:
         plan.coverage_source.append("mutated")
 
         assert options.coverage_source == ["cli"]
-
-
-class TestRunPlanWithCoverageSource:
-    """Tests for RunPlan with coverage_source."""
-
-    def test_run_plan_includes_coverage_source_in_commands(self, tmp_path):
-        """Test that RunPlan._build_command includes custom coverage source."""
-        plan = RunPlan(
-            versions=["3.11"],
-            test_command="pytest",
-            test_args=[],
-            working_dir=tmp_path,
-            parallel=False,
-            max_jobs=None,
-            coverage=True,
-            coverage_source=["mypackage", "src/other"],
-        )
-        cmd_str = plan.commands[0]
-        assert "--source=mypackage,src/other" in cmd_str
-
-    def test_run_plan_default_coverage_source(self, tmp_path):
-        """Test that RunPlan falls back to 'src' when coverage_source is unset."""
-        plan = RunPlan(
-            versions=["3.11"],
-            test_command="pytest",
-            test_args=[],
-            working_dir=tmp_path,
-            parallel=False,
-            max_jobs=None,
-            coverage=True,
-        )
-        cmd_str = plan.commands[0]
-        assert "--source=src" in cmd_str
 
 
 class TestRunOptionsWithCoverageSource:

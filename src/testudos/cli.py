@@ -621,8 +621,9 @@ def run(
         list[str] | None,
         typer.Option(
             "--coverage-source",
-            help="Source directories for coverage measurement (can be repeated; "
-            "default: the project's coverage config, else detected from the layout)",
+            help="What coverage measures, in place of what the project's coverage config "
+            "chooses (can be repeated; default: the project's coverage config, else "
+            "detected from the layout)",
         ),
     ] = None,
     timeout: Annotated[

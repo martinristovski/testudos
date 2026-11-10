@@ -407,34 +407,28 @@ def _plan_run(request: WorkspaceRequest) -> _Run:
             coverage=options.coverage,
             coverage_report=request.coverage_report,
             coverage_fail_under=request.coverage_fail_under,
-            # Resolved with the same inputs the plan builder uses, so these
-            # settings describe what will really be measured.
             coverage_source=options.coverage_source,
-            project_path=pkg.path,
         )
         for pkg in workspace_config.packages
     }
 
-    # A source that does not exist would measure nothing and reach a coverage
-    # verdict on no data. Every package is checked before any is failed, so
-    # one run names all of them.
+    # A coverage source testudos was given that does not exist would measure
+    # nothing and reach a coverage verdict on no data. Every package is
+    # checked before any is failed, so one run names all of them.
     checked = [
-        check_coverage_source(
-            pkg.path, settings.source, package_name=request.label(pkg.display_name)
-        )
+        check_coverage_source(pkg.path, settings, package_name=request.label(pkg.display_name))
         for pkg in workspace_config.packages
         if (settings := package_coverage[pkg.display_name]).enabled
     ]
     if not all(checked):
         _stop(
             request,
-            "Coverage would measure nothing; see the source reported above",
+            "Coverage source not found; see the source reported above",
             code=EXIT_USAGE,
         )
 
     # The plan a single package runs from, built now so that an invalid
-    # command stops the run before it starts. Coverage is passed resolved:
-    # the detected default is what will be measured.
+    # command stops the run before it starts, with coverage as resolved.
     single_run: tuple[PackageSpec, TestRunner, RunPlan] | None = None
     if solo is not None:
         only, runner = solo

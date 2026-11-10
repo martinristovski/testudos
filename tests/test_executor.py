@@ -12,6 +12,7 @@ from testudos.coverage import (
     ensure_coverage_dir,
     get_combined_coverage_path,
     get_coverage_data_path,
+    run_config_path,
 )
 from testudos.cpus import _cgroup_cpu_quota
 from testudos.executor import (
@@ -1769,17 +1770,19 @@ class TestTheInstalledPackage:
         back = RunPlan.from_options(["3.12"], tmp_path, config, RunOptions(editable=True))
         assert "--no-editable" not in back.command_args[0]
 
-    def test_coverage_measures_import_names(self, tmp_path):
+    @pytest.mark.parametrize("editable", [True, False])
+    async def test_coverage_measures_import_names(self, tmp_path, editable):
+        from testudos.executor import _prepare_coverage_async
+
         (tmp_path / "src" / "pkg").mkdir(parents=True)
         (tmp_path / "src" / "pkg" / "__init__.py").write_text("")
+        plan = RunPlan(working_dir=tmp_path, versions=["3.12"], coverage=True, editable=editable)
 
-        argv = RunPlan(
-            working_dir=tmp_path, versions=["3.12"], coverage=True, editable=False
-        ).command_args[0]
-        editable = RunPlan(working_dir=tmp_path, versions=["3.12"], coverage=True).command_args[0]
+        await _prepare_coverage_async(plan)
 
-        assert "--source=pkg" in argv
-        assert any(a.startswith("--source=src") for a in editable), "a path when editable"
+        text = run_config_path(tmp_path).read_text()
+        assert "source = \n\tsrc\n" in text
+        assert ("source_pkgs = \n\tpkg\n" in text) is not editable, "by name when installed"
 
 
 class TestUvVersion:

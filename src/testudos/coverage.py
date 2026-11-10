@@ -13,6 +13,7 @@ The coverage workflow:
 import asyncio
 import configparser
 import contextlib
+import io
 import json
 import os
 import re
@@ -21,6 +22,7 @@ import signal
 import tomllib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from itertools import takewhile
 from pathlib import Path
 
 from testudos.python_version import version_sort_key
@@ -112,20 +114,6 @@ _NON_SOURCE_DIRS = frozenset(
 
 # Top-level modules that are project plumbing rather than the code under test.
 _NON_SOURCE_MODULES = frozenset({"conftest", "noxfile", "setup", "tasks"})
-
-# The [run] settings that say what coverage measures. coverage measures all
-# three together.
-_SOURCE_OPTIONS = ("source", "source_pkgs", "source_dirs")
-
-# The sections coverage reads its settings from.
-_COVERAGE_SECTIONS = ("run", "report", "html", "xml", "json", "lcov", "paths")
-
-# coverage's variables in a config value: $VAR, ${VAR}, ${VAR-default},
-# ${VAR?} and $$ for a literal dollar.
-_CONFIG_VARIABLE = re.compile(r"\$(?:(\$)|(\w+)|\{(\w+)(?:\?|-([^}]*))?\})")
-
-# A dotted import name: coverage imports it rather than looking on disk.
-_IMPORT_NAME = re.compile(r"[^\W\d]\w*(?:\.[^\W\d]\w*)*")
 
 
 @dataclass
@@ -282,106 +270,6 @@ def _declared_packages(pyproject: dict[str, object]) -> list[str]:
     return unique
 
 
-def _expand_variables(value: str) -> str:
-    """``value`` with environment variables substituted, as coverage reads it."""
-
-    def substitute(match: re.Match[str]) -> str:
-        dollar, word, braced, default = match.groups()
-        if dollar:
-            return "$"
-        return os.environ.get(word or braced, default or "")
-
-    return _CONFIG_VARIABLE.sub(substitute, value)
-
-
-def _config_list(value: object) -> list[str]:
-    """A list setting's entries: a TOML array, or INI text split on commas and lines."""
-    if isinstance(value, str):
-        entries = re.split(r"[,\n]", _expand_variables(value))
-    else:
-        entries = [_expand_variables(entry) for entry in _str_list(value)]
-    return [entry.strip() for entry in entries if entry.strip()]
-
-
-def _coverage_sections(path: Path, ours: bool) -> dict[str, dict[str, object]]:
-    """One config file's coverage sections, by name (``run``, ``report``, ...).
-
-    Any file may hold ``[coverage:run]`` / ``[tool.coverage.run]``, and one of
-    coverage's own files ``[run]`` too; the first of those present is the
-    section, even an empty one.
-
-    Raises:
-        OSError: The file cannot be read
-        configparser.Error, ValueError: It does not parse
-    """
-    text = path.read_text(encoding="utf-8")
-    bare: dict[str, object]
-    if path.suffix == ".toml":
-        bare = tomllib.loads(text)
-        prefixed = _table(bare, "tool", "coverage")
-    else:
-        parser = configparser.ConfigParser(interpolation=None)
-        parser.read_string(text, source=str(path))
-        bare = {name: dict(parser[name]) for name in parser.sections()}
-        prefixed = {
-            name.removeprefix("coverage:"): table
-            for name, table in bare.items()
-            if name.startswith("coverage:")
-        }
-    sections: dict[str, dict[str, object]] = {}
-    for section in _COVERAGE_SECTIONS:
-        for tables in (prefixed, bare) if ours else (prefixed,):
-            table = tables.get(section)
-            if isinstance(table, dict):
-                sections[section] = table
-                break
-    return sections
-
-
-def _project_source_settings(project_path: Path) -> dict[str, list[str]]:
-    """The ``source``, ``source_pkgs`` and ``source_dirs`` the project's coverage config sets.
-
-    The file is the one coverage itself would read
-    (``coverage.config.config_files_to_try``): ``$COVERAGE_RCFILE`` or
-    ``.coveragerc``, then ``.coveragerc.toml``, ``setup.cfg``, ``tox.ini``
-    and ``pyproject.toml``, and only the first that applies is read. One of
-    coverage's own files applies once it exists; the others once a coverage
-    section in them holds a setting. A file that does not parse stops the
-    search, as it stops coverage, and the result is then empty.
-
-    Standard library only: testudos' interpreter does not carry coverage.
-    """
-    rcfile = os.environ.get("COVERAGE_RCFILE")
-    files = [
-        (rcfile or ".coveragerc", True, bool(rcfile)),
-        (".coveragerc.toml", True, False),
-        ("setup.cfg", False, False),
-        ("tox.ini", False, False),
-        ("pyproject.toml", False, False),
-    ]
-    for name, ours, named in files:
-        try:
-            sections = _coverage_sections(project_path / name, ours)
-        except OSError:
-            if named:
-                return {}
-            continue
-        except (configparser.Error, ValueError):
-            return {}
-        if ours or any(sections.values()):
-            run = sections.get("run", {})
-            settings = {option: _config_list(run.get(option)) for option in _SOURCE_OPTIONS}
-            return {option: entries for option, entries in settings.items() if entries}
-    return {}
-
-
-def _project_coverage_source(project_path: Path) -> list[str]:
-    """What the project's own coverage config says to measure, or nothing."""
-    settings = _project_source_settings(project_path)
-    entries = [entry for option in _SOURCE_OPTIONS for entry in settings.get(option, [])]
-    return list(dict.fromkeys(entries))
-
-
 def _source_exists(project_path: Path, source: str) -> bool:
     """Whether a ``--source`` entry names something that is actually there.
 
@@ -394,25 +282,8 @@ def _source_exists(project_path: Path, source: str) -> bool:
 
 
 def missing_coverage_sources(project_path: Path, source: list[str] | None) -> list[str]:
-    """The ``--source`` entries that do not exist under ``project_path``.
-
-    A package name the project's own coverage config gives -- a
-    ``source_pkgs`` entry, or a ``source`` entry that is an import name -- is
-    exempt: coverage imports it from wherever the environment has it
-    (``src/``, a ``package-dir``, another distribution), as in the project's
-    own runs, so there is no path to look for.
-    """
-    settings = _project_source_settings(project_path)
-    imported = {
-        entry
-        for entry in settings.get("source", []) + settings.get("source_pkgs", [])
-        if _IMPORT_NAME.fullmatch(entry)
-    }
-    return [
-        entry
-        for entry in source or []
-        if entry not in imported and not _source_exists(project_path, entry)
-    ]
+    """The ``source`` entries that do not exist under ``project_path``."""
+    return [entry for entry in source or [] if not _source_exists(project_path, entry)]
 
 
 def _top_level_modules(project_path: Path) -> list[str]:
@@ -440,35 +311,24 @@ def _top_level_modules(project_path: Path) -> list[str]:
 
 
 def detect_coverage_source(project_path: Path) -> list[str]:
-    """Work out what to measure when testudos is given no coverage source.
+    """What the project's layout says the code under test is.
 
-    What the project's own coverage config says to measure comes first --
-    ``source``, ``source_pkgs`` and ``source_dirs`` -- so testudos measures
-    the files the project's own coverage runs do, and a ``fail_under``
-    calibrated there carries over. The rcfile leaves those settings out, so
-    this value, passed as ``--source``, is the whole of what is measured.
-
-    Without one, the layout is read rather than assumed, since a source that
-    does not exist measures nothing at all -- coverage collects no data and
-    every report fails without naming the source:
+    What is measured when neither testudos nor the project's own coverage
+    config chooses (:func:`_measuring`). Read rather than assumed, since a
+    source that does not exist measures nothing at all -- coverage collects
+    no data and every report fails without naming the source:
 
     1. what the build backend has been told the packages are
     2. ``src/``, if it exists
     3. the importable packages and modules at the project root
 
-    Only if none of those turn anything up does it fall back to ``["src"]``,
-    which the caller then warns about because it does not exist.
-
     Args:
         project_path: The package directory being tested
 
     Returns:
-        Source arguments for ``coverage run --source``, never empty
+        Coverage ``source`` entries, each of which exists; empty when none of
+        those turn anything up
     """
-    configured = _project_coverage_source(project_path)
-    if configured:
-        return configured
-
     pyproject_path = project_path / "pyproject.toml"
     if pyproject_path.exists():
         try:
@@ -484,13 +344,9 @@ def detect_coverage_source(project_path: Path) -> list[str]:
         return ["src"]
 
     try:
-        top_level = _top_level_modules(project_path)
+        return _top_level_modules(project_path)
     except OSError:
-        top_level = []
-    if top_level:
-        return top_level
-
-    return ["src"]
+        return []
 
 
 def coverage_version() -> str:
@@ -621,8 +477,12 @@ _RCFILE_HEADER = (
 )
 
 
-# How the rcfile names its installed-package aliases (see _rcfile.py).
+# How the rcfile names its installed-package aliases, which reporting looks for.
 INSTALLED_ALIAS = "testudos_installed_"
+
+# The [run] settings that choose what coverage measures: source, source_pkgs and
+# source_dirs, measured together, or include when none of them is set.
+_SELECTION = ("source", "source_pkgs", "source_dirs", "include")
 
 
 def installed_sources(working_dir: Path, sources: list[str]) -> tuple[list[str], list[str]]:
@@ -635,9 +495,9 @@ def installed_sources(working_dir: Path, sources: list[str]) -> tuple[list[str],
 
     Args:
         working_dir: The project
-        sources: The coverage sources, as resolved for an editable run --
-            package directories (``src/pkg``), a root holding packages
-            (``src``), modules (``mod.py``), or import names
+        sources: Coverage sources as testudos chose them -- package
+            directories (``src/pkg``), a root holding packages (``src``),
+            modules (``mod.py``), or import names
 
     Returns:
         The import names, and the source roots
@@ -705,18 +565,173 @@ def run_config_problem(working_dir: Path) -> str | None:
     return None
 
 
-def _rcfile_argv(working_dir: Path, installed_roots: list[str] | None) -> list[str]:
+def _ini_list(value: str) -> list[str]:
+    """A list setting's entries, as coverage reads them from an rcfile.
+
+    Split on lines and commas, as coverage splits an INI list; ``$$`` is a
+    literal ``$``.
+    """
+    return [
+        entry.strip().replace("$$", "$")
+        for line in value.splitlines()
+        for entry in line.split(",")
+        if entry.strip()
+    ]
+
+
+def _ini_entries(entries: Iterable[str]) -> str:
+    """Entries as an rcfile list, one to a line, with ``$`` escaped."""
+    return "".join(f"\n{entry.replace('$', '$$')}" for entry in entries)
+
+
+def _layout_packages(working_dir: Path, layout: list[str]) -> list[tuple[str, Path]]:
+    """The packages of ``layout`` (:func:`installed_sources`): import name, and its root."""
+    packages = []
+    for entry in layout:
+        names, roots = installed_sources(working_dir, [entry])
+        packages += [(name, Path(roots[0])) for name in names]
+    return packages
+
+
+def _installed_copies(
+    working_dir: Path, chosen: dict[str, list[str]], layout: list[str]
+) -> tuple[list[str], list[str]]:
+    """What measures the installed copies of what the chosen tree paths name.
+
+    With ``--no-editable`` the code runs from site-packages, so a directory or
+    an ``include`` pattern in the source tree measures none of it. Each is
+    matched against the packages of ``layout``:
+
+    - a directory ``source`` or ``source_dirs`` names that holds a package
+      (``.``, ``src``, ``src/pkg``) gives its import name, one inside a
+      package (``src/pkg/sub``) its dotted name, and one beside them
+      (``tests/``, run from the tree) nothing;
+    - an ``include`` pattern inside a package (``src/pkg/*``) gives the same
+      pattern under ``*/site-packages/``; one that names no package
+      (``src/*``) nothing, since it would take in every installed
+      distribution.
+
+    Returns:
+        Import names to measure, and ``include`` patterns to add
+    """
+    packages = _layout_packages(working_dir, layout)
+    names: list[str] = []
+    for entry in [*chosen.get("source", []), *chosen.get("source_dirs", [])]:
+        directory = (working_dir / entry).resolve()
+        if not directory.is_dir():
+            continue
+        for name, root in packages:
+            location = root.joinpath(*name.split("."))
+            if location == directory or directory in location.parents:
+                names.append(name)
+            elif location in directory.parents:
+                names.append(".".join([name, *directory.relative_to(location).parts]))
+    patterns: list[str] = []
+    for pattern in chosen.get("include", []):
+        path = working_dir.resolve() / pattern
+        for name, root in packages:
+            if path.is_relative_to(root.joinpath(*name.split("."))):
+                patterns.append(f"*/site-packages/{path.relative_to(root).as_posix()}")
+    return list(dict.fromkeys(names)), list(dict.fromkeys(patterns))
+
+
+def _measuring(body: str, working_dir: Path, source: list[str] | None, installed: bool) -> str:
+    """The rcfile ``body`` with what to measure settled.
+
+    ``body`` is the project's coverage config as coverage's own reader read
+    it (``_rcfile.py``): the same files, in the same order, as ``coverage
+    run``, so whether the project chooses what to measure is coverage's
+    answer, not a second reading of its files.
+
+    1. ``source``, testudos' own (``--coverage-source``, ``coverage-source``
+       in ``[tool.testudos]``), replaces the project's choice entirely --
+       ``source``, ``source_pkgs``, ``source_dirs`` and ``include`` -- since
+       coverage measures ``source_pkgs`` and ``source_dirs`` beside any
+       ``source``, and ignores ``include`` once one is set.
+    2. Else the project's choice stands, as coverage read it.
+    3. Else the layout (:func:`detect_coverage_source`); with nothing there,
+       coverage's own default, everything run outside the standard library
+       and installed packages.
+
+    With ``installed`` (``--no-editable``) the code runs from a temporary
+    environment's site-packages, which is gone by the time reports are made:
+    the installed copies of what the chosen tree paths name are measured too
+    (:func:`_installed_copies`), and each root holding the layout's packages
+    gets a ``[paths]`` alias mapping ``*/site-packages/`` back to it, applied
+    when the data is combined.
+
+    Raises:
+        configparser.Error: ``body`` does not parse
+    """
+    # configparser drops comments, and the reason a config was not used is one.
+    comments = takewhile(lambda line: line.startswith("#"), body.splitlines(keepends=True))
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.optionxform = str  # type: ignore[assignment,method-assign]
+    parser.read_string(body)
+    if not parser.has_section("run"):
+        parser.add_section("run")
+    run = parser["run"]
+    chosen = {option: _ini_list(run.get(option, "")) for option in _SELECTION}
+    chosen = {option: entries for option, entries in chosen.items() if entries}
+
+    replaced = bool(source) or not chosen
+    layout = source or (detect_coverage_source(working_dir) if replaced or installed else [])
+    if replaced:
+        for option in _SELECTION:
+            parser.remove_option("run", option)
+        chosen = {"source": layout} if layout else {}
+        if layout:
+            run["source"] = _ini_entries(layout)
+
+    if installed:
+        names, patterns = _installed_copies(working_dir, chosen, layout)
+        for option, added in (("source_pkgs", names), ("include", patterns)):
+            entries = chosen.get(option, [])
+            if any(entry not in entries for entry in added):
+                run[option] = _ini_entries(dict.fromkeys([*entries, *added]))
+        for index, root in enumerate(installed_sources(working_dir, layout)[1]):
+            if not parser.has_section("paths"):
+                parser.add_section("paths")
+            alias = _ini_entries([root.rstrip("/") + "/", "*/site-packages/"])
+            parser.set("paths", f"{INSTALLED_ALIAS}{index}", alias)
+
+    buffer = io.StringIO()
+    buffer.writelines(comments)
+    parser.write(buffer)
+    return buffer.getvalue()
+
+
+def _rcfile_argv(working_dir: Path) -> list[str]:
     script = Path(__file__).with_name("_rcfile.py")
-    return [*coverage_python(), str(script), str(working_dir), *(installed_roots or [])]
+    return [*coverage_python(), str(script), str(working_dir)]
 
 
-def _install_rcfile(working_dir: Path, body: str | None, reason: list[str]) -> Path:
-    """Write the rcfile: the project's config as read, or subprocess measurement alone."""
-    if body is None:
-        body = (
-            f"{_UNREAD_CONFIG}{' '.join(reason)}\n"
-            "[run]\npatch =\n\tsubprocess\ndisable_warnings =\n\tno-data-collected\n"
+def _subprocess_measurement_alone(reason: str) -> str:
+    """An rcfile without the project's config, saying why."""
+    return (
+        f"{_UNREAD_CONFIG}{reason}\n"
+        "[run]\npatch =\n\tsubprocess\ndisable_warnings =\n\tno-data-collected\n"
+    )
+
+
+def _install_rcfile(
+    working_dir: Path,
+    body: str | None,
+    reason: list[str],
+    source: list[str] | None = None,
+    installed: bool = False,
+) -> Path:
+    """Write the rcfile: the project's config as read, or subprocess measurement alone.
+
+    Either way it says what to measure (:func:`_measuring`).
+    """
+    try:
+        body = _measuring(
+            body or _subprocess_measurement_alone(" ".join(reason)), working_dir, source, installed
         )
+    except configparser.Error as e:
+        problem = f"the reader's output did not parse: {str(e).splitlines()[0]}"
+        body = _measuring(_subprocess_measurement_alone(problem), working_dir, source, installed)
     target = run_config_path(working_dir)
     ensure_coverage_dir(working_dir)
     # Replaced whole, so a version starting meanwhile never reads half a file.
@@ -728,8 +743,9 @@ def _install_rcfile(working_dir: Path, body: str | None, reason: list[str]) -> P
 
 async def write_run_config_async(
     working_dir: Path,
-    installed_roots: list[str] | None = None,
+    source: list[str] | None = None,
     *,
+    installed: bool = False,
     timeout: float = RCFILE_TIMEOUT,
 ) -> Path:
     """Write the project's coverage config, plus subprocess measurement.
@@ -741,7 +757,8 @@ async def write_run_config_async(
     project's config is read with coverage's own reader, by
     ``testudos/_rcfile.py`` run under the run's coverage, and written back
     with ``patch`` extended. When that cannot run, the file holds subprocess
-    measurement alone, and says why.
+    measurement alone, and says why. Either way it says what to measure, so
+    the command carries no ``--source`` (:func:`_measuring`).
 
     Awaited because a blocking subprocess in a coroutine serialises every
     package of a workspace behind it and freezes the live display. The script
@@ -750,28 +767,30 @@ async def write_run_config_async(
 
     Args:
         working_dir: Project working directory
-        installed_roots: The source roots of a run that tests the installed
-            package (``--no-editable``), mapped back to with ``[paths]``
+        source: testudos' own coverage source, which replaces the project's
+            choice; None leaves it to the project's config, then the layout
+        installed: The run tests the installed package (``--no-editable``)
         timeout: How long reading the config may take: the first run
             downloads coverage. A run's deadline caps it
 
     Returns:
         The file written
     """
+    body: str | None = None
+    reason: list[str] = []
     try:
-        returncode, out, err = await _run_coverage(
-            _rcfile_argv(working_dir, installed_roots), working_dir, timeout
-        )
+        returncode, out, err = await _run_coverage(_rcfile_argv(working_dir), working_dir, timeout)
     # TimeoutError first: it is an OSError too.
     except TimeoutError:
-        return _install_rcfile(working_dir, None, [f"timed out after {timeout:g}s"])
+        reason = [f"timed out after {timeout:g}s"]
     except OSError as e:
-        return _install_rcfile(working_dir, None, [str(e)])
-    if returncode == 0:
-        return _install_rcfile(working_dir, out.decode(errors="replace"), [])
-    return _install_rcfile(
-        working_dir, None, err.decode(errors="replace").strip().splitlines()[-1:]
-    )
+        reason = [str(e)]
+    else:
+        if returncode == 0:
+            body = out.decode(errors="replace")
+        else:
+            reason = err.decode(errors="replace").strip().splitlines()[-1:]
+    return _install_rcfile(working_dir, body, reason, source, installed)
 
 
 # How long one coverage command on the host -- combine, a report -- may take
