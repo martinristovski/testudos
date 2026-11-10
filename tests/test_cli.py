@@ -2523,11 +2523,20 @@ class TestRemovedUvSettings:
             "--python-preference=only-managed",
         ],
     )
-    def test_a_removed_flag_is_an_unknown_option(self, tmp_path, flag):
-        result = runner.invoke(app, ["run", str(self._project(tmp_path)), "--dry-run", flag])
+    def test_a_removed_flag_is_an_unknown_option(self, tmp_path, monkeypatch, capsys, flag):
+        """Exit 4, from the console script: click's own code for it is 2, "interrupted"."""
+        from testudos import cli_common
+        from testudos.cli import entrypoint
 
-        assert result.exit_code == 2
-        assert "No such option" in strip_ansi(result.stderr)
+        monkeypatch.setattr(cli_common, "_json_target", (False, None))
+        monkeypatch.setattr(
+            sys, "argv", ["testudos", "run", str(self._project(tmp_path)), "--dry-run", flag]
+        )
+        with pytest.raises(SystemExit) as exited:
+            entrypoint()
+
+        assert exited.value.code == 4
+        assert "No such option" in strip_ansi(capsys.readouterr().err)
 
     def test_a_removed_key_is_a_usage_error(self, tmp_path):
         project = self._project(tmp_path)
