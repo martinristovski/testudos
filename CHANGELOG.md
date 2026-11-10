@@ -89,10 +89,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Python now exits 3, not 1, when nothing else failed. uv embeds its list of
   Python downloads, so a uv released before a cycle cannot install it, and
   when endoflife.date lists a new cycle each October a pinned uv failed that
-  version as though every project were broken. A real failure or a missed
-  deadline alongside it still exits 1. A retry with the same uv fails the same
-  way: move the uv pin when the matrix grows, or set
-  `TESTUDOS_PYTHON_VERSIONS` so the matrix grows only when you decide.
+  version as though every project were broken. It counts when uv says it has
+  no download for the Python and `uv python list` agrees that the cycle is
+  later than any it can download; an older Python or a patch release that may
+  not exist (`3.12.99`) stays an ordinary setup failure. Such a version does
+  not stop `--fail-fast`, and coverage expects no data from it. A real failure
+  or a missed deadline alongside it still exits 1, and a configuration error
+  4. A retry with the same uv fails the same way: move the uv pin when the
+  matrix grows, or set `TESTUDOS_PYTHON_VERSIONS` so the matrix grows only
+  when you decide.
 
 ### Added
 - `"deadline_reached": true` on a version in the JSON results when the run's
