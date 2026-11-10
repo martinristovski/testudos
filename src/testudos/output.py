@@ -86,21 +86,19 @@ def _summary_json(
     results: dict[str, TestResult], *, wall_clock_time: float | None = None
 ) -> dict[str, object]:
     """Build the ``summary`` block shared by both payload shapes."""
-    passed = sum(1 for r in results.values() if r.success)
-    skipped = sum(1 for r in results.values() if r.skipped)
-    allowed = sum(1 for r in results.values() if r.allowed_failure)
-    total = len(results)
     if wall_clock_time is not None:
         total_duration = wall_clock_time
     else:
         total_duration = sum(r.duration or 0 for r in results.values())
 
+    # Each version is counted once: a version the deadline kept from starting
+    # is a failure, or an allowed one, not a skip.
     return {
-        "passed": passed,
-        "failed": total - passed - skipped - allowed,
-        "skipped": skipped,
-        "allowed_failures": allowed,
-        "total": total,
+        "passed": sum(1 for r in results.values() if r.success),
+        "failed": sum(1 for r in results.values() if r.failed),
+        "skipped": sum(1 for r in results.values() if r.no_verdict),
+        "allowed_failures": sum(1 for r in results.values() if r.allowed_failure),
+        "total": len(results),
         "duration": total_duration,
     }
 

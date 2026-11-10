@@ -160,12 +160,12 @@ class PlainProgress:
                 return
             self._running.pop(label, None)
             self.done += 1
-            if status == TestStatus.SKIPPED and result is not None and result.deadline_reached:
-                outcome = Text("skipped (deadline passed)", style="yellow")
-            elif status == TestStatus.SKIPPED:
+            if status == TestStatus.SKIPPED:
                 outcome = Text("skipped", style="dim")
             elif status == TestStatus.PASSED:
                 outcome = Text("passed", style="green")
+            elif result is not None and result.skipped:
+                outcome = Text("NOT STARTED (deadline passed)", style="red")
             elif result is not None and result.setup_failed:
                 outcome = Text("SETUP FAILED", style="red")
             else:
@@ -247,6 +247,14 @@ async def run_with_progress(
     return result
 
 
+def _failed_text(result: TestResult | None) -> Text:
+    """A live table's cell for a version that finished FAILED."""
+    if result is not None and result.skipped:
+        return Text("✗ Not started (deadline)", style="red")
+    duration = f" ({result.duration:.1f}s)" if result and result.duration else ""
+    return Text(f"✗ Failed{duration}", style="red")
+
+
 class ParallelProgressDisplay:
     """Manages the live display for parallel test execution.
 
@@ -303,8 +311,7 @@ class ParallelProgressDisplay:
                     duration = f" ({result.duration:.1f}s)" if result and result.duration else ""
                     status_text = Text(f"✓ Passed{duration}", style="green")
                 else:  # FAILED
-                    duration = f" ({result.duration:.1f}s)" if result and result.duration else ""
-                    status_text = Text(f"✗ Failed{duration}", style="red")
+                    status_text = _failed_text(result)
 
                 table.add_row(version, status_text)
 
@@ -481,10 +488,7 @@ class MultiPackageProgressDisplay:
                         )
                         status_text = Text(f"✓ Passed{duration}", style="green")
                     else:  # FAILED
-                        duration = (
-                            f" ({result.duration:.1f}s)" if result and result.duration else ""
-                        )
-                        status_text = Text(f"✗ Failed{duration}", style="red")
+                        status_text = _failed_text(result)
 
                     table.add_row(pkg_cell, version, status_text)
 
@@ -493,6 +497,19 @@ class MultiPackageProgressDisplay:
                     table.add_row("", "", "")
 
         return table
+
+
+def _failure_cell(result: TestResult) -> str:
+    """The results table's status for a version that failed, or was allowed to."""
+    if result.skipped:
+        verdict, detail = "NOT STARTED", "deadline passed"
+    elif result.deadline_reached:
+        verdict, detail = "FAILED", "stopped at the deadline"
+    else:
+        verdict, detail = "FAILED", f"exit code: {result.return_code}"
+    if result.allowed_failure:
+        return f"[yellow]{verdict}, ALLOWED[/yellow] ({detail})"
+    return f"[red]{verdict}[/red] ({detail})"
 
 
 def display_results(
@@ -515,18 +532,14 @@ def display_results(
         result = results[version]
         if result.interrupted:
             status = "[yellow]INTERRUPTED[/yellow]"
-        elif result.skipped and result.deadline_reached:
-            status = "[yellow]SKIPPED[/yellow] (deadline passed)"
-        elif result.skipped:
+        elif result.no_verdict:
             status = "[dim]SKIPPED[/dim]"
-        elif result.allowed_failure:
-            status = f"[yellow]FAILED, ALLOWED[/yellow] (exit code: {result.return_code})"
-        elif result.setup_failed:
-            status = "[red]SETUP FAILED[/red]"
         elif result.success:
             status = "[green]PASSED[/green]"
+        elif result.setup_failed and not result.allowed_failure:
+            status = "[red]SETUP FAILED[/red]"
         else:
-            status = f"[red]FAILED[/red] (exit code: {result.return_code})"
+            status = _failure_cell(result)
         duration = f"{result.duration:.1f}s" if result.duration else "-"
         # The exact interpreter, when the setup phase reported it: the patch
         # release a cycle resolves to depends on the machine.
@@ -537,7 +550,7 @@ def display_results(
 
     # Summary
     passed = sum(1 for r in results.values() if r.success)
-    skipped = sum(1 for r in results.values() if r.skipped)
+    skipped = sum(1 for r in results.values() if r.no_verdict)
     total = len(results)
     # Use wall-clock time if provided, otherwise sum individual durations
     if wall_clock_time is not None:

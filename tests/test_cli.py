@@ -2617,7 +2617,31 @@ class TestExitCodes:
             result = runner.invoke(app, ["run", str(temp_project), "--deadline", "50m"])
 
         assert result.exit_code == 1
-        assert "SKIPPED (deadline passed)" in strip_ansi(result.stdout)
+        assert "NOT STARTED (deadline passed)" in strip_ansi(result.stdout)
+
+    def test_an_allowed_version_the_deadline_kept_from_starting_is_zero(
+        self, temp_project, mock_runner
+    ):
+        """allow-failure: reported, and never fails the run -- whatever ended it."""
+        from testudos.executor import deadline_skipped
+
+        not_started = deadline_skipped("3.12")
+        not_started.allowed_failure = True
+        mock_runner.run.return_value = {
+            "3.11": TestResult("3.11", success=True, return_code=0),
+            "3.12": not_started,
+        }
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(
+                app, ["run", str(temp_project), "--deadline", "50m", "--allow-failure", "3.12"]
+            )
+
+        assert result.exit_code == 0
+        assert "NOT STARTED, ALLOWED (deadline passed)" in strip_ansi(result.stdout)
 
     def test_a_fail_fast_skip_keeps_the_failures_code(self, temp_project, mock_runner):
         mock_runner.run.return_value = {
@@ -2638,7 +2662,7 @@ class TestExitCodes:
 
         def skip_one_then_interrupt(_options, on_status_change=None):
             if on_status_change is not None:
-                on_status_change("3.11", TestStatus.SKIPPED, deadline_skipped("3.11"))
+                on_status_change("3.11", TestStatus.FAILED, deadline_skipped("3.11"))
             raise KeyboardInterrupt
 
         mock_runner.run.side_effect = skip_one_then_interrupt

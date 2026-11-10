@@ -233,7 +233,8 @@ matched by cycle and build, so `3.15` covers `3.15.0b1` but not `3.15t` --
 and the words `prerelease` and `freethreaded`. Such a version runs and reports
 as usual: `FAILED, ALLOWED` in the table, `"allowed_failure": true` in the
 JSON, a `::warning` rather than an `::error` on GitHub. It does not change the
-exit code, and fail-fast does not stop on it.
+exit code, even when `--deadline` keeps it from starting, and fail-fast does
+not stop on it.
 
 #### Deciding the matrix centrally
 
@@ -348,8 +349,9 @@ own limit, which kills the job with nothing written. A run the deadline cut
 short exits 1, as a failing one does: not every version was tested in the time
 it had, and a retry would overrun the same way. The versions it cut short say
 so (`"deadline_reached": true` in JSON, beside `"skipped": true` for those that
-never started), and on GitHub Actions the ones that never started get an error
-annotation, one per package. Reporting what ran gets two minutes past the
+never started) and count as failed, not skipped, in the summary -- unless they
+are allowed to fail. On GitHub Actions the ones that never started are named
+in one error annotation. Reporting what ran gets two minutes past the
 deadline: coverage still reported for a run the deadline cut short, but no
 longer than that -- a package whose coverage is not reported by then fails it
 (a threshold nobody checked has not passed), and the JUnit reports, step
@@ -816,8 +818,8 @@ writes what GitHub reads from a job:
   everywhere is one annotation, not one per version;
 - an `::error` annotation for each failed version the tests do not account
   for (a setup failure, a timeout, a stop at `--deadline`, a suite that is not
-  pytest), one per package naming the versions `--deadline` kept from
-  starting, one for a missed coverage threshold, and a `::warning` for each
+  pytest), one naming every version `--deadline` kept from starting, one for
+  a missed coverage threshold, and a `::warning` for each
   warning (a fallback matrix, an unknown config key). These show on the run's
   summary page and the pull request's checks. GitHub shows at most ten error
   annotations per step, so the tests failing on the most versions come first

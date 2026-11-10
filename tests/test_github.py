@@ -105,35 +105,60 @@ class TestResultAnnotations:
         ]
 
     def test_versions_the_deadline_kept_from_starting_are_one_error(self, capsys):
-        """They fail the run, so the checks page says why -- once for the package."""
+        """They fail the run, so the checks page says why -- once for the whole run."""
         github.configure("github")
+        fail_fast = TestResult("3.14", success=False, return_code=-2, skipped=True)
 
         github.annotate_results(
-            {
-                "3.11": TestResult("3.11", success=True, return_code=0),
-                "3.12": deadline_skipped("3.12"),
-                "3.13": deadline_skipped("3.13"),
-                "3.14": TestResult("3.14", success=False, return_code=-2, skipped=True),
-            },
+            {"3.12": deadline_skipped("3.12"), "3.13": deadline_skipped("3.13"), "3.14": fail_fast},
             package="pkg-a",
+        )
+        github.annotate_not_started(
+            {
+                "pkg-a": {
+                    "3.11": TestResult("3.11", success=True, return_code=0),
+                    "3.12": deadline_skipped("3.12"),
+                    "3.13": deadline_skipped("3.13"),
+                    "3.14": fail_fast,
+                },
+                "pkg-b": {"3.13": deadline_skipped("3.13")},
+            }
         )
 
         lines = capsys.readouterr().out.splitlines()
         assert lines == [
-            "::error title=pkg-a Python 3.12%2C 3.13%3A not started::The run's deadline passed "
-            "before these versions started: raise --deadline (and the job's time limit with "
-            "it), or split the run across jobs.",
+            "::error title=Not started%3A the run's deadline passed::pkg-a Python 3.12, 3.13; "
+            "pkg-b Python 3.13. Raise --deadline (and the job's time limit with it), or split "
+            "the run across jobs.",
         ]
         assert github._current().errors_emitted == 1
 
     def test_one_version_not_started(self, capsys):
         github.configure("github")
 
-        github.annotate_results({"3.13": deadline_skipped("3.13")})
+        github.annotate_not_started({None: {"3.13": deadline_skipped("3.13")}})
 
         out = capsys.readouterr().out
-        assert out.startswith("::error title=Python 3.13%3A not started::")
-        assert "before this version started" in out
+        assert out.startswith(
+            "::error title=Not started%3A the run's deadline passed::Python 3.13."
+        )
+
+    def test_an_allowed_version_not_started_is_a_warning(self, capsys):
+        """Allowed to fail, it is reported but spends none of the error limit."""
+        github.configure("github")
+        allowed = deadline_skipped("3.15")
+        allowed.allowed_failure = True
+
+        github.annotate_not_started({None: {"3.14": deadline_skipped("3.14"), "3.15": allowed}})
+
+        lines = capsys.readouterr().out.splitlines()
+        assert [line.split("::")[1] for line in lines] == [
+            "error title=Not started%3A the run's deadline passed",
+            "warning title=Not started%3A the run's deadline passed (allowed)",
+        ]
+        assert lines[0].split("::")[2].startswith("Python 3.14.")
+        assert lines[1].split("::")[2].startswith("Python 3.15.")
+        assert github._current().errors_emitted == 1
 
     def test_a_stop_at_the_deadline_says_so(self, capsys):
         github.configure("github")
@@ -166,11 +191,16 @@ class TestResultAnnotations:
             },
             explained={"3.12"},
         )
+        # However many packages the deadline kept versions of from starting.
+        github.annotate_not_started(
+            {f"pkg-{i}": {"3.13": deadline_skipped("3.13")} for i in range(12)}
+        )
         github.annotate_failed_tests(failed)
 
         lines = capsys.readouterr().out.splitlines()
         assert len(lines) == github.ERROR_ANNOTATION_LIMIT
-        assert "not started" in lines[0]
+        assert "Not started" in lines[0]
+        assert "pkg-0 Python 3.13; pkg-1 Python 3.13;" in lines[0]
         assert "4 more failing tests" in lines[-1]
 
     def test_coverage(self, capsys):
@@ -238,7 +268,44 @@ class TestStepSummary:
 
         text = summary.read_text()
         assert "| pkg-a | 3.13 | ⏭️ skipped: fail-fast | – |" in text
-        assert "| pkg-b | 3.13 | ⏰ skipped: deadline passed | – |" in text
+        assert "| pkg-b | 3.13 | ❌ not started (deadline passed) | – |" in text
+
+    def test_the_deadline_in_the_status_column(self, tmp_path, monkeypatch):
+        """A stop at the deadline says so rather than "exit -1", and a version
+        allowed to fail says it was allowed."""
+        summary = tmp_path / "summary.md"
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+        github.configure("github")
+        allowed = deadline_skipped("3.15")
+        allowed.allowed_failure = True
+
+        github.write_summary(
+            {
+                "pkg-a": {
+                    "3.13": TestResult(
+                        "3.13", success=False, return_code=-1, deadline_reached=True
+                    ),
+                    "3.14": TestResult(
+                        "3.14",
+                        success=False,
+                        return_code=-1,
+                        deadline_reached=True,
+                        allowed_failure=True,
+                    ),
+                    "3.15": allowed,
+                }
+            },
+            single=True,
+            coverage={},
+            errors={},
+            version_source=None,
+            wall_clock_time=3.0,
+        )
+
+        text = summary.read_text()
+        assert "| 3.13 | ❌ failed (stopped at the deadline) | – |" in text
+        assert "| 3.14 | ⚠️ failed, allowed (stopped at the deadline) | – |" in text
+        assert "| 3.15 | ⚠️ not started, allowed (deadline passed) | – |" in text
 
     def test_no_file_no_summary(self, tmp_path, monkeypatch):
         monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
@@ -270,6 +337,34 @@ class TestTheRunWritesThem:
         assert result.exit_code == 1
         assert "::error title=Python 3.12 failed::exit code 1 after 2.0s" in result.stdout
         assert "| 3.12 | ❌ failed (exit 1) | 2.0s |" in summary.read_text()
+
+    @pytest.mark.parametrize("allowed", [False, True])
+    def test_a_version_the_deadline_kept_from_starting(self, tmp_path, monkeypatch, allowed):
+        """Named on the checks page: an error that fails the run, or a warning
+        for a version allowed to fail, which leaves the run passing."""
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.11"\n'
+        )
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+        monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+        not_started = deadline_skipped("3.13")
+        not_started.allowed_failure = allowed
+
+        def fake_run(self, options=None, on_status_change=None):
+            return {"3.12": TestResult("3.12", success=True, return_code=0), "3.13": not_started}
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.runner.TestRunner.run", fake_run),
+        ):
+            result = runner.invoke(
+                app, ["run", str(tmp_path), "-p", "3.12", "-p", "3.13", "--deadline", "50m"]
+            )
+
+        level = "warning" if allowed else "error"
+        assert result.exit_code == (0 if allowed else 1)
+        assert f"::{level} title=Not started%3A the run's deadline passed" in result.stdout
+        assert ("::error" in result.stdout) is not allowed
 
     def test_an_unknown_ci_format_is_a_usage_error(self, tmp_path):
         result = runner.invoke(app, ["run", str(tmp_path), "--ci-format", "gitlab"])
@@ -484,39 +579,6 @@ class TestReplayedOutputIsReadVerbatim:
         github.end_open_verbatim()  # once only
 
         assert capsys.readouterr().out.splitlines()[1:] == [f"::{token}::"]
-
-    def test_a_version_the_deadline_skipped_as_it_started_closes_its_block(self):
-        """The sequential executor announces a version, then finds the deadline
-        passed: the block opened for its output is closed, so the annotations
-        written after it are still read as commands."""
-        from unittest.mock import MagicMock
-
-        from testudos.executor import TestStatus
-        from testudos.multi_cli import _run_sequential_with_display
-
-        github.configure("github")
-        skipped = deadline_skipped("3.12")
-
-        def run(_options, on_status_change):
-            on_status_change("3.12", TestStatus.RUNNING, None)
-            on_status_change("3.12", TestStatus.SKIPPED, skipped)
-            return {"3.12": skipped}
-
-        test_runner = MagicMock()
-        test_runner.run.side_effect = run
-
-        buffer = StringIO()
-        with (
-            patch.object(ui, "console", Console(file=buffer, force_terminal=False)),
-            patch("sys.stdout", buffer),
-        ):
-            _run_sequential_with_display(test_runner, RunOptions(), ["3.12"], quiet=False)
-
-        out = buffer.getvalue().splitlines()
-        token = next(line for line in out if line.startswith("::stop-commands::")).split("::")[2]
-        assert out.index(f"::{token}::") < out.index("::endgroup::")
-        assert "- Skipped (deadline passed)  (1/1 completed)" in out
-        assert github._current().open_token is None
 
     def test_failed_output_is_replayed_inside_the_fence(self):
         """The CLI's failed-output section wraps what the suite printed."""

@@ -47,7 +47,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   time overruns the same way when retried, so it is now reported as the
   result, like a version the deadline stopped mid-run already was. If your CI
   retries on 3 to cover deadline overruns, raise `--deadline` (and the job's
-  time limit) or split the run across jobs instead.
+  time limit) or split the run across jobs instead. A version on the
+  `allow-failure` list is the exception: the deadline keeping it from starting
+  no longer fails the run at all (it exited 3).
+- In the JSON summary, a version `--deadline` kept from starting counts under
+  `failed` (`failed_versions` for a workspace), or under `allowed_failures`
+  when it is allowed to fail, and no longer under `skipped`, so the counts
+  agree with the exit code and each version is counted once. `skipped` now
+  counts only the versions fail-fast kept from starting or an interrupt
+  stopped. Per version, such a result still carries `"skipped": true`, now
+  beside `"deadline_reached": true`, and `"allowed_failure": true` when
+  allowed.
 
 ### Added
 - `"deadline_reached": true` on a version in the JSON results when the run's
@@ -86,13 +96,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run; `--coverage-fail-under` still does.
 - On GitHub Actions, versions `--deadline` kept from starting had no
   annotation, so the run failed with nothing on the checks page saying why.
-  They now get one error annotation per package naming them. A version
-  stopped mid-run at the deadline was annotated "exit code -1"; it now says it
+  They are now named in one error annotation for the whole run, which leaves
+  the rest of GitHub's ten for the failing tests (a warning for those allowed
+  to fail). A version stopped mid-run at the deadline was annotated, and shown
+  in the step summary and the results table, as "exit code -1"; it now says it
   was stopped at the deadline. The step summary, the results table and the
-  progress lines tell a deadline skip from a fail-fast one.
-- In a sequential run on GitHub Actions, a version the deadline skipped just as
-  it was about to start left its log group open, and the annotations written
-  after it appeared as plain text.
+  progress lines show a version the deadline kept from starting as not
+  started -- a failure, unless it is allowed to fail -- rather than as skipped
+  like a fail-fast one, and a workspace's live table no longer reads "All
+  passed" for its package.
+- A version `--deadline` kept from starting while it waited for a free slot
+  was first announced as started: a "started" line, a Running row, and in a
+  sequential run on GitHub Actions a log group left open, so the annotations
+  written after it appeared as plain text.
 
 ### Security
 - Credentials written into an index URL no longer reach the suite. After

@@ -136,6 +136,47 @@ class TestTheDeadlineInThePayload:
         assert results["3.12"]["skipped"] is True
         assert "deadline_reached" not in results["3.13"]
 
+    def test_the_summary_counts_a_version_not_started_as_failed(self):
+        """Where the exit code puts it, each version counted once: failed, or
+        allowed to fail, never skipped as well."""
+        from testudos.executor import deadline_skipped
+
+        allowed = deadline_skipped("3.15")
+        allowed.allowed_failure = True
+        results = {
+            "3.12": TestResult(version="3.12", success=True, return_code=0),
+            "3.13": deadline_skipped("3.13"),
+            "3.14": TestResult(version="3.14", success=False, return_code=-2, skipped=True),
+            "3.15": allowed,
+        }
+
+        payload = build_run_result_json(results)
+        assert payload["summary"] | {"duration": 0} == {
+            "passed": 1,
+            "failed": 1,
+            "skipped": 1,
+            "allowed_failures": 1,
+            "total": 4,
+            "duration": 0,
+        }
+        assert payload["success"] is False
+        assert payload["results"]["3.15"]["allowed_failure"] is True
+
+        workspace = build_workspace_result_json(
+            WorkspaceResult(
+                package_results={
+                    "a": PackageResult(package=PackageSpec(path=Path("a")), results=results)
+                }
+            )
+        )
+        summary = workspace["summary"]
+        assert (
+            summary["passed_versions"],
+            summary["failed_versions"],
+            summary["skipped_versions"],
+            summary["allowed_failures"],
+        ) == (1, 1, 1, 1)
+
 
 class TestEveryPayloadCarriesTheSchema:
     """One machine-readable shape means every shape is version-checkable.

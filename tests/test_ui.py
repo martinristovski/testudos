@@ -89,6 +89,14 @@ class TestParallelProgressDisplay:
         )
         assert "Failed" in render_to_text(display.render())
 
+    def test_renders_a_version_the_deadline_kept_from_starting(self) -> None:
+        from testudos.executor import deadline_skipped
+
+        display = ParallelProgressDisplay(["3.11"])
+        display.update("3.11", TestStatus.FAILED, deadline_skipped("3.11"))
+
+        assert "✗ Not started (deadline)" in render_to_text(display.render())
+
     @pytest.mark.parametrize("version", ["3.14a1", "3.14b2", "3.14rc1", "3.14.0rc1"])
     def test_prerelease_versions_render(self, version: str) -> None:
         """Regression: pre-release versions used to raise ValueError while sorting."""
@@ -114,6 +122,32 @@ class TestDisplayResults:
         assert "PASSED" in text
         assert "FAILED" in text
         assert "1/2 passed" in text
+
+    def test_the_deadline(self) -> None:
+        """What the deadline ended says so rather than "exit code: -1", and a
+        version it kept from starting counts as a failure, not a skip."""
+        from testudos.executor import deadline_skipped
+
+        allowed = deadline_skipped("3.15")
+        allowed.allowed_failure = True
+        results = {
+            "3.12": TestResult("3.12", success=False, return_code=-1, deadline_reached=True),
+            "3.13": TestResult(
+                "3.13", success=False, return_code=-1, deadline_reached=True, allowed_failure=True
+            ),
+            "3.14": deadline_skipped("3.14"),
+            "3.15": allowed,
+        }
+
+        text = capture_console_output(display_results, results)
+
+        assert "FAILED (stopped at the deadline)" in text
+        assert "FAILED, ALLOWED (stopped at the deadline)" in text
+        assert "NOT STARTED (deadline passed)" in text
+        assert "NOT STARTED, ALLOWED (deadline passed)" in text
+        assert "exit code" not in text
+        assert "skipped" not in text
+        assert "2 failed but allowed to" in text
 
     def test_uses_wall_clock_time_when_given(self) -> None:
         results = {"3.11": TestResult(version="3.11", success=True, return_code=0, duration=9.0)}
@@ -243,10 +277,10 @@ class TestPlainProgress:
         plain = ui_module.PlainProgress(total=1)
 
         output = capture_console_output(
-            plain.update, "Python 3.13", TestStatus.SKIPPED, deadline_skipped("3.13")
+            plain.update, "Python 3.13", TestStatus.FAILED, deadline_skipped("3.13")
         )
 
-        assert output.strip() == "Python 3.13 skipped (deadline passed)  1/1"
+        assert output.strip() == "Python 3.13 NOT STARTED (deadline passed)  1/1"
 
     def test_heartbeat_names_what_is_still_running(self, monkeypatch):
         monkeypatch.setattr(ui_module, "HEARTBEAT_INTERVAL", 0.05)

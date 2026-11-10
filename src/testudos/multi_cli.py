@@ -794,6 +794,7 @@ def _report_to_github(report: _Report) -> None:
         github.annotate_results(pkg_result.results, label, explained.get(label, set()))
         if pkg_result.errored:
             github.annotate("error", f"{pkg_name}: not run", pkg_result.error or "")
+    github.annotate_not_started({run.label(name): p.results for name, p in packages.items()})
     for pkg_name, coverage_result in report.coverage.items():
         github.annotate_coverage(coverage_result, run.label(pkg_name))
     if report.interrupted:
@@ -953,9 +954,9 @@ def _run_exit_code(workspace_result: WorkspaceResult, coverage_failed: bool) -> 
     failure counts because it is almost always the project's own doing: a
     stale lock under --locked, requirements that do not resolve, a build that
     no longer compiles. Retrying fixes none of those. A version the run's
-    deadline kept from starting counts too: the run did not test every version
-    in the time it had, as with one the deadline stopped, and a retry overruns
-    the same way. Otherwise something kept a package from running at all -- a
+    deadline kept from starting counts too (``TestResult.failed``): the run did
+    not test every version in the time it had, and a retry overruns the same
+    way. Otherwise something kept a package from running at all -- a
     configuration that will not load, a matrix that could not be resolved.
     """
     results = [
@@ -963,7 +964,7 @@ def _run_exit_code(workspace_result: WorkspaceResult, coverage_failed: bool) -> 
         for package in workspace_result.package_results.values()
         for result in package.results.values()
     ]
-    if coverage_failed or any(r.failed or (r.skipped and r.deadline_reached) for r in results):
+    if coverage_failed or any(r.failed for r in results):
         return EXIT_FAILED
     errored = [p for p in workspace_result.package_results.values() if p.errored]
     if errored:
@@ -1448,20 +1449,20 @@ def _run_sequential_with_display(
                 ui.console.print(f"[bold]Testing Python {version}...[/bold]")
             verbatim = github.start_verbatim()
         elif result is not None:
-            # Open only if this version started: fail-fast skips a version
-            # before it does, but the deadline can pass as one starts.
-            if verbatim is not None:
+            if not result.skipped:
                 github.end_verbatim(verbatim)
                 verbatim = None
                 github.end_group()
             completed += 1
             duration = f" ({result.duration:.1f}s)" if result.duration else ""
-            if result.skipped and result.deadline_reached:
-                marker = "[yellow]- Skipped (deadline passed)[/yellow]"
-            elif result.skipped:
+            if result.no_verdict:
                 # A fail-fast skip is not a success, and not a failure either:
                 # one failure must not be announced as several.
                 marker = "[dim]- Skipped[/dim]"
+            elif result.skipped:
+                allowed = ", allowed" if result.allowed_failure else ""
+                style = "yellow" if result.allowed_failure else "red"
+                marker = f"[{style}]✗ Not started (deadline passed){allowed}[/{style}]"
             elif result.allowed_failure:
                 marker = f"[yellow]✗ Failed, allowed{duration}[/yellow]"
             elif result.setup_failed:

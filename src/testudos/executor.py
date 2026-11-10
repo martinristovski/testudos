@@ -241,10 +241,11 @@ class TestResult:
         output: Captured stdout from the test run (if captured)
         error: Captured stderr from the test run (if captured)
         duration: How long the test took in seconds (if measured)
-        skipped: True when the version reached no verdict: fail-fast or the
-            run's deadline kept it from starting, or an interrupt stopped it.
-            Skipped versions are not successes, but they are not failures
-            either, and reports distinguish the two.
+        skipped: True when the version did not run to the end: fail-fast or
+            the run's deadline kept it from starting, or an interrupt stopped
+            it. Nothing was measured and no report written for it. One the
+            deadline kept from starting fails the run (``failed``); the
+            others are neither successes nor failures (``no_verdict``).
         python: The exact interpreter the tests ran on, e.g. "3.12.11", as
             the setup phase reported it (None without one)
         setup_duration: How long the setup phase took, in seconds -- not part
@@ -256,8 +257,9 @@ class TestResult:
         interrupted: True when Ctrl-C, SIGTERM or SIGHUP stopped the run
             before this version finished. Such a version is also ``skipped``:
             it reached no verdict, so counts treat it as one that did not run.
-        allowed_failure: True when the version failed but was allowed to
-            (``allow-failure``): reported, and kept out of the verdict
+        allowed_failure: True when the version would have failed the run but
+            is allowed to fail (``allow-failure``): reported, and kept out of
+            the verdict
         stray_processes: True when processes the suite started were still
             running after its tests finished, and testudos stopped them. The
             verdict is uv's exit code either way.
@@ -268,8 +270,8 @@ class TestResult:
         deadline_reached: True when the run's deadline passed before this
             version finished. One it kept from starting is also ``skipped``;
             one it stopped, in setup or its tests, failed, as a timeout does.
-            Either way it was not tested in the time the run had, so a run
-            with a skip of this kind exits 1, as one with a failure does.
+            Either way it was not tested in the time the run had, so it fails
+            the run unless it is allowed to fail.
     """
 
     # Not a test class, whatever pytest makes of the name. See TestStatus.
@@ -293,10 +295,19 @@ class TestResult:
     deadline_reached: bool = False
 
     @property
+    def no_verdict(self) -> bool:
+        """Whether fail-fast kept this version from starting or an interrupt
+        stopped it: neither a success nor a failure, it is counted as skipped.
+        A version the deadline kept from starting is not one of these: it was
+        due to run in the time the run had, and did not."""
+        return self.skipped and not self.deadline_reached
+
+    @property
     def failed(self) -> bool:
-        """Whether this version fails the run: it did not pass, was not
-        skipped, and was not allowed to fail. Every verdict reads this."""
-        return not self.success and not self.skipped and not self.allowed_failure
+        """Whether this version fails the run: it did not pass, it is not one
+        with ``no_verdict``, and it was not allowed to fail. Every verdict and
+        count reads this."""
+        return not self.success and not self.no_verdict and not self.allowed_failure
 
     @property
     def output_truncated(self) -> bool:
@@ -380,8 +391,8 @@ def uv_version_problem() -> tuple[str, bool] | None:
 
 
 def _allowing(plan: RunPlan, version: str, result: TestResult) -> TestResult:
-    """Mark a failure the plan allows."""
-    if not result.success and not result.skipped and version in plan.allow_failure:
+    """Mark a failure the plan allows, a version the deadline kept from starting included."""
+    if result.failed and version in plan.allow_failure:
         result.allowed_failure = True
     return result
 
@@ -429,11 +440,14 @@ def _past_deadline(plan: RunPlan) -> bool:
     return plan.deadline_at is not None and time.monotonic() >= plan.deadline_at
 
 
-DEADLINE_SKIP_MESSAGE = "Skipped: the run's deadline passed before this version started"
+DEADLINE_SKIP_MESSAGE = "Not started: the run's deadline passed before this version started"
 
 
 def deadline_skipped(version: str) -> TestResult:
-    """The result recorded for a version the run's deadline kept from starting."""
+    """The result recorded for a version the run's deadline kept from starting.
+
+    It fails the run, so the executors pass it through :func:`_allowing`.
+    """
     return TestResult(
         version=version,
         success=False,
@@ -564,6 +578,10 @@ async def run_single_test_async(
 ) -> TestResult:
     """Run tests for a single Python version: setup, then the tests.
 
+    The version starts whatever the time: the executors decide whether the
+    run's deadline keeps it from starting, before they announce it. Past the
+    deadline, each phase is stopped as it starts.
+
     Args:
         plan: The execution plan
         version: Python version to test (e.g., "3.11")
@@ -577,8 +595,6 @@ async def run_single_test_async(
     Returns:
         TestResult with the outcome
     """
-    if _past_deadline(plan):
-        return deadline_skipped(version)
     if plan.coverage:
         await prepare_coverage_run_async(plan)
     if plan.junit_dir is not None:
@@ -673,8 +689,12 @@ def _notify(
 
 
 def _completion_status(result: TestResult) -> TestStatus:
-    """Map a finished result to its terminal status."""
-    if result.skipped:
+    """Map a finished result to its terminal status.
+
+    A version the deadline kept from starting is FAILED, as one it stopped
+    is: only a version with no verdict is SKIPPED.
+    """
+    if result.no_verdict:
         return TestStatus.SKIPPED
     return TestStatus.PASSED if result.success else TestStatus.FAILED
 
@@ -739,6 +759,13 @@ async def run_tests_sequential_async(
 
     for index, version in enumerate(plan.versions):
         async with limiter:
+            # Checked once a slot is free, before the version is announced:
+            # the deadline can pass while another package holds the slot.
+            if _past_deadline(plan):
+                _record_skipped(
+                    plan, plan.versions[index:], results, on_status_change, deadline=True
+                )
+                break
             _notify(on_status_change, version, TestStatus.RUNNING)
             result = await run_single_test_async(
                 plan, version, slots=slots, capture_output=capture_output
@@ -747,11 +774,10 @@ async def run_tests_sequential_async(
 
         _notify(on_status_change, version, _completion_status(result), result)
 
-        if _past_deadline(plan):
-            _record_skipped(plan.versions[index + 1 :], results, on_status_change, deadline=True)
-            break
-        if plan.fail_fast and result.failed:
-            _record_skipped(plan.versions[index + 1 :], results, on_status_change)
+        # Once the deadline has passed it is why the rest do not start, even
+        # after a failure: the next turn of the loop records them.
+        if plan.fail_fast and result.failed and not _past_deadline(plan):
+            _record_skipped(plan, plan.versions[index + 1 :], results, on_status_change)
             break
 
     return results
@@ -806,18 +832,22 @@ async def run_tests_parallel_async(
 
     async def run_with_semaphore(version: str) -> tuple[str, TestResult]:
         async with semaphore, limiter:
-            _notify(on_status_change, version, TestStatus.RUNNING)
-
-            try:
-                result = await run_single_test_async(plan, version, slots=slots)
-            except Exception as e:
-                # Handle unexpected errors
-                result = TestResult(
-                    version=version,
-                    success=False,
-                    return_code=-1,
-                    error=str(e),
-                )
+            # Checked once a slot is free, before the version is announced:
+            # the deadline can pass while the version waits for one.
+            if _past_deadline(plan):
+                result = _allowing(plan, version, deadline_skipped(version))
+            else:
+                _notify(on_status_change, version, TestStatus.RUNNING)
+                try:
+                    result = await run_single_test_async(plan, version, slots=slots)
+                except Exception as e:
+                    # Handle unexpected errors
+                    result = TestResult(
+                        version=version,
+                        success=False,
+                        return_code=-1,
+                        error=str(e),
+                    )
 
             _notify(on_status_change, version, _completion_status(result), result)
 
@@ -847,6 +877,7 @@ def interrupted_result(version: str) -> TestResult:
 
 
 def _record_skipped(
+    plan: RunPlan,
     versions: list[str],
     results: dict[str, TestResult],
     on_status_change: StatusCallback | None,
@@ -860,7 +891,7 @@ def _record_skipped(
     """
     for version in versions:
         result = (
-            deadline_skipped(version)
+            _allowing(plan, version, deadline_skipped(version))
             if deadline
             else TestResult(
                 version=version,
@@ -871,4 +902,4 @@ def _record_skipped(
             )
         )
         results[version] = result
-        _notify(on_status_change, version, TestStatus.SKIPPED, result)
+        _notify(on_status_change, version, _completion_status(result), result)
