@@ -57,7 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   counts only the versions fail-fast kept from starting or an interrupt
   stopped. Per version, such a result still carries `"skipped": true`, now
   beside `"deadline_reached": true`, and `"allowed_failure": true` when
-  allowed.
+  allowed. Every JSON document's `schema` goes from 1 to 2 for it.
 
 ### Added
 - `"deadline_reached": true` on a version in the JSON results when the run's

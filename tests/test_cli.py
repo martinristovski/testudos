@@ -16,6 +16,7 @@ from testudos.cli import app
 from testudos.config import TestudosConfig
 from testudos.coverage import CoverageResult, CoverageSummary
 from testudos.executor import TestResult, TestStatus
+from testudos.output import SCHEMA_VERSION
 from testudos.runner import RunPlan, TestRunner
 from testudos.versions import (
     FetchError,
@@ -2374,7 +2375,7 @@ class TestVersionsMachineFormats:
 
         assert result.exit_code == 0, result.stderr
         payload = json.loads(result.stdout)
-        assert payload["schema"] == 1
+        assert payload["schema"] == SCHEMA_VERSION
         assert payload["version_source"] in ("api", "cache")
         assert payload["versions"] and "3.11" not in payload["versions"]
         by_cycle = {entry["cycle"]: entry for entry in payload["supported"]}

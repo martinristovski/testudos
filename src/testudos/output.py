@@ -31,7 +31,7 @@ def generated_by() -> dict[str, str | None]:
 
 # Bumped whenever a key is removed or an existing key's meaning changes.
 # Additive fields (a new key) do not require a bump.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def _versions_tested(results: dict[str, TestResult]) -> list[str]:

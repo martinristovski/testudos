@@ -181,5 +181,5 @@
     "EXIT_OK": 0,
     "EXIT_USAGE": 4
   },
-  "json_schema": 1
+  "json_schema": 2
 }
