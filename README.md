@@ -734,6 +734,15 @@ env:
   UV_INDEX_INTERNAL_PASSWORD: ${{ secrets.INDEX_TOKEN }} # setup uses them, the suite never sees them
 ```
 
+This `env:` also reaches the `uvx` that installs testudos. Under
+`--exclude-newer`, uv skips every file whose upload time the index does not
+report (PEP 700), so from an index that reports none, uvx finds no testudos to
+install. A flag on uvx's own command line applies to uvx alone: `uvx
+--default-index https://pypi.org/simple --exclude-newer <upload-time>
+testudos@<version>`, or a mirror that reports upload times. Likewise,
+`only-managed` has uvx run testudos on a uv-managed Python, downloading one on
+a runner that has none.
+
 What each line buys, and the rest of the baseline:
 
 - **One matrix.** `PYTHON_MATRIX` as an organisation variable, read by every
