@@ -5,7 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from testudos.executor import TestResult, junit_path, run_single_test, runs_pytest
+from testudos.executor import (
+    TestResult,
+    deadline_skipped,
+    junit_path,
+    run_single_test,
+    runs_pytest,
+)
 from testudos.junit import write_fallback_report
 from testudos.runner import RunPlan
 
@@ -46,6 +52,31 @@ class TestFallbackReport:
         suite = _suite(report)
         assert suite.get("skipped") == "1" and suite.get("failures") == "0"
         assert suite.find("testcase/skipped") is not None
+
+    def test_a_version_the_deadline_kept_from_starting_is_a_failure(self, tmp_path):
+        """It fails the run, so a report reader must not show nothing failed."""
+        report = tmp_path / "3.13.xml"
+
+        write_fallback_report(report, deadline_skipped("3.13"))
+
+        suite = _suite(report)
+        assert suite.get("failures") == "1" and suite.get("skipped") == "0"
+        assert suite.find("testcase/skipped") is None
+        failure = suite.find("testcase/failure")
+        assert failure is not None
+        assert "deadline passed before this version started" in (failure.get("message") or "")
+
+    def test_an_allowed_version_the_deadline_kept_from_starting_is_a_skip(self, tmp_path):
+        """Allowed to fail, it fails nothing: a skip, as fail-fast's are."""
+        report = tmp_path / "3.15.xml"
+        allowed = deadline_skipped("3.15")
+        allowed.allowed_failure = True
+
+        write_fallback_report(report, allowed)
+
+        suite = _suite(report)
+        assert suite.get("skipped") == "1" and suite.get("failures") == "0"
+        assert suite.find("testcase/failure") is None
 
     def test_a_setup_failure_is_named(self, tmp_path):
         report = tmp_path / "3.9.xml"

@@ -105,6 +105,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   started -- a failure, unless it is allowed to fail -- rather than as skipped
   like a fail-fast one, and a workspace's live table no longer reads "All
   passed" for its package.
+- With `--junit-xml`, the report testudos writes for a version `--deadline`
+  kept from starting is a failure rather than a skip, so GitLab's and
+  Jenkins' test reports no longer show nothing failed in a job that did.
 - A version `--deadline` kept from starting while it waited for a free slot
   was first announced as started: a "started" line, a Running row, and in a
   sequential run on GitHub Actions a log group left open, so the annotations

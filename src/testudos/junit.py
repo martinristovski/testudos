@@ -4,9 +4,9 @@
 gives CI test reporting -- GitHub check annotations, GitLab's test reports,
 Jenkins -- per-test detail for every Python version. Some versions never get
 there: a setup that failed, a run killed by its timeout, a version fail-fast
-skipped, a suite that is not pytest. Each still gets a file here, one test case
-standing for the whole version, so a report never silently lacks a version
-that was asked for.
+skipped or the run's deadline kept from starting, a suite that is not pytest.
+Each still gets a file here, one test case standing for the whole version, so
+a report never silently lacks a version that was asked for.
 """
 
 from __future__ import annotations
@@ -30,13 +30,16 @@ def write_fallback_report(path: Path, result: TestResult, package: str | None = 
         package: The package's name in a workspace, which qualifies the suite
     """
     suite_name = junit_suite_name(result.version, package)
-    failed = not result.success and not result.skipped
+    # A version the deadline kept from starting is a failure where it fails
+    # the run: a report reader must not show nothing failed when the job did.
+    skipped = result.skipped and not result.failed
+    failed = not result.success and not skipped
     suite = ET.Element(
         "testsuite",
         name=suite_name,
         tests="1",
         failures="1" if failed else "0",
-        skipped="1" if result.skipped else "0",
+        skipped="1" if skipped else "0",
         errors="0",
         time=f"{result.duration or 0:.3f}",
     )
@@ -47,7 +50,7 @@ def write_fallback_report(path: Path, result: TestResult, package: str | None = 
         name="setup" if result.setup_failed else "suite",
         time=f"{result.duration or 0:.3f}",
     )
-    if result.skipped:
+    if skipped:
         ET.SubElement(case, "skipped", message=result.error or "skipped")
     elif failed:
         message = (result.error or "").strip().splitlines()
