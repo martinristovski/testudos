@@ -14,6 +14,7 @@ Three things are isolated for every test in the suite:
   ``uv`` path.
 """
 
+import signal
 import sys
 from collections.abc import Iterator
 from datetime import date, timedelta
@@ -233,3 +234,18 @@ def stub_uv_version(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPa
     if request.node.get_closest_marker("network"):
         return
     monkeypatch.setattr(tools, "uv_version_output", lambda: f"uv {STUB_UV_VERSION}\n")
+
+
+@pytest.fixture
+def ctrl_c() -> Iterator[None]:
+    """SIGINT at its default handler, as the CLI leaves it, for the test's duration.
+
+    asyncio.run() turns SIGINT into a cancellation of its main task only over
+    the default handler, so a test that raises SIGINT inside a run sees what
+    Ctrl-C does there.
+    """
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)

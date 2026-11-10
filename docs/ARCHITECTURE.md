@@ -409,17 +409,32 @@ reason in the file): the run measured without the project's `plugins` or
 Every host-side coverage command runs in its own process group under
 `COVERAGE_COMMAND_TIMEOUT` (`coverage._run_coverage()`), and is stopped, tree
 and all, when it times out or is cancelled. Reporting is part of the run, not
-something after it: `handle_coverage_reporting()` takes the run's deadline and
+something after it: `coverage_cli.report_coverage()` takes the run's deadline and
 cuts reporting off `REPORTING_GRACE` (two minutes) past it, as a failed coverage
-result -- the deadline stops the tests, and the margin before the job's own
-limit is for reporting what ran. `multi_cli._report()` runs the reporting
-steps in turn (`_report_results`, `_report_coverage`, `_write_junit_reports`,
-`_report_to_github`, `_write_json`): the first interrupt, during the tests or
-in a step, ends only that step, the rest still write what they can, and
-SIGTERM is held off from the moment it is caught -- one `ExitStack` spans
-execution and reporting; a later interrupt stops at once. Coverage is the slow
-part of reporting, so this is what keeps a cancelled or time-boxed job's
-reports.
+result for each package not finished by then -- the deadline stops the tests,
+and the margin before the job's own limit is for reporting what ran.
+
+Combining and rendering reports are coverage's own work, one host process at a
+time per package, so `report_coverage()` runs every package's at once, under a
+semaphore sized by the run's ceiling (`MultiPackageRunner.max_concurrency()`):
+a monorepo's reports cost the slowest package's time, not the sum. Nothing
+prints while they run. `handle_coverage_reporting_async()` appends what it
+would print -- a deferred call per message, table and panel, in order -- to the
+package's `Output`, and each package is handed to `multi_cli._report_coverage()`
+in workspace order as soon as it and every package before it has finished,
+which prints its section whole: the output is what reporting the packages one
+by one would have printed. A json report, when one is asked for, is where the
+summary is read from, rather than running `coverage json` a second time.
+
+`multi_cli._report()` runs the reporting steps in turn (`_report_results`,
+`_report_coverage`, `_write_junit_reports`, `_report_to_github`,
+`_write_json`): the first interrupt, during the tests or in a step, ends only
+that step, the rest still write what they can, and SIGTERM is held off from the
+moment it is caught -- one `ExitStack` spans execution and reporting; a later
+interrupt stops at once. An interrupt during coverage cancels every package
+still reporting, and so stops each one's coverage command, process group and
+all; the packages already printed keep their results. Coverage is the slow part
+of reporting, so this is what keeps a cancelled or time-boxed job's reports.
 
 Every host-side coverage command -- the config reader, combine, report, in
 a run or a `coverage` subcommand -- is `uv run --no-project --with
@@ -728,7 +743,9 @@ two paths cannot drift apart again). That includes the coverage settings: report
 `coverage-fail-under` and `coverage-combine` are read from the package being
 reported on (`MultiPackageRunner.get_package_config()`), with CLI options
 overriding, exactly as in single-package mode. Output is captured per package
-and only shown after the run, so nothing interleaves. `workspace.py` holds the
+and only shown after the run, so nothing interleaves; coverage reporting, which
+runs for every package at once, is held and printed a package at a time the
+same way. `workspace.py` holds the
 value types
 (`PackageSpec`, `PackageResult`, `WorkspaceResult`, `WorkspaceConfig`) and the
 `--discover` search.
@@ -1059,6 +1076,7 @@ shipping.
 | 2026-11 | pyproject.toml files are parsed once per version, and a uv workspace worked out once per run | Every member's plan joined the workspace's requires-python by globbing and parsing every member, so planning N packages parsed N² files (7 s at 400 members, twice per run). Parses are keyed on inode, mtime and size, like the lockfile's names, and only a successful one is kept. The workspace is shared by the MultiPackageRunner's plans rather than cached per process: a process-wide cache could only be checked against the root's file, missing a member edited, added or removed, and globbing and checking every member on every plan is quadratic again (5 s at 400 members). |
 | 2026-11 | The pinned coverage ignores exclude-newer; uv 0.13.0 is the floor | A project's exclude-newer before the pin's upload made `coverage==V` unresolvable, failing every setup with `--coverage`, and it would recur with each bump. `coverage_requirement()` adds `--exclude-newer-package coverage=false` wherever coverage is installed: an exact pin lifts the cutoff for nothing else. uv before 0.13.0 (bisected from 0.8.4 to 0.12.4) calls any `uv.lock` stale under `--locked` when that flag is passed, so `MIN_UV_VERSION` is 0.13.0 (also the first uv with CPython 3.15.0). `testudos coverage combine` and `report` check the floor too, since they pass the flag. An install-check leg pins uv to the floor, and a test keeps the two equal. Host coverage takes `--python` rather than the project's `.python-version`, which may name a Python coverage does not support: a run's reports the newest version it measured, since they parse source testudos' own Python may be too old for; combine, the config reader and the `coverage` subcommands testudos' own `sys.executable`. |
 | 2026-11 | A uv too old for a version's Python is exit 3 | uv embeds its Python downloads, so each October's new cycle fails a pinned uv's setup in every repository at once, which exit 1 reported as the project's fault. uv's own hint ("uv embeds available Python downloads...") and its `uv python list` together mark the result `uv_outdated`: the hint alone also comes for 3.7 and 3.12.99, and the listing alone cannot tell `--offline` (no hint) from a uv too old. A patch release counts as its cycle, since whether it exists cannot be told offline. A run whose only failures are these exits 3; any real failure or deadline skip keeps 1, a usage error 4; they neither stop fail-fast nor owe coverage. Only setup output is read, since a suite's output is its own. |
+| 2026-11 | Coverage reporting runs every package at once, and prints them in turn | Reporting a package is several coverage processes on the host, and a workspace ran them package after package on one core. `report_coverage()` runs them under one semaphore sized by the run's ceiling. Nothing prints while they run: each package's messages and tables are kept as deferred calls (`Output`), and each package is printed whole, in workspace order, once it and every package before it has finished, so the output is what a one-by-one run would print. The deadline cut-off is per package, and cancelling a package stops its coverage command's process group. |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---

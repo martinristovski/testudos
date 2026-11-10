@@ -834,7 +834,7 @@ python-versions = ["3.11"]
             patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch(
-                "testudos.multi_cli.handle_coverage_reporting",
+                "testudos.coverage_cli.handle_coverage_reporting_async",
                 return_value=CoverageResult(
                     success=True,
                     summary=CoverageSummary(
@@ -1645,7 +1645,7 @@ class TestCoverageReportedAfterFailures:
             patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch(
-                "testudos.multi_cli.handle_coverage_reporting",
+                "testudos.coverage_cli.handle_coverage_reporting_async",
                 return_value=CoverageResult(success=True),
             ) as mock_report,
         ):
@@ -1665,7 +1665,7 @@ class TestCoverageReportedAfterFailures:
             patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch(
-                "testudos.multi_cli.handle_coverage_reporting",
+                "testudos.coverage_cli.handle_coverage_reporting_async",
                 return_value=CoverageResult(success=False, error="coverage below threshold"),
             ) as mock_report,
         ):
@@ -1691,7 +1691,7 @@ class TestCoverageReportedAfterFailures:
             patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch(
-                "testudos.multi_cli.handle_coverage_reporting",
+                "testudos.coverage_cli.handle_coverage_reporting_async",
                 return_value=CoverageResult(success=True),
             ) as mock_report,
         ):
@@ -1702,7 +1702,7 @@ class TestCoverageReportedAfterFailures:
     async def test_report_names_the_versions_it_covers(self, tmp_path):
         """Versions that produced no data are named rather than glossed over."""
         from testudos.coverage import ensure_coverage_dir, get_coverage_data_path
-        from testudos.coverage_cli import handle_coverage_reporting_async
+        from testudos.coverage_cli import PackageCoverage, handle_coverage_reporting_async
 
         ensure_coverage_dir(tmp_path)
         get_coverage_data_path(tmp_path, "3.11").touch()
@@ -1712,9 +1712,11 @@ class TestCoverageReportedAfterFailures:
         ) as mock_gen:
             mock_gen.return_value = CoverageResult(success=True)
             with patch("testudos.coverage_cli.print_warning") as mock_warning:
+                output: list = []
                 result = await handle_coverage_reporting_async(
-                    tmp_path, ["3.11", "3.12"], ["term"], None, combine=True
+                    tmp_path, ["3.11", "3.12"], ["term"], None, combine=True, output=output
                 )
+                PackageCoverage(result, output).show()
 
         assert result.success
         message = mock_warning.call_args.args[0]
@@ -1780,7 +1782,7 @@ python-versions = ["3.11"]
                 return_value=self._workspace_result([pkg_a, pkg_b]),
             ),
             patch(
-                "testudos.multi_cli.handle_coverage_reporting",
+                "testudos.coverage_cli.handle_coverage_reporting_async",
                 return_value=CoverageResult(success=True),
             ) as mock_report,
         ):
@@ -1825,7 +1827,7 @@ python-versions = ["3.11"]
                 return_value=workspace_result,
             ),
             patch(
-                "testudos.multi_cli.handle_coverage_reporting",
+                "testudos.coverage_cli.handle_coverage_reporting_async",
                 return_value=CoverageResult(success=True),
             ) as mock_report,
         ):
@@ -1847,7 +1849,7 @@ python-versions = ["3.11"]
                 return_value=self._workspace_result([pkg_a, pkg_b]),
             ),
             patch(
-                "testudos.multi_cli.handle_coverage_reporting",
+                "testudos.coverage_cli.handle_coverage_reporting_async",
                 return_value=CoverageResult(success=True),
             ) as mock_report,
         ):
@@ -1883,7 +1885,7 @@ python-versions = ["3.11"]
                 return_value=self._workspace_result([pkg_a, pkg_b]),
             ),
             patch(
-                "testudos.multi_cli.handle_coverage_reporting",
+                "testudos.coverage_cli.handle_coverage_reporting_async",
                 return_value=CoverageResult(success=True),
             ) as mock_report,
         ):
@@ -3421,7 +3423,10 @@ class TestReportingAfterTheRun:
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
-            patch("testudos.multi_cli.handle_coverage_reporting", side_effect=KeyboardInterrupt),
+            patch(
+                "testudos.coverage_cli.handle_coverage_reporting_async",
+                side_effect=KeyboardInterrupt,
+            ),
         ):
             result = runner.invoke(
                 app,
@@ -3451,10 +3456,7 @@ class TestReportingAfterTheRun:
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
-            patch(
-                "testudos.multi_cli.handle_coverage_reporting",
-                return_value=CoverageResult(success=True),
-            ) as mock_report,
+            patch("testudos.multi_cli.report_coverage") as mock_report,
         ):
             runner.invoke(app, ["run", str(temp_project), "--coverage", "--deadline", "50m"])
 

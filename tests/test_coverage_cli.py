@@ -5,19 +5,33 @@ These paths were the largest untested region of the CLI: every branch of
 the same gap that let the `coverage combine` and coverage-gating bugs ship.
 """
 
+import asyncio
 import os
 import re
+import signal
+import time
+from functools import partial
+from io import StringIO
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from rich.console import Console
 from typer.testing import CliRunner
 
-from testudos import tools
+from testudos import coverage_cli, tools, ui
 from testudos.cli import app
 from testudos.config import TestudosConfig
 from testudos.coverage import COVERAGE_DIR, CoverageResult, CoverageSummary, ensure_coverage_dir
-from testudos.coverage_cli import handle_coverage_reporting, resolve_coverage_settings
+from testudos.coverage_cli import (
+    COVERAGE_DEADLINE_MESSAGE,
+    CoverageSettings,
+    PackageCoverage,
+    handle_coverage_reporting_async,
+    report_coverage,
+    resolve_coverage_settings,
+)
+from testudos.ui import print_info, print_warning
 
 runner = CliRunner()
 
@@ -25,6 +39,29 @@ runner = CliRunner()
 def strip_ansi(text: str) -> str:
     """Remove ANSI escape codes from text."""
     return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+
+def report_one(
+    root: Path,
+    versions: list[str],
+    formats: list[str],
+    fail_under: float | None,
+    combine: bool,
+) -> CoverageResult:
+    """One package's coverage, reported and printed the way a run does it."""
+    settings = CoverageSettings(
+        enabled=True, report_formats=formats, fail_under=fail_under, combine=combine, source=None
+    )
+    reported: dict[str, PackageCoverage] = {}
+    report_coverage(
+        {"pkg": (root, versions, settings)},
+        limit=1,
+        quiet=False,
+        deadline_at=None,
+        on_reported=reported.__setitem__,
+    )
+    reported["pkg"].show()
+    return reported["pkg"].result
 
 
 def make_data_files(root: Path, *versions: str) -> list[Path]:
@@ -383,9 +420,7 @@ class TestTerminalReportReachesTheTerminal:
             new_callable=AsyncMock,
             return_value=CoverageResult(success=True, terminal_report=table),
         ):
-            result = handle_coverage_reporting(
-                tmp_path, ["3.11"], ["term-missing"], None, combine=False
-            )
+            result = report_one(tmp_path, ["3.11"], ["term-missing"], None, combine=False)
 
         assert result.terminal_report == table
 
@@ -506,7 +541,7 @@ class TestAnUncombinedReportSaysWhatItCovers:
             new_callable=AsyncMock,
             return_value=CoverageResult(success=True),
         ) as mock_report:
-            handle_coverage_reporting(tmp_path, ["3.11", "3.12"], ["term"], None, combine=False)
+            report_one(tmp_path, ["3.11", "3.12"], ["term"], None, combine=False)
 
         assert mock_report.call_args.args[1].name == ".coverage.3.11"
         err = strip_ansi(capsys.readouterr().err).replace("\n", "")
@@ -520,7 +555,7 @@ class TestAnUncombinedReportSaysWhatItCovers:
             new_callable=AsyncMock,
             return_value=CoverageResult(success=True),
         ):
-            handle_coverage_reporting(tmp_path, ["3.11"], ["term"], None, combine=False)
+            report_one(tmp_path, ["3.11"], ["term"], None, combine=False)
 
         assert "reporting on Python" not in capsys.readouterr().err
 
@@ -551,7 +586,7 @@ class TestAnInstalledPackagesDataIsMappedBack:
                 return_value=CoverageResult(success=True),
             ) as report,
         ):
-            handle_coverage_reporting(tmp_path, ["3.12"], ["term"], None, combine=combine)
+            report_one(tmp_path, ["3.12"], ["term"], None, combine=combine)
 
         assert combine_mock.call_args.kwargs["rcfile"] == tmp_path / COVERAGE_DIR / "coveragerc"
         assert report.call_args.args[1] == combined
@@ -568,6 +603,186 @@ class TestAnInstalledPackagesDataIsMappedBack:
                 return_value=CoverageResult(success=True),
             ),
         ):
-            handle_coverage_reporting(tmp_path, ["3.12"], ["term"], None, combine=True)
+            report_one(tmp_path, ["3.12"], ["term"], None, combine=True)
 
         combine.assert_not_called()
+
+
+class TestAWorkspaceReportsConcurrently:
+    """Every package's coverage is reported at once; each is printed whole, in order."""
+
+    @staticmethod
+    def _report(tmp_path, names, *, limit=8, deadline_at=None, on_reported=None):
+        settings = CoverageSettings(
+            enabled=True, report_formats=["term"], fail_under=None, combine=True, source=None
+        )
+        reported: dict[str, PackageCoverage] = {}
+        report_coverage(
+            {name: (tmp_path / name, ["3.12"], settings) for name in names},
+            limit=limit,
+            quiet=False,
+            deadline_at=deadline_at,
+            on_reported=on_reported or reported.__setitem__,
+        )
+        return reported
+
+    def test_the_packages_overlap(self, tmp_path, monkeypatch):
+        names = ["a", "b", "c"]
+        started: list[str] = []
+        everyone = asyncio.Event()
+
+        async def fake(working_dir, *_args, **_kwargs):
+            started.append(working_dir.name)
+            if len(started) == len(names):
+                everyone.set()
+            # Reported one after another, the first would wait here for ever.
+            await asyncio.wait_for(everyone.wait(), timeout=10)
+            return CoverageResult(success=True)
+
+        monkeypatch.setattr(coverage_cli, "handle_coverage_reporting_async", fake)
+
+        reported = self._report(tmp_path, names)
+
+        assert sorted(started) == names
+        assert all(package.result.success for package in reported.values())
+
+    def test_no_more_than_the_ceiling_report_at_once(self, tmp_path, monkeypatch):
+        running = peak = 0
+
+        async def fake(*_args, **_kwargs):
+            nonlocal running, peak
+            running += 1
+            peak = max(peak, running)
+            for _ in range(5):
+                await asyncio.sleep(0)
+            running -= 1
+            return CoverageResult(success=True)
+
+        monkeypatch.setattr(coverage_cli, "handle_coverage_reporting_async", fake)
+
+        reported = self._report(tmp_path, list("abcdef"), limit=2)
+
+        assert peak == 2
+        assert len(reported) == 6
+
+    def test_each_package_is_printed_whole_and_in_order(self, tmp_path, monkeypatch):
+        names = ["a", "b", "c"]
+        finished: list[str] = []
+        done = {name: asyncio.Event() for name in names}
+
+        async def fake(working_dir, *_args, output, **_kwargs):
+            name = working_dir.name
+            output.append(partial(print_info, f"{name} combining"))
+            # Each waits for the package after it, so they finish c, b, a.
+            after = names[names.index(name) + 1 :]
+            if after:
+                await done[after[0]].wait()
+            output.append(partial(print_warning, f"{name} warned"))
+            finished.append(name)
+            done[name].set()
+            return CoverageResult(success=True)
+
+        monkeypatch.setattr(coverage_cli, "handle_coverage_reporting_async", fake)
+        # Both streams into one, so their interleaving is visible.
+        transcript = StringIO()
+        monkeypatch.setattr(ui, "console", Console(file=transcript, width=200))
+        monkeypatch.setattr(ui, "err_console", Console(file=transcript, width=200))
+        shown: list[str] = []
+
+        def show(name, package):
+            shown.append(name)
+            package.show()
+
+        self._report(tmp_path, names, on_reported=show)
+
+        assert finished == ["c", "b", "a"]
+        assert shown == names
+        assert strip_ansi(transcript.getvalue()).splitlines() == [
+            line for name in names for line in (f"{name} combining", f"Warning: {name} warned")
+        ]
+
+    async def test_reporting_prints_nothing_until_it_is_shown(self, tmp_path, capsys):
+        make_data_files(tmp_path, "3.11")
+        output: list = []
+
+        with patch(
+            "testudos.coverage_cli.generate_coverage_report",
+            new_callable=AsyncMock,
+            return_value=CoverageResult(
+                success=False,
+                error="Coverage 0.0% is below threshold 80%",
+                terminal_report="TOTAL      10     10     0%\n",
+                summary=CoverageSummary(covered_lines=0, total_lines=10, percent_covered=0.0),
+            ),
+        ):
+            result = await handle_coverage_reporting_async(
+                tmp_path, ["3.11", "3.12"], ["term"], 80, combine=True, output=output
+            )
+
+        assert capsys.readouterr() == ("", "")
+        PackageCoverage(result, output).show()
+        captured = capsys.readouterr()
+        out = strip_ansi(captured.out)
+        err = " ".join(strip_ansi(captured.err).split())
+        assert "Generating coverage report..." in out
+        assert "TOTAL      10     10     0%" in out
+        assert "Coverage Summary" in out
+        assert "No coverage data for 3.12" in err
+        assert "measured none of the 10 lines" in err
+        assert "Error: Coverage 0.0% is below threshold 80%" in err
+
+    def test_the_deadline_cuts_off_only_the_packages_not_finished(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        quick = CoverageResult(success=True)
+        called: list[str] = []
+
+        async def fake(working_dir, *_args, output, **_kwargs):
+            called.append(working_dir.name)
+            if working_dir.name == "quick":
+                return quick
+            output.append(partial(print_info, "Combining coverage data..."))
+            await asyncio.sleep(30)
+
+        monkeypatch.setattr(coverage_cli, "handle_coverage_reporting_async", fake)
+        monkeypatch.setattr(coverage_cli, "REPORTING_GRACE", 0.3)
+        start = time.monotonic()
+
+        # One at a time: "queued" is still waiting for its turn when time runs out.
+        reported = self._report(
+            tmp_path, ["quick", "slow", "queued"], limit=1, deadline_at=time.monotonic()
+        )
+
+        assert time.monotonic() - start < 5
+        assert called == ["quick", "slow"]
+        assert reported["quick"].result is quick
+        for name in ("slow", "queued"):
+            assert not reported[name].result.success
+            assert reported[name].result.error == COVERAGE_DEADLINE_MESSAGE
+        # What a cut-off package had got to is printed before why it stopped.
+        reported["slow"].show()
+        captured = capsys.readouterr()
+        assert "Combining coverage data..." in captured.out
+        assert COVERAGE_DEADLINE_MESSAGE in " ".join(strip_ansi(captured.err).split())
+
+    def test_an_interrupt_stops_every_package_still_reporting(self, tmp_path, monkeypatch, ctrl_c):
+        names = ["a", "b", "c"]
+        started: list[str] = []
+        cancelled: list[str] = []
+
+        async def fake(working_dir, *_args, **_kwargs):
+            started.append(working_dir.name)
+            if len(started) == len(names):
+                signal.raise_signal(signal.SIGINT)
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                cancelled.append(working_dir.name)
+                raise
+
+        monkeypatch.setattr(coverage_cli, "handle_coverage_reporting_async", fake)
+
+        with pytest.raises(KeyboardInterrupt):
+            self._report(tmp_path, names)
+
+        assert sorted(cancelled) == names

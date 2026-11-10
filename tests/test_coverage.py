@@ -224,7 +224,7 @@ class TestParallelModeFragments:
         assert coverage_data_files(tmp_path, "3.11")
 
         result = await handle_coverage_reporting_async(
-            tmp_path, ["3.11"], ["term"], None, combine=False
+            tmp_path, ["3.11"], ["term"], None, combine=False, output=[]
         )
 
         assert result.success is True
@@ -515,6 +515,19 @@ class TestTerminalReportsProduceOutput:
         assert result.success is True
         assert result.terminal_report is None
         assert "json" in result.report_paths
+
+    async def test_a_json_report_is_read_rather_than_produced_twice(self, tmp_path):
+        from testudos import coverage
+
+        data_file = self._measured_project(tmp_path)
+
+        with patch("testudos.coverage._run_coverage", wraps=coverage._run_coverage) as run:
+            result = await generate_coverage_report(tmp_path, data_file, ["json"], None)
+
+        assert run.call_count == 1, "no `coverage json -o -` after the json report"
+        assert result.summary is not None
+        assert result.summary.percent_covered > 0
+        assert result.summary.missing_lines
 
     async def test_missing_lines_are_populated(self, tmp_path):
         """The field was declared and never assigned anywhere."""
@@ -1396,6 +1409,24 @@ class TestHostCoverageCommandsAreBounded:
         assert not result.success
         assert "timed out" in (result.error or "")
 
+    @staticmethod
+    def _report(tmp_path, deadline_at):
+        """One package's report through report_coverage, under ``deadline_at``."""
+        from testudos import coverage_cli
+
+        settings = coverage_cli.CoverageSettings(
+            enabled=True, report_formats=["term"], fail_under=None, combine=True, source=None
+        )
+        reported: dict[str, coverage_cli.PackageCoverage] = {}
+        coverage_cli.report_coverage(
+            {"pkg": (tmp_path, ["3.12"], settings)},
+            limit=1,
+            quiet=False,
+            deadline_at=deadline_at,
+            on_reported=reported.__setitem__,
+        )
+        return reported["pkg"].result
+
     def test_reporting_stops_its_grace_past_the_deadline(self, tmp_path, monkeypatch):
         import time
 
@@ -1408,9 +1439,7 @@ class TestHostCoverageCommandsAreBounded:
         monkeypatch.setattr(coverage_cli, "REPORTING_GRACE", 0.3)
         start = time.monotonic()
 
-        result = coverage_cli.handle_coverage_reporting(
-            tmp_path, ["3.12"], ["term"], None, True, deadline_at=time.monotonic()
-        )
+        result = self._report(tmp_path, deadline_at=time.monotonic())
 
         assert time.monotonic() - start < 5
         assert not result.success
@@ -1429,9 +1458,7 @@ class TestHostCoverageCommandsAreBounded:
 
         monkeypatch.setattr(coverage_cli, "handle_coverage_reporting_async", quick)
 
-        result = coverage_cli.handle_coverage_reporting(
-            tmp_path, ["3.12"], ["term"], None, True, deadline_at=time.monotonic() - 1
-        )
+        result = self._report(tmp_path, deadline_at=time.monotonic() - 1)
 
         assert result is reported
 
@@ -1447,13 +1474,8 @@ class TestHostCoverageCommandsAreBounded:
 
         monkeypatch.setattr(coverage_cli, "handle_coverage_reporting_async", record)
 
-        result = coverage_cli.handle_coverage_reporting(
-            tmp_path,
-            ["3.12"],
-            ["term"],
-            None,
-            True,
-            deadline_at=time.monotonic() - coverage_cli.REPORTING_GRACE - 1,
+        result = self._report(
+            tmp_path, deadline_at=time.monotonic() - coverage_cli.REPORTING_GRACE - 1
         )
 
         assert not result.success and not called
@@ -1470,12 +1492,8 @@ class TestHostCoverageCommandsAreBounded:
         monkeypatch.setattr(coverage_cli, "handle_coverage_reporting_async", times_out)
 
         with pytest.raises(TimeoutError, match="stalled"):
-            coverage_cli.handle_coverage_reporting(
+            self._report(
                 tmp_path,
-                ["3.12"],
-                ["term"],
-                None,
-                True,
                 deadline_at=None if deadline_in is None else time.monotonic() + deadline_in,
             )
 

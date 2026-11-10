@@ -38,9 +38,11 @@ from testudos.coverage import (
     run_config_problem,
 )
 from testudos.coverage_cli import (
+    CoverageJob,
     CoverageSettings,
+    PackageCoverage,
     check_coverage_source,
-    handle_coverage_reporting,
+    report_coverage,
     resolve_coverage_settings,
 )
 from testudos.executor import (
@@ -712,22 +714,33 @@ def _report_results(report: _Report) -> None:
 
 
 def _report_coverage(report: _Report) -> None:
-    """Each package's coverage: combined, reported, and checked against its threshold."""
+    """Each package's coverage: combined, reported, and checked against its threshold.
+
+    The packages report concurrently, within the run's ceiling on processes,
+    and each one's section is printed whole, in workspace order.
+    """
     run = report.run
-    if run.any_coverage and not run.stdout_json and not report.interrupted:
+    if report.interrupted or not run.any_coverage:
+        return
+    if not run.stdout_json:
         print_info("" if run.single else "\n[bold]Coverage Reports:[/bold]")
-    for pkg_name, pkg_result in report.workspace_result.package_results.items():
-        settings = run.package_coverage[pkg_name]
+    packages = report.workspace_result.package_results
+    jobs: dict[str, CoverageJob] = {}
+    for name, pkg_result in packages.items():
+        settings = run.package_coverage[name]
         # A package that could not be planned never ran and has no data.
-        if not settings.enabled or pkg_result.errored or report.interrupted:
-            continue
-        versions = executed_versions(pkg_result.results)
-        # Nor does one whose every version needed a newer uv.
-        if not versions and any(r.uv_outdated for r in pkg_result.results.values()):
-            continue
+        if settings.enabled and not pkg_result.errored:
+            # Only the versions that ran: a fail-fast skip measured nothing.
+            versions = executed_versions(pkg_result.results)
+            # Nor does one whose every version needed a newer uv.
+            if not versions and any(r.uv_outdated for r in pkg_result.results.values()):
+                continue
+            jobs[name] = (pkg_result.package.path, versions, settings)
+
+    def show(pkg_name: str, coverage: PackageCoverage) -> None:
         if not run.single and not run.stdout_json:
             print_info(f"\n[cyan]{escape(pkg_name)}:[/cyan]")
-        problem = run_config_problem(pkg_result.package.path)
+        problem = run_config_problem(packages[pkg_name].package.path)
         if problem is not None:
             print_warning(
                 f"{run.prefix(pkg_name)}The project's coverage configuration "
@@ -735,17 +748,16 @@ def _report_coverage(report: _Report) -> None:
                 "defaults plus subprocess measurement: its plugins, concurrency and "
                 "other [run] settings were not applied"
             )
-        coverage_result = handle_coverage_reporting(
-            pkg_result.package.path,
-            # Only the versions that ran: a fail-fast skip measured nothing.
-            versions,
-            settings.report_formats,
-            settings.fail_under,
-            settings.combine,
-            quiet=run.stdout_json,
-            deadline_at=report.options.deadline_at,
-        )
-        report.coverage[pkg_name] = coverage_result
+        coverage.show()
+        report.coverage[pkg_name] = coverage.result
+
+    report_coverage(
+        jobs,
+        limit=run.multi_runner.max_concurrency(report.options),
+        quiet=run.stdout_json,
+        deadline_at=report.options.deadline_at,
+        on_reported=show,
+    )
 
 
 def _write_junit_reports(report: _Report) -> None:
