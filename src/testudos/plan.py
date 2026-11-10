@@ -287,16 +287,18 @@ def validate_test_command(command: str) -> list[str]:
     try:
         parts = shlex.split(command)
     except ValueError as e:
-        raise CommandValidationError(f"Test command '{command}' could not be parsed: {e}") from e
+        raise CommandValidationError(
+            f"Test command '{redact_credentials(command)}' could not be parsed: {e}"
+        ) from e
 
     if not parts:
         raise CommandValidationError("Test command cannot be empty")
 
     if parts[0].startswith("-"):
         raise CommandValidationError(
-            f"Test command '{command}' starts with '-', which `uv run` reads as one of "
-            "its own options rather than as the command to run. Name the program first, "
-            'for example test-command = "python -m pytest".'
+            f"Test command '{redact_credentials(command)}' starts with '-', which `uv run` "
+            "reads as one of its own options rather than as the command to run. Name the "
+            'program first, for example test-command = "python -m pytest".'
         )
 
     return parts
@@ -350,8 +352,8 @@ def validate_test_dependency(requirement: str) -> str:
 
     if value.startswith(_OPTION_LIKE):
         raise CommandValidationError(
-            f"Test dependency '{value}' starts with '-', which `uv run` reads as one of "
-            "its own options rather than as a package to install."
+            f"Test dependency '{redact_credentials(value)}' starts with '-', which `uv run` "
+            "reads as one of its own options rather than as a package to install."
         )
 
     try:

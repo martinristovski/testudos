@@ -73,6 +73,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it already left out `UV_INDEX_<NAME>_*`; uv finds what setup cached without
   it. A `UV_FIND_LINKS` URL keeps its credentials, since uv caches a find-links
   page under the URL as written: put those in `.netrc` or a keyring.
+- The error for a `--with` requirement or test command that starts with `-`
+  (`--with "--extra-index-url=https://user:token@host/simple"`), or a test
+  command that does not parse, writes a URL's credentials `****`, as the other
+  validation errors already did.
 
 ## [0.71.1] - 2026-11-08
 

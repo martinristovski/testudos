@@ -2212,6 +2212,30 @@ class TestCredentialsAreNeverRendered:
         assert self.SECRET not in json.dumps(build_dry_run_json(plan))
 
     @pytest.mark.parametrize(
+        "field",
+        [
+            {"test_dependencies": ["--extra-index-url=https://u:{}@pypi.x/simple"]},
+            {"test_command": "--index-url=https://u:{}@pypi.x/simple pytest"},
+            {"test_command": "pytest --db=postgres://u:{}@db/x '"},
+        ],
+        ids=["dependency-flag", "command-flag", "unparseable-command"],
+    )
+    def test_a_validation_error_does_not(self, tmp_path, field):
+        from testudos.plan import CommandValidationError
+
+        ((name, value),) = field.items()
+        if isinstance(value, list):
+            value = [v.format(self.SECRET) for v in value]
+        else:
+            value = value.format(self.SECRET)
+
+        with pytest.raises(CommandValidationError) as raised:
+            self._plan(tmp_path, **{name: value})
+
+        assert self.SECRET not in str(raised.value)
+        assert "****@" in str(raised.value)
+
+    @pytest.mark.parametrize(
         ("text", "expected"),
         [
             ("https://u:p@h/x", "https://****@h/x"),
