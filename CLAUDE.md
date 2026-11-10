@@ -60,6 +60,7 @@ src/testudos/
 ├── versions.py       # Version resolution with API caching
 ├── config.py         # Configuration loading from pyproject.toml
 ├── coverage.py       # Coverage collection and aggregation
+├── _rcfile.py        # Not imported: run under coverage to write the run's rcfile
 ├── ui.py             # Rich-based UI components
 ├── python_version.py # Validated PythonVersion type
 ├── multi_runner.py   # Multi-package orchestration
