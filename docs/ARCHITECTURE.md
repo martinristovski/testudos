@@ -370,7 +370,11 @@ cannot shadow it (#254). combine's *output* is read, not just its exit code:
 `coverage combine` exits 0 when only some inputs are unreadable, naming them
 (in wording that changed in 7.14) and carrying on, and trusting the exit code
 would let a version vanish from the combined report while the threshold was
-checked against what was left.
+checked against what was left. Every report runs with `--fail-under=0`
+(`coverage.NO_FAIL_UNDER`): below the project's own `fail_under`, coverage
+writes the report and exits 2, the code uv exits with when it cannot run
+coverage at all, so any non-zero exit is a failure; `--coverage-fail-under` is
+judged by testudos, from the JSON totals.
 
 `coverage run` measures its own process and nothing it starts, so a suite whose
 tests run in pytest-xdist workers would report 0% from a passing run. coverage

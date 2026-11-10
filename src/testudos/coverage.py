@@ -21,7 +21,6 @@ import tomllib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 from testudos.python_version import version_sort_key
 from testudos.tools import (
@@ -74,11 +73,13 @@ def ignore_state_dir_of(path: Path) -> None:
             return
 
 
-# coverage's exit code for "the report was written, but the total is below
-# the fail_under configured in the *project's* own coverage settings". It is
-# not a generation failure: the report exists, and testudos' own
-# --coverage-fail-under is the threshold testudos judges a run by.
-THRESHOLD_NOT_MET = 2
+# Passed to every report command, to switch off the fail_under in the
+# project's own coverage settings. Below that threshold coverage writes the
+# report and exits 2 -- the code uv exits with when it cannot run coverage at
+# all -- so the two could not be told apart. With it off, any non-zero exit is
+# a failure. testudos judges a run by its own --coverage-fail-under, against
+# the exact totals.
+NO_FAIL_UNDER = "--fail-under=0"
 
 # The coverage every run measures with, in each isolated environment, and
 # combines and reports with on the host: one version on both sides, since data
@@ -934,7 +935,8 @@ async def _generate_single_report(
     """Generate a single coverage report.
 
     The fail-under threshold is checked by the caller against exact totals,
-    not here against a rendered report.
+    not here against a rendered report. The project's own is switched off
+    (:data:`NO_FAIL_UNDER`), so any non-zero exit is a failure.
 
     Args:
         working_dir: Project working directory
@@ -979,12 +981,12 @@ async def _generate_single_report(
             error=f"Unknown coverage format: {fmt}",
         )
 
-    cmd.extend([f"--data-file={data_file}"])
+    cmd.extend([f"--data-file={data_file}", NO_FAIL_UNDER])
 
     try:
         returncode, stdout, stderr = await _run_coverage(cmd, working_dir)
 
-        if returncode not in (0, THRESHOLD_NOT_MET):
+        if returncode != 0:
             error_msg = stderr.decode() if stderr else stdout.decode()
             return CoverageResult(
                 success=False,
@@ -1008,21 +1010,6 @@ async def _generate_single_report(
         )
 
 
-def _leading_json(text: str) -> dict[str, Any] | None:
-    """The JSON object at the start of ``text``, ignoring anything after it.
-
-    ``coverage json -o -`` writes the payload to stdout and then, when the
-    project's own ``fail_under`` is not met, appends its ``Coverage failure:
-    ...`` line to the same stream, and ``json.loads`` rejects the whole thing
-    over that trailing line.
-    """
-    try:
-        data, _ = json.JSONDecoder().raw_decode(text.lstrip())
-    except json.JSONDecodeError:
-        return None
-    return data if isinstance(data, dict) else None
-
-
 async def _get_coverage_summary(
     working_dir: Path, data_file: Path, uv_options: Sequence[str] = ()
 ) -> CoverageSummary | None:
@@ -1037,17 +1024,24 @@ async def _get_coverage_summary(
     """
     try:
         returncode, stdout, _ = await _run_coverage(
-            [*coverage_command(uv_options), "json", f"--data-file={data_file}", "-o", "-"],
+            [
+                *coverage_command(uv_options),
+                "json",
+                f"--data-file={data_file}",
+                "-o",
+                "-",
+                NO_FAIL_UNDER,
+            ],
             working_dir,
         )
-
-        # Exit 2 is "the report was written, the project's own fail_under was
-        # not met" -- the totals are in the payload either way.
-        if returncode not in (0, THRESHOLD_NOT_MET):
+        if returncode != 0:
             return None
 
-        data = _leading_json(stdout.decode())
-        if data is None:
+        try:
+            data = json.loads(stdout)
+        except ValueError:
+            return None
+        if not isinstance(data, dict):
             return None
         totals = data.get("totals", {})
 
