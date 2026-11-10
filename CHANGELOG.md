@@ -66,6 +66,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   non-zero exit is a failure. The project's own `fail_under` never decided the
   run; `--coverage-fail-under` still does.
 
+### Security
+- Credentials written into an index URL no longer reach the suite. After
+  setup, the offline test phase takes the userinfo out of the URLs in
+  `UV_DEFAULT_INDEX`, `UV_INDEX`, `UV_INDEX_URL` and `UV_EXTRA_INDEX_URL`, as
+  it already left out `UV_INDEX_<NAME>_*`; uv finds what setup cached without
+  it. A `UV_FIND_LINKS` URL keeps its credentials, since uv caches a find-links
+  page under the URL as written: put those in `.netrc` or a keyring.
+
 ## [0.71.1] - 2026-11-08
 
 ### Fixed

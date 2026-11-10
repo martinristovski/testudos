@@ -552,8 +552,10 @@ userinfo is written `****`.
 The suite never sees those variables. After setup, the tests run with `uv run
 --offline` from what setup put in uv's cache, so uv needs no credentials, and
 testudos leaves `UV_INDEX_<NAME>_USERNAME`, `UV_INDEX_<NAME>_PASSWORD` and
-`UV_PUBLISH_*` out of the test process's environment. A suite that needs a
-credential itself gets it under a name of its own (`TEST_INDEX_TOKEN`).
+`UV_PUBLISH_*` out of the test process's environment, and takes the
+credentials out of the URLs in `UV_DEFAULT_INDEX`, `UV_INDEX`, `UV_INDEX_URL`
+and `UV_EXTRA_INDEX_URL`. A suite that needs a credential itself gets it under
+a name of its own (`TEST_INDEX_TOKEN`).
 
 The tests run online, with the credentials, when uv's cache cannot rebuild
 the environment offline -- no cache to keep (`UV_NO_CACHE`, or `no-cache` in
@@ -567,9 +569,10 @@ This keeps a token from being exposed **by accident** -- a test, a plugin or a
 crash report that dumps `os.environ`. It is not a defence against a hostile
 pull request: setup installs the project, which runs the pull request's build
 code (a `setup.py`, a hatch build hook, whatever `[build-system]` names) with
-the credentials in its environment. Nor does it cover credentials written into
-a URL (uv's cache is keyed on the whole URL, so they stay), or `.netrc` or a
-keyring, which any process can read. A job that tests pull requests from
+the credentials in its environment. Nor does it cover a `UV_FIND_LINKS` URL's
+credentials (uv caches a find-links page under the URL as written, so they
+stay), an index URL written into `pyproject.toml` or `uv.toml`, or `.netrc` or
+a keyring, all of which the suite can read. A job that tests pull requests from
 outside the organisation should hold no credential that matters: a read-only,
 short-lived token, or none -- a token that can read a private index can often
 publish to it.

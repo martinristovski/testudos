@@ -1907,16 +1907,46 @@ class TestCredentialsStayOutOfTheSuite:
         env = testudos_executor.without_uv_credentials({**self.CREDENTIALS, **self.KEPT})
         assert env == self.KEPT
 
+    @pytest.mark.parametrize(
+        ("name", "value", "expected"),
+        [
+            (
+                "UV_DEFAULT_INDEX",
+                "internal=https://user:s3cr3t@pypi.internal.example/simple",
+                "internal=https://pypi.internal.example/simple",
+            ),
+            (
+                "UV_INDEX",
+                "a=https://s3cr3t@a.example/simple b=https://u:s3cr3t@b.example/simple",
+                "a=https://a.example/simple b=https://b.example/simple",
+            ),
+            ("UV_INDEX_URL", "https://u:s3cr3t@x.example/simple", "https://x.example/simple"),
+            ("UV_EXTRA_INDEX_URL", "https://u:s3cr3t@x.example/s", "https://x.example/s"),
+            ("UV_DEFAULT_INDEX", "https://u:s3@cr3t@x.example/simple", "https://x.example/simple"),
+        ],
+    )
+    def test_index_urls_lose_their_credentials(self, name, value, expected):
+        """uv finds what setup cached under the URL without them."""
+        assert testudos_executor.without_uv_credentials({name: value}) == {name: expected}
+
+    def test_a_find_links_url_keeps_them(self):
+        """uv caches a find-links page under the URL as written: without them, a miss."""
+        env = {"UV_FIND_LINKS": "https://u:s3cr3t@x.example/wheels/"}
+        assert testudos_executor.without_uv_credentials(env) == env
+
     def test_the_offline_test_phase_gets_none(self, monkeypatch):
         for name, value in {**self.CREDENTIALS, **self.KEPT}.items():
             monkeypatch.setenv(name, value)
+        monkeypatch.setenv("UV_DEFAULT_INDEX", "https://u:s3cr3t@pypi.internal.example/simple")
 
         offline = testudos_executor._child_environment(2, offline=True)
         online = testudos_executor._child_environment(2)
 
         assert not set(self.CREDENTIALS) & set(offline)
         assert set(self.KEPT) <= set(offline)
+        assert offline["UV_DEFAULT_INDEX"] == "https://pypi.internal.example/simple"
         assert set(self.CREDENTIALS) <= set(online), "no setup ran, so uv still needs them"
+        assert "s3cr3t" in online["UV_DEFAULT_INDEX"]
 
     @pytest.mark.parametrize("setup", [True, False])
     def test_the_executor_passes_them_only_without_a_setup(self, tmp_path, monkeypatch, setup):
@@ -2189,6 +2219,8 @@ class TestCredentialsAreNeverRendered:
             ("https://github.com/org/repo.git@main", "https://github.com/org/repo.git@main"),
             ("pkg @ https://h/x.whl", "pkg @ https://h/x.whl"),
             ("a https://u:p@h b http://v@k", "a https://****@h b http://****@k"),
+            ("https://u:p@ss@h/x", "https://****@h/x"),
+            ("https://h/x?next=a@b", "https://h/x?next=a@b"),
         ],
     )
     def test_redaction(self, text, expected):

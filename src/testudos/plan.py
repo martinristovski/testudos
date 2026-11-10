@@ -66,7 +66,9 @@ def _names_a_file(program: str) -> bool:
 
 # The userinfo of a URL: `https://user:token@host`, `git+https://token@host`.
 # A slash before the `@` means it is in the path (`repo.git@main`), not here.
-_URL_USERINFO = re.compile(r"(?P<scheme>\b[A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@")
+# It runs to the last `@` before the host, as a URL parser reads it, so a
+# token with a raw `@` in it goes whole.
+_URL_USERINFO = re.compile(r"(?P<scheme>\b[A-Za-z][A-Za-z0-9+.-]*://)[^/?#\s]+@")
 
 
 def redact_credentials(text: str) -> str:
@@ -90,22 +92,34 @@ def redact_credentials(text: str) -> str:
 # The variables uv reads an index's or a publish's credentials from, and
 # nothing else from. A test phase run --offline needs none of them, and the
 # suite is code from the pull request, so they are kept out of its reach.
-# Credentials written into a URL are not among them: uv keys its cache on the
-# whole URL, so an offline run with them removed would find nothing cached.
 _UV_CREDENTIAL_VARIABLE = re.compile(
     r"^UV_(?:INDEX_[A-Z0-9_]+_(?:USERNAME|PASSWORD)|PUBLISH_(?:USERNAME|PASSWORD|TOKEN))$"
 )
 
+# The variables uv reads index URLs from. The offline phase keeps them, since
+# uv looks up what setup cached by index URL, but without their userinfo: uv
+# keys that cache on the URL without it. Not UV_FIND_LINKS, whose pages uv
+# caches under the URL as written, credentials included.
+_UV_INDEX_URL_VARIABLES = frozenset(
+    {"UV_DEFAULT_INDEX", "UV_INDEX", "UV_INDEX_URL", "UV_EXTRA_INDEX_URL"}
+)
+
 
 def without_uv_credentials(env: dict[str, str]) -> dict[str, str]:
-    """``env`` without the variables uv reads credentials from.
+    """``env`` without the credentials uv reads.
 
     For a test phase after setup, which runs ``uv run --offline`` from the
     cache setup filled: uv needs no credential, and the suite must not be able
     to read one. ``UV_INDEX_<NAME>_USERNAME`` / ``_PASSWORD`` and
-    ``UV_PUBLISH_*`` go; everything else stays.
+    ``UV_PUBLISH_*`` go, and the URLs in ``UV_DEFAULT_INDEX``, ``UV_INDEX``,
+    ``UV_INDEX_URL`` and ``UV_EXTRA_INDEX_URL`` lose their userinfo;
+    everything else stays.
     """
-    return {name: value for name, value in env.items() if not _UV_CREDENTIAL_VARIABLE.match(name)}
+    return {
+        name: _URL_USERINFO.sub(r"\g<scheme>", value) if name in _UV_INDEX_URL_VARIABLES else value
+        for name, value in env.items()
+        if not _UV_CREDENTIAL_VARIABLE.match(name)
+    }
 
 
 def validate_version(version: str) -> str:
