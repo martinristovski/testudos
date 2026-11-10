@@ -18,6 +18,7 @@ import functools
 import re
 import shlex
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from packaging.utils import canonicalize_name
 from testudos.config import (
     RESOLUTIONS,
     TestudosConfig,
+    file_signature,
     find_workspace_root,
     is_valid_dependency_name,
     read_toml,
@@ -183,7 +185,7 @@ def python_request(version: str, requires_python: str | None) -> str:
     return f"{specifier},=={major}.{minor}.*"
 
 
-def _requires_python(pyproject: dict[str, object]) -> str | None:
+def _requires_python(pyproject: Mapping[str, object]) -> str | None:
     project = pyproject.get("project")
     value = project.get("requires-python") if isinstance(project, dict) else None
     if not isinstance(value, str):
@@ -195,7 +197,7 @@ def _requires_python(pyproject: dict[str, object]) -> str | None:
     return value
 
 
-def _uv_workspace(pyproject: dict[str, object]) -> dict[str, object] | None:
+def _uv_workspace(pyproject: Mapping[str, object]) -> dict[str, object] | None:
     tool = pyproject.get("tool")
     uv = tool.get("uv") if isinstance(tool, dict) else None
     workspace = uv.get("workspace") if isinstance(uv, dict) else None
@@ -222,7 +224,7 @@ class _UvWorkspace:
         requires_python: Every member's ``requires-python``, joined
     """
 
-    root_pyproject: dict[str, object]
+    root_pyproject: Mapping[str, object]
     members: frozenset[Path]
     requires_python: str | None
 
@@ -424,24 +426,22 @@ def locked_names(working_dir: Path) -> frozenset[str]:
     return frozenset()
 
 
-# Each lockfile's names, with the (mtime, size) they were read at. Every member
+# Each lockfile's names, with the file_signature() they were read at. Every member
 # of a uv workspace shares the root's lock, a plan asks for it more than once,
 # and parsing takes time in proportion to the lock's size, so a large workspace
 # would otherwise parse one large file once per package per question.
-_LOCK_NAMES: dict[Path, tuple[tuple[int, int], frozenset[str]]] = {}
+_LOCK_NAMES: dict[Path, tuple[tuple[int, int, int], frozenset[str]]] = {}
 
 
 def _lock_names(lock: Path) -> frozenset[str] | None:
     """The canonical package names in one lockfile, or None if it will not read.
 
-    Read once per version of the file: a changed modification time or size
-    reads it again.
+    Read once per version of the file (:func:`~testudos.config.file_signature`).
     """
     try:
-        stat = lock.stat()
+        signature = file_signature(lock)
     except OSError:
         return None
-    signature = (stat.st_mtime_ns, stat.st_size)
     cached = _LOCK_NAMES.get(lock)
     if cached is not None and cached[0] == signature:
         return cached[1]
@@ -914,11 +914,7 @@ class RunPlan:
 
     def _project_requirements(self) -> list[str]:
         """What the environment installs from the project: dependencies, groups, extras."""
-        try:
-            with open(self.working_dir / "pyproject.toml", "rb") as f:
-                data = tomllib.load(f)
-        except (OSError, tomllib.TOMLDecodeError):
-            return []
+        data = read_toml(self.working_dir / "pyproject.toml")
 
         def table(parent: object, key: str) -> dict[str, object]:
             value = parent.get(key) if isinstance(parent, dict) else None

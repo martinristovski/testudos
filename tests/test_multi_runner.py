@@ -620,8 +620,8 @@ class TestWorkspaceVersionPolicy:
 
 class TestPlanningAWorkspaceReadsEachFileABoundedNumberOfTimes:
     """Every member inherits the root's settings and joins every member's
-    requires-python, so a per-member reading of the workspace made planning
-    N packages parse N * N files."""
+    requires-python, so reading the workspace for each member would parse
+    N * N files to plan N packages."""
 
     @staticmethod
     def _most_parses_of_one_file(root: Path, count: int) -> int:
