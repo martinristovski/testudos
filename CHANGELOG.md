@@ -138,11 +138,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   workflow linters flag as template injection, and runs a `--matrix package`
   entry (`python: all`, as `package-version` gives past 256 jobs) without
   `--python`, which refused `all` with exit 4 in every job. The README now says
-  that interpreters are best left uncached on GitHub-hosted runners, and which
-  `cache-suffix` to give setup-uv's `cache-python` elsewhere; that per-test
-  annotations need `--junit-xml`; and that behind a firewall
-  `UV_PYTHON_INSTALL_MIRROR` must point at a mirror of uv's interpreter
-  downloads.
+  where uv downloads interpreters from (CPython from `releases.astral.sh`, PyPy
+  from `downloads.python.org`) and which variables point it at a mirror
+  (`UV_PYTHON_INSTALL_MIRROR`, `UV_PYPY_INSTALL_MIRROR`); that interpreters
+  are best left uncached on GitHub-hosted runners, and which `cache-suffix` to
+  give setup-uv's `cache-python` elsewhere; and that per-test annotations need
+  `--junit-xml`.
 
 ### Fixed
 - With `--coverage`, combining and reporting on the host now install coverage

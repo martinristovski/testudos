@@ -846,10 +846,12 @@ Whatever the CI system:
 - `--strict-versions`, or a central `TESTUDOS_PYTHON_VERSIONS`, so the matrix
   is never the bundled guess.
 - `UV_PYTHON_PREFERENCE=only-managed` for the same interpreter everywhere.
-  uv downloads its managed CPython builds from GitHub's release assets
-  (python-build-standalone); where a firewall blocks them, point
-  `UV_PYTHON_INSTALL_MIRROR` at a mirror of those releases, or every version's
-  setup fails.
+- Access to uv's interpreter downloads: CPython from `releases.astral.sh`
+  (Astral's mirror of python-build-standalone's GitHub releases), PyPy from
+  `downloads.python.org`. Where a firewall blocks them, point
+  `UV_PYTHON_INSTALL_MIRROR` (CPython) and `UV_PYPY_INSTALL_MIRROR` (PyPy) at a
+  mirror of those downloads, or a setup that has to download an interpreter
+  fails.
 - The default 30-minute timeout, or a `--timeout` sized for your suite; the
   setup phase keeps interpreter downloads out of it.
 - `--format json --output results.json` for a machine-readable record next to
