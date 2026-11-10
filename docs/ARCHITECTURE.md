@@ -411,7 +411,7 @@ reports.
 
 Every host-side coverage command -- the config reader, combine, report --
 is `uv run --no-project --with coverage==V`, run in the package's directory,
-so uv finds the same `[tool.uv]`, `[[tool.uv.index]]` and `uv.toml` (a
+so uv finds the same `[tool.uv]`, `[[tool.uv.index]]` and `uv.toml` (a uv
 workspace root's included) that the environment builds do. Not `uv tool run`:
 uv's tool commands ignore project configuration, so coverage came from PyPI
 while the environments installed from the project's index -- behind a
