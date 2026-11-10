@@ -598,8 +598,10 @@ def installed_paths_rcfile(working_dir: Path) -> Path | None:
         return None
 
 
-# How the rcfile says the project's own configuration is not in it.
-_UNREAD_CONFIG = "# The project's coverage config could not be read: "
+# How the rcfile says the project's own configuration is not in it, whether
+# the reader could not run or the project's config would not read:
+# _rcfile.UNREAD_CONFIG writes the same line.
+_UNREAD_CONFIG = "# The project's coverage config was not used: "
 
 
 def run_config_problem(working_dir: Path) -> str | None:
