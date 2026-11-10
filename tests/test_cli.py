@@ -1702,7 +1702,7 @@ class TestCoverageReportedAfterFailures:
     async def test_report_names_the_versions_it_covers(self, tmp_path):
         """Versions that produced no data are named rather than glossed over."""
         from testudos.coverage import ensure_coverage_dir, get_coverage_data_path
-        from testudos.coverage_cli import PackageCoverage, handle_coverage_reporting_async
+        from testudos.coverage_cli import Output, handle_coverage_reporting_async
 
         ensure_coverage_dir(tmp_path)
         get_coverage_data_path(tmp_path, "3.11").touch()
@@ -1712,11 +1712,11 @@ class TestCoverageReportedAfterFailures:
         ) as mock_gen:
             mock_gen.return_value = CoverageResult(success=True)
             with patch("testudos.coverage_cli.print_warning") as mock_warning:
-                output: list = []
+                output = Output()
                 result = await handle_coverage_reporting_async(
                     tmp_path, ["3.11", "3.12"], ["term"], None, combine=True, output=output
                 )
-                PackageCoverage(result, output).show()
+                output.go_live()
 
         assert result.success
         message = mock_warning.call_args.args[0]

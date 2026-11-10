@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from conftest import report_coverage_of
 
 from testudos.coverage import (
     COVERAGE_DIR,
@@ -30,7 +31,7 @@ from testudos.coverage import (
     list_coverage_data_files,
     run_coverage_combine,
 )
-from testudos.coverage_cli import handle_coverage_reporting_async
+from testudos.coverage_cli import Output, handle_coverage_reporting_async
 
 
 class TestCoveragePaths:
@@ -224,7 +225,7 @@ class TestParallelModeFragments:
         assert coverage_data_files(tmp_path, "3.11")
 
         result = await handle_coverage_reporting_async(
-            tmp_path, ["3.11"], ["term"], None, combine=False, output=[]
+            tmp_path, ["3.11"], ["term"], None, combine=False, output=Output()
         )
 
         assert result.success is True
@@ -1433,24 +1434,6 @@ class TestHostCoverageCommandsAreBounded:
         assert not result.success
         assert "timed out" in (result.error or "")
 
-    @staticmethod
-    def _report(tmp_path, deadline_at):
-        """One package's report through report_coverage, under ``deadline_at``."""
-        from testudos import coverage_cli
-
-        settings = coverage_cli.CoverageSettings(
-            enabled=True, report_formats=["term"], fail_under=None, combine=True, source=None
-        )
-        reported: dict[str, coverage_cli.PackageCoverage] = {}
-        coverage_cli.report_coverage(
-            {"pkg": (tmp_path, ["3.12"], settings)},
-            limit=1,
-            quiet=False,
-            deadline_at=deadline_at,
-            on_reported=reported.__setitem__,
-        )
-        return reported["pkg"].result
-
     def test_reporting_stops_its_grace_past_the_deadline(self, tmp_path, monkeypatch):
         import time
 
@@ -1463,7 +1446,7 @@ class TestHostCoverageCommandsAreBounded:
         monkeypatch.setattr(coverage_cli, "REPORTING_GRACE", 0.3)
         start = time.monotonic()
 
-        result = self._report(tmp_path, deadline_at=time.monotonic())
+        result = report_coverage_of({"pkg": tmp_path}, deadline_at=time.monotonic())["pkg"]
 
         assert time.monotonic() - start < 5
         assert not result.success
@@ -1482,7 +1465,7 @@ class TestHostCoverageCommandsAreBounded:
 
         monkeypatch.setattr(coverage_cli, "handle_coverage_reporting_async", quick)
 
-        result = self._report(tmp_path, deadline_at=time.monotonic() - 1)
+        result = report_coverage_of({"pkg": tmp_path}, deadline_at=time.monotonic() - 1)["pkg"]
 
         assert result is reported
 
@@ -1498,9 +1481,9 @@ class TestHostCoverageCommandsAreBounded:
 
         monkeypatch.setattr(coverage_cli, "handle_coverage_reporting_async", record)
 
-        result = self._report(
-            tmp_path, deadline_at=time.monotonic() - coverage_cli.REPORTING_GRACE - 1
-        )
+        result = report_coverage_of(
+            {"pkg": tmp_path}, deadline_at=time.monotonic() - coverage_cli.REPORTING_GRACE - 1
+        )["pkg"]
 
         assert not result.success and not called
 
@@ -1515,11 +1498,13 @@ class TestHostCoverageCommandsAreBounded:
 
         monkeypatch.setattr(coverage_cli, "handle_coverage_reporting_async", times_out)
 
-        with pytest.raises(TimeoutError, match="stalled"):
-            self._report(
-                tmp_path,
-                deadline_at=None if deadline_in is None else time.monotonic() + deadline_in,
-            )
+        result = report_coverage_of(
+            {"pkg": tmp_path},
+            deadline_at=None if deadline_in is None else time.monotonic() + deadline_in,
+        )["pkg"]
+
+        assert not result.success
+        assert result.error == "Failed to report coverage: a read that stalled"
 
 
 class TestTheStateDirectoryIgnoresItself:

@@ -10,12 +10,13 @@ treated the same whether it was tested on its own or as one of a workspace.
 """
 
 import asyncio
+import contextlib
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Annotated, TypeAlias
+from typing import Annotated, NamedTuple
 
 import typer
 from rich.markup import escape
@@ -174,28 +175,29 @@ def check_coverage_source(
     return False
 
 
-# What reporting one package prints, in order: each entry prints one thing when
-# called. A workspace's packages report concurrently, so nothing is printed while
-# reporting runs; each package's output is shown whole afterwards, in turn.
-Output: TypeAlias = list[Callable[[], None]]
+class Output:
+    """Where reporting one package prints, a call per message, table or panel.
 
-
-@dataclass
-class PackageCoverage:
-    """One package's coverage report, and what to print for it.
-
-    Attributes:
-        result: The CoverageResult of the final reporting step, ``success``
-            set to whether the coverage check passed
-        output: What reporting would have printed, in order
+    A workspace's packages report concurrently but are printed one at a time,
+    in workspace order. The package being printed is live: what it prints
+    appears as it comes, so a slow combine still shows progress. The packages
+    behind it hold theirs until their turn (:meth:`go_live`).
     """
 
-    result: CoverageResult
-    output: Output
+    def __init__(self) -> None:
+        self._held: list[Callable[[], None]] | None = []
 
-    def show(self) -> None:
-        """Print what reporting this package produced."""
-        for print_one in self.output:
+    def append(self, print_one: Callable[[], None]) -> None:
+        """Print one thing now if this package is live, or hold it until it is."""
+        if self._held is None:
+            print_one()
+        else:
+            self._held.append(print_one)
+
+    def go_live(self) -> None:
+        """Print what is held, and from now on print as it comes."""
+        held, self._held = self._held or [], None
+        for print_one in held:
             print_one()
 
 
@@ -213,7 +215,7 @@ async def _consolidate_fragments(
     Args:
         working_dir: Project working directory
         versions: The versions to look for fragments of
-        output: Where a failure to combine is recorded, to be printed
+        output: Where a failure to combine is printed
         quiet: Suppress Rich console output
     """
     for version in versions:
@@ -248,8 +250,9 @@ async def handle_coverage_reporting_async(
     either way the report says which versions it covers rather than
     presenting partial data as the whole picture.
 
-    Nothing is printed here: what would be is appended to ``output``, so that
-    packages reporting at once do not interleave (see :func:`report_coverage`).
+    Everything it prints goes through ``output``, which holds it while another
+    package is being printed, so that packages reporting at once do not
+    interleave (see :func:`report_coverage`).
 
     Args:
         working_dir: Project working directory
@@ -259,7 +262,7 @@ async def handle_coverage_reporting_async(
         combine: Whether to combine coverage data
         quiet: Suppress Rich console output (``--format json``, where stdout
             must stay pure JSON; the caller still gets the full result)
-        output: Where what reporting prints is recorded, in order
+        output: Where what reporting prints goes, in order
 
     Returns:
         The CoverageResult of the final reporting step, ``success`` set to
@@ -329,7 +332,7 @@ async def handle_coverage_reporting_async(
 
 
 def _failed(error: str, output: Output, quiet: bool) -> CoverageResult:
-    """A reporting step that failed: its error, recorded to be printed."""
+    """A reporting step that failed, its error printed through ``output``."""
     if not quiet:
         output.append(partial(print_error, error))
     return CoverageResult(success=False, error=error)
@@ -387,8 +390,12 @@ COVERAGE_DEADLINE_MESSAGE = (
 )
 
 
-# A package to report on: its directory, the versions that ran, its settings.
-CoverageJob: TypeAlias = tuple[Path, list[str], CoverageSettings]
+class CoverageJob(NamedTuple):
+    """A package to report on: its directory, the versions that ran, its settings."""
+
+    path: Path
+    versions: list[str]
+    settings: CoverageSettings
 
 
 def report_coverage(
@@ -397,16 +404,18 @@ def report_coverage(
     limit: int,
     quiet: bool,
     deadline_at: float | None,
-    on_reported: Callable[[str, PackageCoverage], None],
+    heading: Callable[[str], None],
+    on_reported: Callable[[str, CoverageResult], None],
 ) -> None:
-    """Report each package's coverage, all at once, and hand each over in turn.
+    """Report each package's coverage, all at once, and print each in turn.
 
     Combining and rendering are coverage's own work, a host process at a time
     per package, so the packages run it concurrently -- at most ``limit`` at
     once, the run's ceiling on processes -- rather than one after another on
-    one core. Each package goes to ``on_reported`` in the order given, as soon
-    as it and every package before it has finished, so what is printed reads
-    as if they had run one by one.
+    one core. They are printed in the order given, so the output reads as if
+    they had run one by one: the package being printed prints as it goes, and
+    each one behind it holds its output until every package before it has
+    finished. A package that raises fails its own coverage, not the others'.
 
     ``deadline_at`` (``time.monotonic()``) is the run's deadline. Reporting
     may run :data:`REPORTING_GRACE` past it; a package not finished by then is
@@ -415,17 +424,19 @@ def report_coverage(
     their results, and the JUnit reports, step summary and JSON that follow
     are still written.
 
-    An interrupt, or a package that raises, stops every package still
-    reporting: a cancelled coverage command takes its process group with it.
+    An interrupt stops every package still reporting -- a cancelled coverage
+    command takes its process group with it -- and the packages that had
+    finished are printed and handed over before it propagates.
 
     Args:
         packages: Package display name -> what to report on, in display order
         limit: How many packages may report at once
         quiet: Suppress Rich console output
         deadline_at: The run's deadline, if it has one
-        on_reported: Called with each package's report, in order
+        heading: Prints a package's heading, as its output is about to be printed
+        on_reported: Called with each package's result once it is printed
     """
-    asyncio.run(_report_all(packages, limit, quiet, deadline_at, on_reported))
+    asyncio.run(_report_all(packages, limit, quiet, deadline_at, heading, on_reported))
 
 
 async def _report_all(
@@ -433,17 +444,34 @@ async def _report_all(
     limit: int,
     quiet: bool,
     deadline_at: float | None,
-    on_reported: Callable[[str, PackageCoverage], None],
+    heading: Callable[[str], None],
+    on_reported: Callable[[str, CoverageResult], None],
 ) -> None:
     limiter = asyncio.Semaphore(limit)
     cutoff = None if deadline_at is None else deadline_at + REPORTING_GRACE
+    outputs = {name: Output() for name in packages}
     tasks = {
-        name: asyncio.create_task(_report_package(job, limiter, quiet, cutoff))
+        name: asyncio.create_task(_report_package(job, outputs[name], limiter, quiet, cutoff))
         for name, job in packages.items()
     }
+
+    def show(name: str) -> None:
+        heading(name)
+        outputs[name].go_live()
+
+    in_order = iter(tasks.items())
     try:
-        for name, task in tasks.items():
+        for name, task in in_order:
+            show(name)
             on_reported(name, await task)
+    except asyncio.CancelledError:
+        # An interrupt. The packages after this one that had finished are
+        # kept, as the deadline keeps them; the rest are stopped below.
+        for name, task in in_order:
+            if task.done() and not task.cancelled():
+                show(name)
+                on_reported(name, task.result())
+        raise
     finally:
         # Cancelling a package stops the coverage command it is running, and
         # that command's process group (coverage._run_coverage()).
@@ -453,39 +481,47 @@ async def _report_all(
 
 
 async def _report_package(
-    job: CoverageJob, limiter: asyncio.Semaphore, quiet: bool, cutoff: float | None
-) -> PackageCoverage:
+    job: CoverageJob,
+    output: Output,
+    limiter: asyncio.Semaphore,
+    quiet: bool,
+    cutoff: float | None,
+) -> CoverageResult:
     """One package's report, within the run's ceiling and before ``cutoff``.
 
-    What it printed before a cut-off is kept, so the package reads as it
-    would have if it had been reporting alone when the time ran out.
+    An error is the package's failed result rather than an exception: one
+    package's read-only directory, or a process that would not start, must
+    not take the other packages' reports and the steps after them down with
+    it. What the package printed before a failure or a cut-off stays, so it
+    reads as it would have reporting alone.
     """
-    working_dir, versions, settings = job
-    output: Output = []
 
     async def reporting() -> CoverageResult:
-        async with limiter:
-            return await handle_coverage_reporting_async(
-                working_dir,
-                versions,
-                settings.report_formats,
-                settings.fail_under,
-                settings.combine,
-                quiet=quiet,
-                output=output,
+        try:
+            async with limiter:
+                return await handle_coverage_reporting_async(
+                    job.path,
+                    job.versions,
+                    job.settings.report_formats,
+                    job.settings.fail_under,
+                    job.settings.combine,
+                    quiet=quiet,
+                    output=output,
+                )
+        except Exception as e:
+            return _failed(
+                f"Failed to report coverage: {str(e) or type(e).__name__}", output, quiet
             )
 
     if cutoff is None:
-        return PackageCoverage(await reporting(), output)
+        return await reporting()
     remaining = cutoff - time.monotonic()
     if remaining > 0:
-        try:
-            return PackageCoverage(await asyncio.wait_for(reporting(), remaining), output)
-        except TimeoutError:
-            # Only the cut-off is the deadline's; a timeout from inside is not.
-            if time.monotonic() < cutoff:
-                raise
-    return PackageCoverage(_failed(COVERAGE_DEADLINE_MESSAGE, output, quiet), output)
+        # reporting() returns its own errors, a TimeoutError among them, so a
+        # TimeoutError here is the cut-off's.
+        with contextlib.suppress(TimeoutError):
+            return await asyncio.wait_for(reporting(), remaining)
+    return _failed(COVERAGE_DEADLINE_MESSAGE, output, quiet)
 
 
 def _require_uv() -> None:

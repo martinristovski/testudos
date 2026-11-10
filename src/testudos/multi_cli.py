@@ -40,7 +40,6 @@ from testudos.coverage import (
 from testudos.coverage_cli import (
     CoverageJob,
     CoverageSettings,
-    PackageCoverage,
     check_coverage_source,
     report_coverage,
     resolve_coverage_settings,
@@ -735,9 +734,9 @@ def _report_coverage(report: _Report) -> None:
             # Nor does one whose every version needed a newer uv.
             if not versions and any(r.uv_outdated for r in pkg_result.results.values()):
                 continue
-            jobs[name] = (pkg_result.package.path, versions, settings)
+            jobs[name] = CoverageJob(pkg_result.package.path, versions, settings)
 
-    def show(pkg_name: str, coverage: PackageCoverage) -> None:
+    def heading(pkg_name: str) -> None:
         if not run.single and not run.stdout_json:
             print_info(f"\n[cyan]{escape(pkg_name)}:[/cyan]")
         problem = run_config_problem(packages[pkg_name].package.path)
@@ -748,15 +747,14 @@ def _report_coverage(report: _Report) -> None:
                 "defaults plus subprocess measurement: its plugins, concurrency and "
                 "other [run] settings were not applied"
             )
-        coverage.show()
-        report.coverage[pkg_name] = coverage.result
 
     report_coverage(
         jobs,
         limit=run.multi_runner.max_concurrency(report.options),
         quiet=run.stdout_json,
         deadline_at=report.options.deadline_at,
-        on_reported=show,
+        heading=heading,
+        on_reported=report.coverage.__setitem__,
     )
 
 

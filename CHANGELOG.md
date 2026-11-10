@@ -125,12 +125,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--max-concurrency`, rather than one package after another once the tests
   have finished: combining and rendering reports is coverage's own work, and a
   monorepo spent minutes of it on one core. What is printed is unchanged --
-  each package's section appears whole, in workspace order -- and the deadline
-  and Ctrl-C still stop it: a package not finished two minutes past
-  `--deadline` fails its coverage while those that finished keep theirs, and
-  an interrupt stops every coverage command still running. When `json` is
-  among the report formats, the totals are read from that report rather than
-  by running coverage a second time.
+  each package's section appears whole, in workspace order, the one being
+  printed as it goes -- and the deadline and Ctrl-C still stop it: a package
+  not finished two minutes past `--deadline` fails its coverage, an interrupt
+  stops every coverage command still running, and either way the packages
+  that finished keep theirs. A package whose reporting raises fails its own
+  coverage rather than ending the run. When `json` is among the report
+  formats, the totals are read from that report rather than by running
+  coverage a second time.
 
 ### Fixed
 - With `--coverage`, combining and reporting on the host now install coverage

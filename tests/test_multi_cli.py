@@ -1360,8 +1360,8 @@ class TestAWorkspacesCoverageIsReportedAtOnce:
                         cancelled.append(working_dir.name)
                     raise
             elif interrupt:
+                # pkg-b finishes as Ctrl-C arrives, with pkg-a still reporting.
                 signal.raise_signal(signal.SIGINT)
-                await asyncio.sleep(30)
             else:
                 pkg_b_done.set()
             return CoverageResult(
@@ -1444,7 +1444,7 @@ class TestAWorkspacesCoverageIsReportedAtOnce:
         assert report.call_args.kwargs["limit"] == 3
         assert list(report.call_args.args[0]) == ["pkg-a", "pkg-b"]
 
-    def test_an_interrupt_stops_them_and_the_later_steps_still_run(
+    def test_an_interrupt_stops_what_is_reporting_and_keeps_what_finished(
         self, packages, tmp_path, capsys, ctrl_c
     ):
         self._with_data(packages)
@@ -1464,6 +1464,36 @@ class TestAWorkspacesCoverageIsReportedAtOnce:
         assert cancelled == ["pkg-a"], "the package still reporting was stopped"
         payload = json.loads(capsys.readouterr().out)
         assert payload["interrupted"] is True
+        assert "coverage" not in payload["packages"]["pkg-a"]
+        assert payload["packages"]["pkg-b"]["coverage"]["passed"] is True, "it had finished"
+        assert len(list(junit.rglob("*.xml"))) == 2, "the JUnit reports are still written"
+
+    def test_a_package_that_raises_fails_its_coverage_and_the_run_goes_on(
+        self, packages, tmp_path, capsys
+    ):
+        self._with_data(packages)
+        junit = tmp_path / "junit"
+        request = WorkspaceRequest(
+            paths=packages,
+            options=RunOptions(coverage=True, junit_xml=str(junit)),
+            quiet=True,
+            format="json",
+        )
+
+        async def generate(working_dir, *_args):
+            if working_dir.name == "pkg-a":
+                raise OSError(24, "Too many open files")
+            return CoverageResult(success=True)
+
+        with pytest.raises(typer.Exit) as stopped:
+            self._run(packages, request, generate)
+
+        assert stopped.value.exit_code == 1
+        payload = json.loads(capsys.readouterr().out)
+        pkg_a = payload["packages"]["pkg-a"]["coverage"]
+        assert pkg_a["passed"] is False
+        assert pkg_a["error"] == "Failed to report coverage: [Errno 24] Too many open files"
+        assert payload["packages"]["pkg-b"]["coverage"]["passed"] is True
         assert len(list(junit.rglob("*.xml"))) == 2, "the JUnit reports are still written"
 
 

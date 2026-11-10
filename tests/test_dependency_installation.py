@@ -441,7 +441,7 @@ class TestCoverageMeasuresSubprocesses:
     """
 
     def test_xdist_workers_are_measured(self, tmp_path):
-        from testudos.coverage_cli import handle_coverage_reporting_async
+        from testudos.coverage_cli import Output, handle_coverage_reporting_async
         from testudos.executor import run_tests_sequential
 
         project = tmp_path / "xdistproj"
@@ -482,7 +482,7 @@ class TestCoverageMeasuresSubprocesses:
 
         report = asyncio.run(
             handle_coverage_reporting_async(
-                project, [version], ["json"], None, True, quiet=True, output=[]
+                project, [version], ["json"], None, True, quiet=True, output=Output()
             )
         )
 
