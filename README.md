@@ -521,8 +521,13 @@ coverage configuration, combine and report -- inherits the environment and runs
 in the package's directory, so uv finds the same settings it would for a `uv
 run` of your own. With `--coverage`, nothing goes to PyPI behind your back.
 
-Name the index in the project, or in a workspace's root `pyproject.toml`, which
-its members pick up:
+Name the index where uv reads it. uv takes `[tool.uv]` from one file: in a uv
+workspace (`[tool.uv.workspace]`), the root's `pyproject.toml`, for every
+member; otherwise the first `pyproject.toml` with a `[tool.uv]` table, or
+`uv.toml`, going up from the package's directory. So in a monorepo uv does not
+manage (`[tool.testudos.workspace]`), an index in the root reaches only the
+members with no `[tool.uv]` of their own: one that has a table -- even just
+`[tool.uv.sources]` -- resolves from PyPI unless it names the index too.
 
 ```toml
 [[tool.uv.index]]
@@ -531,7 +536,8 @@ url = "https://pypi.internal.example.com/simple"
 default = true            # in place of PyPI; without it, ahead of PyPI
 ```
 
-Or set it for a job, which is how a shared CI template does it: `UV_DEFAULT_INDEX`
+Or set it for a job, which is how a shared CI template does it, and which
+reaches every uv testudos starts, whatever the layout: `UV_DEFAULT_INDEX`
 (in place of PyPI), `UV_INDEX` (more indexes, space-separated), `UV_FIND_LINKS`,
 `UV_INDEX_STRATEGY`. Both of the index variables take `name=url`
 (`UV_DEFAULT_INDEX=internal=https://pypi.internal.example.com/simple`), which

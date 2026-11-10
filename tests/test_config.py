@@ -333,6 +333,25 @@ class TestRemovedUvSettings:
         assert str(tmp_path / "pyproject.toml") in str(e.value)
         assert "UV_DEFAULT_INDEX" in str(e.value)
 
+    def test_it_says_where_uv_reads_tool_uv(self, tmp_path):
+        """Outside a uv workspace, a member with a [tool.uv] of its own ignores the root's.
+
+        So "put it in [tool.uv]" alone would send that member's installs to PyPI.
+        """
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.testudos.workspace]\nmembers = ["member"]\n'
+            '[tool.testudos]\nindex = ["https://pypi.internal.example/simple"]\n'
+        )
+        (tmp_path / "member").mkdir()
+        member = tmp_path / "member" / "pyproject.toml"
+        member.write_text("[project]\nname = 'member'\n[tool.uv]\npackage = true\n")
+
+        with pytest.raises(ConfigValidationError) as e:
+            TestudosConfig.from_pyproject(member)
+
+        assert "a member with its own does not see the root's" in str(e.value)
+        assert "UV_* variables reach every package" in str(e.value)
+
     def test_the_variables(self):
         from testudos.config import removed_variables
 

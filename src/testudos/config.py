@@ -173,6 +173,18 @@ REMOVED_UV_SETTINGS: dict[str, str] = {
 }
 
 
+# Where a key moved into [tool.uv] takes effect. uv reads one file for a
+# project: a uv workspace's root, whose members' own [tool.uv] it ignores, and
+# otherwise the nearest one going up -- so outside a uv workspace, a member
+# with a [tool.uv] table of its own ignores the root's. A variable has no such
+# catch.
+_WHERE_UV_READS = (
+    "uv reads [tool.uv] from a uv workspace's root, else from the first pyproject.toml "
+    "with a [tool.uv] table, or uv.toml, up from the package: a member with its own does "
+    "not see the root's. UV_* variables reach every package"
+)
+
+
 def _removed(name: str, key: str) -> str:
     return (
         f"{name} was removed: uv reads its own configuration for every command "
@@ -242,7 +254,7 @@ def validate_config(config: dict[str, Any]) -> list[str]:
 
     removed = [_removed(f"Configuration '{k}'", k) for k in REMOVED_UV_SETTINGS if k in config]
     if removed:
-        raise ConfigValidationError("; ".join(removed))
+        raise ConfigValidationError(f"{'; '.join(removed)}. {_WHERE_UV_READS}")
 
     # Check for unknown keys
     for key in config:

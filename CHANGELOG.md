@@ -28,6 +28,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `--python-preference`, `TESTUDOS_PYTHON_PREFERENCE`, `python-preference`:
     `UV_PYTHON_PREFERENCE`, or `python-preference` in `[tool.uv]`
 
+  Moving a workspace root's key into its `[tool.uv]` is enough for a uv
+  workspace. In a `[tool.testudos.workspace]` monorepo it is not: uv reads
+  `[tool.uv]` from the first `pyproject.toml` that has one, going up from the
+  package, so a member with a `[tool.uv]` table of its own -- even only
+  `[tool.uv.sources]` -- ignores the root's and resolves from PyPI. Name the
+  index in that member too, or use the `UV_*` variable, which reaches every
+  package.
+
   None of them is ignored, since that could send installs to PyPI or drop a
   cutoff without a word: a removed `[tool.testudos]` key -- the package's own,
   or one inherited from a workspace root -- is a configuration error, and one
