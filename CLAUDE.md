@@ -101,7 +101,8 @@ than in a sweeping pass.
 
 3. **Error Handling:** Exit codes are `cli_common.EXIT_*` (0 ok, 1 failed --
    setup failures and versions `--deadline` kept from starting included, 2 interrupted,
-   3 could not run, 4 usage); pass `code=` to `fail()`, and
+   3 could not run -- including a setup that failed only because uv has no download
+   for that Python (`TestResult.uv_outdated`) -- 4 usage); pass `code=` to `fail()`, and
    classify a recorded exception with `exit_code_for()`. Two conventions, one
    per failure kind. Raise for
    problems that stop a run before it starts (`VersionResolutionError`,

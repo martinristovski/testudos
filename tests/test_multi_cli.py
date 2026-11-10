@@ -975,6 +975,28 @@ class TestRunExitCode:
 
         assert multi_cli._run_exit_code(workspace, coverage_failed=False) == 3
 
+    def test_a_uv_too_old_with_a_deadline_skip_is_failed(self, tmp_path):
+        outdated = TestResult(
+            "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+        )
+        workspace = self._workspace(tmp_path, outdated, deadline_skipped("3.13"))
+
+        assert multi_cli._run_exit_code(workspace, coverage_failed=False) == 1
+
+    def test_a_uv_too_old_beside_a_bad_configuration_is_three(self, tmp_path):
+        """Both are fixed by editing something, but not the same thing: the uv
+        is not configuration, so the run is not a usage error."""
+        from testudos.config import ConfigValidationError
+
+        outdated = TestResult(
+            "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+        )
+        workspace = self._workspace(
+            tmp_path, outdated, error="bad", cause=ConfigValidationError("bad")
+        )
+
+        assert multi_cli._run_exit_code(workspace, coverage_failed=False) == 3
+
     def test_an_allowed_stop_at_the_deadline_leaves_the_code_alone(self, tmp_path):
         from testudos.config import ConfigValidationError
 

@@ -950,7 +950,12 @@ def _run_exit_code(workspace_result: WorkspaceResult, coverage_failed: bool) -> 
     no longer compiles. Retrying fixes none of those. A version the run's
     deadline kept from starting counts too (``TestResult.failed``): the run did
     not test every version in the time it had, and a retry overruns the same
-    way. Otherwise something kept a package from running at all -- a
+    way. The exception is a setup that failed because uv has no
+    download for the Python asked for (``uv_outdated``): the uv is what needs
+    changing, so alone -- or beside a package that could not run, since the
+    uv is no configuration -- it is EXIT_ERROR, as a uv too old to run at all
+    is.
+    Otherwise something kept a package from running at all -- a
     configuration that will not load, a matrix that could not be resolved.
     """
     results = [
@@ -958,10 +963,10 @@ def _run_exit_code(workspace_result: WorkspaceResult, coverage_failed: bool) -> 
         for package in workspace_result.package_results.values()
         for result in package.results.values()
     ]
-    if coverage_failed or any(r.failed for r in results):
+    if coverage_failed or any(r.failed and not r.uv_outdated for r in results):
         return EXIT_FAILED
     errored = [p for p in workspace_result.package_results.values() if p.errored]
-    if errored:
+    if errored and not any(r.failed for r in results):
         return _worst_exit_code([p.cause for p in errored])
     return EXIT_ERROR
 
@@ -1459,6 +1464,8 @@ def _run_sequential_with_display(
                 marker = f"[{style}]✗ Not started (deadline passed){allowed}[/{style}]"
             elif result.allowed_failure:
                 marker = f"[yellow]✗ Failed, allowed{duration}[/yellow]"
+            elif result.uv_outdated:
+                marker = "[red]✗ Setup failed: uv too old for this Python[/red]"
             elif result.setup_failed:
                 marker = "[red]✗ Setup failed[/red]"
             elif result.success:

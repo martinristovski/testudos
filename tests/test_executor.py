@@ -1827,6 +1827,86 @@ class TestUvVersion:
         assert pinned == [str(MIN_UV_VERSION)]
 
 
+class TestUvOutdated:
+    """A Python released after the uv in use is uv's to fix, not the project's."""
+
+    # What uv 0.13.0 and 0.13.4 print alike when the request is not among the
+    # downloads they embed: `uv run --isolated --python 3.99 python -c 1`.
+    HINT = (
+        "hint: uv embeds available Python downloads and may require an update to install "
+        "new versions. Consider retrying on a newer version of uv."
+    )
+
+    @staticmethod
+    def _setup(plan, stderr):
+        with patch(
+            "testudos.executor._run_process_async",
+            new=AsyncMock(return_value=_Outcome(2, None, stderr, 0.1)),
+        ):
+            return run_tests_sequential(plan)[plan.versions[0]]
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            # UV_PYTHON_PREFERENCE=only-managed
+            "No interpreter found for Python 3.16 in virtual environments or managed installations",
+            # uv's default preference
+            "No interpreter found for Python 3.16 in virtual environments, managed "
+            "installations, or search path",
+            # A cycle requires-python narrows, and a free-threaded build
+            "No interpreter found for Python ==3.16.*, >=3.16.1 in virtual environments, "
+            "managed installations, or search path",
+            "No interpreter found for Python 3.16+freethreaded in virtual environments, "
+            "managed installations, or search path",
+        ],
+    )
+    def test_both_wordings_are_recognised(self, tmp_path, error):
+        plan = RunPlan(versions=["3.16"], working_dir=tmp_path, setup=True)
+
+        result = self._setup(plan, f"error: {error}\n\n{self.HINT}\n")
+
+        assert result.uv_outdated and result.setup_failed and result.failed
+        first = (result.error or "").splitlines()[0]
+        assert "uv 0.13.4" in first and "Python 3.16" in first and "uv self update" in first
+        assert self.HINT in (result.error or ""), "what uv said is kept"
+
+    def test_a_hint_wrapped_across_lines_still_matches(self, tmp_path):
+        plan = RunPlan(versions=["3.16"], working_dir=tmp_path, setup=True)
+        wrapped = self.HINT.replace(" may require", "\n  may require")
+
+        assert self._setup(plan, f"error: No interpreter found\n{wrapped}\n").uv_outdated
+
+    @pytest.mark.parametrize(
+        "stderr",
+        [
+            # Downloads disabled (UV_PYTHON_DOWNLOADS=never), --offline, or
+            # only-system: the same error, no hint, and no newer uv would help.
+            "error: No interpreter found for Python 3.16 in virtual environments, managed "
+            "installations, or search path\n",
+            "error: No interpreter found for Python 3.16 in virtual environments or search path\n",
+            # Resolution failures, the exclude-newer hint included.
+            "error: No solution found when resolving `--with` dependencies\n"
+            "hint: `coverage` was filtered by `exclude-newer` to only include packages "
+            "uploaded before 2026-06-01T00:00:00Z.\n",
+            "error: The lockfile at `uv.lock` needs to be updated, but `--locked` was "
+            "provided.\n\nhint: To update the lockfile, run `uv lock`.\n",
+        ],
+    )
+    def test_other_setup_failures_are_not(self, tmp_path, stderr):
+        result = self._setup(RunPlan(versions=["3.16"], working_dir=tmp_path, setup=True), stderr)
+
+        assert result.setup_failed and not result.uv_outdated
+        assert result.error is not None and result.error.startswith("Setup failed: uv could not")
+
+    def test_a_suite_that_prints_the_hint_is_a_test_failure(self, tmp_path):
+        """Only setup is read: what a suite prints is its own."""
+        plan = RunPlan(versions=["3.16"], working_dir=tmp_path)
+
+        result = self._setup(plan, self.HINT)
+
+        assert not result.uv_outdated and not result.setup_failed
+
+
 class TestDefaultTimeout:
     """A hung suite stops well inside a CI job's limit (#219)."""
 

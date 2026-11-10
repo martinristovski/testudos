@@ -753,6 +753,36 @@ class TestCoverageThroughUv:
         assert "subprocess" in text
 
 
+class TestAPythonUvCannotDownload:
+    """uv's own wording is what marks a uv too old for the Python asked for.
+
+    Nothing is downloaded: uv refuses from the list of downloads it embeds.
+    """
+
+    @pytest.mark.parametrize("downloads", ["automatic", "never"])
+    def test_only_a_missing_download_is_marked(self, tmp_path, monkeypatch, downloads):
+        from testudos.executor import run_tests_sequential
+
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.11"\n'
+        )
+        # With downloads off, a newer uv would not help: no hint, not marked.
+        monkeypatch.setenv("UV_PYTHON_DOWNLOADS", downloads)
+
+        result = run_tests_sequential(
+            RunPlan(
+                versions=["3.99"],
+                working_dir=tmp_path,
+                setup=True,
+                setup_timeout=NETWORK_TIMEOUT,
+                timeout=NETWORK_TIMEOUT,
+            )
+        )["3.99"]
+
+        assert result.setup_failed, result.error
+        assert result.uv_outdated is (downloads == "automatic"), result.error
+
+
 class TestResolutionModes:
     """`lowest-direct` installs the declared floor, `highest` the newest (#303)."""
 

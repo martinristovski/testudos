@@ -247,6 +247,9 @@ def annotate_results(
         allowed = " (allowed)" if result.allowed_failure else ""
         reason = (result.error or "").strip().splitlines()
         first_line = reason[0] if reason else ""
+        if result.uv_outdated:
+            annotate(level, f"{label}: uv too old{allowed}", first_line)
+            continue
         if result.setup_failed:
             annotate(level, f"{label}: setup failed{allowed}", first_line or "uv could not set up")
             continue
@@ -569,6 +572,8 @@ def _status(result: TestResult) -> str:
         return "⏭️ skipped: fail-fast"
     if result.success:
         return "✅ passed"
+    if result.uv_outdated and not result.allowed_failure:
+        return "❌ setup failed: uv too old for this Python"
     if result.setup_failed and not result.allowed_failure:
         return "❌ setup failed"
     if result.skipped:

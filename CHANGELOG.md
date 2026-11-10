@@ -85,11 +85,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   date, and 0.13.0 is also the first uv that can download CPython 3.15.0,
   which the default matrix includes. Upgrade uv (`uv self update`), or move
   the version you pin in CI.
+- A version whose setup failed because the uv in use cannot download its
+  Python now exits 3, not 1, when nothing else failed. uv embeds its list of
+  Python downloads, so a uv released before a cycle cannot install it, and
+  when endoflife.date lists a new cycle each October a pinned uv failed that
+  version as though every project were broken. A real failure or a missed
+  deadline alongside it still exits 1. A retry with the same uv fails the same
+  way: move the uv pin when the matrix grows, or set
+  `TESTUDOS_PYTHON_VERSIONS` so the matrix grows only when you decide.
 
 ### Added
 - `"deadline_reached": true` on a version in the JSON results when the run's
   deadline cut it short: beside `"skipped": true` for one it kept from
   starting, alone for one it stopped.
+- `"uv_outdated": true` on a version in the JSON results when uv had no
+  download for its Python, beside `"setup_failed": true`. The message names the
+  uv version and says to upgrade it; the GitHub annotation, the step summary
+  and the results table say "uv too old".
 
 ### Changed
 - Releases are batched. A merged change no longer publishes a release on its

@@ -270,6 +270,11 @@ class TestResult:
             one it stopped, in setup or its tests, failed, as a timeout does.
             Either way it was not tested in the time the run had, so it fails
             the run unless it is allowed to fail.
+        uv_outdated: True when setup failed because the uv in use has no
+            download for the Python asked for: uv embeds its list of
+            downloads, so a cycle released after it is out of its reach. Also
+            ``setup_failed``; but upgrading uv fixes it, not the project, so
+            a run whose only failures are these exits 3, not 1.
     """
 
     # Not a test class, whatever pytest makes of the name. See TestStatus.
@@ -291,6 +296,7 @@ class TestResult:
     stray_processes: bool = False
     ran_online: bool = False
     deadline_reached: bool = False
+    uv_outdated: bool = False
 
     @property
     def no_verdict(self) -> bool:
@@ -524,6 +530,21 @@ def _test_result(
     )
 
 
+# What uv prints when the Python asked for is not among the downloads it was
+# built with, and it was allowed to download one. With downloads disabled,
+# --offline or only-system interpreters it prints no such hint: a newer uv
+# would not help those.
+_NO_DOWNLOAD_HINT = "uv embeds available Python downloads and may require an update"
+
+
+def _uv_lacks_download(stderr: str | None) -> bool:
+    """Whether uv said it failed because it has no download for the Python asked for.
+
+    Whitespace is normalised, so a hint wrapped across lines still matches.
+    """
+    return _NO_DOWNLOAD_HINT in " ".join((stderr or "").split())
+
+
 def _setup_failure(
     version: str, setup: _Outcome, timeout: float | None, *, deadline: bool = False
 ) -> TestResult | None:
@@ -532,8 +553,10 @@ def _setup_failure(
     A setup failure is uv failing to provide the interpreter or install the
     environment -- an unreachable index, a version uv cannot download, a
     dependency that will not resolve -- before any test ran. It is reported
-    as that, not as a test failure, and with what uv printed.
+    as that, not as a test failure, and with what uv printed. A Python newer
+    than the uv in use is marked ``uv_outdated``, with the upgrade it needs.
     """
+    outdated = False
     if setup.missing:
         reason = UV_MISSING_MESSAGE
     elif setup.timed_out and deadline:
@@ -542,6 +565,14 @@ def _setup_failure(
         reason = (
             f"Setup timed out after {format_seconds(timeout or 0)} seconds, downloading "
             f"Python {version} or installing the environment; no test ran"
+        )
+    elif setup.returncode != 0 and _uv_lacks_download(setup.stderr):
+        outdated = True
+        reason = (
+            f"Setup failed: uv {tools.uv_version() or '(version unknown)'} has no download "
+            f"for Python {version}: uv embeds the list of Pythons it can install, so one "
+            "released after it is out of its reach. Upgrade uv (`uv self update`, or move "
+            "the version you pin); no test ran"
         )
     elif setup.returncode != 0:
         reason = (
@@ -559,6 +590,7 @@ def _setup_failure(
         setup_duration=setup.duration,
         setup_failed=True,
         deadline_reached=setup.timed_out and deadline,
+        uv_outdated=outdated,
     )
 
 

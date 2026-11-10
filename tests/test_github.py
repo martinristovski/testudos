@@ -133,6 +133,27 @@ class TestResultAnnotations:
         ]
         assert github._current().errors_emitted == 1
 
+    def test_a_uv_too_old_for_a_version_says_so(self, capsys):
+        github.configure("github")
+
+        github.annotate_results(
+            {
+                "3.16": TestResult(
+                    "3.16",
+                    success=False,
+                    return_code=2,
+                    setup_failed=True,
+                    uv_outdated=True,
+                    error="Setup failed: uv 0.13.4 has no download for Python 3.16\nmore",
+                )
+            }
+        )
+
+        assert capsys.readouterr().out == (
+            "::error title=Python 3.16%3A uv too old::"
+            "Setup failed: uv 0.13.4 has no download for Python 3.16\n"
+        )
+
     def test_one_version_not_started(self, capsys):
         github.configure("github")
 
@@ -306,6 +327,36 @@ class TestStepSummary:
         assert "| 3.13 | ❌ failed (stopped at the deadline) | – |" in text
         assert "| 3.14 | ⚠️ failed, allowed (stopped at the deadline) | – |" in text
         assert "| 3.15 | ⚠️ not started, allowed (deadline passed) | – |" in text
+
+    def test_a_uv_too_old_is_told_from_a_setup_failure(self, tmp_path, monkeypatch):
+        summary = tmp_path / "summary.md"
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+        github.configure("github")
+
+        github.write_summary(
+            {
+                "pkg-a": {
+                    "3.13": TestResult("3.13", success=False, return_code=2, setup_failed=True),
+                    "3.16": TestResult(
+                        "3.16",
+                        success=False,
+                        return_code=2,
+                        setup_failed=True,
+                        uv_outdated=True,
+                        error="Setup failed: uv 0.13.4 has no download for Python 3.16\nmore",
+                    ),
+                }
+            },
+            single=False,
+            coverage={},
+            errors={},
+            version_source=None,
+            wall_clock_time=3.0,
+        )
+
+        text = summary.read_text()
+        assert "| pkg-a | 3.13 | ❌ setup failed | – |" in text
+        assert "| pkg-a | 3.16 | ❌ setup failed: uv too old for this Python | – |" in text
 
     def test_no_file_no_summary(self, tmp_path, monkeypatch):
         monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
