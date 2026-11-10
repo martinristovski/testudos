@@ -1467,6 +1467,17 @@ class TestExecutedVersions:
     def test_no_results_is_no_versions(self):
         assert executed_versions({}) == []
 
+    def test_a_uv_too_old_for_a_version_ran_nothing(self):
+        """uv refused it before it looked at the project: no coverage is due."""
+        results = {
+            "3.15": TestResult(version="3.15", success=False, return_code=2, setup_failed=True),
+            "3.16": TestResult(
+                "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+            ),
+        }
+
+        assert executed_versions(results) == ["3.15"]
+
 
 class TestOnlyASequentialRunChoosesToCapture:
     """A plan field that meant "maybe" on one path and nothing on two.
@@ -2055,6 +2066,24 @@ class TestUvOutdated:
         listed = [c for c in run.await_args_list if c.args[0][:3] == ["uv", "python", "list"]]
         assert len(listed) == 1
         assert threads and threading.main_thread() not in threads
+
+    def test_fail_fast_does_not_stop_at_it(self, tmp_path):
+        """The version after it still runs: a real failure there is the answer."""
+        plan = RunPlan(versions=["3.16", "3.11"], working_dir=tmp_path, setup=True, fail_fast=True)
+
+        with self._failing_setup("3.16"):
+            results = run_tests_sequential(plan)
+
+        assert results["3.16"].uv_outdated
+        assert not results["3.11"].skipped
+
+    def test_a_real_failure_still_stops_fail_fast(self, tmp_path):
+        plan = RunPlan(versions=["3.12", "3.11"], working_dir=tmp_path, setup=True, fail_fast=True)
+
+        with self._failing_setup("3.12", "error: No solution found\n"):
+            results = run_tests_sequential(plan)
+
+        assert results["3.11"].skipped
 
 
 class TestDefaultTimeout:

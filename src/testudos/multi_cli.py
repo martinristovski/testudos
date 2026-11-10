@@ -721,6 +721,10 @@ def _report_coverage(report: _Report) -> None:
         # A package that could not be planned never ran and has no data.
         if not settings.enabled or pkg_result.errored or report.interrupted:
             continue
+        versions = executed_versions(pkg_result.results)
+        # Nor does one whose every version needed a newer uv.
+        if not versions and any(r.uv_outdated for r in pkg_result.results.values()):
+            continue
         if not run.single and not run.stdout_json:
             print_info(f"\n[cyan]{escape(pkg_name)}:[/cyan]")
         problem = run_config_problem(pkg_result.package.path)
@@ -734,7 +738,7 @@ def _report_coverage(report: _Report) -> None:
         coverage_result = handle_coverage_reporting(
             pkg_result.package.path,
             # Only the versions that ran: a fail-fast skip measured nothing.
-            executed_versions(pkg_result.results),
+            versions,
             settings.report_formats,
             settings.fail_under,
             settings.combine,

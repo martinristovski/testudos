@@ -837,9 +837,15 @@ def executed_versions(results: dict[str, TestResult]) -> list[str]:
 
     Fail-fast records the versions it skipped rather than dropping them, so
     the results dict is not the same thing as the list of versions that ran.
-    Coverage reporting needs the latter: a skipped version measured nothing.
+    Coverage reporting needs the latter: a skipped version measured nothing,
+    and nor did one whose uv was too old to set it up (``uv_outdated``),
+    which uv refused before it looked at the project.
     """
-    return [version for version, result in results.items() if not result.skipped]
+    return [
+        version
+        for version, result in results.items()
+        if not result.skipped and not result.uv_outdated
+    ]
 
 
 def _notify(
@@ -940,8 +946,10 @@ async def run_tests_sequential_async(
         _notify(on_status_change, version, _completion_status(result), result)
 
         # Once the deadline has passed it is why the rest do not start, even
-        # after a failure: the next turn of the loop records them.
-        if plan.fail_fast and result.failed and not _past_deadline(plan):
+        # after a failure: the next turn of the loop records them. A uv too old
+        # for one version says nothing about the project, so it does not stop
+        # the versions after it from saying something.
+        if plan.fail_fast and result.failed and not result.uv_outdated and not _past_deadline(plan):
             _record_skipped(plan, plan.versions[index + 1 :], results, on_status_change)
             break
 
