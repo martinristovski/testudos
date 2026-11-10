@@ -150,9 +150,6 @@ _CYCLE_REQUEST = re.compile(r"(\d+)\.(\d+)")
 _PATCH_RELEASES = 40
 
 
-# Cached: every plan asks once per version for each command it renders, and
-# every member of a uv workspace asks with the same requires-python.
-@functools.cache
 def python_request(version: str, requires_python: str | None) -> str:
     """What ``--python`` asks uv for when testing ``version``.
 
@@ -171,6 +168,14 @@ def python_request(version: str, requires_python: str | None) -> str:
     Returns:
         The value for ``--python``
     """
+    return _python_request(version, requires_python)
+
+
+# Cached: every plan asks once per version for each command it renders, and
+# every member of a uv workspace asks with the same requires-python. Behind a
+# plain function, which keeps its argument types at the call sites.
+@functools.cache
+def _python_request(version: str, requires_python: str | None) -> str:
     match = _CYCLE_REQUEST.fullmatch(version)
     if not requires_python or match is None:
         return version
