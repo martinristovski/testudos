@@ -98,7 +98,6 @@ __all__ = [
     "list_coverage_data_files",
     "run_coverage_combine",
     # Executor
-    "CommandValidationError",
     "TestResult",
     "TestStatus",
     "check_uv_available",
@@ -108,6 +107,10 @@ __all__ = [
     "run_tests_parallel_async",
     "run_tests_sequential",
     "run_tests_sequential_async",
+    # Plan
+    "CommandValidationError",
+    "RunOptions",
+    "RunPlan",
     "validate_test_command",
     "validate_version",
     # Python Version
@@ -115,8 +118,6 @@ __all__ = [
     "PythonVersion",
     "version_sort_key",
     # Runner
-    "RunOptions",
-    "RunPlan",
     "TestRunner",
     # Versions
     "CacheConfig",

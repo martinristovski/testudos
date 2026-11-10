@@ -1415,7 +1415,7 @@ class TestConcurrencyHasAFloor:
         assert plan.max_concurrency == 1
 
     async def test_a_zero_ceiling_still_runs_the_tests(self, tmp_path):
-        """The regression: this used to hang instead of finishing."""
+        """A ceiling of zero admits one at a time, rather than none forever."""
         from testudos.config import TestudosConfig
         from testudos.plan import RunOptions
 
