@@ -1,11 +1,11 @@
 """The Markdown documentation renders, its CI examples fail when they should, and
 the code it names by module exists there."""
 
-import ast
 import re
 from pathlib import Path
 
 import pytest
+from conftest import defined_names
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src" / "testudos"
@@ -48,23 +48,6 @@ def test_no_example_hides_a_failing_command_in_echo():
 MODULE_REFERENCE = re.compile(r"`([a-z_]+)\.([A-Za-z_]\w*)(?:\(\))?`")
 
 
-def _defined(module: str) -> set[str]:
-    """The names a module binds at top level itself; a name it imports does not count."""
-    names: set[str] = set()
-    pending = list(ast.parse((SRC / f"{module}.py").read_text()).body)
-    while pending:
-        node = pending.pop()
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-            names.add(node.name)
-        elif isinstance(node, ast.Assign | ast.AnnAssign):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            names.update(n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name))
-        elif isinstance(node, ast.If | ast.Try):
-            pending += [*node.body, *node.orelse, *getattr(node, "finalbody", [])]
-            pending += [stmt for handler in getattr(node, "handlers", []) for stmt in handler.body]
-    return names
-
-
 @pytest.mark.parametrize(
     "document", [ROOT / "CLAUDE.md", ROOT / "docs" / "ARCHITECTURE.md"], ids=lambda p: p.name
 )
@@ -82,7 +65,7 @@ def test_every_module_reference_names_what_the_module_defines(document):
     stale = [
         f"{module}.{name}"
         for module, name in MODULE_REFERENCE.findall(text)
-        if module in modules and name != "py" and name not in _defined(module)
+        if module in modules and name != "py" and name not in defined_names(module)
     ]
 
     assert stale == []
