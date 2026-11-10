@@ -144,6 +144,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are best left uncached on GitHub-hosted runners, and which `cache-suffix` to
   give setup-uv's `cache-python` elsewhere; and that per-test annotations need
   a JUnit directory.
+- Internal: every module and test imports a name from the module that
+  defines it. `executor` no longer re-exports what moved to `plan`, `process`
+  and `cpus`, nor `runner` `RunOptions` and `RunPlan`; the Python API outside
+  `testudos/__init__.py`, which is unchanged, was never part of the stable
+  surface.
+- Internal: docs/ARCHITECTURE.md names the code as it is, its decision log
+  marks the decisions later rows replaced, and a test fails when it or
+  CLAUDE.md names a function a module does not define.
 
 ### Fixed
 - With `--coverage`, combining and reporting on the host now install coverage
@@ -203,6 +211,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   data it finds, so a CI job that combines the per-version jobs' data reports
   on the newest of them (uv downloads it if the runner lacks it); combining
   and reading the coverage configuration use testudos' own Python.
+- A version stopped by its timeout or the run's deadline no longer prints an
+  "_GatheringFuture exception was never retrieved" traceback, ending in
+  `CancelledError`, on stderr: the cancelled reads of uv's output are now
+  collected. It looked like a crash beside a timeout that had been handled.
+- When the project's own coverage configuration does not parse, the run now
+  warns that it measured without it (the project's plugins, `concurrency` and
+  other `[run]` settings), as documented. The rcfile said so in one wording and
+  the check looked for another, so the warning only appeared when the reader
+  itself could not run.
 
 ### Security
 - Credentials written into an index URL no longer reach the suite. After
