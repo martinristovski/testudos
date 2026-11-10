@@ -23,7 +23,9 @@ resolves to a group, so what it left would never be signalled.
 
 import asyncio
 import contextlib
+import gc
 import json
+import logging
 import os
 import signal
 import subprocess
@@ -968,3 +970,28 @@ class TestTheRunsDeadline:
         assert len(stopped) == 1 and len(skipped) == 2
         assert all(r.deadline_reached for r in results.values())
         assert_tree_is_dead(marker)
+
+
+class TestATimeoutLeavesNoUnreadOutcome:
+    """Stopping a version's reads must not leave asyncio reporting their outcome.
+
+    Unread, a cancelled read's CancelledError surfaces on stderr as an
+    "exception was never retrieved" traceback once the future is collected.
+    """
+
+    @pytest.mark.parametrize("capture", [True, False], ids=["captured", "streamed"])
+    def test_nothing_is_reported(
+        self,
+        tmp_path: Path,
+        stub_uv: StubFactory,
+        caplog: pytest.LogCaptureFixture,
+        capture: bool,
+    ):
+        stub_uv(TestTimeoutKeepsWhatWasPrinted.PRINTS_THEN_HANGS)
+
+        with caplog.at_level(logging.ERROR, logger="asyncio"):
+            result = run_single_test(plan_for(tmp_path), "3.12", capture_output=capture)
+            gc.collect()
+
+        assert_timed_out(result)
+        assert "never retrieved" not in caplog.text

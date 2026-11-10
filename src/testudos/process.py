@@ -15,6 +15,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from testudos.tools import (
     START_NEW_SESSION,
@@ -313,8 +314,16 @@ async def _communicate_into(
             return True, exited_at
     finally:
         # A cancelled read leaves what it had already taken in the buffers,
-        # and the timeout path drains the rest itself.
+        # and the timeout path drains the rest itself. Its outcome is read
+        # once it settles, or asyncio reports it on stderr as never retrieved.
         reading.cancel()
+        reading.add_done_callback(_read_outcome)
+
+
+def _read_outcome(future: asyncio.Future[Any]) -> None:
+    """Mark a settled future's exception as seen; the caller has finished with it."""
+    if not future.cancelled():
+        future.exception()
 
 
 async def _run_process_async(
