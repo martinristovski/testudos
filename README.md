@@ -637,7 +637,7 @@ test:
     - uses: actions/checkout@<sha>
       with: { persist-credentials: false }   # keep the token out of .git/config
     - uses: astral-sh/setup-uv@<sha>
-      with: { version: "<uv-version>", enable-cache: true }
+      with: { version: "<uv-version>", enable-cache: true, cache-python: true }
     - run: >-
         uvx --exclude-newer <upload-time> testudos@<version>
         run --parallel --no-fail-fast --strict-versions
@@ -692,10 +692,11 @@ test:
     - uses: actions/checkout@<sha>
       with: { persist-credentials: false }
     - uses: astral-sh/setup-uv@<sha>
-      with: { version: "<uv-version>", enable-cache: true }
-    - run: >-
+      with: { version: "<uv-version>", enable-cache: true, cache-python: true }
+    - env: { MATRIX_PATH: "${{ matrix.path }}", MATRIX_PYTHON: "${{ matrix.python }}" }
+      run: >-
         uvx --exclude-newer <upload-time> testudos@<version>
-        run ${{ matrix.path }} --python ${{ matrix.python }} --locked
+        run "$MATRIX_PATH" --python "$MATRIX_PYTHON" --locked
         --junit-xml .testudos/junit
     - uses: actions/upload-artifact@<sha>
       if: always()
@@ -709,7 +710,15 @@ A test suite is code, and on a pull request it is the pull request's code: run
 it with `permissions: { contents: read }` and `persist-credentials: false`, so
 it can read neither a write token nor the one `actions/checkout` would leave in
 `.git/config`, and never under `pull_request_target`, which runs with the base
-repository's secrets.
+repository's secrets. The matrix's paths come from the repository's tree --
+the pull request's, on a pull request -- so the test step passes them to its
+script through `env:` rather than writing `${{ matrix.path }}` into `run:`,
+where a shell would read them as code; workflow linters such as zizmor flag
+the inline form as template injection.
+
+`cache-python: true` keeps uv's managed interpreters between jobs: they live
+in uv's Python directory (`UV_PYTHON_INSTALL_DIR`), not in its cache, so
+`enable-cache` alone downloads every interpreter again in every job.
 
 `testudos run --matrix package-version` (or `package`: one entry per package,
 with `python: all`) prints `{"include": [{"package", "path", "python", "id",
@@ -821,6 +830,10 @@ Whatever the CI system:
 - `--strict-versions`, or a central `TESTUDOS_PYTHON_VERSIONS`, so the matrix
   is never the bundled guess.
 - `UV_PYTHON_PREFERENCE=only-managed` for the same interpreter everywhere.
+  uv downloads its managed CPython builds from GitHub's release assets
+  (python-build-standalone); where a firewall blocks them, point
+  `UV_PYTHON_INSTALL_MIRROR` at a mirror of those releases, or every version's
+  setup fails.
 - The default 30-minute timeout, or a `--timeout` sized for your suite; the
   setup phase keeps interpreter downloads out of it.
 - `--format json --output results.json` for a machine-readable record next to
@@ -830,7 +843,10 @@ Whatever the CI system:
   `testudos --version` prints both for a log.
 
 On GitHub Actions (`GITHUB_ACTIONS=true`, which the runner sets) testudos also
-writes what GitHub reads from a job:
+writes what GitHub reads from a job. The per-test annotations and the grid of
+failing tests are read from JUnit reports, so they need `--junit-xml` (or
+`TESTUDOS_JUNIT_XML`), as in the examples above; without it, each failing
+version gets one annotation for the whole version. It writes:
 
 - each version's output inside a `::group::`, so the log folds to one line
   per version, and inside a `::stop-commands::` block with a random token, so
