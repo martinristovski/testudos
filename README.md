@@ -637,7 +637,7 @@ test:
     - uses: actions/checkout@<sha>
       with: { persist-credentials: false }   # keep the token out of .git/config
     - uses: astral-sh/setup-uv@<sha>
-      with: { version: "<uv-version>", enable-cache: true, cache-python: true }
+      with: { version: "<uv-version>", enable-cache: true }
     - run: >-
         uvx --exclude-newer <upload-time> testudos@<version>
         run --parallel --no-fail-fast --strict-versions
@@ -692,7 +692,7 @@ test:
     - uses: actions/checkout@<sha>
       with: { persist-credentials: false }
     - uses: astral-sh/setup-uv@<sha>
-      with: { version: "<uv-version>", enable-cache: true, cache-python: true }
+      with: { version: "<uv-version>", enable-cache: true }
     - env: { MATRIX_PATH: "${{ matrix.path }}", MATRIX_PYTHON: "${{ matrix.python }}" }
       # A --matrix package entry has `python: all`, which --python refuses: that
       # job resolves the versions itself, with the plan's --strict-versions.
@@ -719,9 +719,18 @@ script through `env:` rather than writing `${{ matrix.path }}` into `run:`,
 where a shell would read them as code; workflow linters such as zizmor flag
 the inline form as template injection.
 
-`cache-python: true` keeps uv's managed interpreters between jobs: they live
-in uv's Python directory (`UV_PYTHON_INSTALL_DIR`), not in its cache, so
-`enable-cache` alone downloads every interpreter again in every job.
+`enable-cache` keeps uv's cache between jobs, but not its interpreters, which
+live in uv's Python directory (`UV_PYTHON_INSTALL_DIR`): each job downloads the
+ones it tests. On GitHub-hosted runners leave it so: downloading them there is
+typically faster than restoring them from the Actions cache, which is why
+setup-uv leaves them out by default. Where downloads are slow or go through a
+mirror -- a self-hosted runner that starts empty, a firewall -- add
+`cache-python: true`, with a `cache-suffix` naming the uv version and, in the
+fan-out, the job's Python: `"<uv-version>-${{ matrix.python }}"`. setup-uv
+saves an entry only when its key missed, and the key names neither (the Python
+in it is not the job's): without the Python, every job in the fan-out shares
+one entry, holding one job's interpreter; without the uv version, a new pin
+keeps restoring what the old one downloaded.
 
 `testudos run --matrix package-version` (or `package`: one entry per package,
 with `python: all` and its versions in `versions`) prints `{"include":
