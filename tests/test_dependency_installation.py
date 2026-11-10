@@ -42,6 +42,17 @@ NEW_SYNTAX = {
 }
 
 
+def test_the_preflight_reads_the_real_uv():
+    """The suite's stub steps aside here, where the real uv runs."""
+    from testudos import tools
+
+    real = subprocess.run(
+        ["uv", "--version"], capture_output=True, text=True, timeout=NETWORK_TIMEOUT, check=True
+    )
+
+    assert tools.uv_version_output() == real.stdout
+
+
 @pytest.fixture
 def package_with_dependencies(tmp_path):
     """Create a sample Python package with real dependencies.

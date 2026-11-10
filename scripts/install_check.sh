@@ -30,8 +30,12 @@ uv tool install --python "$python" --resolution "$resolution" \
 # What was resolved, for the log: the point of this check.
 uv pip list --python "$(uv tool dir)/testudos/bin/python"
 
-cd "$root/.github/smoke-project"
-rm -rf .testudos results.json uv.lock
+# A copy, so the lock, coverage data and results a leg writes leave the
+# checkout as it was, and the next leg starts without them.
+smoke=$(mktemp -d)
+trap 'rm -rf "$smoke"' EXIT
+cp -R "$root/.github/smoke-project/." "$smoke"
+cd "$smoke"
 testudos --help > /dev/null
 testudos versions --format json --offline
 testudos run --python 3.12 --dry-run

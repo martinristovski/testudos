@@ -211,12 +211,17 @@ STUB_UV_VERSION = "0.13.4"
 
 
 @pytest.fixture(autouse=True)
-def stub_uv_version(monkeypatch: pytest.MonkeyPatch) -> None:
+def stub_uv_version(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """Answer `uv --version` with a fixed version rather than running it.
 
     The pre-flight check and every document read it, and many tests patch
     subprocess.Popen while they build one; a real call there would talk to
     the mock. It is cached per process, so a stub also keeps one test's uv
     from becoming the next one's.
+
+    The ``network`` suite steps aside: it runs the real uv, so the pre-flight
+    check judges the real uv's version.
     """
+    if request.node.get_closest_marker("network"):
+        return
     monkeypatch.setattr(tools, "uv_version_output", lambda: f"uv {STUB_UV_VERSION}\n")
