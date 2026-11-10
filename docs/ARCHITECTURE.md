@@ -382,7 +382,7 @@ measures subprocesses with `[run] patch = ["subprocess"]`, which is only a
 config-file setting, and `--rcfile` replaces the project's configuration rather
 than adding to it. So `coverage.write_run_config_async()` reads the project's config
 with coverage's own reader -- the same files, in the same order -- by running
-`testudos/_rcfile.py` under `uv run --with coverage==V python -I`, and writes
+`testudos/_rcfile.py` under `uv run --no-project --with coverage==V python -I`, and writes
 it to `.testudos/coverage/coveragerc` with `patch` extended, once per run; the
 command passes `--rcfile` to it, and coverage hands the merged configuration,
 CLI options included, to every subprocess. A config that will not read, or a
