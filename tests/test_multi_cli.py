@@ -1245,11 +1245,10 @@ class TestWorkspaceDryRunReportsTheRealCeiling:
 class TestAnUnplannablePackageGetsNoCoverageReport:
     """One failure per package, not two.
 
-    Regression: with --coverage, a package recorded as unplannable still
-    went through `handle_coverage_reporting(pkg_path, [], ...)` with an
-    empty version list. That printed "No coverage data files found" and set
-    `coverage_failed`, producing a second, misleading failure for a package
-    that never ran and whose real reason is already recorded.
+    A package that could not be planned never ran, so it has no coverage
+    data. Reporting on it would print "No coverage data files found" and fail
+    the run's coverage: a second, misleading failure beside the reason
+    already recorded.
     """
 
     @staticmethod
