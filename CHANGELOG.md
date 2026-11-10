@@ -78,8 +78,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     nothing to measure: coverage measures by its own default instead.
   - The `coverage run` command shows no `--source`: what to measure is in
     `.testudos/coverage/coveragerc`, which the command names.
-- testudos needs uv 0.13.0 or newer (was 0.4.27); an older uv stops the run
-  with exit 3 and says so. Before 0.13.0, the flag that exempts coverage from
+- testudos needs uv 0.13.0 or newer (was 0.4.27); an older uv stops a run,
+  `testudos coverage combine` and `testudos coverage report` with exit 3 and
+  says so. Before 0.13.0, the flag that exempts coverage from
   `exclude-newer` (below) made `uv run --locked` call any `uv.lock` out of
   date, and 0.13.0 is also the first uv that can download CPython 3.15.0,
   which the default matrix includes. Upgrade uv (`uv self update`), or move

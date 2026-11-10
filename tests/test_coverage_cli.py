@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from typer.testing import CliRunner
 
+from testudos import tools
 from testudos.cli import app
 from testudos.config import TestudosConfig
 from testudos.coverage import COVERAGE_DIR, CoverageResult, CoverageSummary, ensure_coverage_dir
@@ -89,6 +90,43 @@ class TestCoverageCombineCommand:
 
         assert result.exit_code == 1
         assert "disk full" in strip_ansi(result.stderr)
+
+
+class TestTheSubcommandsCheckUv:
+    """combine and report install coverage through uv, with a flag an older uv rejects."""
+
+    @pytest.mark.parametrize("command", ["combine", "report"])
+    @pytest.mark.parametrize(
+        ("printed", "exit_code", "said"),
+        [
+            ("uv 0.12.4\n", 3, "uv 0.12.4 is too old: testudos needs 0.13.0 or later"),
+            ("uv-wrapper (dev)\n", 0, "Could not tell uv's version"),
+        ],
+        ids=["too-old", "unreadable"],
+    )
+    def test_as_run_does(self, tmp_path, monkeypatch, command, printed, exit_code, said):
+        make_data_files(tmp_path, "3.11")
+        monkeypatch.setattr(tools, "uv_version_output", lambda: printed)
+        done = CoverageResult(success=True, data_file=tmp_path / COVERAGE_DIR / ".coverage.3.11")
+
+        with (
+            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
+            patch(
+                "testudos.coverage_cli.run_coverage_combine",
+                new_callable=AsyncMock,
+                return_value=done,
+            ) as combine,
+            patch(
+                "testudos.coverage_cli.generate_coverage_report",
+                new_callable=AsyncMock,
+                return_value=done,
+            ) as report,
+        ):
+            result = runner.invoke(app, ["coverage", command, str(tmp_path)])
+
+        assert result.exit_code == exit_code, result.output
+        assert said in " ".join(strip_ansi(result.stderr).split())
+        assert (combine.called or report.called) is (exit_code == 0)
 
 
 class TestCoverageReportCommand:

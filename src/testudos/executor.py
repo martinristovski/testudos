@@ -359,9 +359,12 @@ MIN_UV_VERSION = Version("0.13.0")
 def uv_version_problem() -> tuple[str, bool] | None:
     """Why the uv on PATH will not do, if it will not.
 
-    An older uv rejects flags testudos passes, so every version would fail
-    its setup with a usage error -- reported as the project's failure rather
-    than as the upgrade it needs.
+    Below :data:`MIN_UV_VERSION`, uv mishandles ``--exclude-newer-package``,
+    which every command installing coverage passes -- rejecting it, or
+    calling any ``uv.lock`` out of date under ``--locked`` -- and cannot
+    download CPython 3.15. Versions would fail their setup, and the host its
+    coverage combine and report, as if the project were at fault rather
+    than uv.
 
     Returns:
         None when uv is new enough; otherwise the message, and whether it is
