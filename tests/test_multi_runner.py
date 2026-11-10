@@ -621,12 +621,17 @@ class TestWorkspaceVersionPolicy:
 class TestPlanningAWorkspaceReadsEachFileABoundedNumberOfTimes:
     """Every member inherits the root's settings and joins every member's
     requires-python, so reading the workspace for each member would parse
-    N * N files to plan N packages."""
+    N * N files to plan N packages, or stat them."""
 
     @staticmethod
-    def _most_parses_of_one_file(root: Path, count: int) -> int:
+    def _most_reads_of_one_file(root: Path, count: int) -> tuple[int, int]:
+        """The most times planning every package parses one file, and the
+        most times the plans read one member's through read_toml(): each plan
+        reads the root's, looking for the workspace."""
         import tomllib
         from collections import Counter
+
+        from testudos.config import read_toml
 
         root.mkdir()
         root.joinpath("pyproject.toml").write_text(
@@ -641,20 +646,26 @@ class TestPlanningAWorkspaceReadsEachFileABoundedNumberOfTimes:
             )
             members.append(member)
 
-        with patch("tomllib.load", wraps=tomllib.load) as load:
+        with (
+            patch("tomllib.load", wraps=tomllib.load) as load,
+            patch("testudos.plan.read_toml", wraps=read_toml) as read,
+        ):
             runner = MultiPackageRunner(
                 config=WorkspaceConfig.from_paths(members), explicit_versions=["3.12"]
             )
-            for pkg in runner.packages:
-                package_runner = runner.get_package_runner(pkg.display_name)
-                assert package_runner is not None
-                package_runner.plan(RunOptions())
+            for _ in range(2):  # the CLI's planning pass, then the run's
+                for pkg in runner.packages:
+                    package_runner = runner.get_package_runner(pkg.display_name)
+                    assert package_runner is not None
+                    package_runner.plan(RunOptions())
 
-        return max(Counter(c.args[0].name for c in load.call_args_list).values())
+        parses = Counter(c.args[0].name for c in load.call_args_list)
+        reads = Counter(c.args[0] for c in read.call_args_list)
+        return max(parses.values()), max(reads[m.resolve() / "pyproject.toml"] for m in members)
 
     def test_it_does_not_grow_with_the_workspace(self, tmp_path: Path) -> None:
-        small = self._most_parses_of_one_file(tmp_path / "small", 3)
-        large = self._most_parses_of_one_file(tmp_path / "large", 12)
+        small = self._most_reads_of_one_file(tmp_path / "small", 3)
+        large = self._most_reads_of_one_file(tmp_path / "large", 12)
 
         assert large == small
 

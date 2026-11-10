@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from testudos import executor as testudos_executor
-from testudos.config import TestudosConfig
+from testudos.config import TestudosConfig, read_toml
 from testudos.coverage import (
     ensure_coverage_dir,
     get_combined_coverage_path,
@@ -39,7 +39,7 @@ from testudos.executor import (
     validate_test_command,
     validate_test_dependency,
 )
-from testudos.plan import python_request
+from testudos.plan import UvWorkspaces, python_request
 from testudos.runner import RunOptions, RunPlan
 
 
@@ -2169,10 +2169,10 @@ class TestTheLockIsReadOncePerVersion:
         assert locked_names(tmp_path) == frozenset()
 
 
-class TestAUvWorkspaceIsReadOncePerVersion:
-    """Every member's plan joins the whole workspace's requires-python, so the
-    members are globbed and read once for all of them, and again when the
-    root's pyproject.toml changes."""
+class TestAUvWorkspaceIsWorkedOutOncePerRun:
+    """Every member's plan joins the whole workspace's requires-python. Plans
+    that share a UvWorkspaces glob and read the members once for all of them;
+    a plan on its own reads the workspace as it is now."""
 
     @staticmethod
     def _workspace(root, count):
@@ -2189,34 +2189,48 @@ class TestAUvWorkspaceIsReadOncePerVersion:
             members.append(member)
         return members
 
-    def test_planning_every_member_parses_each_pyproject_once(self, tmp_path):
-        import tomllib
+    @staticmethod
+    def _plan(member, uv_workspaces=None):
+        return RunPlan.from_options(
+            ["3.12"], member, TestudosConfig(), RunOptions(), uv_workspaces=uv_workspaces
+        )
+
+    def test_shared_plans_read_each_member_once(self, tmp_path):
         from collections import Counter
 
         members = self._workspace(tmp_path, 30)
+        shared = UvWorkspaces()
 
-        with patch("testudos.config.tomllib.load", wraps=tomllib.load) as load:
-            plans = [
-                RunPlan.from_options(["3.12"], member, TestudosConfig(), RunOptions())
-                for member in members
-            ]
+        with patch("testudos.plan.read_toml", wraps=read_toml) as read:
+            plans = [self._plan(member, shared) for member in members]
 
-        parsed = Counter(Path(c.args[0].name).resolve() for c in load.call_args_list)
-        expected = [tmp_path, *members]
-        assert parsed == {(d / "pyproject.toml").resolve(): 1 for d in expected}
+        # Once as its own plan looks for the workspace root, and once as the
+        # workspace is worked out: not once more per sibling's plan.
+        reads = Counter(c.args[0] for c in read.call_args_list)
+        assert {reads[m.resolve() / "pyproject.toml"] for m in members} == {2}
         assert {plan.requires_python for plan in plans} == {">=3.11,>=3.12,>=3.13"}
 
-    def test_a_changed_root_is_read_again(self, tmp_path):
-        members = self._workspace(tmp_path, 3)
-        first = RunPlan.from_options(["3.12"], members[0], TestudosConfig(), RunOptions())
+    def test_a_plan_on_its_own_sees_the_workspace_as_it_is(self, tmp_path):
+        """A long-lived caller plans again after a sibling changes."""
+        a, b = self._workspace(tmp_path, 2)
+        assert "--python=3.12" in self._plan(a).command_for("3.12")
+
+        b.joinpath("pyproject.toml").write_text(
+            '[project]\nname = "p1"\nrequires-python = ">=3.12.4"\n'
+        )
+        assert self._plan(a).requires_python == ">=3.11,>=3.12.4"
+
+        added = tmp_path / "packages" / "p2"
+        added.mkdir()
+        added.joinpath("pyproject.toml").write_text(
+            '[project]\nname = "p2"\nrequires-python = ">=3.12.6"\n'
+        )
+        assert self._plan(a).requires_python == ">=3.11,>=3.12.4,>=3.12.6"
 
         tmp_path.joinpath("pyproject.toml").write_text(
-            '[tool.uv.workspace]\nmembers = ["packages/*"]\nexclude = ["packages/p2"]\n'
+            '[tool.uv.workspace]\nmembers = ["packages/*"]\nexclude = ["packages/p1"]\n'
         )
-        second = RunPlan.from_options(["3.12"], members[0], TestudosConfig(), RunOptions())
-
-        assert first.requires_python == ">=3.11,>=3.12,>=3.13"
-        assert second.requires_python == ">=3.11,>=3.12"
+        assert self._plan(a).requires_python == ">=3.11,>=3.12.6"
 
 
 class TestCredentialsAreNeverRendered:

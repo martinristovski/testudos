@@ -190,16 +190,14 @@ def local_coverage(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
 
 def _clear_file_caches() -> None:
     plan._LOCK_NAMES.clear()
-    plan._UV_WORKSPACES.clear()
     testudos_config._TOML.clear()
 
 
 @pytest.fixture(autouse=True)
 def fresh_file_caches() -> Iterator[None]:
-    """Each test reads lockfiles, pyproject.toml files and uv workspaces
-    afresh: the caches are per process, and a test that rewrites a file
-    within one mtime tick at the same size, or adds a workspace member,
-    would otherwise see the last test's answer."""
+    """Each test reads lockfiles and pyproject.toml files afresh: the caches
+    are per process, and a test that rewrites a file within one mtime tick
+    at the same size would otherwise see the last test's answer."""
     _clear_file_caches()
     yield
     _clear_file_caches()

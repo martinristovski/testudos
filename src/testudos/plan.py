@@ -218,31 +218,6 @@ def _glob_dirs(root: Path, patterns: object) -> set[Path]:
     return found
 
 
-@dataclass(frozen=True, eq=False)
-class _UvWorkspace:
-    """A uv workspace's members, and the ``requires-python`` they join to.
-
-    Attributes:
-        root_pyproject: The root's pyproject.toml, as :func:`read_toml`
-            returned it when this was computed
-        members: The members' directories, the root's included
-        requires_python: Every member's ``requires-python``, joined
-    """
-
-    root_pyproject: Mapping[str, object]
-    members: frozenset[Path]
-    requires_python: str | None
-
-
-# Each uv workspace, by root. Every member's plan asks for its workspace, and
-# working one out globs the members and reads each one's pyproject.toml, so
-# planning N members would read N * N files. read_toml() returns a new table
-# when the root's pyproject.toml changes, and that recomputes the entry; a
-# member added, removed or edited with the root left alone is seen by the next
-# process.
-_UV_WORKSPACES: dict[Path, _UvWorkspace] = {}
-
-
 def _joined_requires_python(directories: list[Path]) -> str | None:
     """The projects' ``requires-python``, joined with commas, which intersects them.
 
@@ -252,36 +227,54 @@ def _joined_requires_python(directories: list[Path]) -> str | None:
     return ",".join(dict.fromkeys(spec for spec in found if spec)) or None
 
 
-def _uv_workspace_of(working_dir: Path) -> _UvWorkspace | None:
-    """The uv workspace a project belongs to, or None for one in no uv workspace.
+class UvWorkspaces:
+    """The uv workspaces a set of plans belongs to, each worked out once.
 
-    The nearest directory at or above the project whose pyproject.toml has
-    ``[tool.uv.workspace]``, when the project is that root or one of its
-    members.
+    Every member's plan joins the whole workspace's ``requires-python``, and
+    working that out globs the members and reads each one's pyproject.toml,
+    so planning N members one at a time would read N * N files. A
+    ``MultiPackageRunner`` shares one of these between its packages' plans,
+    for as long as it holds their configuration.
     """
-    working_dir = working_dir.resolve()
-    for root in (working_dir, *working_dir.parents):
-        pyproject = read_toml(root / "pyproject.toml")
-        table = _uv_workspace(pyproject)
-        if table is None:
-            continue
-        workspace = _UV_WORKSPACES.get(root)
-        if workspace is None or workspace.root_pyproject is not pyproject:
-            members = {
-                d
-                for d in _glob_dirs(root, table.get("members"))
-                if (d / "pyproject.toml").is_file()
-            }
-            members = (members - _glob_dirs(root, table.get("exclude"))) | {root}
-            workspace = _UvWorkspace(
-                pyproject, frozenset(members), _joined_requires_python(sorted(members))
-            )
-            _UV_WORKSPACES[root] = workspace
-        return workspace if working_dir in workspace.members else None
-    return None
+
+    def __init__(self) -> None:
+        # Each uv workspace's root, with its members' directories (the root's
+        # included) and the requires-python they join to.
+        self._found: dict[Path, tuple[frozenset[Path], str | None]] = {}
+
+    def requires_python(self, working_dir: Path) -> str | None:
+        """See :func:`project_requires_python`.
+
+        The project's uv workspace is the nearest directory at or above it
+        whose pyproject.toml has ``[tool.uv.workspace]``, when the project is
+        that root or one of its members.
+        """
+        working_dir = working_dir.resolve()
+        for root in (working_dir, *working_dir.parents):
+            workspace = _uv_workspace(read_toml(root / "pyproject.toml"))
+            if workspace is None:
+                continue
+            if root not in self._found:
+                members = {
+                    d
+                    for d in _glob_dirs(root, workspace.get("members"))
+                    if (d / "pyproject.toml").is_file()
+                }
+                members = (members - _glob_dirs(root, workspace.get("exclude"))) | {root}
+                self._found[root] = (
+                    frozenset(members),
+                    _joined_requires_python(sorted(members)),
+                )
+            members_of_root, joined = self._found[root]
+            if working_dir in members_of_root:
+                return joined
+            break
+        return _joined_requires_python([working_dir])
 
 
-def project_requires_python(working_dir: Path) -> str | None:
+def project_requires_python(
+    working_dir: Path, *, uv_workspaces: UvWorkspaces | None = None
+) -> str | None:
     """The ``requires-python`` uv holds the project's interpreter to, or None.
 
     The project's own -- and in a uv workspace, every member's, since uv
@@ -292,11 +285,15 @@ def project_requires_python(working_dir: Path) -> str | None:
     does not need it.
 
     Never raises.
+
+    Args:
+        working_dir: The project's directory
+        uv_workspaces: Workspaces already worked out, to share with other
+            plans; without them, the project's workspace is read afresh
     """
-    workspace = _uv_workspace_of(working_dir)
-    if workspace is None:
-        return _joined_requires_python([working_dir])
-    return workspace.requires_python
+    if uv_workspaces is None:
+        uv_workspaces = UvWorkspaces()
+    return uv_workspaces.requires_python(working_dir)
 
 
 def validate_test_command(command: str) -> list[str]:
@@ -958,10 +955,14 @@ class RunPlan:
         options: RunOptions,
         package: str | None = None,
         prerelease_cycles: frozenset[str] = frozenset(),
+        *,
+        uv_workspaces: UvWorkspaces | None = None,
     ) -> RunPlan:
         """Resolve CLI options against project configuration into a plan.
 
         CLI options win where they were given; the config supplies the rest.
+        ``uv_workspaces`` shares the uv workspaces' ``requires-python`` between
+        the plans of one run (:func:`project_requires_python`).
 
         Every list is copied on the way in, so the plan never shares mutable
         state with the ``TestudosConfig`` it came from -- a workspace holds
@@ -1021,7 +1022,7 @@ class RunPlan:
                 prerelease_cycles,
             ),
             deadline_at=options.deadline_at,
-            requires_python=project_requires_python(working_dir),
+            requires_python=project_requires_python(working_dir, uv_workspaces=uv_workspaces),
         )
         if resolve_flag(options.require_pinned, config.require_pinned):
             unpinned = plan.unpinned_dependencies

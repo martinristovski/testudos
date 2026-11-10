@@ -20,6 +20,7 @@ from testudos.executor import (
     resolve_max_concurrency,
     resolve_timeout,
 )
+from testudos.plan import UvWorkspaces
 from testudos.runner import RunOptions, TestRunner
 from testudos.versions import (
     VersionResolution,
@@ -154,6 +155,9 @@ class MultiPackageRunner:
         self._strict_versions = strict_versions
         self._contexts: dict[str, PackageRunContext] = {}
         self._initialized = False
+        # Every member of a uv workspace plans against all of its members'
+        # requires-python, worked out once for all of them.
+        self._uv_workspaces = UvWorkspaces()
 
     def _ensure_initialized(self) -> None:
         """Lazily create a TestRunner for each package.
@@ -192,6 +196,7 @@ class MultiPackageRunner:
                     offline=self._offline,
                     strict_versions=self._strict_versions,
                     package_name=self.junit_package(pkg.display_name),
+                    uv_workspaces=self._uv_workspaces,
                 )
             except Exception as e:  # noqa: BLE001 - recorded, not swallowed
                 self._contexts[pkg.display_name] = PackageRunContext(
