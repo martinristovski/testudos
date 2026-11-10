@@ -484,7 +484,7 @@ class TestCoverageThroughUv:
         assert f"version {coverage_version()}" in result.stdout
 
     @pytest.mark.parametrize("member", [False, True], ids=["project", "workspace-member"])
-    def test_the_host_command_uses_the_projects_index(self, tmp_path, member):
+    def test_the_host_command_uses_the_projects_index(self, tmp_path, monkeypatch, member):
         """uv's tool commands ignore [[tool.uv.index]]; the environment builds do not.
 
         A dead default index makes the command fail naming that index, so it
@@ -502,10 +502,24 @@ class TestCoverageThroughUv:
         (tmp_path / "member" / "pyproject.toml").write_text(
             '[project]\nname = "member"\nversion = "0"\n'
         )
-        # Nothing from outside may name an index of its own, and an empty cache
-        # means coverage has to be resolved; no retries, since nothing listens.
-        env = {k: v for k, v in os.environ.items() if not k.startswith("UV_")}
-        env |= {"UV_CACHE_DIR": str(tmp_path / "uv-cache"), "UV_HTTP_RETRIES": "0"}
+        # Resolution has to reach the index. Nothing from outside may name an
+        # index or turn the network off: not uv's variables, nor a user or XDG
+        # system uv.toml (UV_NO_CONFIG would drop the project's too). The
+        # cache is empty, and uv skips resolving when the base environment --
+        # an active one, or the interpreter's -- satisfies --with, so the pin
+        # is a coverage that was never released. No retries: nothing listens.
+        monkeypatch.setenv("TESTUDOS_COVERAGE_VERSION", "0.0.0")
+        no_config = tmp_path / "no-config"
+        no_config.mkdir()
+        env = {
+            k: v for k, v in os.environ.items() if not k.startswith("UV_") and k != "VIRTUAL_ENV"
+        }
+        env |= {
+            "UV_CACHE_DIR": str(tmp_path / "uv-cache"),
+            "UV_HTTP_RETRIES": "0",
+            "XDG_CONFIG_HOME": str(no_config),
+            "XDG_CONFIG_DIRS": str(no_config),
+        }
 
         result = subprocess.run(
             [*coverage_command(), "--version"],
