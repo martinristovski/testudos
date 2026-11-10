@@ -44,15 +44,19 @@ pip install testudos
 Coverage needs nothing extra. testudos runs coverage through uv -- in each
 test environment, and on your machine to combine and report the data -- at one
 version for both, so the data files always read. It is pinned with testudos
-(currently 7.17.0); `TESTUDOS_COVERAGE_VERSION` picks another. The `coverage`
-extra still installs, and does nothing.
+(currently 7.17.0); `TESTUDOS_COVERAGE_VERSION` picks another. Your uv
+`exclude-newer` cutoff does not apply to that one exact pin, so a cutoff older
+than its release still lets coverage install, and on your machine it runs on
+testudos' own Python rather than the one your project's `.python-version`
+names. The `coverage` extra still installs, and does nothing.
 
 ### Requirements
 
 - Python 3.11 or newer
-- [uv](https://docs.astral.sh/uv/) 0.4.27 or newer (the first with `uv run --group`).
-  An older uv stops the run with exit 3 and says so, rather than failing every
-  version's setup.
+- [uv](https://docs.astral.sh/uv/) 0.13.0 or newer: the first whose `uv run
+  --locked` accepts the flags a coverage run passes, and the first that can
+  download CPython 3.15.0. An older uv stops the run with exit 3 and says so,
+  rather than failing every version's setup.
 - Linux or macOS. On other platforms testudos runs, but a timeout or an
   interrupt stops `uv` and can leave the test process it started running, and
   testudos warns about this when a run starts.
@@ -903,7 +907,7 @@ every package, with a warning saying why, rather than failing the run.
 | 0 | Every version passed, and coverage met its threshold |
 | 1 | Tests failed, an environment could not be set up (a stale lock under `--locked`, requirements that do not resolve, a build that fails), `--deadline` passed before every version had run, or coverage missed `--coverage-fail-under` |
 | 2 | Interrupted: Ctrl-C, `SIGTERM` or `SIGHUP` |
-| 3 | testudos could not run: uv missing or older than 0.4.27, no version data under `--strict-versions`, an unwritable `--output`, or testudos itself crashed |
+| 3 | testudos could not run: uv missing or older than 0.13.0, no version data under `--strict-versions`, an unwritable `--output`, or testudos itself crashed |
 | 4 | The command line or a configuration is wrong: an unknown option or value, an invalid `[tool.testudos]`, a `requires-python` nothing satisfies, a missing coverage source |
 
 CI can retry on 3, send 4 to whoever owns the configuration, and treat 1 as

@@ -204,7 +204,7 @@ def fresh_file_caches() -> Iterator[None]:
 
 
 # What the stubbed `uv --version` reports in documents and the step summary.
-STUB_UV_VERSION = "0.11.0"
+STUB_UV_VERSION = "0.13.4"
 
 
 @pytest.fixture(autouse=True)

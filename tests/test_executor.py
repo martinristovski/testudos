@@ -1,6 +1,7 @@
 """Tests for test execution."""
 
 import asyncio
+import re
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1791,9 +1792,9 @@ class TestUvVersion:
     @pytest.mark.parametrize(
         ("printed", "expected"),
         [
-            ("uv 0.11.32 (x86_64-unknown-linux-gnu)", None),
-            ("uv 0.4.27", None),
-            ("uv 0.4.26 (abc123 2024-10-30)", True),
+            ("uv 0.13.4 (x86_64-unknown-linux-gnu)", None),
+            ("uv 0.13.0", None),
+            ("uv 0.12.4 (abc123 2026-10-01)", True),
             (None, True),
             ("not a version", False),
         ],
@@ -1814,7 +1815,16 @@ class TestUvVersion:
 
         with patch("testudos.executor.tools.uv_version_output", return_value="uv 0.4.0"):
             message, _ = uv_version_problem() or ("", False)
-        assert "0.4.0" in message and "0.4.27" in message and "uv self update" in message
+        assert "0.4.0" in message and "0.13.0" in message and "uv self update" in message
+
+    def test_ci_runs_the_smoke_project_at_the_floor(self):
+        """Every other workflow runs the newest uv; this leg is all that tests the floor."""
+        from testudos.executor import MIN_UV_VERSION
+
+        workflow = Path(__file__).parent.parent / ".github" / "workflows" / "install-check.yml"
+        pinned = re.findall(r'^\s*version:\s*"([^"]+)"', workflow.read_text(), re.MULTILINE)
+
+        assert pinned == [str(MIN_UV_VERSION)]
 
 
 class TestDefaultTimeout:

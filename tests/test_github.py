@@ -244,7 +244,7 @@ class TestStepSummary:
         assert "| pkg-b | 3.12 | ❌ failed (exit 1) | – |" in text
         assert "| pkg-c | – | ❌ not run: Configuration 'timeout' has wrong type | – |" in text
         assert "| pkg-a | 90.0% (9/10 lines) | ✅ |" in text
-        assert f"· testudos {version('testudos')}, uv 0.11.0" in text
+        assert f"· testudos {version('testudos')}, uv 0.13.4" in text
 
     def test_a_deadline_skip_is_told_from_a_fail_fast_one(self, tmp_path, monkeypatch):
         summary = tmp_path / "summary.md"

@@ -78,6 +78,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     nothing to measure: coverage measures by its own default instead.
   - The `coverage run` command shows no `--source`: what to measure is in
     `.testudos/coverage/coveragerc`, which the command names.
+- testudos needs uv 0.13.0 or newer (was 0.4.27); an older uv stops the run
+  with exit 3 and says so. Before 0.13.0, the flag that exempts coverage from
+  `exclude-newer` (below) made `uv run --locked` call any `uv.lock` out of
+  date, and 0.13.0 is also the first uv that can download CPython 3.15.0,
+  which the default matrix includes. Upgrade uv (`uv self update`), or move
+  the version you pin in CI.
 
 ### Added
 - `"deadline_reached": true` on a version in the JSON results when the run's
@@ -140,6 +146,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A run now works out each uv workspace once, and a `pyproject.toml` that
   several packages read is parsed once per version of the file; the same runs
   take a third of a second.
+- With `--coverage`, a uv `exclude-newer` cutoff older than the pinned
+  coverage's release (`[tool.uv]`, `UV_EXCLUDE_NEWER`, `uv.toml`) no longer
+  fails every version's setup and the host's combine and report. Every uv
+  command that installs coverage passes
+  `--exclude-newer-package coverage=false`, so the cutoff is lifted for that
+  one exact pin and nothing else. You no longer need to move your cutoff each
+  time testudos bumps coverage.
+- Combining, reporting and reading the coverage configuration run on
+  testudos' own Python rather than the one your project's `.python-version`,
+  `.venv` or `UV_PYTHON` names, so a project pinned to a Python coverage does
+  not support no longer fails at combine after the whole suite has run.
 
 ### Security
 - Credentials written into an index URL no longer reach the suite. After

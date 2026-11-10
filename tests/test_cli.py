@@ -3345,7 +3345,7 @@ class TestVersionOption:
         result = runner.invoke(app, ["--version"])
 
         assert result.exit_code == 0, result.output
-        assert result.stdout.splitlines() == [f"testudos {version('testudos')}", "uv 0.11.0"]
+        assert result.stdout.splitlines() == [f"testudos {version('testudos')}", "uv 0.13.4"]
 
 
 class TestReportingAfterTheRun:

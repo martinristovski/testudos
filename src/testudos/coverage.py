@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import signal
+import sys
 import tomllib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -354,6 +355,52 @@ def coverage_version() -> str:
     return os.environ.get(COVERAGE_VERSION_ENV, "").strip() or DEFAULT_COVERAGE_VERSION
 
 
+def coverage_requirement() -> list[str]:
+    """The ``uv run`` options that install this run's coverage.
+
+    Every command that installs coverage -- each test environment, and the
+    host's -- takes them. ``--exclude-newer-package coverage=false`` lifts,
+    for coverage alone, any ``exclude-newer`` cutoff uv's configuration sets
+    (``[tool.uv]``, ``UV_EXCLUDE_NEWER``, uv.toml): a cutoff older than the
+    pin's upload leaves ``coverage==V`` nothing to resolve to. That changes
+    nothing else: the requirement is an exact pin, and in a test environment
+    it shadows whatever coverage the project's own dependencies resolve to.
+    """
+    return [
+        "--exclude-newer-package",
+        "coverage=false",
+        "--with",
+        f"coverage=={coverage_version()}",
+    ]
+
+
+def _host_uv_run() -> list[str]:
+    """The ``uv run`` prefix of host-side coverage, up to the command.
+
+    ``uv run --no-project`` rather than ``uv tool run``: uv's tool commands
+    ignore a project's ``[tool.uv]`` and ``[[tool.uv.index]]``, so coverage
+    would come from PyPI while the environments installed from the project's
+    index. This form discovers configuration from the working directory, as
+    the environment builds do, so coverage comes from where the environments'
+    did -- a private index, where PyPI is out of reach.
+
+    ``--python`` is testudos' own interpreter, which coverage supports since
+    testudos does. Left to uv, the interpreter would come from the project's
+    ``.python-version``, its ``.venv`` or ``UV_PYTHON`` -- the project's
+    choice, which can be a Python no coverage release supports. uv takes an
+    explicit path under ``UV_PYTHON_PREFERENCE=only-managed`` too.
+    """
+    return [
+        "uv",
+        "run",
+        "--quiet",
+        "--no-project",
+        "--python",
+        sys.executable,
+        *coverage_requirement(),
+    ]
+
+
 def coverage_command() -> list[str]:
     """The argv prefix that runs coverage on the host, through uv.
 
@@ -361,24 +408,8 @@ def coverage_command() -> list[str]:
     no extra, no copy on PATH -- and is always the version the environments
     wrote their data with. A console script, so a project with its own
     ``coverage/`` at the root, where combine and report run, cannot shadow it.
-
-    ``uv run --no-project`` rather than ``uv tool run``: uv's tool commands
-    ignore a project's ``[tool.uv]`` and ``[[tool.uv.index]]``, so coverage
-    would come from PyPI while the environments installed from the project's
-    index. This form discovers configuration from the working directory, as
-    the environment builds and :func:`coverage_python` do, so coverage comes
-    from where the environments' did -- a private index, where PyPI is out of
-    reach.
     """
-    return [
-        "uv",
-        "run",
-        "--quiet",
-        "--no-project",
-        "--with",
-        f"coverage=={coverage_version()}",
-        "coverage",
-    ]
+    return [*_host_uv_run(), "coverage"]
 
 
 def coverage_python() -> list[str]:
@@ -386,16 +417,7 @@ def coverage_python() -> list[str]:
 
     ``-I`` keeps the working directory and the user's site off its path.
     """
-    return [
-        "uv",
-        "run",
-        "--quiet",
-        "--no-project",
-        "--with",
-        f"coverage=={coverage_version()}",
-        "python",
-        "-I",
-    ]
+    return [*_host_uv_run(), "python", "-I"]
 
 
 def check_coverage_available() -> bool:

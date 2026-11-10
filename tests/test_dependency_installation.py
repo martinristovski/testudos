@@ -595,6 +595,83 @@ class TestCoverageThroughUv:
         assert result.returncode != 0, result.stdout
         assert "http://127.0.0.1:9/simple" in result.stderr
 
+    def test_the_host_ignores_the_projects_python_version(self, tmp_path):
+        """A `.python-version` coverage does not support would leave nothing to resolve."""
+        from testudos.coverage import coverage_python
+
+        (tmp_path / ".python-version").write_text("3.9\n")
+
+        result = subprocess.run(
+            [*coverage_python(), "-c", "import coverage, sys; print(sys.version_info[:2])"],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=NETWORK_TIMEOUT,
+            check=False,
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == str(sys.version_info[:2])
+
+    def test_a_run_ignores_a_cutoff_older_than_the_pin(self, tmp_path):
+        """`[tool.uv] exclude-newer` before coverage==V's upload: setup, combine and
+        report still find the pin, and --locked still accepts the lock."""
+        import json
+
+        from typer.testing import CliRunner
+
+        from testudos.cli import app
+
+        project = tmp_path / "cutoff"
+        (project / "src" / "cutoff").mkdir(parents=True)
+        (project / "tests").mkdir()
+        (project / "pyproject.toml").write_text(
+            "[build-system]\n"
+            'requires = ["hatchling"]\n'
+            'build-backend = "hatchling.build"\n'
+            "[project]\n"
+            'name = "cutoff"\n'
+            'version = "0.1.0"\n'
+            'requires-python = ">=3.11"\n'
+            "[tool.uv]\n"
+            'exclude-newer = "2026-06-01T00:00:00Z"\n'
+        )
+        (project / "src" / "cutoff" / "__init__.py").write_text("VALUE = 1\n")
+        (project / "tests" / "test_value.py").write_text(
+            "from cutoff import VALUE\n\ndef test_value():\n    assert VALUE == 1\n"
+        )
+        locked = subprocess.run(
+            ["uv", "lock"],
+            cwd=project,
+            capture_output=True,
+            text=True,
+            timeout=NETWORK_TIMEOUT,
+            check=False,
+        )
+        assert locked.returncode == 0, locked.stderr
+
+        result = CliRunner().invoke(
+            app,
+            [
+                "run",
+                str(project),
+                "--python",
+                f"3.{sys.version_info.minor}",
+                "--coverage",
+                "--locked",
+                "--format",
+                "json",
+                "--timeout",
+                str(NETWORK_TIMEOUT),
+                "--setup-timeout",
+                str(NETWORK_TIMEOUT),
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.stdout)
+        assert payload["coverage"]["percent_covered"] == 100.0, payload["coverage"]
+
     async def test_the_rcfile_is_written_with_the_projects_config(self, tmp_path):
         from testudos.coverage import write_run_config_async
 

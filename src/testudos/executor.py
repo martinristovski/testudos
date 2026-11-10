@@ -348,9 +348,12 @@ def check_uv_available() -> bool:
     return tool_available("uv")
 
 
-# The oldest uv whose `uv run` takes every flag testudos passes: `--group`
-# arrived in 0.4.27, the newest of them.
-MIN_UV_VERSION = Version("0.4.27")
+# The oldest uv whose `uv run` takes every flag testudos passes without
+# invalidating `--locked`: before 0.13.0, `--exclude-newer-package` (which
+# every coverage run passes) made uv judge any uv.lock out of date. 0.13.0 is
+# also the first uv that can download CPython 3.15.0. install-check.yml runs
+# the smoke project at this version; a test keeps the two equal.
+MIN_UV_VERSION = Version("0.13.0")
 
 
 def uv_version_problem() -> tuple[str, bool] | None:

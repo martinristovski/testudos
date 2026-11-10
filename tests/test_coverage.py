@@ -1054,10 +1054,28 @@ class TestCoverageRunsThroughUv:
             "run",
             "--quiet",
             "--no-project",
+            "--python",
+            sys.executable,
+            "--exclude-newer-package",
+            "coverage=false",
             "--with",
             f"coverage=={DEFAULT_COVERAGE_VERSION}",
             "coverage",
         ]
+
+    def test_the_rcfile_reader_runs_the_same_way(self):
+        assert coverage_python() == [*coverage_command()[:-1], "python", "-I"]
+
+    def test_the_host_ignores_the_projects_interpreter(self):
+        """`.python-version`, a `.venv` or UV_PYTHON can name a Python coverage
+        does not support; testudos' own interpreter is one it does."""
+        for argv in (coverage_command(), coverage_python()):
+            assert argv[argv.index("--python") + 1] == sys.executable
+
+    def test_the_pin_is_exempt_from_exclude_newer(self):
+        """A cutoff before the pin's upload would leave coverage==V unresolvable."""
+        for argv in (coverage_command(), coverage_python()):
+            assert argv[argv.index("--exclude-newer-package") + 1] == "coverage=false"
 
     def test_the_version_comes_from_the_environment(self, monkeypatch):
         from testudos.coverage import coverage_version

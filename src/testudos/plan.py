@@ -35,7 +35,7 @@ from testudos.config import (
     read_toml,
 )
 from testudos.coverage import (
-    coverage_version,
+    coverage_requirement,
     get_coverage_data_path,
     run_config_path,
 )
@@ -1191,7 +1191,7 @@ def _environment_command(
     if plan.coverage:
         # The same coverage the host combines and reports with: data files
         # carry a schema version that another release may not read.
-        cmd.extend(["--with", f"coverage=={coverage_version()}"])
+        cmd.extend(coverage_requirement())
 
     # `uv run --isolated` installs the project, its runtime dependencies and
     # its `dev` group. Anything else the suite needs and the project does not
