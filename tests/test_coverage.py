@@ -529,6 +529,30 @@ class TestTerminalReportsProduceOutput:
         assert result.summary.percent_covered > 0
         assert result.summary.missing_lines
 
+    @pytest.mark.parametrize("data_file_relative", [True, False])
+    async def test_relative_paths_mean_what_they_do_here(
+        self, tmp_path, monkeypatch, data_file_relative
+    ):
+        """coverage runs in working_dir; the paths it is given are relative to the caller's."""
+        project = tmp_path / "project"
+        project.mkdir()
+        data_file = self._measured_project(project)
+        # What a json report from an earlier run left where this one goes.
+        stale = data_file.parent / "coverage.json"
+        stale.write_text(json.dumps({"totals": {"num_statements": 99}, "files": {}}))
+        monkeypatch.chdir(tmp_path)
+        relative = Path("project")
+        if data_file_relative:
+            data_file = data_file.relative_to(tmp_path)
+
+        result = await generate_coverage_report(relative, data_file, ["json"], None)
+
+        assert result.success, result.error
+        assert result.summary is not None
+        assert result.summary.total_lines != 99, "the summary is this run's, not the stale one"
+        assert result.report_paths["json"].resolve() == stale
+        assert json.loads(stale.read_text())["totals"]["num_statements"] != 99
+
     async def test_missing_lines_are_populated(self, tmp_path):
         """The field was declared and never assigned anywhere."""
         data_file = self._measured_project(tmp_path)

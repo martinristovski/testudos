@@ -1072,6 +1072,10 @@ async def generate_coverage_report(
     Returns:
         CoverageResult with report paths and summary
     """
+    # coverage runs in working_dir, and every path it is handed -- the data
+    # file, each report's -o -- is one this process also opens: absolute, they
+    # are the same file to both.
+    working_dir, data_file = working_dir.absolute(), data_file.absolute()
     if not data_file.exists():
         return CoverageResult(
             success=False,
