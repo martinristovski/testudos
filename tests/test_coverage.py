@@ -1384,6 +1384,27 @@ class TestAnUnreadProjectConfigIsReported:
 
         assert "exclude_also" in (coverage.run_config_problem(tmp_path) or "")
 
+    async def test_a_reason_over_several_lines_leaves_a_readable_rcfile(self, tmp_path):
+        """configparser's message for a key before any section runs over lines."""
+        from testudos import coverage
+
+        (tmp_path / ".coveragerc").write_text("branch = true\n[run]\n")
+        rcfile = await coverage.write_run_config_async(tmp_path)
+
+        assert "no section headers" in (coverage.run_config_problem(tmp_path) or "")
+        assert "subprocess" in TestSubprocessMeasurementConfig._read_back(rcfile).patch
+
+    async def test_a_reason_over_several_lines_from_testudos_leaves_a_readable_rcfile(
+        self, tmp_path
+    ):
+        from testudos import coverage
+
+        with patch.object(coverage, "_run_coverage", side_effect=OSError("one\ntwo")):
+            rcfile = await coverage.write_run_config_async(tmp_path)
+
+        assert coverage.run_config_problem(tmp_path) == "one two"
+        assert "subprocess" in TestSubprocessMeasurementConfig._read_back(rcfile).patch
+
     def test_both_writers_say_it_the_same_way(self):
         from testudos import _rcfile, coverage
 

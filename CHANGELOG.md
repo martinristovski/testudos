@@ -219,7 +219,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   warns that it measured without it (the project's plugins, `concurrency` and
   other `[run]` settings), as documented. The rcfile said so in one wording and
   the check looked for another, so the warning only appeared when the reader
-  itself could not run.
+  itself could not run; and a parse error that ran over several lines, such
+  as a setting before any `[section]`, broke the rcfile, so every version
+  failed instead.
 
 ### Security
 - Credentials written into an index URL no longer reach the suite. After
