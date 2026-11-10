@@ -12,10 +12,9 @@ import asyncio
 import contextlib
 import signal
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from testudos.tools import (
     START_NEW_SESSION,
@@ -242,6 +241,41 @@ async def _drain(stream: asyncio.StreamReader | None, buf: CappedBuffer) -> None
         buf.extend(chunk)
 
 
+@contextlib.contextmanager
+def _reading(
+    proc: asyncio.subprocess.Process, out: CappedBuffer, err: CappedBuffer
+) -> Iterator[set[asyncio.Task[None]]]:
+    """Read both pipes into the buffers, each in a task of its own, for the block.
+
+    What is still reading when the block ends is cancelled, keeping what it
+    had already taken in the buffers. Separate tasks rather than a gather:
+    asyncio never reports a cancelled task, while a cancelled gather holds a
+    CancelledError it reports on stderr as never retrieved unless read.
+    """
+    reads = {
+        asyncio.create_task(_drain(proc.stdout, out)),
+        asyncio.create_task(_drain(proc.stderr, err)),
+    }
+    try:
+        yield reads
+    finally:
+        for read in reads:
+            read.cancel()
+
+
+async def _read_to_eof(reads: set[asyncio.Task[None]], timeout: float | None) -> bool:
+    """Wait at most ``timeout`` seconds for every pipe to reach EOF; whether all did.
+
+    A read that failed raises its error here, at once.
+    """
+    done, pending = await asyncio.wait(reads, timeout=timeout, return_when=asyncio.FIRST_EXCEPTION)
+    # Every failure is read, so none is left for asyncio to report as unread.
+    errors = [error for error in (read.exception() for read in done) if error is not None]
+    if errors:
+        raise errors[0]
+    return not pending
+
+
 async def _communicate_into(
     proc: asyncio.subprocess.Process,
     out: CappedBuffer,
@@ -269,6 +303,7 @@ async def _communicate_into(
 
     Raises:
         TimeoutError: When ``timeout`` passes with uv still running
+        OSError: When reading a pipe fails, with uv perhaps still running
 
     Returns:
         Whether anything was left running, and when the run ended
@@ -276,17 +311,14 @@ async def _communicate_into(
     """
     pgid = group_of(proc.pid)
     end = None if timeout is None else time.monotonic() + timeout
-    reading = asyncio.ensure_future(
-        asyncio.gather(_drain(proc.stdout, out), _drain(proc.stderr, err))
-    )
     exited_at: float | None = None
     grace = LEFTOVER_GRACE
-    try:
+    # On a timeout, the caller reads what is left once the tree is gone.
+    with _reading(proc, out, err) as reads:
         while True:
-            await asyncio.wait({reading}, timeout=_POLL_INTERVAL)
+            finished = await _read_to_eof(reads, _POLL_INTERVAL)
             now = time.monotonic()
-            if reading.done():
-                reading.result()
+            if finished:
                 # uv may close its output a moment before it exits. A run that
                 # has already exited is never a timeout, whatever the clock
                 # says by the time this looks.
@@ -307,23 +339,8 @@ async def _communicate_into(
             await _stop_leftovers_async(pgid, deadline)
             # A process outside the group can still hold the pipes: keep what
             # was read and give up on the rest.
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(
-                    asyncio.shield(reading), timeout=_budget(TERMINATE_GRACE_PERIOD, deadline)
-                )
+            await _read_to_eof(reads, _budget(TERMINATE_GRACE_PERIOD, deadline))
             return True, exited_at
-    finally:
-        # A cancelled read leaves what it had already taken in the buffers,
-        # and the timeout path drains the rest itself. Its outcome is read
-        # once it settles, or asyncio reports it on stderr as never retrieved.
-        reading.cancel()
-        reading.add_done_callback(_read_outcome)
-
-
-def _read_outcome(future: asyncio.Future[Any]) -> None:
-    """Mark a settled future's exception as seen; the caller has finished with it."""
-    if not future.cancelled():
-        future.exception()
 
 
 async def _run_process_async(
@@ -388,18 +405,18 @@ async def _run_process_async(
             # CancelledError is not suppressed: the tree is already dead, so a
             # Ctrl-C landing here should end the run rather than be swallowed
             # into a timeout result.
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(
-                    asyncio.gather(
-                        _drain(proc.stdout, stdout_buf), _drain(proc.stderr, stderr_buf)
-                    ),
-                    timeout=_budget(TERMINATE_GRACE_PERIOD, deadline),
-                )
+            with _reading(proc, stdout_buf, stderr_buf) as reads:
+                await _read_to_eof(reads, _budget(TERMINATE_GRACE_PERIOD, deadline))
             return _Outcome(-1, stdout_buf.text(), stderr_buf.text(), duration, timed_out=True)
         except asyncio.CancelledError:
             # Ctrl-C, or a sibling package failing the gather. The child leads
             # its own session, so nothing else will stop it.
             await _terminate_process_group_async(proc, interrupted=True, deadline=deadline)
+            raise
+        except Exception:
+            # Anything else -- a pipe that failed to read -- is the caller's to
+            # report, but the tree is stopped first, as on every other way out.
+            await _terminate_process_group_async(proc, deadline=deadline)
             raise
     except FileNotFoundError:
         return _Outcome(-1, None, None, time.monotonic() - start_time, missing=True)

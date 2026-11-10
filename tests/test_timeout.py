@@ -23,6 +23,7 @@ resolves to a group, so what it left would never be signalled.
 
 import asyncio
 import contextlib
+import errno
 import gc
 import json
 import logging
@@ -972,26 +973,90 @@ class TestTheRunsDeadline:
         assert_tree_is_dead(marker)
 
 
-class TestATimeoutLeavesNoUnreadOutcome:
-    """Stopping a version's reads must not leave asyncio reporting their outcome.
+@contextlib.contextmanager
+def asyncio_reports_nothing(caplog: pytest.LogCaptureFixture) -> Iterator[None]:
+    """Fail if asyncio reports an outcome nobody read.
 
     Unread, a cancelled read's CancelledError surfaces on stderr as an
-    "exception was never retrieved" traceback once the future is collected.
+    "exception was never retrieved" traceback once it is collected. Garbage is
+    collected before as well as after, so what an earlier test in this worker
+    left is not blamed on this one.
     """
+    gc.collect()
+    caplog.clear()
+    with caplog.at_level(logging.ERROR, logger="asyncio"):
+        yield
+        gc.collect()
+    assert "never retrieved" not in caplog.text
 
-    @pytest.mark.parametrize("capture", [True, False], ids=["captured", "streamed"])
-    def test_nothing_is_reported(
-        self,
-        tmp_path: Path,
-        stub_uv: StubFactory,
-        caplog: pytest.LogCaptureFixture,
-        capture: bool,
+
+class TestStoppedReadsLeaveNothingUnread:
+    """Stopping a version's reads must not leave asyncio reporting their outcome."""
+
+    def test_a_timeout(
+        self, tmp_path: Path, stub_uv: StubFactory, caplog: pytest.LogCaptureFixture
     ):
         stub_uv(TestTimeoutKeepsWhatWasPrinted.PRINTS_THEN_HANGS)
 
-        with caplog.at_level(logging.ERROR, logger="asyncio"):
-            result = run_single_test(plan_for(tmp_path), "3.12", capture_output=capture)
-            gc.collect()
+        with asyncio_reports_nothing(caplog):
+            result = run_single_test(plan_for(tmp_path), "3.12", capture_output=True)
 
         assert_timed_out(result)
-        assert "never retrieved" not in caplog.text
+
+    async def test_an_interrupt_during_the_read_after_a_timeout(
+        self, tmp_path: Path, stub_uv: StubFactory, caplog: pytest.LogCaptureFixture
+    ):
+        """A holder outside the group keeps the pipes open, so the read that
+        follows a timeout's stop is still waiting when Ctrl-C arrives."""
+        marker = stub_uv(TestTimeoutKeepsWhatWasPrinted.PRINTS_THEN_LEAVES_A_PIPE_HOLDER)
+
+        with asyncio_reports_nothing(caplog):
+            task = asyncio.create_task(
+                run_single_test_async(plan_for(tmp_path, timeout=0.5), "3.12")
+            )
+            deadline = time.monotonic() + 30
+            while not marker.exists():
+                assert time.monotonic() < deadline, "the stub never ran; is it on PATH?"
+                await asyncio.sleep(0.05)
+            # Past the timeout and the group's stop; the read waits on the holder.
+            await asyncio.sleep(1.5)
+            assert not task.done(), "the read after the stop should still be waiting"
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=30)
+
+
+class TestAFailedReadStopsTheTree:
+    """A pipe whose read fails ends the run with that error, and stops its tree."""
+
+    async def test_the_error_is_raised(
+        self,
+        tmp_path: Path,
+        stub_uv: StubFactory,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ):
+        marker = stub_uv(UV_WAITS)
+        real_exec = asyncio.create_subprocess_exec
+        failures: set[asyncio.Task[None]] = set()
+
+        async def fail_once_running(stream: asyncio.StreamReader) -> None:
+            while not marker.exists():
+                await asyncio.sleep(0.05)
+            # What the pipe transport does when reading the pipe fails.
+            stream.set_exception(OSError(errno.EIO, "Input/output error"))
+
+        async def exec_then_fail(*args: object, **kwargs: object):
+            proc = await real_exec(*args, **kwargs)  # type: ignore[arg-type]
+            assert proc.stdout is not None
+            failures.add(asyncio.create_task(fail_once_running(proc.stdout)))
+            return proc
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", exec_then_fail)
+
+        with asyncio_reports_nothing(caplog), pytest.raises(OSError, match="Input/output"):
+            await asyncio.wait_for(
+                run_single_test_async(plan_for(tmp_path, timeout=None), "3.12"), timeout=30
+            )
+
+        assert_tree_is_dead(marker)
