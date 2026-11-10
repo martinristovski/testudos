@@ -956,11 +956,14 @@ def _run_exit_code(workspace_result: WorkspaceResult, coverage_failed: bool) -> 
     not test every version in the time it had, and a retry overruns the same
     way. The exception is a setup that failed because uv has no
     download for the Python asked for (``uv_outdated``): the uv is what needs
-    changing, so alone -- or beside a package that could not run, since the
-    uv is no configuration -- it is EXIT_ERROR, as a uv too old to run at all
-    is.
+    changing, not the project.
+
     Otherwise something kept a package from running at all -- a
-    configuration that will not load, a matrix that could not be resolved.
+    configuration that will not load, a matrix that could not be resolved --
+    and those packages decide, a uv too old beside them or not: EXIT_USAGE
+    when every cause is a usage error, since a newer uv leaves a broken
+    configuration broken. Last comes a uv too old for a version's Python,
+    alone: EXIT_ERROR, as a uv too old to run at all is.
     """
     results = [
         result
@@ -970,7 +973,7 @@ def _run_exit_code(workspace_result: WorkspaceResult, coverage_failed: bool) -> 
     if coverage_failed or any(r.failed and not r.uv_outdated for r in results):
         return EXIT_FAILED
     errored = [p for p in workspace_result.package_results.values() if p.errored]
-    if errored and not any(r.failed for r in results):
+    if errored:
         return _worst_exit_code([p.cause for p in errored])
     return EXIT_ERROR
 
