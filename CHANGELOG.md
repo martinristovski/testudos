@@ -137,10 +137,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   jobs (`setup-uv`'s `cache-python: true`; they live outside uv's cache), and
   the fan-out example passes the matrix's path and version to its script
   through `env:` rather than writing `${{ matrix.path }}` into `run:`, which
-  workflow linters flag as template injection. The README now says up front
-  that per-test annotations need `--junit-xml`, and that behind a firewall
-  `UV_PYTHON_INSTALL_MIRROR` must point at a mirror of uv's interpreter
-  downloads.
+  workflow linters flag as template injection, and runs a `--matrix package`
+  entry (`python: all`, as `package-version` gives past 256 jobs) without
+  `--python`, which refused `all` with exit 4 in every job. The README now says
+  up front that per-test annotations need `--junit-xml`, and that behind a
+  firewall `UV_PYTHON_INSTALL_MIRROR` must point at a mirror of uv's
+  interpreter downloads.
 
 ### Fixed
 - With `--coverage`, combining and reporting on the host now install coverage

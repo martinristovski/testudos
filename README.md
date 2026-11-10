@@ -694,10 +694,13 @@ test:
     - uses: astral-sh/setup-uv@<sha>
       with: { version: "<uv-version>", enable-cache: true, cache-python: true }
     - env: { MATRIX_PATH: "${{ matrix.path }}", MATRIX_PYTHON: "${{ matrix.python }}" }
-      run: >-
-        uvx --exclude-newer <upload-time> testudos@<version>
-        run "$MATRIX_PATH" --python "$MATRIX_PYTHON" --locked
-        --junit-xml .testudos/junit
+      # A --matrix package entry has `python: all`, which --python refuses: that
+      # job resolves the versions itself, with the plan's --strict-versions.
+      run: |
+        set -- --python "$MATRIX_PYTHON"
+        if [ "$MATRIX_PYTHON" = all ]; then set --; fi
+        uvx --exclude-newer <upload-time> testudos@<version> run "$MATRIX_PATH" "$@" \
+          --locked --strict-versions --junit-xml .testudos/junit
     - uses: actions/upload-artifact@<sha>
       if: always()
       with:
@@ -721,15 +724,19 @@ in uv's Python directory (`UV_PYTHON_INSTALL_DIR`), not in its cache, so
 `enable-cache` alone downloads every interpreter again in every job.
 
 `testudos run --matrix package-version` (or `package`: one entry per package,
-with `python: all`) prints `{"include": [{"package", "path", "python", "id",
-"allow-failure"}, ...]}` and runs nothing; every option a run takes applies, so
-`--include-prerelease`, `--exclude`, `--package`, `--python` and
-`--allow-failure` shape the matrix exactly as they would a run. An entry whose
-version may fail has `"allow-failure": true`, for `continue-on-error`. GitHub
-caps a matrix at 256 jobs; past that, `package-version` falls back to one entry
-per package and says so. `--format json` does not change this output: for the
-packages, their versions, which may fail and what `--changed-since` left out,
-run the same command with `--dry-run --format json` in place of `--matrix`.
+with `python: all` and its versions in `versions`) prints `{"include":
+[{"package", "path", "python", "id", "allow-failure"}, ...]}` and runs nothing;
+every option a run takes applies, so `--include-prerelease`, `--exclude`,
+`--package`, `--python` and `--allow-failure` shape the matrix exactly as they
+would a run. An entry whose version may fail has `"allow-failure": true`, for
+`continue-on-error`. GitHub caps a matrix at 256 jobs; past that,
+`package-version` falls back to one entry per package and says so. A job given
+`python: all` runs without `--python`, as the test step above does, and
+resolves the versions itself, so pass it the options that shaped them in the
+plan: `--strict-versions` above, and `--include-prerelease` if the plan had it.
+`--format json` does not change this output: for the packages, their versions,
+which may fail and what `--changed-since` left out, run the same command with
+`--dry-run --format json` in place of `--matrix`.
 
 With one job per version, each job's coverage covers one version, so code
 gated on the version reads as uncovered in every job. Run those jobs without a
