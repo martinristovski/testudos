@@ -729,7 +729,7 @@ class TestUvFailingIsAFailure:
 
         monkeypatch.setattr(coverage, "_run_coverage", AsyncMock(return_value=(0, stdout, b"")))
 
-        assert await _get_coverage_summary(tmp_path, tmp_path / ".coverage") is None
+        assert await _get_coverage_summary(tmp_path, tmp_path / ".coverage", None) is None
 
 
 class TestCoverageSummary:
