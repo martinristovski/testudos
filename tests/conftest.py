@@ -180,11 +180,14 @@ def local_coverage(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
     """Run the dev environment's coverage rather than one uv would fetch.
 
     The ``network`` suite steps aside, so the real ``uv run`` path is
-    exercised there.
+    exercised there. Reports run on this interpreter too, whichever one a
+    run asks for.
     """
     if request.node.get_closest_marker("network"):
         return
-    monkeypatch.setattr(coverage, "coverage_command", lambda: [sys.executable, "-m", "coverage"])
+    monkeypatch.setattr(
+        coverage, "coverage_command", lambda python=None: [sys.executable, "-m", "coverage"]
+    )
     monkeypatch.setattr(coverage, "coverage_python", lambda: [sys.executable, "-I"])
 
 

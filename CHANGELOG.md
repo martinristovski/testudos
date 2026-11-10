@@ -153,10 +153,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--exclude-newer-package coverage=false`, so the cutoff is lifted for that
   one exact pin and nothing else. You no longer need to move your cutoff each
   time testudos bumps coverage.
-- Combining, reporting and reading the coverage configuration run on
-  testudos' own Python rather than the one your project's `.python-version`,
-  `.venv` or `UV_PYTHON` names, so a project pinned to a Python coverage does
-  not support no longer fails at combine after the whole suite has run.
+- Host-side coverage no longer runs on the Python your project's
+  `.python-version`, `.venv` or `UV_PYTHON` names, so a project pinned to a
+  Python coverage does not support no longer fails at combine after the whole
+  suite has run. A run's reports use the newest Python it measured (CPython
+  first), which reads all of your code, even syntax newer than testudos' own
+  Python; combining, reading the coverage configuration and the
+  `testudos coverage` subcommands use testudos' own Python.
 
 ### Security
 - Credentials written into an index URL no longer reach the suite. After

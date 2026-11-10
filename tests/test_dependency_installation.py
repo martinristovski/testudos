@@ -33,6 +33,14 @@ pytestmark = [
     pytest.mark.skipif(shutil.which("uv") is None, reason="uv not available"),
 ]
 
+# Source each Python reads and the one before it cannot.
+NEW_SYNTAX = {
+    12: "type Number = int\n",
+    13: "def first[T = int](items: list[T]) -> T:\n    return items[0]\n",
+    14: "try:\n    pass\nexcept ValueError, TypeError:\n    pass\n",
+    15: "def flatten(rows):\n    return [*row for row in rows]\n",
+}
+
 
 @pytest.fixture
 def package_with_dependencies(tmp_path):
@@ -671,6 +679,55 @@ class TestCoverageThroughUv:
         assert result.exit_code == 0, result.output
         payload = json.loads(result.stdout)
         assert payload["coverage"]["percent_covered"] == 100.0, payload["coverage"]
+
+    def test_reports_parse_syntax_newer_than_testudos_python(self, tmp_path):
+        """Rendering parses the source, so on testudos' own Python a report of
+        newer syntax fails after the whole suite has run."""
+        import json
+
+        from typer.testing import CliRunner
+
+        from testudos.cli import app
+
+        newer = sys.version_info.minor + 1
+        if newer not in NEW_SYNTAX:
+            pytest.skip(f"no syntax new in 3.{newer} to measure")
+        project = tmp_path / "newer"
+        (project / "src" / "newer").mkdir(parents=True)
+        (project / "tests").mkdir()
+        (project / "pyproject.toml").write_text(
+            "[build-system]\n"
+            'requires = ["hatchling"]\n'
+            'build-backend = "hatchling.build"\n'
+            "[project]\n"
+            'name = "newer"\n'
+            'version = "0.1.0"\n'
+            f'requires-python = ">=3.{newer}"\n'
+        )
+        (project / "src" / "newer" / "__init__.py").write_text(f"VALUE = 1\n{NEW_SYNTAX[newer]}")
+        (project / "tests" / "test_value.py").write_text(
+            "from newer import VALUE\n\ndef test_value():\n    assert VALUE == 1\n"
+        )
+
+        result = CliRunner().invoke(
+            app,
+            [
+                "run",
+                str(project),
+                "--python",
+                f"3.{newer}",
+                "--coverage",
+                "--format",
+                "json",
+                "--timeout",
+                str(NETWORK_TIMEOUT),
+                "--setup-timeout",
+                str(NETWORK_TIMEOUT),
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["coverage"]["percent_covered"] > 0
 
     async def test_the_rcfile_is_written_with_the_projects_config(self, tmp_path):
         from testudos.coverage import write_run_config_async

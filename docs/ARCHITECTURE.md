@@ -371,7 +371,7 @@ With `--coverage`, the command becomes
 `coverage run --rcfile=… --data-file=… --branch -m pytest`, and
 `coverage==V` is added to the environment. The host combines and reports with
 the same `V`, run by uv (`coverage.coverage_command()`: `uv run --no-project
---python <testudos' interpreter> --with coverage==V coverage`), so there is no
+--python <interpreter> --with coverage==V coverage`), so there is no
 host copy to install, find or keep in step: data files carry a schema version that another release may not read, and
 both sides are always the one release. `V` is `DEFAULT_COVERAGE_VERSION`,
 bumped deliberately, or `TESTUDOS_COVERAGE_VERSION`. A console script, so a
@@ -429,12 +429,20 @@ workspace root's included) that the environment builds do. Not `uv tool run`: uv
 commands ignore project configuration, so coverage would come from PyPI while
 the environments installed from the project's index -- behind a firewall,
 combine would fail after the whole suite had run. The interpreter is the one
-setting it does not take from the project: `--python` is testudos' own
-`sys.executable`, a Python the pinned coverage supports (both need 3.11 or
-newer), where uv would otherwise pick the project's `.python-version`, `.venv`
-or `UV_PYTHON` -- possibly a Python no coverage release supports. uv accepts an
-explicit path under `UV_PYTHON_PREFERENCE=only-managed`, so that setting
-does not refuse it.
+setting it does not take from the project, where uv would pick the project's
+`.python-version`, `.venv` or `UV_PYTHON` -- possibly a Python no coverage
+release supports. Rendering a report parses the measured source, so a run's
+reports go to the newest version that wrote data (`coverage.reporting_python()`:
+CPython over PyPy, a free-threaded build only when no other build of its cycle
+measured anything). It reads any syntax the project uses, where testudos' own
+Python may not -- coverage on 3.11 cannot parse a `type` statement -- and it is
+installed, since its tests ran there. Combine and the config reader parse no
+source and run on testudos' own `sys.executable`, a Python the pinned coverage
+supports (both need 3.11 or newer); so do the `coverage` subcommands, which
+cannot tell which interpreters a run installed. uv accepts an explicit path
+under `UV_PYTHON_PREFERENCE=only-managed`, so that setting does not refuse it,
+and an embedded interpreter with an empty `sys.executable` leaves the choice
+to uv.
 
 Every command that installs coverage, the environments' and the host's, takes
 `coverage.coverage_requirement()`: `--with coverage==V` and
@@ -1026,7 +1034,7 @@ shipping.
 | 2026-11 | A missed deadline exits 1 | A run whose `--deadline` kept versions from starting fell through to 3, "could not run, retry", because those versions are skipped, not failed; a retry overruns the same way, and a version the deadline stopped mid-run was already a failure. `TestResult.deadline_reached` marks both, and `TestResult.failed` holds the rule: such a skip fails the run unless the version is allowed to fail, and is counted as a failure, not a skip, so the counts agree with the exit code. The versions not started are one annotation for the whole run, inside GitHub's ten-error limit, and a failure in the JUnit fallback report. |
 | 2026-11 | What coverage measures follows the project's coverage config, as coverage reads it | testudos always passed `--source`, which overrides the project's `[run] source`, so it measured different files and a different percentage from the project's own `coverage run`. The rcfile writer already runs coverage's own reader once per run, so the choice is made there: testudos' own source replaces the project's `source`, `source_pkgs`, `source_dirs` and `include`; else the project's choice stands as coverage read it; else the detected layout. Reading the files a second time with tomllib/configparser diverged from coverage (which file counts, list syntax, variables, older coverage versions) and could not keep `source_pkgs` apart from `source`. The command carries no `--source`, so the dry run cannot differ from the run on it; only testudos' own source is checked for existence, since a project's stale entry is a warning in coverage. |
 | 2026-11 | pyproject.toml files are parsed once per version, and a uv workspace worked out once per run | Every member's plan joined the workspace's requires-python by globbing and parsing every member, so planning N packages parsed N² files (7 s at 400 members, twice per run). Parses are keyed on inode, mtime and size, like the lockfile's names, and only a successful one is kept. The workspace is shared by the MultiPackageRunner's plans rather than cached per process: a process-wide cache could only be checked against the root's file, missing a member edited, added or removed, and globbing and checking every member on every plan is quadratic again (5 s at 400 members). |
-| 2026-11 | The pinned coverage ignores exclude-newer; uv 0.13.0 is the floor | A project's exclude-newer before the pin's upload made `coverage==V` unresolvable, failing every setup with `--coverage`, and it would recur with each bump. `coverage_requirement()` adds `--exclude-newer-package coverage=false` wherever coverage is installed: an exact pin lifts the cutoff for nothing else. uv before 0.13.0 (bisected from 0.8.4 to 0.12.4) calls any `uv.lock` stale under `--locked` when that flag is passed, so `MIN_UV_VERSION` is 0.13.0 (also the first uv with CPython 3.15.0). An install-check leg pins uv to the floor, and a test keeps the two equal. Host coverage runs on testudos' own interpreter (`--python sys.executable`), since the project's `.python-version` may name a Python coverage does not support. |
+| 2026-11 | The pinned coverage ignores exclude-newer; uv 0.13.0 is the floor | A project's exclude-newer before the pin's upload made `coverage==V` unresolvable, failing every setup with `--coverage`, and it would recur with each bump. `coverage_requirement()` adds `--exclude-newer-package coverage=false` wherever coverage is installed: an exact pin lifts the cutoff for nothing else. uv before 0.13.0 (bisected from 0.8.4 to 0.12.4) calls any `uv.lock` stale under `--locked` when that flag is passed, so `MIN_UV_VERSION` is 0.13.0 (also the first uv with CPython 3.15.0). An install-check leg pins uv to the floor, and a test keeps the two equal. Host coverage takes `--python` rather than the project's `.python-version`, which may name a Python coverage does not support: a run's reports the newest version it measured, since they parse source testudos' own Python may be too old for; combine, the config reader and the `coverage` subcommands testudos' own `sys.executable`. |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---

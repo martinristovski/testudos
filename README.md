@@ -46,9 +46,10 @@ test environment, and on your machine to combine and report the data -- at one
 version for both, so the data files always read. It is pinned with testudos
 (currently 7.17.0); `TESTUDOS_COVERAGE_VERSION` picks another. Your uv
 `exclude-newer` cutoff does not apply to that one exact pin, so a cutoff older
-than its release still lets coverage install, and on your machine it runs on
-testudos' own Python rather than the one your project's `.python-version`
-names. The `coverage` extra still installs, and does nothing.
+than its release still lets coverage install. On your machine it ignores
+the Python your project's `.python-version` names: a run's reports, which
+parse your code, use the newest Python the run tested, and everything else
+uses testudos' own. The `coverage` extra still installs, and does nothing.
 
 ### Requirements
 

@@ -37,6 +37,7 @@ from testudos.coverage import (
     installed_paths_rcfile,
     list_coverage_data_files,
     missing_coverage_sources,
+    reporting_python,
     run_coverage_combine,
 )
 from testudos.python_version import version_sort_key
@@ -281,7 +282,7 @@ async def handle_coverage_reporting_async(
     if not quiet:
         print_info("[bold]Generating coverage report...[/bold]")
     report_result = await generate_coverage_report(
-        working_dir, data_file, report_formats, fail_under
+        working_dir, data_file, report_formats, fail_under, python=reporting_python(covered)
     )
     _warn_if_nothing_was_measured(report_result.summary)
 
