@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from conftest import report_coverage_of
 
 from testudos.coverage import (
     COVERAGE_DIR,
@@ -30,7 +31,7 @@ from testudos.coverage import (
     list_coverage_data_files,
     run_coverage_combine,
 )
-from testudos.coverage_cli import handle_coverage_reporting_async
+from testudos.coverage_cli import Output, handle_coverage_reporting_async
 
 
 class TestCoveragePaths:
@@ -224,7 +225,7 @@ class TestParallelModeFragments:
         assert coverage_data_files(tmp_path, "3.11")
 
         result = await handle_coverage_reporting_async(
-            tmp_path, ["3.11"], ["term"], None, combine=False
+            tmp_path, ["3.11"], ["term"], None, combine=False, output=Output()
         )
 
         assert result.success is True
@@ -516,6 +517,43 @@ class TestTerminalReportsProduceOutput:
         assert result.terminal_report is None
         assert "json" in result.report_paths
 
+    async def test_a_json_report_is_read_rather_than_produced_twice(self, tmp_path):
+        from testudos import coverage
+
+        data_file = self._measured_project(tmp_path)
+
+        with patch("testudos.coverage._run_coverage", wraps=coverage._run_coverage) as run:
+            result = await generate_coverage_report(tmp_path, data_file, ["json"], None)
+
+        assert run.call_count == 1, "no `coverage json -o -` after the json report"
+        assert result.summary is not None
+        assert result.summary.percent_covered > 0
+        assert result.summary.missing_lines
+
+    @pytest.mark.parametrize("data_file_relative", [True, False])
+    async def test_relative_paths_mean_what_they_do_here(
+        self, tmp_path, monkeypatch, data_file_relative
+    ):
+        """coverage runs in working_dir; the paths it is given are relative to the caller's."""
+        project = tmp_path / "project"
+        project.mkdir()
+        data_file = self._measured_project(project)
+        # What a json report from an earlier run left where this one goes.
+        stale = data_file.parent / "coverage.json"
+        stale.write_text(json.dumps({"totals": {"num_statements": 99}, "files": {}}))
+        monkeypatch.chdir(tmp_path)
+        relative = Path("project")
+        if data_file_relative:
+            data_file = data_file.relative_to(tmp_path)
+
+        result = await generate_coverage_report(relative, data_file, ["json"], None)
+
+        assert result.success, result.error
+        assert result.summary is not None
+        assert result.summary.total_lines != 99, "the summary is this run's, not the stale one"
+        assert result.report_paths["json"].resolve() == stale
+        assert json.loads(stale.read_text())["totals"]["num_statements"] != 99
+
     async def test_missing_lines_are_populated(self, tmp_path):
         """The field was declared and never assigned anywhere."""
         data_file = self._measured_project(tmp_path)
@@ -695,29 +733,37 @@ class TestUvFailingIsAFailure:
         get_coverage_data_path(tmp_path, "3.12").write_text("")
 
         result = await handle_coverage_reporting_async(
-            tmp_path, ["3.12"], ["xml"], None, combine=True, quiet=True
+            tmp_path, ["3.12"], ["xml"], None, combine=True, quiet=True, output=Output()
         )
 
         assert result.success is False
         assert "Failed to fetch" in (result.error or "")
         assert "xml" not in result.report_paths
 
+    @pytest.mark.parametrize(
+        ("formats", "commands"),
+        [
+            # One command per format, and one for the summary...
+            (["term", "term-missing", "html", "xml", "lcov"], 6),
+            # ...which a json report written in the same run stands in for.
+            (["term", "json"], 2),
+        ],
+    )
     async def test_every_report_command_switches_the_projects_threshold_off(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, formats, commands
     ):
         from testudos import coverage
 
         payload = json.dumps({"totals": {"percent_covered": 50.0}}).encode()
         run = AsyncMock(return_value=(0, payload, b""))
         monkeypatch.setattr(coverage, "_run_coverage", run)
+        monkeypatch.setattr(coverage, "_read_summary", lambda _path: None)
         data_file = tmp_path / ".coverage"
         data_file.write_text("")
-        formats = ["term", "term-missing", "html", "xml", "json", "lcov"]
 
         await generate_coverage_report(tmp_path, data_file, formats)
 
-        # One command per format, and one for the summary.
-        assert run.await_count == len(formats) + 1
+        assert run.await_count == commands
         for call in run.await_args_list:
             assert NO_FAIL_UNDER in call.args[0]
 
@@ -1136,7 +1182,13 @@ class TestReportsRunOnTheNewestMeasuredPython:
         shutil.copy(measured, get_coverage_data_path(tmp_path, "3.13"))
 
         result = await handle_coverage_reporting_async(
-            tmp_path, ["3.11", "3.13", "3.14"], ["term", "xml"], None, combine=True, quiet=True
+            tmp_path,
+            ["3.11", "3.13", "3.14"],
+            ["term", "xml"],
+            None,
+            combine=True,
+            quiet=True,
+            output=Output(),
         )
 
         assert result.success, result.error
@@ -1408,9 +1460,7 @@ class TestHostCoverageCommandsAreBounded:
         monkeypatch.setattr(coverage_cli, "REPORTING_GRACE", 0.3)
         start = time.monotonic()
 
-        result = coverage_cli.handle_coverage_reporting(
-            tmp_path, ["3.12"], ["term"], None, True, deadline_at=time.monotonic()
-        )
+        result = report_coverage_of({"pkg": tmp_path}, deadline_at=time.monotonic())["pkg"]
 
         assert time.monotonic() - start < 5
         assert not result.success
@@ -1429,9 +1479,7 @@ class TestHostCoverageCommandsAreBounded:
 
         monkeypatch.setattr(coverage_cli, "handle_coverage_reporting_async", quick)
 
-        result = coverage_cli.handle_coverage_reporting(
-            tmp_path, ["3.12"], ["term"], None, True, deadline_at=time.monotonic() - 1
-        )
+        result = report_coverage_of({"pkg": tmp_path}, deadline_at=time.monotonic() - 1)["pkg"]
 
         assert result is reported
 
@@ -1447,14 +1495,9 @@ class TestHostCoverageCommandsAreBounded:
 
         monkeypatch.setattr(coverage_cli, "handle_coverage_reporting_async", record)
 
-        result = coverage_cli.handle_coverage_reporting(
-            tmp_path,
-            ["3.12"],
-            ["term"],
-            None,
-            True,
-            deadline_at=time.monotonic() - coverage_cli.REPORTING_GRACE - 1,
-        )
+        result = report_coverage_of(
+            {"pkg": tmp_path}, deadline_at=time.monotonic() - coverage_cli.REPORTING_GRACE - 1
+        )["pkg"]
 
         assert not result.success and not called
 
@@ -1469,15 +1512,13 @@ class TestHostCoverageCommandsAreBounded:
 
         monkeypatch.setattr(coverage_cli, "handle_coverage_reporting_async", times_out)
 
-        with pytest.raises(TimeoutError, match="stalled"):
-            coverage_cli.handle_coverage_reporting(
-                tmp_path,
-                ["3.12"],
-                ["term"],
-                None,
-                True,
-                deadline_at=None if deadline_in is None else time.monotonic() + deadline_in,
-            )
+        result = report_coverage_of(
+            {"pkg": tmp_path},
+            deadline_at=None if deadline_in is None else time.monotonic() + deadline_in,
+        )["pkg"]
+
+        assert not result.success
+        assert result.error == "Failed to report coverage: a read that stalled"
 
 
 class TestTheStateDirectoryIgnoresItself:

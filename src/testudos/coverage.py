@@ -1072,6 +1072,10 @@ async def generate_coverage_report(
     Returns:
         CoverageResult with report paths and summary
     """
+    # coverage runs in working_dir, and every path it is handed -- the data
+    # file, each report's -o -- is one this process also opens: absolute, they
+    # are the same file to both.
+    working_dir, data_file = working_dir.absolute(), data_file.absolute()
     if not data_file.exists():
         return CoverageResult(
             success=False,
@@ -1094,8 +1098,14 @@ async def generate_coverage_report(
 
     # Always read the summary from the JSON report. The terminal report rounds
     # its percentage to a whole number -- 79.6% reads as 80% -- so the
-    # fail-under verdict must not depend on which formats were requested.
-    summary = await _get_coverage_summary(working_dir, data_file, python)
+    # fail-under verdict must not depend on which formats were requested. A
+    # json report just written is that payload, so it is read, not run again.
+    json_report = report_paths.get("json")
+    summary = (
+        _read_summary(json_report)
+        if json_report is not None
+        else await _get_coverage_summary(working_dir, data_file, python)
+    )
 
     # Check fail-under threshold
     if fail_under is not None:
@@ -1241,37 +1251,49 @@ async def _get_coverage_summary(
         )
         if returncode != 0:
             return None
-
-        try:
-            data = json.loads(stdout)
-        except ValueError:
-            return None
-        if not isinstance(data, dict):
-            return None
-        totals = data.get("totals", {})
-
-        # The per-file missing lines are already in this payload.
-        missing_lines: dict[str, list[int]] = {}
-        files = data.get("files")
-        if isinstance(files, dict):
-            for name, entry in files.items():
-                if not isinstance(entry, dict):
-                    continue
-                missing = entry.get("missing_lines")
-                if isinstance(missing, list) and missing:
-                    missing_lines[name] = [line for line in missing if isinstance(line, int)]
-
-        return CoverageSummary(
-            covered_lines=totals.get("covered_lines", 0),
-            total_lines=totals.get("num_statements", 0),
-            percent_covered=totals.get("percent_covered", 0.0),
-            covered_branches=totals.get("covered_branches"),
-            total_branches=totals.get("num_branches"),
-            missing_lines=missing_lines,
-        )
+        return _summary_from_json(stdout.decode())
 
     except (FileNotFoundError, TimeoutError):
         return None
+
+
+def _read_summary(json_report: Path) -> CoverageSummary | None:
+    """The summary in a json report coverage has written, or None."""
+    try:
+        return _summary_from_json(json_report.read_text())
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _summary_from_json(text: str) -> CoverageSummary | None:
+    """The totals and missing lines in coverage's JSON payload, or None."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    totals = data.get("totals", {})
+
+    # The per-file missing lines are already in this payload.
+    missing_lines: dict[str, list[int]] = {}
+    files = data.get("files")
+    if isinstance(files, dict):
+        for name, entry in files.items():
+            if not isinstance(entry, dict):
+                continue
+            missing = entry.get("missing_lines")
+            if isinstance(missing, list) and missing:
+                missing_lines[name] = [line for line in missing if isinstance(line, int)]
+
+    return CoverageSummary(
+        covered_lines=totals.get("covered_lines", 0),
+        total_lines=totals.get("num_statements", 0),
+        percent_covered=totals.get("percent_covered", 0.0),
+        covered_branches=totals.get("covered_branches"),
+        total_branches=totals.get("num_branches"),
+        missing_lines=missing_lines,
+    )
 
 
 def clear_coverage_data(working_dir: Path, versions: Iterable[str]) -> None:

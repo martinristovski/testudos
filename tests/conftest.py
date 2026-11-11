@@ -14,8 +14,9 @@ Three things are isolated for every test in the suite:
   ``uv`` path.
 """
 
+import signal
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,8 @@ import pytest
 
 from testudos import config as testudos_config
 from testudos import coverage, executor, github, plan, tools, versions
+from testudos.coverage import CoverageResult
+from testudos.coverage_cli import CoverageJob, CoverageSettings, report_coverage
 from testudos.versions import CacheConfig, cache_config_context
 
 # The real fetch, before the autouse stub below replaces it, for the tests
@@ -233,3 +236,57 @@ def stub_uv_version(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPa
     if request.node.get_closest_marker("network"):
         return
     monkeypatch.setattr(tools, "uv_version_output", lambda: f"uv {STUB_UV_VERSION}\n")
+
+
+@pytest.fixture
+def ctrl_c() -> Iterator[None]:
+    """SIGINT at its default handler, as the CLI leaves it, for the test's duration.
+
+    asyncio.run() turns SIGINT into a cancellation of its main task only over
+    the default handler, so a test that raises SIGINT inside a run sees what
+    Ctrl-C does there.
+    """
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
+def report_coverage_of(
+    paths: dict[str, Path],
+    ran: list[str] | None = None,
+    formats: list[str] | None = None,
+    *,
+    fail_under: float | None = None,
+    combine: bool = True,
+    limit: int = 8,
+    deadline_at: float | None = None,
+    heading: Callable[[str], None] = lambda _name: None,
+    reported: dict[str, CoverageResult] | None = None,
+) -> dict[str, CoverageResult]:
+    """Each package's coverage through ``report_coverage()``, printed as a run prints it.
+
+    Args:
+        paths: Package name -> its directory, in the order they are printed
+        ran: The versions that ran in each, 3.12 by default
+        formats: The report formats, term by default
+        reported: Where each package's result goes, to read when it raises
+    """
+    settings = CoverageSettings(
+        enabled=True,
+        report_formats=formats or ["term"],
+        fail_under=fail_under,
+        combine=combine,
+        source=None,
+    )
+    reported = {} if reported is None else reported
+    report_coverage(
+        {name: CoverageJob(path, ran or ["3.12"], settings) for name, path in paths.items()},
+        limit=limit,
+        quiet=False,
+        deadline_at=deadline_at,
+        heading=heading,
+        on_reported=reported.__setitem__,
+    )
+    return reported

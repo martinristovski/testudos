@@ -15,6 +15,7 @@ hangs the job until CI's own limit kills it, with nothing said about why.
 Run them with: `pytest -m network`
 """
 
+import asyncio
 import os
 import shutil
 import subprocess
@@ -440,7 +441,7 @@ class TestCoverageMeasuresSubprocesses:
     """
 
     def test_xdist_workers_are_measured(self, tmp_path):
-        from testudos.coverage_cli import handle_coverage_reporting
+        from testudos.coverage_cli import Output, handle_coverage_reporting_async
         from testudos.executor import run_tests_sequential
 
         project = tmp_path / "xdistproj"
@@ -479,7 +480,11 @@ class TestCoverageMeasuresSubprocesses:
         )
         assert results[version].success, results[version].error
 
-        report = handle_coverage_reporting(project, [version], ["json"], None, True, quiet=True)
+        report = asyncio.run(
+            handle_coverage_reporting_async(
+                project, [version], ["json"], None, True, quiet=True, output=Output()
+            )
+        )
 
         assert report.summary is not None, report.error
         assert report.summary.percent_covered == 100.0
@@ -501,7 +506,7 @@ class TestWhatTheProjectChoosesIsMeasured:
     def test_the_reported_files(self, tmp_path, editable, coverage_run, measured):
         import json
 
-        from testudos.coverage_cli import handle_coverage_reporting
+        from testudos.coverage_cli import Output, handle_coverage_reporting_async
         from testudos.executor import run_tests_sequential
 
         project = tmp_path / "choosy"
@@ -539,7 +544,11 @@ class TestWhatTheProjectChoosesIsMeasured:
         )
         assert results[version].success, results[version].error
 
-        report = handle_coverage_reporting(project, [version], ["json"], None, True, quiet=True)
+        report = asyncio.run(
+            handle_coverage_reporting_async(
+                project, [version], ["json"], None, True, quiet=True, output=Output()
+            )
+        )
 
         assert report.success, report.error
         files = json.loads(report.report_paths["json"].read_text())["files"]

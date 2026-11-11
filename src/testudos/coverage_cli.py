@@ -5,16 +5,18 @@ a package's coverage settings are, rendering a report after a run, and the
 ``testudos coverage`` subcommands. ``coverage.py`` stays the layer that
 shells out to coverage.py itself and knows nothing about typer or Rich.
 
-Both run paths report through :func:`handle_coverage_reporting`, so a package
-is treated the same whether it was tested on its own or as one of a
-workspace.
+Both run paths report through :func:`report_coverage`, so a package is
+treated the same whether it was tested on its own or as one of a workspace.
 """
 
 import asyncio
+import contextlib
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, NamedTuple
 
 import typer
 from rich.markup import escape
@@ -173,7 +175,35 @@ def check_coverage_source(
     return False
 
 
-async def _consolidate_fragments(working_dir: Path, versions: list[str], *, quiet: bool) -> None:
+class Output:
+    """Where reporting one package prints, a call per message, table or panel.
+
+    A workspace's packages report concurrently but are printed one at a time,
+    in workspace order. The package being printed is live: what it prints
+    appears as it comes, so a slow combine still shows progress. The packages
+    behind it hold theirs until their turn (:meth:`go_live`).
+    """
+
+    def __init__(self) -> None:
+        self._held: list[Callable[[], None]] | None = []
+
+    def append(self, print_one: Callable[[], None]) -> None:
+        """Print one thing now if this package is live, or hold it until it is."""
+        if self._held is None:
+            print_one()
+        else:
+            self._held.append(print_one)
+
+    def go_live(self) -> None:
+        """Print what is held, and from now on print as it comes."""
+        held, self._held = self._held or [], None
+        for print_one in held:
+            print_one()
+
+
+async def _consolidate_fragments(
+    working_dir: Path, versions: list[str], output: Output, *, quiet: bool
+) -> None:
     """Fold each version's parallel-mode fragments into its own data file.
 
     A project with ``[tool.coverage.run] parallel = true`` turns
@@ -185,6 +215,7 @@ async def _consolidate_fragments(working_dir: Path, versions: list[str], *, quie
     Args:
         working_dir: Project working directory
         versions: The versions to look for fragments of
+        output: Where a failure to combine is printed
         quiet: Suppress Rich console output
     """
     for version in versions:
@@ -194,7 +225,12 @@ async def _consolidate_fragments(working_dir: Path, versions: list[str], *, quie
             continue
         result = await run_coverage_combine(working_dir, files, target=base, keep=False)
         if not result.success and not quiet:
-            print_warning(f"Could not combine coverage fragments for {version}: {result.error}")
+            output.append(
+                partial(
+                    print_warning,
+                    f"Could not combine coverage fragments for {version}: {result.error}",
+                )
+            )
 
 
 async def handle_coverage_reporting_async(
@@ -204,6 +240,8 @@ async def handle_coverage_reporting_async(
     fail_under: float | None,
     combine: bool,
     quiet: bool = False,
+    *,
+    output: Output,
 ) -> CoverageResult:
     """Handle coverage combining and reporting after tests complete.
 
@@ -211,6 +249,10 @@ async def handle_coverage_reporting_async(
     measured them, and a version fail-fast never reached measured nothing;
     either way the report says which versions it covers rather than
     presenting partial data as the whole picture.
+
+    Everything it prints goes through ``output``, which holds it while another
+    package is being printed, so that packages reporting at once do not
+    interleave (see :func:`report_coverage`).
 
     Args:
         working_dir: Project working directory
@@ -220,6 +262,7 @@ async def handle_coverage_reporting_async(
         combine: Whether to combine coverage data
         quiet: Suppress Rich console output (``--format json``, where stdout
             must stay pure JSON; the caller still gets the full result)
+        output: Where what reporting prints goes, in order
 
     Returns:
         The CoverageResult of the final reporting step, ``success`` set to
@@ -229,21 +272,22 @@ async def handle_coverage_reporting_async(
     # fragments gets them folded back into its own data file first, so
     # everything below sees one file per version whatever the project's
     # [tool.coverage.run] settings are.
-    await _consolidate_fragments(working_dir, versions, quiet=quiet)
+    await _consolidate_fragments(working_dir, versions, output, quiet=quiet)
     covered = [v for v in versions if get_coverage_data_path(working_dir, v).exists()]
     existing_files = [get_coverage_data_path(working_dir, v) for v in covered]
 
     if not existing_files:
-        if not quiet:
-            print_error("No coverage data files found")
-        return CoverageResult(success=False, error="No coverage data files found")
+        return _failed("No coverage data files found", output, quiet)
 
     if len(covered) < len(versions):
         missing = [v for v in versions if v not in covered]
         if not quiet:
-            print_warning(
-                f"No coverage data for {', '.join(missing)}; "
-                f"the report covers {', '.join(covered)} only"
+            output.append(
+                partial(
+                    print_warning,
+                    f"No coverage data for {', '.join(missing)}; "
+                    f"the report covers {', '.join(covered)} only",
+                )
             )
 
     # Combine coverage if multiple versions or if explicitly requested -- and
@@ -252,15 +296,10 @@ async def handle_coverage_reporting_async(
     installed = installed_paths_rcfile(working_dir)
     if installed is not None or (combine and len(existing_files) > 1):
         if not quiet:
-            print_info("[bold]Combining coverage data...[/bold]")
+            output.append(partial(print_info, "[bold]Combining coverage data...[/bold]"))
         combine_result = await run_coverage_combine(working_dir, existing_files, rcfile=installed)
         if not combine_result.success:
-            if not quiet:
-                print_error(f"Failed to combine coverage: {combine_result.error}")
-            return CoverageResult(
-                success=False,
-                error=f"Failed to combine coverage: {combine_result.error}",
-            )
+            return _failed(f"Failed to combine coverage: {combine_result.error}", output, quiet)
         data_file = combine_result.data_file
     else:
         # Use the first (or only) coverage file
@@ -269,44 +308,56 @@ async def handle_coverage_reporting_async(
             # Reporting on one version out of several, without saying so,
             # reads as a report -- and a fail-under verdict -- on the whole
             # run. `testudos coverage report` says so too.
-            print_warning(
-                f"coverage-combine is off: reporting on Python {covered[0]} only; "
-                f"data for {', '.join(covered[1:])} is also present"
+            output.append(
+                partial(
+                    print_warning,
+                    f"coverage-combine is off: reporting on Python {covered[0]} only; "
+                    f"data for {', '.join(covered[1:])} is also present",
+                )
             )
 
     if data_file is None:
-        if not quiet:
-            print_error("No coverage data file available")
-        return CoverageResult(success=False, error="No coverage data file available")
+        return _failed("No coverage data file available", output, quiet)
 
     # Generate reports
     if not quiet:
-        print_info("[bold]Generating coverage report...[/bold]")
+        output.append(partial(print_info, "[bold]Generating coverage report...[/bold]"))
     report_result = await generate_coverage_report(
         working_dir, data_file, report_formats, fail_under, python=reporting_python(covered)
     )
-    _warn_if_nothing_was_measured(report_result.summary)
-
+    output.append(partial(_warn_if_nothing_was_measured, report_result.summary))
     if not quiet:
-        # coverage's own table, for the formats that write to stdout. This is
-        # the per-file breakdown (and, for term-missing, the line numbers)
-        # that the format exists to produce; testudos' summary panel below
-        # carries the totals it checks --coverage-fail-under against.
-        if report_result.terminal_report:
-            print_info("")
-            ui.console.print(Text(report_result.terminal_report.rstrip()))
-
-        if report_result.summary:
-            print_info("")
-            display_coverage_summary(report_result.summary)
-
-        if report_result.report_paths:
-            display_coverage_reports(report_result.report_paths)
-
-        if not report_result.success:
-            print_error(report_result.error or "Coverage check failed")
-
+        output.append(partial(_show_report, report_result))
     return report_result
+
+
+def _failed(error: str, output: Output, quiet: bool) -> CoverageResult:
+    """A reporting step that failed, its error printed through ``output``."""
+    if not quiet:
+        output.append(partial(print_error, error))
+    return CoverageResult(success=False, error=error)
+
+
+def _show_report(result: CoverageResult) -> None:
+    """Print a coverage report: coverage's table, the totals, where the files went."""
+    # coverage's own table, for term/term-missing -- the formats that write to
+    # stdout rather than to a file, and so have nothing in report_paths. It is
+    # the per-file breakdown (and, for term-missing, the line numbers) that the
+    # format exists to produce; the summary panel below carries the totals
+    # --coverage-fail-under is checked against.
+    if result.terminal_report:
+        print_info("")
+        ui.console.print(Text(result.terminal_report.rstrip()))
+
+    if result.summary:
+        print_info("")
+        display_coverage_summary(result.summary)
+
+    if result.report_paths:
+        display_coverage_reports(result.report_paths)
+
+    if not result.success:
+        print_error(result.error or "Coverage check failed")
 
 
 def _warn_if_nothing_was_measured(summary: CoverageSummary | None) -> None:
@@ -339,58 +390,138 @@ COVERAGE_DEADLINE_MESSAGE = (
 )
 
 
-def handle_coverage_reporting(
-    working_dir: Path,
-    versions: list[str],
-    report_formats: list[str],
-    fail_under: float | None,
-    combine: bool,
-    quiet: bool = False,
-    deadline_at: float | None = None,
-) -> CoverageResult:
-    """Synchronous wrapper for coverage reporting.
+class CoverageJob(NamedTuple):
+    """A package to report on: its directory, the versions that ran, its settings."""
+
+    path: Path
+    versions: list[str]
+    settings: CoverageSettings
+
+
+def report_coverage(
+    packages: dict[str, CoverageJob],
+    *,
+    limit: int,
+    quiet: bool,
+    deadline_at: float | None,
+    heading: Callable[[str], None],
+    on_reported: Callable[[str, CoverageResult], None],
+) -> None:
+    """Report each package's coverage, all at once, and print each in turn.
+
+    Combining and rendering are coverage's own work, a host process at a time
+    per package, so the packages run it concurrently -- at most ``limit`` at
+    once, the run's ceiling on processes -- rather than one after another on
+    one core. They are printed in the order given, so the output reads as if
+    they had run one by one: the package being printed prints as it goes, and
+    each one behind it holds its output until every package before it has
+    finished. A package that raises fails its own coverage, not the others'.
 
     ``deadline_at`` (``time.monotonic()``) is the run's deadline. Reporting
-    may run :data:`REPORTING_GRACE` past it and is cut off there, its commands
-    stopped, as a failure: a threshold that was never checked has not passed.
-    The JUnit reports, step summary and JSON that follow are still written.
+    may run :data:`REPORTING_GRACE` past it; a package not finished by then is
+    stopped, its commands with it, and recorded as a failure, since a threshold
+    that was never checked has not passed. The packages that finished keep
+    their results, and the JUnit reports, step summary and JSON that follow
+    are still written.
+
+    An interrupt stops every package still reporting -- a cancelled coverage
+    command takes its process group with it -- and the packages that had
+    finished are printed and handed over before it propagates.
 
     Args:
-        working_dir: Project working directory
-        versions: Python versions that were tested
-        report_formats: Report formats to generate
-        fail_under: Minimum coverage percentage
-        combine: Whether to combine coverage data
+        packages: Package display name -> what to report on, in display order
+        limit: How many packages may report at once
         quiet: Suppress Rich console output
         deadline_at: The run's deadline, if it has one
-
-    Returns:
-        The CoverageResult of the final reporting step, ``success`` set to
-        whether the coverage check passed
+        heading: Prints a package's heading, as its output is about to be printed
+        on_reported: Called with each package's result once it is printed
     """
-    reporting = handle_coverage_reporting_async(
-        working_dir, versions, report_formats, fail_under, combine, quiet
-    )
-    if deadline_at is None:
-        return asyncio.run(reporting)
-    cutoff = deadline_at + REPORTING_GRACE
-    remaining = cutoff - time.monotonic()
-    if remaining <= 0:
-        reporting.close()
-        return _past_deadline(quiet)
+    asyncio.run(_report_all(packages, limit, quiet, deadline_at, heading, on_reported))
+
+
+async def _report_all(
+    packages: dict[str, CoverageJob],
+    limit: int,
+    quiet: bool,
+    deadline_at: float | None,
+    heading: Callable[[str], None],
+    on_reported: Callable[[str, CoverageResult], None],
+) -> None:
+    limiter = asyncio.Semaphore(limit)
+    cutoff = None if deadline_at is None else deadline_at + REPORTING_GRACE
+    outputs = {name: Output() for name in packages}
+    tasks = {
+        name: asyncio.create_task(_report_package(job, outputs[name], limiter, quiet, cutoff))
+        for name, job in packages.items()
+    }
+
+    def show(name: str) -> None:
+        heading(name)
+        outputs[name].go_live()
+
+    in_order = iter(tasks.items())
     try:
-        return asyncio.run(asyncio.wait_for(reporting, timeout=remaining))
-    except TimeoutError:
-        # Only the cut-off is the deadline's; a timeout from inside is not.
-        if time.monotonic() < cutoff:
-            raise
-        return _past_deadline(quiet)
+        for name, task in in_order:
+            show(name)
+            on_reported(name, await task)
+    except asyncio.CancelledError:
+        # An interrupt. The packages after this one that had finished are
+        # kept, as the deadline keeps them; the rest are stopped below.
+        for name, task in in_order:
+            if task.done() and not task.cancelled():
+                show(name)
+                on_reported(name, task.result())
+        raise
+    finally:
+        # Cancelling a package stops the coverage command it is running, and
+        # that command's process group (coverage._run_coverage()).
+        for task in tasks.values():
+            task.cancel()
+        await asyncio.gather(*tasks.values(), return_exceptions=True)
 
 
-def _past_deadline(quiet: bool) -> CoverageResult:
-    if not quiet:
-        print_error(COVERAGE_DEADLINE_MESSAGE)
-    return CoverageResult(success=False, error=COVERAGE_DEADLINE_MESSAGE)
+async def _report_package(
+    job: CoverageJob,
+    output: Output,
+    limiter: asyncio.Semaphore,
+    quiet: bool,
+    cutoff: float | None,
+) -> CoverageResult:
+    """One package's report, within the run's ceiling and before ``cutoff``.
+
+    An error is the package's failed result rather than an exception: one
+    package's read-only directory, or a process that would not start, must
+    not take the other packages' reports and the steps after them down with
+    it. What the package printed before a failure or a cut-off stays, so it
+    reads as it would have reporting alone.
+    """
+
+    async def reporting() -> CoverageResult:
+        try:
+            async with limiter:
+                return await handle_coverage_reporting_async(
+                    job.path,
+                    job.versions,
+                    job.settings.report_formats,
+                    job.settings.fail_under,
+                    job.settings.combine,
+                    quiet=quiet,
+                    output=output,
+                )
+        except Exception as e:
+            return _failed(
+                f"Failed to report coverage: {str(e) or type(e).__name__}", output, quiet
+            )
+
+    if cutoff is None:
+        return await reporting()
+    remaining = cutoff - time.monotonic()
+    if remaining > 0:
+        # reporting() returns its own errors, a TimeoutError among them, so a
+        # TimeoutError here is the cut-off's.
+        with contextlib.suppress(TimeoutError):
+            return await asyncio.wait_for(reporting(), remaining)
+    return _failed(COVERAGE_DEADLINE_MESSAGE, output, quiet)
 
 
 def _require_uv() -> None:
@@ -553,22 +684,8 @@ def coverage_report_cmd(
         )
 
     result = asyncio.run(do_report())
-
-    # coverage's own table, for term/term-missing -- the formats that write
-    # to stdout rather than to a file, and so have nothing in report_paths.
-    if result.terminal_report:
-        print_info("")
-        ui.console.print(Text(result.terminal_report.rstrip()))
-
-    if result.summary:
-        print_info("")
-        display_coverage_summary(result.summary)
-
-    if result.report_paths:
-        display_coverage_reports(result.report_paths)
-
+    _show_report(result)
     if not result.success:
-        print_error(result.error or "Coverage check failed")
         raise typer.Exit(1) from None
 
 

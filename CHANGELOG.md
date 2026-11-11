@@ -121,6 +121,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `coverage_cli.package_uv_options` are gone, and the coverage functions no
   longer take `uv_options`. The Python API is not part of the stable surface
   (`docs/STABILITY.md`).
+- A workspace's coverage is reported for every package at once, within
+  `--max-concurrency`, rather than one package after another once the tests
+  have finished: combining and rendering reports is coverage's own work, and a
+  monorepo spent minutes of it on one core. What is printed is unchanged --
+  each package's section appears whole, in workspace order, the one being
+  printed as it goes -- and the deadline and Ctrl-C still stop it: a package
+  not finished two minutes past `--deadline` fails its coverage, an interrupt
+  stops every coverage command still running, and either way the packages
+  that finished keep theirs. A package whose reporting raises fails its own
+  coverage rather than ending the run. When `json` is among the report
+  formats, the totals are read from that report rather than by running
+  coverage a second time.
 
 ### Fixed
 - With `--coverage`, combining and reporting on the host now install coverage

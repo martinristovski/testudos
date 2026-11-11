@@ -8,6 +8,7 @@ per-package coverage bug (#51) lived.
 import asyncio
 import json
 import re
+import signal
 from io import StringIO
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -19,7 +20,12 @@ from typer.testing import CliRunner
 
 from testudos import multi_cli, ui
 from testudos.cli import app
-from testudos.coverage import CoverageResult
+from testudos.coverage import (
+    CoverageResult,
+    CoverageSummary,
+    ensure_coverage_dir,
+    get_coverage_data_path,
+)
 from testudos.executor import CommandValidationError, TestResult, TestStatus, deadline_skipped
 from testudos.multi_cli import (
     WorkspaceRequest,
@@ -1239,11 +1245,10 @@ class TestWorkspaceDryRunReportsTheRealCeiling:
 class TestAnUnplannablePackageGetsNoCoverageReport:
     """One failure per package, not two.
 
-    Regression: with --coverage, a package recorded as unplannable still
-    went through `handle_coverage_reporting(pkg_path, [], ...)` with an
-    empty version list. That printed "No coverage data files found" and set
-    `coverage_failed`, producing a second, misleading failure for a package
-    that never ran and whose real reason is already recorded.
+    A package that could not be planned never ran, so it has no coverage
+    data. Reporting on it would print "No coverage data files found" and fail
+    the run's coverage: a second, misleading failure beside the reason
+    already recorded.
     """
 
     @staticmethod
@@ -1272,7 +1277,7 @@ class TestAnUnplannablePackageGetsNoCoverageReport:
 
         with (
             patch("testudos.multi_cli.check_coverage_source", return_value=True),
-            patch("testudos.multi_cli.handle_coverage_reporting", side_effect=record),
+            patch("testudos.coverage_cli.handle_coverage_reporting_async", side_effect=record),
             patch(
                 "testudos.multi_cli.MultiPackageRunner.run_all_async",
                 AsyncMock(return_value=self._mixed_result(packages)),
@@ -1306,7 +1311,7 @@ class TestAnUnreadCoverageConfigIsSaid:
         with (
             patch("testudos.multi_cli.check_coverage_source", return_value=True),
             patch(
-                "testudos.multi_cli.handle_coverage_reporting",
+                "testudos.coverage_cli.handle_coverage_reporting_async",
                 return_value=CoverageResult(success=True, report_paths={}),
             ),
             patch(
@@ -1328,6 +1333,167 @@ class TestAnUnreadCoverageConfigIsSaid:
 
         assert "pkg-a: The project's coverage configuration could not be read" in err
         assert "pkg-b: The project's coverage" not in err
+
+
+class TestAWorkspacesCoverageIsReportedAtOnce:
+    """Every package reports at once; the output reads as if they had reported in turn."""
+
+    @staticmethod
+    def _with_data(packages):
+        """Each package's 3.11 coverage data, so the real reporting path runs."""
+        for pkg in packages:
+            ensure_coverage_dir(pkg)
+            get_coverage_data_path(pkg, "3.11").touch()
+
+    @staticmethod
+    def _generate_reports(cancelled=None, interrupt=False):
+        """A stand-in for coverage's reports in which pkg-a finishes after pkg-b."""
+        pkg_b_done = asyncio.Event()
+
+        async def generate(working_dir, *_args, **_kwargs):
+            if working_dir.name == "pkg-a":
+                try:
+                    await pkg_b_done.wait()
+                except asyncio.CancelledError:
+                    if cancelled is not None:
+                        cancelled.append(working_dir.name)
+                    raise
+            elif interrupt:
+                # pkg-b finishes as Ctrl-C arrives, with pkg-a still reporting.
+                signal.raise_signal(signal.SIGINT)
+            else:
+                pkg_b_done.set()
+            return CoverageResult(
+                success=True,
+                terminal_report=f"TABLE {working_dir.name}\n",
+                summary=CoverageSummary(covered_lines=0, total_lines=10, percent_covered=0.0),
+            )
+
+        return generate
+
+    def _run(self, packages, request, generate):
+        with (
+            patch("testudos.multi_cli.check_coverage_source", return_value=True),
+            patch("testudos.coverage_cli.generate_coverage_report", side_effect=generate),
+            patch("testudos.multi_cli.run_config_problem", return_value="unreadable"),
+            patch(
+                "testudos.multi_cli.MultiPackageRunner.run_all_async",
+                AsyncMock(return_value=passing_result(packages)),
+            ),
+        ):
+            run_workspace(request)
+
+    def test_each_package_is_printed_whole_in_workspace_order(self, packages, monkeypatch):
+        self._with_data(packages)
+        # Both streams into one, so their interleaving is visible.
+        transcript = StringIO()
+        monkeypatch.setattr(ui, "console", Console(file=transcript, width=300))
+        monkeypatch.setattr(ui, "err_console", Console(file=transcript, width=300))
+        request = WorkspaceRequest(paths=packages, options=RunOptions(coverage=True), quiet=True)
+
+        self._run(packages, request, self._generate_reports())
+
+        lines = [line.strip() for line in strip_ansi(transcript.getvalue()).splitlines()]
+        section = [
+            "{name}:",
+            "Warning: {name}: The project's coverage configuration could not be read",
+            "Generating coverage report...",
+            "Warning: Coverage measured none of the 10 lines",
+            "TABLE {name}",
+            "Coverage Summary",
+        ]
+        expected = [line.format(name=pkg.name) for pkg in packages for line in section]
+        found = [
+            next(start for start in expected if line.startswith(start))
+            for line in lines
+            if any(line.startswith(start) for start in expected)
+        ]
+        assert found == expected
+
+    def test_json_on_stdout_stays_one_document(self, packages, capsys):
+        self._with_data(packages)
+        request = WorkspaceRequest(
+            paths=packages, options=RunOptions(coverage=True), quiet=True, format="json"
+        )
+
+        self._run(packages, request, self._generate_reports())
+
+        captured = capsys.readouterr()
+        payload = json.loads(captured.out)
+        assert set(payload["packages"]) == {"pkg-a", "pkg-b"}
+        err = " ".join(strip_ansi(captured.err).split())
+        assert err.count("Coverage measured none of the 10 lines") == 2
+        assert "pkg-a: The project's coverage configuration could not be read" in err
+
+    def test_the_ceiling_is_the_runs(self, packages):
+        with (
+            patch("testudos.multi_cli.check_coverage_source", return_value=True),
+            patch("testudos.multi_cli.report_coverage") as report,
+            patch(
+                "testudos.multi_cli.MultiPackageRunner.run_all_async",
+                AsyncMock(return_value=passing_result(packages)),
+            ),
+        ):
+            run_workspace(
+                WorkspaceRequest(
+                    paths=packages, options=RunOptions(coverage=True, max_concurrency=3)
+                )
+            )
+
+        assert report.call_args.kwargs["limit"] == 3
+        assert list(report.call_args.args[0]) == ["pkg-a", "pkg-b"]
+
+    def test_an_interrupt_stops_what_is_reporting_and_keeps_what_finished(
+        self, packages, tmp_path, capsys, ctrl_c
+    ):
+        self._with_data(packages)
+        cancelled: list[str] = []
+        junit = tmp_path / "junit"
+        request = WorkspaceRequest(
+            paths=packages,
+            options=RunOptions(coverage=True, junit_xml=str(junit)),
+            quiet=True,
+            format="json",
+        )
+
+        with pytest.raises(typer.Exit) as stopped:
+            self._run(packages, request, self._generate_reports(cancelled, interrupt=True))
+
+        assert stopped.value.exit_code == 2
+        assert cancelled == ["pkg-a"], "the package still reporting was stopped"
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["interrupted"] is True
+        assert "coverage" not in payload["packages"]["pkg-a"]
+        assert payload["packages"]["pkg-b"]["coverage"]["passed"] is True, "it had finished"
+        assert len(list(junit.rglob("*.xml"))) == 2, "the JUnit reports are still written"
+
+    def test_a_package_that_raises_fails_its_coverage_and_the_run_goes_on(
+        self, packages, tmp_path, capsys
+    ):
+        self._with_data(packages)
+        junit = tmp_path / "junit"
+        request = WorkspaceRequest(
+            paths=packages,
+            options=RunOptions(coverage=True, junit_xml=str(junit)),
+            quiet=True,
+            format="json",
+        )
+
+        async def generate(working_dir, *_args, **_kwargs):
+            if working_dir.name == "pkg-a":
+                raise OSError(24, "Too many open files")
+            return CoverageResult(success=True)
+
+        with pytest.raises(typer.Exit) as stopped:
+            self._run(packages, request, generate)
+
+        assert stopped.value.exit_code == 1
+        payload = json.loads(capsys.readouterr().out)
+        pkg_a = payload["packages"]["pkg-a"]["coverage"]
+        assert pkg_a["passed"] is False
+        assert pkg_a["error"] == "Failed to report coverage: [Errno 24] Too many open files"
+        assert payload["packages"]["pkg-b"]["coverage"]["passed"] is True
+        assert len(list(junit.rglob("*.xml"))) == 2, "the JUnit reports are still written"
 
 
 class TestBothBranchesGetTheSameOptions:
