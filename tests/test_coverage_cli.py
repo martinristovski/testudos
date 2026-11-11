@@ -88,6 +88,21 @@ class TestCoverageCombineCommand:
         assert ".coverage.3.11" in output
         assert ".coverage.combined" in output
 
+    def test_combines_the_free_threaded_and_pypy_versions_too(self, tmp_path):
+        """A fan-out's last job combines every job's data, whatever build it was."""
+        files = make_data_files(tmp_path, "3.13", "3.13t", "pypy3.10")
+        combine = AsyncMock(return_value=CoverageResult(success=True, data_file=files[0]))
+
+        with (
+            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
+            patch("testudos.coverage_cli.run_coverage_combine", combine),
+        ):
+            result = runner.invoke(app, ["coverage", "combine", str(tmp_path)])
+
+        assert result.exit_code == 0, result.output
+        assert "Found 3 coverage data file(s)" in strip_ansi(result.stdout)
+        assert combine.await_args.args[1] == files
+
     def test_reports_a_combine_failure(self, tmp_path):
         make_data_files(tmp_path, "3.11")
 

@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from itertools import takewhile
 from pathlib import Path
 
-from testudos.python_version import version_sort_key
+from testudos.python_version import InvalidPythonVersionError, PythonVersion, version_sort_key
 from testudos.tools import (
     START_NEW_SESSION,
     TERMINATE_GRACE_PERIOD,
@@ -1363,13 +1363,22 @@ def list_coverage_data_files(working_dir: Path) -> list[Path]:
     if not coverage_dir.exists():
         return []
 
-    # Match .coverage.X.Y exactly (plus a pre-release suffix like 3.14rc1).
-    # Anchored: unanchored, this also matched the machine/pid/random suffixes
-    # coverage's parallel mode appends, and coverage_data_version() then
-    # yielded "3.11.vm.7140.XPXvIdVx", which version_sort_key sorts last.
-    files = [
-        f
-        for f in coverage_dir.glob(".coverage.*")
-        if re.fullmatch(r"\.coverage\.\d+\.\d+(?:(?:a|b|rc)\d+)?", f.name)
-    ]
+    files = [f for f in coverage_dir.glob(".coverage.*") if _is_version_data_file(f)]
     return sorted(files, key=lambda f: version_sort_key(coverage_data_version(f)))
+
+
+def _is_version_data_file(path: Path) -> bool:
+    """Whether ``path`` is one version's data file, as a run names it.
+
+    A run names each file after the version as it was asked for, so any
+    request ``--python`` takes is one -- ``3.12``, ``3.12.3``, ``3.14rc1``,
+    ``3.14t``, ``pypy3.10`` -- and the combined file is not, nor are the
+    machine/pid/random suffixes coverage's parallel mode appends
+    (``.coverage.3.11.vm.7140.XPXvIdVx``): the request must be the whole rest
+    of the name.
+    """
+    try:
+        PythonVersion.request(coverage_data_version(path))
+    except InvalidPythonVersionError:
+        return False
+    return True
