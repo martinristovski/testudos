@@ -14,9 +14,11 @@ Security note:
 
 from __future__ import annotations
 
+import functools
 import re
 import shlex
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -27,8 +29,10 @@ from packaging.utils import canonicalize_name
 from testudos.config import (
     RESOLUTIONS,
     TestudosConfig,
+    file_signature,
     find_workspace_root,
     is_valid_dependency_name,
+    read_toml,
 )
 from testudos.coverage import (
     coverage_version,
@@ -164,6 +168,14 @@ def python_request(version: str, requires_python: str | None) -> str:
     Returns:
         The value for ``--python``
     """
+    return _python_request(version, requires_python)
+
+
+# Cached: every plan asks once per version for each command it renders, and
+# every member of a uv workspace asks with the same requires-python. Behind a
+# plain function, which keeps its argument types at the call sites.
+@functools.cache
+def _python_request(version: str, requires_python: str | None) -> str:
     match = _CYCLE_REQUEST.fullmatch(version)
     if not requires_python or match is None:
         return version
@@ -178,15 +190,7 @@ def python_request(version: str, requires_python: str | None) -> str:
     return f"{specifier},=={major}.{minor}.*"
 
 
-def _toml(path: Path) -> dict[str, object]:
-    try:
-        with open(path, "rb") as f:
-            return tomllib.load(f)
-    except (OSError, tomllib.TOMLDecodeError):
-        return {}
-
-
-def _requires_python(pyproject: dict[str, object]) -> str | None:
+def _requires_python(pyproject: Mapping[str, object]) -> str | None:
     project = pyproject.get("project")
     value = project.get("requires-python") if isinstance(project, dict) else None
     if not isinstance(value, str):
@@ -198,7 +202,7 @@ def _requires_python(pyproject: dict[str, object]) -> str | None:
     return value
 
 
-def _uv_workspace(pyproject: dict[str, object]) -> dict[str, object] | None:
+def _uv_workspace(pyproject: Mapping[str, object]) -> dict[str, object] | None:
     tool = pyproject.get("tool")
     uv = tool.get("uv") if isinstance(tool, dict) else None
     workspace = uv.get("workspace") if isinstance(uv, dict) else None
@@ -214,29 +218,63 @@ def _glob_dirs(root: Path, patterns: object) -> set[Path]:
     return found
 
 
-def _uv_workspace_members(working_dir: Path) -> list[Path] | None:
-    """The uv workspace a project belongs to, as its members' directories.
+def _joined_requires_python(directories: list[Path]) -> str | None:
+    """The projects' ``requires-python``, joined with commas, which intersects them.
 
-    The nearest directory at or above the project whose pyproject.toml has
-    ``[tool.uv.workspace]``, when the project is that root or one of its
-    members. None for a project in no uv workspace.
+    A missing or malformed one is left out.
     """
-    working_dir = working_dir.resolve()
-    for root in (working_dir, *working_dir.parents):
-        workspace = _uv_workspace(_toml(root / "pyproject.toml"))
-        if workspace is None:
-            continue
-        members = {
-            d
-            for d in _glob_dirs(root, workspace.get("members"))
-            if (d / "pyproject.toml").is_file()
-        }
-        members = (members - _glob_dirs(root, workspace.get("exclude"))) | {root}
-        return sorted(members) if working_dir in members else None
-    return None
+    found = (_requires_python(read_toml(d / "pyproject.toml")) for d in directories)
+    return ",".join(dict.fromkeys(spec for spec in found if spec)) or None
 
 
-def project_requires_python(working_dir: Path) -> str | None:
+class UvWorkspaces:
+    """The uv workspaces a set of plans belongs to, each worked out once.
+
+    Every member's plan joins the whole workspace's ``requires-python``, and
+    working that out globs the members and reads each one's pyproject.toml,
+    so planning N members one at a time would read N * N files. A
+    ``MultiPackageRunner`` shares one of these between its packages' plans,
+    for as long as it holds their configuration.
+    """
+
+    def __init__(self) -> None:
+        # Each uv workspace's root, with its members' directories (the root's
+        # included) and the requires-python they join to.
+        self._found: dict[Path, tuple[frozenset[Path], str | None]] = {}
+
+    def requires_python(self, working_dir: Path) -> str | None:
+        """See :func:`project_requires_python`.
+
+        The project's uv workspace is the nearest directory at or above it
+        whose pyproject.toml has ``[tool.uv.workspace]``, when the project is
+        that root or one of its members.
+        """
+        working_dir = working_dir.resolve()
+        for root in (working_dir, *working_dir.parents):
+            workspace = _uv_workspace(read_toml(root / "pyproject.toml"))
+            if workspace is None:
+                continue
+            if root not in self._found:
+                members = {
+                    d
+                    for d in _glob_dirs(root, workspace.get("members"))
+                    if (d / "pyproject.toml").is_file()
+                }
+                members = (members - _glob_dirs(root, workspace.get("exclude"))) | {root}
+                self._found[root] = (
+                    frozenset(members),
+                    _joined_requires_python(sorted(members)),
+                )
+            members_of_root, joined = self._found[root]
+            if working_dir in members_of_root:
+                return joined
+            break
+        return _joined_requires_python([working_dir])
+
+
+def project_requires_python(
+    working_dir: Path, *, uv_workspaces: UvWorkspaces | None = None
+) -> str | None:
     """The ``requires-python`` uv holds the project's interpreter to, or None.
 
     The project's own -- and in a uv workspace, every member's, since uv
@@ -247,11 +285,15 @@ def project_requires_python(working_dir: Path) -> str | None:
     does not need it.
 
     Never raises.
+
+    Args:
+        working_dir: The project's directory
+        uv_workspaces: Workspaces already worked out, to share with other
+            plans; without them, the project's workspace is read afresh
     """
-    members = _uv_workspace_members(working_dir) or [working_dir]
-    found = [_requires_python(_toml(member / "pyproject.toml")) for member in members]
-    specifiers = list(dict.fromkeys(spec for spec in found if spec))
-    return ",".join(specifiers) or None
+    if uv_workspaces is None:
+        uv_workspaces = UvWorkspaces()
+    return uv_workspaces.requires_python(working_dir)
 
 
 def validate_test_command(command: str) -> list[str]:
@@ -386,24 +428,22 @@ def locked_names(working_dir: Path) -> frozenset[str]:
     return frozenset()
 
 
-# Each lockfile's names, with the (mtime, size) they were read at. Every member
+# Each lockfile's names, with the file_signature() they were read at. Every member
 # of a uv workspace shares the root's lock, a plan asks for it more than once,
 # and parsing takes time in proportion to the lock's size, so a large workspace
 # would otherwise parse one large file once per package per question.
-_LOCK_NAMES: dict[Path, tuple[tuple[int, int], frozenset[str]]] = {}
+_LOCK_NAMES: dict[Path, tuple[tuple[int, int, int], frozenset[str]]] = {}
 
 
 def _lock_names(lock: Path) -> frozenset[str] | None:
     """The canonical package names in one lockfile, or None if it will not read.
 
-    Read once per version of the file: a changed modification time or size
-    reads it again.
+    Read once per version of the file (:func:`~testudos.config.file_signature`).
     """
     try:
-        stat = lock.stat()
+        signature = file_signature(lock)
     except OSError:
         return None
-    signature = (stat.st_mtime_ns, stat.st_size)
     cached = _LOCK_NAMES.get(lock)
     if cached is not None and cached[0] == signature:
         return cached[1]
@@ -876,11 +916,7 @@ class RunPlan:
 
     def _project_requirements(self) -> list[str]:
         """What the environment installs from the project: dependencies, groups, extras."""
-        try:
-            with open(self.working_dir / "pyproject.toml", "rb") as f:
-                data = tomllib.load(f)
-        except (OSError, tomllib.TOMLDecodeError):
-            return []
+        data = read_toml(self.working_dir / "pyproject.toml")
 
         def table(parent: object, key: str) -> dict[str, object]:
             value = parent.get(key) if isinstance(parent, dict) else None
@@ -919,10 +955,14 @@ class RunPlan:
         options: RunOptions,
         package: str | None = None,
         prerelease_cycles: frozenset[str] = frozenset(),
+        *,
+        uv_workspaces: UvWorkspaces | None = None,
     ) -> RunPlan:
         """Resolve CLI options against project configuration into a plan.
 
         CLI options win where they were given; the config supplies the rest.
+        ``uv_workspaces`` shares the uv workspaces' ``requires-python`` between
+        the plans of one run (:func:`project_requires_python`).
 
         Every list is copied on the way in, so the plan never shares mutable
         state with the ``TestudosConfig`` it came from -- a workspace holds
@@ -982,7 +1022,7 @@ class RunPlan:
                 prerelease_cycles,
             ),
             deadline_at=options.deadline_at,
-            requires_python=project_requires_python(working_dir),
+            requires_python=project_requires_python(working_dir, uv_workspaces=uv_workspaces),
         )
         if resolve_flag(options.require_pinned, config.require_pinned):
             unpinned = plan.unpinned_dependencies

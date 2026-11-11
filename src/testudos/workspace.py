@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -17,7 +17,13 @@ from typing import TYPE_CHECKING
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
-from testudos.config import ConfigValidationError, change_rules, workspace_table
+from testudos.config import (
+    ConfigValidationError,
+    change_rules,
+    load_toml,
+    read_toml,
+    workspace_table,
+)
 from testudos.coverage import STATE_DIR
 from testudos.python_version import version_sort_key
 from testudos.ui import print_debug
@@ -41,11 +47,7 @@ def _declares_a_package(pyproject_path: Path) -> bool:
         True when the file declares a package; False for anything
         unreadable, which is the same answer as "not a package" here
     """
-    try:
-        with open(pyproject_path, "rb") as f:
-            data = tomllib.load(f)
-    except (OSError, ValueError):
-        return False
+    data = read_toml(pyproject_path)
     tool = data.get("tool")
     poetry = tool.get("poetry") if isinstance(tool, dict) else None
     return bool(data.get("project")) or bool(poetry)
@@ -74,8 +76,7 @@ class PackageSpec:
         pyproject_path = self.path / "pyproject.toml"
         if pyproject_path.exists():
             try:
-                with open(pyproject_path, "rb") as f:
-                    data = tomllib.load(f)
+                data = load_toml(pyproject_path)
                 # Try [project].name first (PEP 621)
                 project_name = data.get("project", {}).get("name")
                 if project_name:
@@ -275,7 +276,7 @@ _NOT_SEARCHED = {".git", ".hg", ".svn", "node_modules", "venv", ".venv", "__pyca
 
 def _workspace_globs(root: Path) -> tuple[list[str], list[str]]:
     """``members`` and ``exclude`` from the root's workspace definition, if any."""
-    data = _read_pyproject(root)
+    data = read_toml(root / "pyproject.toml")
     tool = data.get("tool")
     tool = tool if isinstance(tool, dict) else {}
     for table in (
@@ -622,7 +623,7 @@ def _matches(patterns: list[re.Pattern[str]], relative: str) -> bool:
 
 def _rules(root: Path) -> dict[str, list[re.Pattern[str]]]:
     """``[tool.testudos.changed-since]`` from the repository root's pyproject.toml."""
-    tool = _read_pyproject(root).get("tool")
+    tool = read_toml(root / "pyproject.toml").get("tool")
     testudos = tool.get("testudos") if isinstance(tool, dict) else None
     table = testudos.get("changed-since", {}) if isinstance(testudos, dict) else {}
     try:
@@ -718,7 +719,7 @@ def _poetry_dependencies(deps: _Dependencies, package: Path, poetry: dict[str, o
     return found
 
 
-def _dependencies(package: Path, pyproject: dict[str, object]) -> _Dependencies | None:
+def _dependencies(package: Path, pyproject: Mapping[str, object]) -> _Dependencies | None:
     """What a package depends on, or None when that cannot be read.
 
     PEP 621 tables and dependency groups, ``[tool.uv.sources]``, Poetry's own
@@ -753,14 +754,6 @@ def _dependencies(package: Path, pyproject: dict[str, object]) -> _Dependencies 
         if not has_poetry and not _setuptools_dynamic(deps, package, setuptools):
             return None
     return deps
-
-
-def _read_pyproject(path: Path) -> dict[str, object]:
-    try:
-        with open(path / "pyproject.toml", "rb") as f:
-            return tomllib.load(f)
-    except (OSError, tomllib.TOMLDecodeError):
-        return {}
 
 
 @dataclass
@@ -852,7 +845,7 @@ def change_impact(paths: list[Path], ref: str) -> ChangeImpact:
 
     # Package name -> path, and what each package depends on, for the
     # packages being tested; a dependency on anything else is not followed.
-    data = {p: _read_pyproject(p) for p in packages}
+    data = {p: read_toml(p / "pyproject.toml") for p in packages}
     by_name: dict[str, Path] = {}
     names: dict[Path, str] = {}
     for path, pyproject in data.items():

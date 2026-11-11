@@ -11,7 +11,6 @@ import json
 import os
 import tempfile
 import time
-import tomllib
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Generator
@@ -25,6 +24,7 @@ from typing import Any
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
+from testudos.config import load_toml
 from testudos.python_version import (
     InvalidPythonVersionError,
     PythonVersion,
@@ -691,8 +691,7 @@ def parse_requires_python(pyproject_path: Path | str) -> SpecifierSet:
     if not pyproject_path.exists():
         raise VersionResolutionError(f"pyproject.toml not found at {pyproject_path}")
 
-    with open(pyproject_path, "rb") as f:
-        data = tomllib.load(f)
+    data = load_toml(pyproject_path)
 
     requires_python = data.get("project", {}).get("requires-python")
 

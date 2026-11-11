@@ -285,8 +285,13 @@ def tool_version(
     return stdout.decode(errors="replace")
 
 
+@functools.cache
 def testudos_version() -> str:
-    """The installed testudos' version, or "unknown" when it is not installed."""
+    """The installed testudos' version, or "unknown" when it is not installed.
+
+    Read once per process: a workspace's dry-run document records it for
+    every package, and each read parses the distribution's metadata.
+    """
     try:
         return distribution_version("testudos")
     except PackageNotFoundError:

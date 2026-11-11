@@ -1,10 +1,19 @@
 """Tests for configuration loading."""
 
+import os
+import tomllib
 import warnings
+from unittest.mock import patch
 
 import pytest
 
-from testudos.config import ConfigValidationError, TestudosConfig
+from testudos.config import (
+    ConfigValidationError,
+    TestudosConfig,
+    find_workspace_root,
+    load_toml,
+    read_toml,
+)
 
 
 @pytest.fixture
@@ -409,3 +418,94 @@ class TestChangedSinceRules:
 
         with pytest.raises(ConfigValidationError, match="list of path globs"):
             TestudosConfig.from_pyproject(path)
+
+
+class TestATomlFileIsParsedOncePerVersion:
+    """read_toml(): a workspace's packages share files, so each is parsed once,
+    and again whenever it changes."""
+
+    def test_it_is_parsed_once(self, tmp_path):
+        path = tmp_path / "pyproject.toml"
+        path.write_text('[project]\nname = "a"\n')
+
+        with patch("testudos.config.tomllib.load", wraps=tomllib.load) as load:
+            first = read_toml(path)
+            second = read_toml(path)
+
+        assert first == {"project": {"name": "a"}}
+        assert second is first
+        assert load.call_count == 1
+
+    def test_an_edited_file_is_read_again(self, tmp_path):
+        path = tmp_path / "pyproject.toml"
+        path.write_text('[project]\nname = "a"\n')
+        assert read_toml(path) == {"project": {"name": "a"}}
+
+        path.write_text('[project]\nname = "b"\n')
+        stat = path.stat()
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
+
+        assert read_toml(path) == {"project": {"name": "b"}}
+
+    def test_a_replaced_file_is_read_again_at_the_same_size_and_time(self, tmp_path):
+        """An editor that saves by renaming a new file over the old one leaves
+        a new inode, which is all that changes when the save lands within one
+        timestamp tick."""
+        path = tmp_path / "pyproject.toml"
+        path.write_text('[project]\nname = "a"\n')
+        assert read_toml(path) == {"project": {"name": "a"}}
+        before = path.stat()
+
+        replacement = tmp_path / "pyproject.toml.new"
+        replacement.write_text('[project]\nname = "b"\n')
+        os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+        os.replace(replacement, path)
+
+        assert read_toml(path) == {"project": {"name": "b"}}
+
+    def test_a_missing_or_malformed_file_is_empty(self, tmp_path):
+        broken = tmp_path / "broken.toml"
+        broken.write_text("not = [toml")
+
+        assert read_toml(tmp_path / "missing.toml") == {}
+        assert read_toml(broken) == {}
+
+    def test_load_toml_raises_what_read_toml_hides(self, tmp_path):
+        broken = tmp_path / "pyproject.toml"
+        broken.write_text("not = [toml")
+
+        with pytest.raises(tomllib.TOMLDecodeError):
+            load_toml(broken)
+        with pytest.raises(tomllib.TOMLDecodeError):
+            TestudosConfig.from_pyproject(broken)
+        with pytest.raises(FileNotFoundError):
+            load_toml(tmp_path / "missing.toml")
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file whatever its mode")
+    def test_a_file_that_could_not_be_read_is_read_once_it_can_be(self, tmp_path):
+        """A chmod changes nothing the cache is keyed on, so a failed read is
+        not kept."""
+        root = tmp_path / "pyproject.toml"
+        root.write_text('[tool.uv.workspace]\nmembers = ["libs/*"]\n')
+        member = tmp_path / "libs" / "a"
+        member.mkdir(parents=True)
+
+        root.chmod(0)
+        try:
+            assert read_toml(root) == {}
+            assert find_workspace_root(member) is None
+        finally:
+            root.chmod(0o644)
+
+        assert read_toml(root) == {"tool": {"uv": {"workspace": {"members": ["libs/*"]}}}}
+        assert find_workspace_root(member) == tmp_path.resolve()
+
+    def test_a_config_s_lists_are_its_own(self, tmp_path):
+        """The parsed table is shared by every reader of the file."""
+        path = tmp_path / "pyproject.toml"
+        path.write_text('[tool.testudos]\ntest-args = ["-v"]\n')
+
+        TestudosConfig.from_pyproject(path).test_args.append("-x")
+
+        assert TestudosConfig.from_pyproject(path).test_args == ["-v"]
+        assert read_toml(path) == {"tool": {"testudos": {"test-args": ["-v"]}}}

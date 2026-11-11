@@ -132,6 +132,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was first announced as started: a "started" line, a Running row, and in a
   sequential run on GitHub Actions a log group left open, so the annotations
   written after it appeared as plain text.
+- Planning a uv workspace no longer takes time in proportion to the square of
+  its size. Every member's plan globbed the workspace and parsed every
+  member's `pyproject.toml` to join their `requires-python`, and every package
+  re-read the root's, so at 400 members `run --matrix` and `run --dry-run`
+  took 7 seconds, and a real run paid it twice before its first test started.
+  A run now works out each uv workspace once, and a `pyproject.toml` that
+  several packages read is parsed once per version of the file; the same runs
+  take a third of a second.
 
 ### Security
 - Credentials written into an index URL no longer reach the suite. After

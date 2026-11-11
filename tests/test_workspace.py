@@ -1062,6 +1062,15 @@ class TestMembersInheritTheRootsSettings:
         assert config.test_args == ["-x"]
         assert "test-args" not in config.inherited_keys
 
+    def test_what_a_member_inherits_is_its_own(self, tmp_path):
+        """The root is parsed once for every member, so its values are copied."""
+        member = self._workspace(tmp_path)
+        sibling = _package(tmp_path / "libs" / "b", "b")
+
+        TestudosConfig.from_pyproject(member / "pyproject.toml").test_args.append("-x")
+
+        assert TestudosConfig.from_pyproject(sibling / "pyproject.toml").test_args == ["-v"]
+
     def test_nothing_is_inherited_without_a_workspace(self, tmp_path):
         (tmp_path / "pyproject.toml").write_text("[tool.testudos]\ntimeout = 600\n")
         member = _package(tmp_path / "libs" / "a", "a")

@@ -4,6 +4,7 @@ This module handles loading and validating configuration from pyproject.toml.
 Configuration can be specified in [tool.testudos] section.
 """
 
+import copy
 import re
 import tomllib
 from collections.abc import Mapping
@@ -212,7 +213,7 @@ def _type_names(expected_type: type | tuple[type, ...]) -> str:
     return " or ".join("null" if t is type(None) else t.__name__ for t in types)
 
 
-def _testudos_table(data: dict[str, Any], path: Path) -> dict[str, Any]:
+def _testudos_table(data: Mapping[str, Any], path: Path) -> dict[str, Any]:
     """The ``[tool.testudos]`` table of a parsed pyproject.toml.
 
     Checked for shape: ``testudos = "x"`` under ``[tool]`` is valid TOML,
@@ -504,15 +505,58 @@ def workspace_table(table: object) -> dict[str, list[str]]:
 _NOT_INHERITED = frozenset({"workspace", "changed-since"})
 
 
-def _read_toml(path: Path) -> dict[str, Any]:
+def file_signature(path: Path) -> tuple[int, int, int]:
+    """What tells one version of a file from the next: its inode, mtime and size.
+
+    The inode is what changes when an editor saves by replacing the file
+    within one timestamp tick, at the same size.
+
+    Raises:
+        OSError: The file cannot be stat'ed
+    """
+    stat = path.stat()
+    return (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+
+
+# Each TOML file load_toml() has parsed, with the file_signature() it was
+# parsed at. Every package in a workspace looks up the root's pyproject.toml,
+# and planning any member of a uv workspace reads every member's, so a run
+# would otherwise parse the same few files once per package.
+_TOML: dict[Path, tuple[tuple[int, int, int], Mapping[str, Any]]] = {}
+
+
+def load_toml(path: Path) -> Mapping[str, Any]:
+    """A TOML file's contents, parsed once per version of the file.
+
+    Only a successful parse is kept: a file that could not be read is read again next
+    time, since a chmod or the end of an I/O error changes nothing
+    :func:`file_signature` sees. The table is shared by every caller, so it
+    must not be modified; copy what you keep.
+
+    Raises:
+        OSError: The file cannot be read
+        ValueError: It is not UTF-8 TOML (``tomllib.TOMLDecodeError``,
+            ``UnicodeDecodeError``)
+    """
+    signature = file_signature(path)
+    cached = _TOML.get(path)
+    if cached is not None and cached[0] == signature:
+        return cached[1]
+    with open(path, "rb") as f:
+        data = tomllib.load(f)
+    _TOML[path] = (signature, data)
+    return data
+
+
+def read_toml(path: Path) -> Mapping[str, Any]:
+    """:func:`load_toml`, or ``{}`` when the file is missing, unreadable or malformed."""
     try:
-        with open(path, "rb") as f:
-            return tomllib.load(f)
-    except (OSError, tomllib.TOMLDecodeError):
+        return load_toml(path)
+    except (OSError, ValueError):
         return {}
 
 
-def declares_workspace(pyproject: dict[str, Any]) -> bool:
+def declares_workspace(pyproject: Mapping[str, Any]) -> bool:
     """Whether a pyproject.toml declares a workspace: uv's, or testudos' own."""
     tool = pyproject.get("tool")
     if not isinstance(tool, dict):
@@ -533,7 +577,7 @@ def find_workspace_root(package_dir: Path) -> Path | None:
     """
     for directory in package_dir.resolve().parents:
         candidate = directory / "pyproject.toml"
-        if candidate.is_file() and declares_workspace(_read_toml(candidate)):
+        if declares_workspace(read_toml(candidate)):
             return directory
     return None
 
@@ -675,8 +719,7 @@ class TestudosConfig:
         path = Path(path)
         tool_config: dict[str, Any] = {}
         if path.exists():
-            with open(path, "rb") as f:
-                tool_config = _testudos_table(tomllib.load(f), path)
+            tool_config = _testudos_table(load_toml(path), path)
 
         # Validate configuration if enabled
         config_warnings: list[str] = []
@@ -693,7 +736,7 @@ class TestudosConfig:
             root_path = root / "pyproject.toml"
             root_config = {
                 k: v
-                for k, v in _testudos_table(_read_toml(root_path), root_path).items()
+                for k, v in _testudos_table(read_toml(root_path), root_path).items()
                 if k not in _NOT_INHERITED
             }
             if validate and root_config:
@@ -707,6 +750,9 @@ class TestudosConfig:
                 tool_config = {**root_config, **tool_config}
         if not path.exists() and not tool_config:
             return cls()
+        # The tables are load_toml()'s, shared by every package that reads the
+        # same file, and the config's lists are its own to change.
+        tool_config = copy.deepcopy(tool_config)
 
         # Convert kebab-case keys to snake_case for Python
         return cls(
