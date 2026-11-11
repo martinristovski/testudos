@@ -224,6 +224,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   itself could not run; and a parse error that ran over several lines, such
   as a setting before any `[section]`, broke the rcfile, so every version
   failed instead.
+- `testudos coverage combine` and `testudos coverage report` find the data of
+  a free-threaded build (`3.14t`), PyPy (`pypy3.10`) or a pinned patch release
+  (`3.12.3`). They looked only for names like `3.12` and `3.14rc1`, so a
+  fan-out's last job combined every other job's data and dropped those
+  without a word, and its report and `--coverage-fail-under` verdict covered
+  less than the run had measured. A run's own reporting was not affected.
+- A `pyproject.toml` whose `project` is not a table (`project = "x"`) is a
+  configuration error, exit 4, naming the file. `testudos versions` said
+  "testudos crashed", `testudos run` exited 3 with an `AttributeError`'s
+  message, and a workspace listed that member as "Cannot be planned: 'str'
+  object has no attribute 'get'".
 
 ### Security
 - Credentials written into an index URL no longer reach the suite. After

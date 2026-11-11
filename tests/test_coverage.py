@@ -87,6 +87,42 @@ class TestListCoverageDataFiles:
         assert coverage_dir / ".coverage.3.11" in files
         assert coverage_dir / ".coverage.3.12" in files
 
+    def test_every_version_a_run_names_a_file_after_is_listed(self, tmp_path):
+        """A file is named after the version as asked for: any request is one.
+
+        The free-threaded build, PyPy and a pinned patch release were left
+        out, so `testudos coverage combine` dropped their data without a word.
+        """
+        requests = ["3.12", "3.12.3", "3.14rc1", "3.14t", "3.14+freethreaded", "pypy3.10"]
+        _make_data_files(tmp_path, *requests)
+
+        listed = [coverage_data_version(f) for f in list_coverage_data_files(tmp_path)]
+
+        assert sorted(listed) == sorted(requests)
+
+    def test_cpython_comes_before_pypy_and_a_build_before_its_free_threaded_one(self, tmp_path):
+        _make_data_files(tmp_path, "pypy3.10", "3.13t", "3.13", "3.12")
+
+        listed = [coverage_data_version(f) for f in list_coverage_data_files(tmp_path)]
+
+        assert listed == ["3.12", "3.13", "3.13t", "pypy3.10"]
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            ".coverage.combined",
+            ".coverage.3.13t.vm.7140.XPXvIdVx",
+            ".coverage.pypy3.10.vm.7140.XPXvIdVx",
+            ".coverage.3.12.x",
+            ".coverage.",
+        ],
+    )
+    def test_what_names_no_version_is_not_listed(self, tmp_path, name):
+        ensure_coverage_dir(tmp_path)
+        (tmp_path / COVERAGE_DIR / name).touch()
+
+        assert list_coverage_data_files(tmp_path) == []
+
 
 class TestRunCoverageCombine:
     """Combining must not consume the per-version data it reads.

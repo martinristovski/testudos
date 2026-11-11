@@ -230,6 +230,15 @@ class TestParseRequiresPython:
         with pytest.raises(VersionResolutionError, match="not specified"):
             parse_requires_python(pyproject)
 
+    @pytest.mark.parametrize("value", ['"x"', "3", '["a"]'])
+    def test_a_project_that_is_not_a_table_is_a_resolution_error(self, tmp_path, value):
+        """Valid TOML, so it reached `.get` on a string: "testudos crashed"."""
+        pyproject = tmp_path / "pyproject.toml"
+        pyproject.write_text(f"project = {value}\n")
+
+        with pytest.raises(VersionResolutionError, match=r"\[project\] must be a table"):
+            parse_requires_python(pyproject)
+
 
 class TestExplicitVersionsAreRunAsWritten:
     """A version named is the version run, and each is run once (#250).
