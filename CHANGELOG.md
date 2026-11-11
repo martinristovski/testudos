@@ -133,6 +133,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   coverage rather than ending the run. When `json` is among the report
   formats, the totals are read from that report rather than by running
   coverage a second time.
+- Docs: the fan-out example passes the matrix's path and version to its script
+  through `env:` rather than writing `${{ matrix.path }}` into `run:`, which
+  workflow linters flag as template injection, and runs a `--matrix package`
+  entry (`python: all`, as `package-version` gives past 256 jobs) without
+  `--python`, which refused `all` with exit 4 in every job. The README now says
+  where uv downloads interpreters from (CPython from `releases.astral.sh`, PyPy
+  from `downloads.python.org`) and which variables point it at a mirror
+  (`UV_PYTHON_INSTALL_MIRROR`, `UV_PYPY_INSTALL_MIRROR`); that interpreters
+  are best left uncached on GitHub-hosted runners, and which `cache-suffix` to
+  give setup-uv's `cache-python` elsewhere; and that per-test annotations need
+  a JUnit directory.
 
 ### Fixed
 - With `--coverage`, combining and reporting on the host now install coverage

@@ -693,10 +693,14 @@ test:
       with: { persist-credentials: false }
     - uses: astral-sh/setup-uv@<sha>
       with: { version: "<uv-version>", enable-cache: true }
-    - run: >-
-        uvx --exclude-newer <upload-time> testudos@<version>
-        run ${{ matrix.path }} --python ${{ matrix.python }} --locked
-        --junit-xml .testudos/junit
+    - env: { MATRIX_PATH: "${{ matrix.path }}", MATRIX_PYTHON: "${{ matrix.python }}" }
+      # A --matrix package entry has `python: all`, which --python refuses: that
+      # job resolves the versions itself, with the plan's --strict-versions.
+      run: |
+        set -- --python "$MATRIX_PYTHON"
+        if [ "$MATRIX_PYTHON" = all ]; then set --; fi
+        uvx --exclude-newer <upload-time> testudos@<version> run "$MATRIX_PATH" "$@" \
+          --locked --strict-versions --junit-xml .testudos/junit
     - uses: actions/upload-artifact@<sha>
       if: always()
       with:
@@ -709,18 +713,39 @@ A test suite is code, and on a pull request it is the pull request's code: run
 it with `permissions: { contents: read }` and `persist-credentials: false`, so
 it can read neither a write token nor the one `actions/checkout` would leave in
 `.git/config`, and never under `pull_request_target`, which runs with the base
-repository's secrets.
+repository's secrets. The matrix's paths come from the repository's tree --
+the pull request's, on a pull request -- so the test step passes them to its
+script through `env:` rather than writing `${{ matrix.path }}` into `run:`,
+where a shell would read them as code; workflow linters such as zizmor flag
+the inline form as template injection.
+
+`enable-cache` keeps uv's cache between jobs, but not its interpreters, which
+live in uv's Python directory (`UV_PYTHON_INSTALL_DIR`): each job downloads the
+ones it tests. On GitHub-hosted runners leave it so: downloading them there is
+typically faster than restoring them from the Actions cache, which is why
+setup-uv leaves them out by default. Where downloads are slow or go through a
+mirror -- a self-hosted runner that starts empty, a firewall -- add
+`cache-python: true`, with a `cache-suffix` naming the uv version and, in the
+fan-out, the job's Python: `"<uv-version>-${{ matrix.python }}"`. setup-uv
+saves an entry only when its key missed, and the key names neither (the Python
+in it is not the job's): without the Python, every job in the fan-out shares
+one entry, holding one job's interpreter; without the uv version, a new pin
+keeps restoring what the old one downloaded.
 
 `testudos run --matrix package-version` (or `package`: one entry per package,
-with `python: all`) prints `{"include": [{"package", "path", "python", "id",
-"allow-failure"}, ...]}` and runs nothing; every option a run takes applies, so
-`--include-prerelease`, `--exclude`, `--package`, `--python` and
-`--allow-failure` shape the matrix exactly as they would a run. An entry whose
-version may fail has `"allow-failure": true`, for `continue-on-error`. GitHub
-caps a matrix at 256 jobs; past that, `package-version` falls back to one entry
-per package and says so. `--format json` does not change this output: for the
-packages, their versions, which may fail and what `--changed-since` left out,
-run the same command with `--dry-run --format json` in place of `--matrix`.
+with `python: all` and its versions in `versions`) prints `{"include":
+[{"package", "path", "python", "id", "allow-failure"}, ...]}` and runs nothing;
+every option a run takes applies, so `--include-prerelease`, `--exclude`,
+`--package`, `--python` and `--allow-failure` shape the matrix exactly as they
+would a run. An entry whose version may fail has `"allow-failure": true`, for
+`continue-on-error`. GitHub caps a matrix at 256 jobs; past that,
+`package-version` falls back to one entry per package and says so. A job given
+`python: all` runs without `--python`, as the test step above does, and
+resolves the versions itself, so pass it the options that shaped them in the
+plan: `--strict-versions` above, and `--include-prerelease` if the plan had it.
+`--format json` does not change this output: for the packages, their versions,
+which may fail and what `--changed-since` left out, run the same command with
+`--dry-run --format json` in place of `--matrix`.
 
 With one job per version, each job's coverage covers one version, so code
 gated on the version reads as uncovered in every job. Run those jobs without a
@@ -821,6 +846,12 @@ Whatever the CI system:
 - `--strict-versions`, or a central `TESTUDOS_PYTHON_VERSIONS`, so the matrix
   is never the bundled guess.
 - `UV_PYTHON_PREFERENCE=only-managed` for the same interpreter everywhere.
+- Access to uv's interpreter downloads: CPython from `releases.astral.sh`
+  (Astral's mirror of python-build-standalone's GitHub releases), PyPy from
+  `downloads.python.org`. Where a firewall blocks them, point
+  `UV_PYTHON_INSTALL_MIRROR` (CPython) and `UV_PYPY_INSTALL_MIRROR` (PyPy) at a
+  mirror of those downloads, or a setup that has to download an interpreter
+  fails.
 - The default 30-minute timeout, or a `--timeout` sized for your suite; the
   setup phase keeps interpreter downloads out of it.
 - `--format json --output results.json` for a machine-readable record next to
@@ -836,10 +867,14 @@ writes what GitHub reads from a job:
   per version, and inside a `::stop-commands::` block with a random token, so
   a line the suite prints that starts with `::` -- a fake `::error`, an
   `::add-mask::` -- is shown as text rather than obeyed;
-- with `--junit-xml`, an `::error` annotation for each failing test, on its
-  line in the pull request's diff and naming every version it fails on
+- an `::error` annotation for each failing test, on its line in the pull
+  request's diff and naming every version it fails on
   (`tests.test_x::test_parse -- fails on 3.12, 3.13`): a test that fails
-  everywhere is one annotation, not one per version;
+  everywhere is one annotation, not one per version. These, and the grid in
+  the step summary below, are read from the JUnit reports, so they need
+  `--junit-xml` (or `TESTUDOS_JUNIT_XML`, or `junit-xml` in `[tool.testudos]`),
+  as in the examples above; without it, a failing version gets one annotation
+  for the whole version;
 - an `::error` annotation for each failed version the tests do not account
   for (a setup failure, a uv too old to download that Python, a timeout, a
   stop at `--deadline`, a suite that is not pytest), one naming every version
