@@ -1186,16 +1186,10 @@ class TestAnUnplannablePackageGetsNoCoverageReport:
         assert self._reported_packages(packages, capsys) == ["pkg-a"]
 
 
-class TestCoverageReportingGetsTheRunsIndex:
-    """The host's coverage comes from the run's index; an unread config is said."""
+class TestAnUnreadCoverageConfigIsSaid:
+    """A package whose coverage config could not be read is named when reporting."""
 
-    def test_options_and_warning(self, packages, capsys):
-        handed = {}
-
-        def record(pkg_path, versions, *_args, **kwargs):
-            handed[Path(pkg_path).name] = kwargs.get("uv_options")
-            return CoverageResult(success=True, report_paths={})
-
+    def test_the_package_is_named(self, packages, capsys):
         result = WorkspaceResult(
             package_results={
                 pkg.name: PackageResult(
@@ -1207,7 +1201,10 @@ class TestCoverageReportingGetsTheRunsIndex:
         )
         with (
             patch("testudos.multi_cli.check_coverage_source", return_value=True),
-            patch("testudos.multi_cli.handle_coverage_reporting", side_effect=record),
+            patch(
+                "testudos.multi_cli.handle_coverage_reporting",
+                return_value=CoverageResult(success=True, report_paths={}),
+            ),
             patch(
                 "testudos.multi_cli.run_config_problem",
                 side_effect=lambda path: "no index" if path.name == "pkg-a" else None,
@@ -1219,16 +1216,12 @@ class TestCoverageReportingGetsTheRunsIndex:
         ):
             request = WorkspaceRequest(
                 paths=packages,
-                options=RunOptions(
-                    coverage=True, default_index="https://pypi.internal.example/simple"
-                ),
+                options=RunOptions(coverage=True),
                 quiet=True,
             )
             run_workspace(request)
         err = capsys.readouterr().err
 
-        expected = ["--default-index", "https://pypi.internal.example/simple"]
-        assert handed == {"pkg-a": expected, "pkg-b": expected}
         assert "pkg-a: The project's coverage configuration could not be read" in err
         assert "pkg-b: The project's coverage" not in err
 
@@ -1266,10 +1259,10 @@ class TestBothBranchesGetTheSameOptions:
     def test_an_option_reaches_the_workspace_without_being_re_listed(self, packages):
         """The point of the change: one field, not six forwarding sites."""
         options = self._workspace_options(
-            packages, "--index-strategy", "unsafe-best-match", "--jobs", "3", "--dry-run"
+            packages, "--resolution", "highest", "--jobs", "3", "--dry-run"
         )
 
-        assert options.index_strategy == "unsafe-best-match"
+        assert options.resolution == "highest"
         assert options.max_jobs == 3
 
 

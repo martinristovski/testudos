@@ -1257,10 +1257,9 @@ python-versions = ["3.11"]
 class TestOfflineAndPrereleaseCanBeRefused:
     """A configured `true` has to be refusable from the CLI.
 
-    Regression: these two merged with `or` while `parallel`, `coverage` and
-    `no_index` went through the tri-state `resolve_flag()`, so a project
-    with `offline = true` in `[tool.testudos]` had no value the CLI could
-    pass that meant "no" -- there was no `--no-offline` at all.
+    They go through the tri-state `resolve_flag()`, like `parallel` and
+    `coverage`, so a project with `offline = true` in `[tool.testudos]` can
+    still be run with `--no-offline`.
     """
 
     @staticmethod
@@ -1450,10 +1449,9 @@ class TestOfflineIsAnnouncedWhereverItComesFrom:
 class TestConfigEnabledFlagsCanBeTurnedOff:
     """A configured true has to be refusable from the CLI.
 
-    These three merged with ``or``, so once ``[tool.testudos]`` said true no
-    invocation could say false — the decision log's own rule (an absence and
-    a refusal are different pieces of intent) applied to ``--timeout`` but
-    not to these.
+    The decision log's rule -- an absence and a refusal are different pieces
+    of intent -- applies to these as it does to ``--timeout``: once
+    ``[tool.testudos]`` says true, an invocation can still say false.
     """
 
     @staticmethod
@@ -1468,7 +1466,6 @@ version = "0.1.0"
 python-versions = ["3.11"]
 parallel = true
 coverage = true
-no-index = true
 """
         )
         package = tmp_path / "probe"
@@ -1487,16 +1484,12 @@ no-index = true
         out = self._dry_run(tmp_path)
         assert "parallel" in out
         assert "enabled" in out
-        assert "--no-index" in out
 
     def test_no_parallel_turns_off_a_configured_parallel(self, tmp_path):
         assert "sequential" in self._dry_run(tmp_path, "--no-parallel")
 
     def test_no_coverage_turns_off_a_configured_coverage(self, tmp_path):
         assert "disabled" in self._dry_run(tmp_path, "--no-coverage")
-
-    def test_use_index_turns_off_a_configured_no_index(self, tmp_path):
-        assert "--no-index" not in self._dry_run(tmp_path, "--use-index")
 
     def test_options_carry_intent_rather_than_a_merged_value(self, temp_project, mock_runner):
         """cli.py must not pre-merge; the plan builder is the one merge point."""
@@ -1508,7 +1501,6 @@ no-index = true
 
         options = mock_runner.plan.call_args.args[0]
         assert options.parallel is None
-        assert options.no_index is None
         # Coverage is the exception: the CLI has to know whether coverage is
         # on before the plan exists (to check the tool is installed and to
         # resolve the source dirs), so resolve_coverage_settings() is its
@@ -1527,7 +1519,6 @@ no-index = true
                     str(temp_project),
                     "--no-parallel",
                     "--no-coverage",
-                    "--use-index",
                     "--dry-run",
                 ],
             )
@@ -1535,7 +1526,6 @@ no-index = true
         options = mock_runner.plan.call_args.args[0]
         assert options.parallel is False
         assert options.coverage is False
-        assert options.no_index is False
 
     def test_a_configured_coverage_reaches_the_options_when_not_refused(
         self, temp_project, mock_runner
@@ -2316,7 +2306,7 @@ class TestVersionsTableSeparatesCompatibleFromTested:
 
 
 class TestDependencyFlagsReachThePlan:
-    """--group, --extra, --locked, --frozen and --exclude-newer (#209-#211)."""
+    """--group, --extra, --locked and --frozen (#209-#211)."""
 
     @staticmethod
     def _project(tmp_path):
@@ -2343,15 +2333,13 @@ class TestDependencyFlagsReachThePlan:
                 "--extra",
                 "fast",
                 "--locked",
-                "--exclude-newer",
-                "2026-10-01",
             ],
         )
 
         assert result.exit_code == 0, result.stderr
         payload = json.loads(result.stdout)
         command = payload["commands"][0]
-        assert "--locked --group test --extra fast --exclude-newer 2026-10-01" in command
+        assert "--locked --group test --extra fast" in command
         assert payload["unpinned_dependencies"] == ["pytest", "pytest-asyncio>=1"]
 
     def test_text_dry_run_names_unpinned_dependencies(self, tmp_path):
@@ -2427,48 +2415,6 @@ class TestVersionsMachineFormats:
         assert "strict-versions" in strip_ansi(result.stderr)
 
 
-class TestPythonPreference:
-    """--python-preference makes the tested patch release reproducible (#222)."""
-
-    def test_flag_reaches_the_command(self, tmp_path):
-        (tmp_path / "pyproject.toml").write_text(
-            '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.11"\n'
-        )
-
-        result = runner.invoke(
-            app,
-            [
-                "run",
-                str(tmp_path),
-                "-p",
-                "3.12",
-                "--python-preference",
-                "only-managed",
-                "--dry-run",
-                "--format",
-                "json",
-            ],
-        )
-
-        assert result.exit_code == 0, result.stderr
-        assert (
-            "--python=3.12 --python-preference only-managed"
-            in json.loads(result.stdout)["commands"][0]
-        )
-
-    def test_an_invalid_value_is_refused(self, tmp_path):
-        (tmp_path / "pyproject.toml").write_text(
-            '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.11"\n'
-        )
-
-        result = runner.invoke(
-            app, ["run", str(tmp_path), "-p", "3.12", "--python-preference", "any", "--dry-run"]
-        )
-
-        assert result.exit_code == 4
-        assert "python-preference" in strip_ansi(result.stderr)
-
-
 class TestOptionsFromTheEnvironment:
     """Shared CI templates configure runs through `env:` (#221)."""
 
@@ -2508,6 +2454,101 @@ class TestOptionsFromTheEnvironment:
         result = runner.invoke(app, ["run", "--help"], env={"COLUMNS": "200"})
 
         assert "TESTUDOS_TIMEOUT" in strip_ansi(result.stdout)
+
+
+class TestRemovedUvSettings:
+    """The options that only passed through to uv are gone, and fail loudly.
+
+    Ignored, a removed index setting would send installs to PyPI, and a
+    removed exclude-newer would drop the cutoff, without a word.
+    """
+
+    @staticmethod
+    def _project(tmp_path):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.11"\n'
+        )
+        return tmp_path
+
+    @pytest.mark.parametrize(
+        ("variable", "replacement"),
+        [
+            ("TESTUDOS_DEFAULT_INDEX", "UV_DEFAULT_INDEX"),
+            ("TESTUDOS_INDEX", "UV_INDEX"),
+            ("TESTUDOS_EXCLUDE_NEWER", "UV_EXCLUDE_NEWER"),
+            ("TESTUDOS_PYTHON_PREFERENCE", "UV_PYTHON_PREFERENCE"),
+        ],
+    )
+    def test_a_removed_variable_is_a_usage_error(
+        self, tmp_path, monkeypatch, variable, replacement
+    ):
+        monkeypatch.setenv(variable, "https://pypi.internal.example/simple")
+
+        result = runner.invoke(app, ["run", str(self._project(tmp_path)), "--dry-run"])
+
+        assert result.exit_code == 4
+        message = " ".join(strip_ansi(result.stderr).split())
+        assert f"{variable} was removed" in message
+        assert replacement in message
+
+    def test_json_mode_gets_an_error_document(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("TESTUDOS_DEFAULT_INDEX", "https://pypi.internal.example/simple")
+
+        result = runner.invoke(
+            app, ["run", str(self._project(tmp_path)), "--dry-run", "--format", "json"]
+        )
+
+        assert result.exit_code == 4
+        payload = json.loads(result.stdout)
+        assert payload["success"] is False
+        assert "UV_DEFAULT_INDEX" in payload["error"]
+
+    def test_an_empty_variable_is_unset(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("TESTUDOS_DEFAULT_INDEX", "")
+
+        result = runner.invoke(app, ["run", str(self._project(tmp_path)), "--dry-run"])
+
+        assert result.exit_code == 0, result.stderr
+
+    @pytest.mark.parametrize(
+        "flag",
+        [
+            "--default-index=https://pypi.internal.example/simple",
+            "--index=https://pypi.internal.example/simple",
+            "--find-links=wheels",
+            "--no-index",
+            "--use-index",
+            "--index-strategy=first-index",
+            "--exclude-newer=2026-10-01",
+            "--python-preference=only-managed",
+        ],
+    )
+    def test_a_removed_flag_is_an_unknown_option(self, tmp_path, monkeypatch, capsys, flag):
+        """Exit 4, from the console script: click's own code for it is 2, "interrupted"."""
+        from testudos import cli_common
+        from testudos.cli import entrypoint
+
+        monkeypatch.setattr(cli_common, "_json_target", (False, None))
+        monkeypatch.setattr(
+            sys, "argv", ["testudos", "run", str(self._project(tmp_path)), "--dry-run", flag]
+        )
+        with pytest.raises(SystemExit) as exited:
+            entrypoint()
+
+        assert exited.value.code == 4
+        assert "No such option" in strip_ansi(capsys.readouterr().err)
+
+    def test_a_removed_key_is_a_usage_error(self, tmp_path):
+        project = self._project(tmp_path)
+        with open(project / "pyproject.toml", "a") as f:
+            f.write('[tool.testudos]\nexclude-newer = "2026-10-01"\n')
+
+        result = runner.invoke(app, ["run", str(project), "--dry-run"])
+
+        assert result.exit_code == 4
+        message = " ".join(strip_ansi(result.stderr).split())
+        assert "'exclude-newer' was removed" in message
+        assert "UV_EXCLUDE_NEWER" in message
 
 
 class TestExitCodes:

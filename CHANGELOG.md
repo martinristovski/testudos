@@ -7,11 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+- The options that only passed a value through to uv are removed. uv reads its
+  own configuration -- the environment, `[tool.uv]`, `[[tool.uv.index]]`,
+  `uv.toml` -- for every command testudos runs, the test environments and the
+  host's coverage alike, so set uv's spelling instead:
+  - `--default-index`, `TESTUDOS_DEFAULT_INDEX`, `default-index`:
+    `UV_DEFAULT_INDEX`, or a `[[tool.uv.index]]` with `default = true`
+  - `--index`, `TESTUDOS_INDEX`, `index`: `UV_INDEX` (space-separated;
+    `name=url` names the index, which `UV_INDEX_<NAME>_USERNAME` / `_PASSWORD`
+    credentials need), or `[[tool.uv.index]]`
+  - `--find-links`, `find-links`: `UV_FIND_LINKS`, or `find-links` in
+    `[tool.uv]`
+  - `--no-index` / `--use-index`, `no-index`: `no-index = true` in `[tool.uv]`
+    or `uv.toml` (uv has no variable for it)
+  - `--index-strategy`, `index-strategy`: `UV_INDEX_STRATEGY`, or
+    `index-strategy` in `[tool.uv]`
+  - `--exclude-newer`, `TESTUDOS_EXCLUDE_NEWER`, `exclude-newer`:
+    `UV_EXCLUDE_NEWER`, or `exclude-newer` in `[tool.uv]`
+  - `--python-preference`, `TESTUDOS_PYTHON_PREFERENCE`, `python-preference`:
+    `UV_PYTHON_PREFERENCE`, or `python-preference` in `[tool.uv]`
+
+  Moving a workspace root's key into its `[tool.uv]` is enough for a uv
+  workspace. In a `[tool.testudos.workspace]` monorepo it is not: uv reads
+  `[tool.uv]` from the first `pyproject.toml` that has one, going up from the
+  package, so a member with a `[tool.uv]` table of its own -- even only
+  `[tool.uv.sources]` -- ignores the root's and resolves from PyPI. Name the
+  index in that member too, or use the `UV_*` variable, which reaches every
+  package.
+
+  None of them is ignored, since that could send installs to PyPI or drop a
+  cutoff without a word: a removed `[tool.testudos]` key -- the package's own,
+  or one inherited from a workspace root -- is a configuration error, and one
+  of the four removed `TESTUDOS_*` variables set to a value stops
+  `testudos run`; both exit 4 and name the replacement. The flags fail as
+  unknown options (exit 4).
+
 ### Changed
 - Releases are batched. A merged change no longer publishes a release on its
   own: it waits under `## [Unreleased]` until a release is cut, so one release
   can carry several changes and a single `### Breaking` section to read. Pin
   and bump as before; releases are less frequent and fuller.
+- Python API: `RunOptions`, `RunPlan` and `TestudosConfig` lose their index,
+  `exclude_newer` and `python_preference` fields; `validate_index_url`,
+  `validate_find_links`, `validate_index_strategy`, `validate_exclude_newer`,
+  `DANGEROUS_ARG_PATTERN`, `PYTHON_PREFERENCES`, `uv_index_options`,
+  `config_uv_options`, `RunPlan.host_uv_options` and
+  `coverage_cli.package_uv_options` are gone, and the coverage functions no
+  longer take `uv_options`. The Python API is not part of the stable surface
+  (`docs/STABILITY.md`).
 
 ### Fixed
 - With `--coverage`, combining and reporting on the host now install coverage
@@ -29,6 +73,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Reports now run with that threshold switched off (`--fail-under=0`), so any
   non-zero exit is a failure. The project's own `fail_under` never decided the
   run; `--coverage-fail-under` still does.
+
+### Security
+- Credentials written into an index URL no longer reach the suite. After
+  setup, the offline test phase takes the userinfo out of the URLs in
+  `UV_DEFAULT_INDEX`, `UV_INDEX`, `UV_INDEX_URL` and `UV_EXTRA_INDEX_URL`, as
+  it already left out `UV_INDEX_<NAME>_*`; uv finds what setup cached without
+  it. A `UV_FIND_LINKS` URL keeps its credentials, since uv caches a find-links
+  page under the URL as written: put those in `.netrc` or a keyring.
+- The error for a `--with` requirement or test command that starts with `-`
+  (`--with "--extra-index-url=https://user:token@host/simple"`), or a test
+  command that does not parse, writes a URL's credentials `****`, as the other
+  validation errors already did.
 
 ## [0.71.1] - 2026-11-08
 

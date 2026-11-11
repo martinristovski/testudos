@@ -865,7 +865,7 @@ class TestSingleCommandBuilder:
             working_dir=tmp_path,
             parallel=True,
             max_jobs=2,
-            index=["https://example.com/simple"],
+            groups=["test"],
         )
 
         for version, argv in zip(plan.versions, plan.command_args, strict=True):
@@ -874,7 +874,7 @@ class TestSingleCommandBuilder:
                     test_command="pytest",
                     test_args=["-v", "--tb=short"],
                     working_dir=tmp_path,
-                    index=["https://example.com/simple"],
+                    groups=["test"],
                 ),
                 version,
             )
@@ -1526,10 +1526,9 @@ class TestDependencySelection:
             groups=["test"],
             extras=["fast", "speedups"],
             locked=True,
-            exclude_newer="2026-10-01",
         )
 
-        assert plan.command_args[0][:12] == [
+        assert plan.command_args[0][:11] == [
             "uv",
             "run",
             "--isolated",
@@ -1541,9 +1540,7 @@ class TestDependencySelection:
             "fast",
             "--extra",
             "speedups",
-            "--exclude-newer",
         ]
-        assert plan.command_args[0][12] == "2026-10-01"
 
     def test_frozen(self, tmp_path):
         plan = RunPlan(versions=["3.12"], working_dir=tmp_path, frozen=True)
@@ -1560,10 +1557,6 @@ class TestDependencySelection:
         with pytest.raises(CommandValidationError, match="group"):
             RunPlan(versions=["3.12"], working_dir=tmp_path, groups=[name])
 
-    def test_exclude_newer_cannot_look_like_an_option(self, tmp_path):
-        with pytest.raises(CommandValidationError, match="exclude-newer"):
-            RunPlan(versions=["3.12"], working_dir=tmp_path, exclude_newer="--help")
-
     def test_options_add_to_the_configuration(self, tmp_path):
         config = TestudosConfig(test_groups=["test"], test_extras=["fast"], locked=True)
 
@@ -1577,15 +1570,6 @@ class TestDependencySelection:
         assert plan.groups == ["test", "lint"]
         assert plan.extras == ["fast"]
         assert plan.locked is False  # --no-locked refuses a configured true
-
-    def test_exclude_newer_option_wins(self, tmp_path):
-        config = TestudosConfig(exclude_newer="2026-01-01")
-
-        plan = RunPlan.from_options(
-            ["3.12"], tmp_path, config, RunOptions(exclude_newer="2026-10-01")
-        )
-
-        assert plan.exclude_newer == "2026-10-01"
 
 
 class TestUnpinnedDependencies:
@@ -1923,16 +1907,46 @@ class TestCredentialsStayOutOfTheSuite:
         env = testudos_executor.without_uv_credentials({**self.CREDENTIALS, **self.KEPT})
         assert env == self.KEPT
 
+    @pytest.mark.parametrize(
+        ("name", "value", "expected"),
+        [
+            (
+                "UV_DEFAULT_INDEX",
+                "internal=https://user:s3cr3t@pypi.internal.example/simple",
+                "internal=https://pypi.internal.example/simple",
+            ),
+            (
+                "UV_INDEX",
+                "a=https://s3cr3t@a.example/simple b=https://u:s3cr3t@b.example/simple",
+                "a=https://a.example/simple b=https://b.example/simple",
+            ),
+            ("UV_INDEX_URL", "https://u:s3cr3t@x.example/simple", "https://x.example/simple"),
+            ("UV_EXTRA_INDEX_URL", "https://u:s3cr3t@x.example/s", "https://x.example/s"),
+            ("UV_DEFAULT_INDEX", "https://u:s3@cr3t@x.example/simple", "https://x.example/simple"),
+        ],
+    )
+    def test_index_urls_lose_their_credentials(self, name, value, expected):
+        """uv finds what setup cached under the URL without them."""
+        assert testudos_executor.without_uv_credentials({name: value}) == {name: expected}
+
+    def test_a_find_links_url_keeps_them(self):
+        """uv caches a find-links page under the URL as written: without them, a miss."""
+        env = {"UV_FIND_LINKS": "https://u:s3cr3t@x.example/wheels/"}
+        assert testudos_executor.without_uv_credentials(env) == env
+
     def test_the_offline_test_phase_gets_none(self, monkeypatch):
         for name, value in {**self.CREDENTIALS, **self.KEPT}.items():
             monkeypatch.setenv(name, value)
+        monkeypatch.setenv("UV_DEFAULT_INDEX", "https://u:s3cr3t@pypi.internal.example/simple")
 
         offline = testudos_executor._child_environment(2, offline=True)
         online = testudos_executor._child_environment(2)
 
         assert not set(self.CREDENTIALS) & set(offline)
         assert set(self.KEPT) <= set(offline)
+        assert offline["UV_DEFAULT_INDEX"] == "https://pypi.internal.example/simple"
         assert set(self.CREDENTIALS) <= set(online), "no setup ran, so uv still needs them"
+        assert "s3cr3t" in online["UV_DEFAULT_INDEX"]
 
     @pytest.mark.parametrize("setup", [True, False])
     def test_the_executor_passes_them_only_without_a_setup(self, tmp_path, monkeypatch, setup):
@@ -2110,49 +2124,6 @@ class TestAPatchFloorNarrowsThePythonRequest:
         assert "--python=3.12" in plan.command_for("3.12")
 
 
-class TestIndexOptionsHaveOneBuilder:
-    """The environments and the host's coverage get the same index options."""
-
-    def test_the_plan_and_the_command_agree(self, tmp_path):
-        plan = RunPlan(
-            versions=["3.12"],
-            working_dir=tmp_path,
-            exclude_newer="2026-10-01",
-            default_index="https://pypi.internal.example/simple",
-            index=["https://extra.example/simple"],
-            find_links=["/wheels"],
-            index_strategy="first-index",
-        )
-
-        options = plan.host_uv_options
-        command = plan.command_for("3.12")
-        start = command.index(options[0])
-
-        assert options == [
-            "--exclude-newer",
-            "2026-10-01",
-            "--default-index",
-            "https://pypi.internal.example/simple",
-            "--index",
-            "https://extra.example/simple",
-            "--find-links",
-            "/wheels",
-            "--index-strategy",
-            "first-index",
-        ]
-        assert command[start : start + len(options)] == options
-
-    def test_none_without_settings(self, tmp_path):
-        assert RunPlan(versions=["3.12"], working_dir=tmp_path).host_uv_options == []
-
-    def test_from_a_configuration(self):
-        from testudos.plan import config_uv_options
-
-        config = TestudosConfig(no_index=True, find_links=["/wheels"])
-
-        assert config_uv_options(config) == ["--no-index", "--find-links", "/wheels"]
-
-
 class TestTheLockIsReadOncePerVersion:
     """Every workspace member shares the root's uv.lock, so it is parsed once
     for all of them, and again only when the file changes."""
@@ -2196,7 +2167,7 @@ class TestTheLockIsReadOncePerVersion:
 
 
 class TestCredentialsAreNeverRendered:
-    """An index URL's credentials stay out of every rendering (#252)."""
+    """A URL's credentials stay out of every rendering (#252)."""
 
     SECRET = "s3cr3t-token"
 
@@ -2205,23 +2176,27 @@ class TestCredentialsAreNeverRendered:
 
         return RunPlan(versions=["3.12"], working_dir=tmp_path, setup=True, **kwargs)
 
-    def test_the_argv_keeps_them(self, tmp_path):
-        plan = self._plan(tmp_path, default_index=f"https://__token__:{self.SECRET}@pypi.x/simple")
+    WHEEL = "https://__token__:{}@pypi.x/files/pkg-1.0-py3-none-any.whl"
 
-        assert f"https://__token__:{self.SECRET}@pypi.x/simple" in plan.command_args[0]
+    def test_the_argv_keeps_them(self, tmp_path):
+        wheel = self.WHEEL.format(self.SECRET)
+        plan = self._plan(tmp_path, test_dependencies=[wheel])
+
+        assert wheel in plan.command_args[0]
 
     def test_the_renderings_do_not(self, tmp_path):
         plan = self._plan(
             tmp_path,
-            default_index=f"https://__token__:{self.SECRET}@pypi.x/simple",
-            index=[f"https://{self.SECRET}@extra.x/simple"],
-            test_dependencies=[f"pkg @ git+https://oauth2:{self.SECRET}@git.x/r.git@main"],
+            test_dependencies=[
+                self.WHEEL.format(self.SECRET),
+                f"pkg @ git+https://oauth2:{self.SECRET}@git.x/r.git@main",
+            ],
             test_args=[f"--db=postgres://u:{self.SECRET}@db/x"],
         )
 
         rendered = " ".join([*plan.commands, *plan.setup_commands, *plan.unpinned_dependencies])
         assert self.SECRET not in rendered
-        assert "https://****@pypi.x/simple" in rendered
+        assert "https://****@pypi.x/files/" in rendered
 
     def test_the_dry_run_json_does_not(self, tmp_path):
         import json
@@ -2230,19 +2205,35 @@ class TestCredentialsAreNeverRendered:
 
         plan = self._plan(
             tmp_path,
-            default_index=f"https://__token__:{self.SECRET}@pypi.x/simple",
+            test_dependencies=[self.WHEEL.format(self.SECRET)],
             test_args=[f"--db=postgres://u:{self.SECRET}@db/x"],
         )
 
         assert self.SECRET not in json.dumps(build_dry_run_json(plan))
 
-    def test_a_validation_error_does_not(self, tmp_path):
-        from testudos.executor import CommandValidationError
+    @pytest.mark.parametrize(
+        "field",
+        [
+            {"test_dependencies": ["--extra-index-url=https://u:{}@pypi.x/simple"]},
+            {"test_command": "--index-url=https://u:{}@pypi.x/simple pytest"},
+            {"test_command": "pytest --db=postgres://u:{}@db/x '"},
+        ],
+        ids=["dependency-flag", "command-flag", "unparseable-command"],
+    )
+    def test_a_validation_error_does_not(self, tmp_path, field):
+        from testudos.plan import CommandValidationError
+
+        ((name, value),) = field.items()
+        if isinstance(value, list):
+            value = [v.format(self.SECRET) for v in value]
+        else:
+            value = value.format(self.SECRET)
 
         with pytest.raises(CommandValidationError) as raised:
-            self._plan(tmp_path, default_index=f"ftp://u:{self.SECRET}@pypi.x/simple")
+            self._plan(tmp_path, **{name: value})
 
         assert self.SECRET not in str(raised.value)
+        assert "****@" in str(raised.value)
 
     @pytest.mark.parametrize(
         ("text", "expected"),
@@ -2252,6 +2243,8 @@ class TestCredentialsAreNeverRendered:
             ("https://github.com/org/repo.git@main", "https://github.com/org/repo.git@main"),
             ("pkg @ https://h/x.whl", "pkg @ https://h/x.whl"),
             ("a https://u:p@h b http://v@k", "a https://****@h b http://****@k"),
+            ("https://u:p@ss@h/x", "https://****@h/x"),
+            ("https://h/x?next=a@b", "https://h/x?next=a@b"),
         ],
     )
     def test_redaction(self, text, expected):
