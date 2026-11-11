@@ -693,7 +693,13 @@ def parse_requires_python(pyproject_path: Path | str) -> SpecifierSet:
 
     data = load_toml(pyproject_path)
 
-    requires_python = data.get("project", {}).get("requires-python")
+    # `project = "x"` is valid TOML, and deserves better than an AttributeError.
+    project = data.get("project", {})
+    if not isinstance(project, dict):
+        raise VersionResolutionError(
+            f"{pyproject_path}: [project] must be a table, got {type(project).__name__}"
+        )
+    requires_python = project.get("requires-python")
 
     if not requires_python:
         raise VersionResolutionError(
