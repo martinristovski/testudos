@@ -267,8 +267,9 @@ and a refreshed record; `tests/test_stability.py` fails otherwise.
   its own `.gitignore` (`coverage.ensure_state_dir()`) and `--changed-since`
   never counts it as a change
 - Coverage runs through uv on the host too (`coverage.coverage_command()`,
-  `coverage_python()`, on testudos' own interpreter; a run's reports on the
-  newest version it measured, `coverage.reporting_python()`), at one pinned version
+  `coverage_python()`, on testudos' own interpreter; reports, a run's and
+  `testudos coverage report`'s, on the newest version that wrote data,
+  `coverage.reporting_python()`), at one pinned version
   (`DEFAULT_COVERAGE_VERSION`, `TESTUDOS_COVERAGE_VERSION`); every command
   that installs it takes `coverage.coverage_requirement()`, which exempts the
   pin from uv's `exclude-newer`. `tests/conftest.py` points both host

@@ -517,6 +517,8 @@ def coverage_report_cmd(
     if combined_path.exists():
         data_file = combined_path
         print_info(f"[bold]Using combined coverage data:[/bold] {escape(str(data_file))}")
+        # combine keeps the per-version files, which say what was measured.
+        measured = [coverage_data_version(f) for f in list_coverage_data_files(path)]
     else:
         data_files = list_coverage_data_files(path)
         if not data_files:
@@ -532,6 +534,7 @@ def coverage_report_cmd(
             key=lambda f: (f.stat().st_mtime, version_sort_key(coverage_data_version(f))),
         )
         print_info(f"[bold]Using coverage data:[/bold] {escape(str(data_file))}")
+        measured = [coverage_data_version(data_file)]
         if len(data_files) > 1:
             # Reporting on one version out of several, without saying so,
             # looks like a report on the whole run.
@@ -543,7 +546,11 @@ def coverage_report_cmd(
             )
 
     async def do_report() -> CoverageResult:
-        return await generate_coverage_report(path, data_file, format, fail_under)
+        # Rendering parses the source: on the newest Python that measured it,
+        # as a run's reports are, since testudos' own may be older.
+        return await generate_coverage_report(
+            path, data_file, format, fail_under, python=reporting_python(measured)
+        )
 
     result = asyncio.run(do_report())
 

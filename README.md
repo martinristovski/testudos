@@ -730,7 +730,10 @@ to its source under `--no-editable`; `upload-artifact` needs
 `include-hidden-files: true` for them), and check the threshold once, in a job
 that downloads them all into place: `testudos coverage combine`, then
 `testudos coverage report`, which applies the package's own
-`coverage-fail-under` when `--fail-under` is not given.
+`coverage-fail-under` when `--fail-under` is not given. The report is rendered
+on the newest Python whose data it finds, as a run's are, since it parses your
+source and testudos' own Python may be older than its syntax: uv uses that
+Python if the job has it and downloads it otherwise.
 
 #### For an organisation
 

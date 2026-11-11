@@ -202,6 +202,25 @@ class TestCoverageReportCommand:
 
         assert result.exit_code == 0
         assert mock_report.call_args.args[1] == by_version["3.10"]
+        assert mock_report.call_args.kwargs["python"] == "3.10"
+
+    def test_combined_data_is_rendered_on_the_newest_python_that_measured_it(self, tmp_path):
+        """A fan-out's last job: testudos' own Python may not parse the source."""
+        make_data_files(tmp_path, "3.11", "3.14", "3.13")
+        (tmp_path / COVERAGE_DIR / ".coverage.combined").touch()
+
+        with (
+            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
+            patch(
+                "testudos.coverage_cli.generate_coverage_report",
+                new_callable=AsyncMock,
+                return_value=CoverageResult(success=True),
+            ) as mock_report,
+        ):
+            result = runner.invoke(app, ["coverage", "report", str(tmp_path)])
+
+        assert result.exit_code == 0, result.output
+        assert mock_report.call_args.kwargs["python"] == "3.14"
 
     def test_equal_mtimes_are_broken_by_version(self, tmp_path):
         """Versions of one run finish close enough to share an mtime."""

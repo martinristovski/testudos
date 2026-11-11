@@ -438,8 +438,10 @@ measured anything). It reads any syntax the project uses, where testudos' own
 Python may not -- coverage on 3.11 cannot parse a `type` statement -- and it is
 installed, since its tests ran there. Combine and the config reader parse no
 source and run on testudos' own `sys.executable`, a Python the pinned coverage
-supports (both need 3.11 or newer); so do the `coverage` subcommands, which
-cannot tell which interpreters a run installed. uv accepts an explicit path
+supports (both need 3.11 or newer). `testudos coverage report`, run where the
+versions' data was gathered (a fan-out's last job), reads the measured versions
+from the `.coverage.<version>` files, which combine keeps, and renders on the
+newest of them the same way, uv finding or downloading it. uv accepts an explicit path
 under `UV_PYTHON_PREFERENCE=only-managed`, so that setting does not refuse it,
 and an embedded interpreter with an empty `sys.executable` leaves the choice
 to uv.

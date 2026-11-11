@@ -159,8 +159,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Python coverage does not support no longer fails at combine after the whole
   suite has run. A run's reports use the newest Python it measured (CPython
   first), which reads all of your code, even syntax newer than testudos' own
-  Python; combining, reading the coverage configuration and the
-  `testudos coverage` subcommands use testudos' own Python.
+  Python. `testudos coverage report` does the same with the versions whose
+  data it finds, so a CI job that combines the per-version jobs' data reports
+  on the newest of them (uv downloads it if the runner lacks it); combining
+  and reading the coverage configuration use testudos' own Python.
 
 ### Security
 - Credentials written into an index URL no longer reach the suite. After
