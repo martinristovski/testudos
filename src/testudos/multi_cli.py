@@ -1478,21 +1478,11 @@ def _run_sequential_with_display(
             if result.no_verdict:
                 # A fail-fast skip is not a success, and not a failure either:
                 # one failure must not be announced as several.
-                marker = "[dim]- Skipped[/dim]"
-            elif result.skipped:
-                allowed = ", allowed" if result.allowed_failure else ""
-                style = "yellow" if result.allowed_failure else "red"
-                marker = f"[{style}]✗ Not started (deadline passed){allowed}[/{style}]"
-            elif result.allowed_failure:
-                marker = f"[yellow]✗ Failed, allowed{duration}[/yellow]"
-            elif result.uv_outdated:
-                marker = "[red]✗ Setup failed: uv too old for this Python[/red]"
-            elif result.setup_failed:
-                marker = "[red]✗ Setup failed[/red]"
+                marker = Text("- Skipped", style="dim")
             elif result.success:
-                marker = f"[green]✓ Passed{duration}[/green]"
+                marker = Text(f"✓ Passed{duration}", style="green")
             else:
-                marker = f"[red]✗ Failed{duration}[/red]"
-            ui.console.print(f"{marker}  [dim]({completed}/{total} completed)[/dim]")
+                marker = ui.failure_line(result)
+            ui.console.print(Text.assemble(marker, (f"  ({completed}/{total} completed)", "dim")))
 
     return runner.run(options, on_status_change=on_status_change)

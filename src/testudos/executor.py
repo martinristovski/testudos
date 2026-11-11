@@ -120,6 +120,43 @@ class TestStatus(Enum):
     SKIPPED = "skipped"
 
 
+class Headline(NamedTuple):
+    """What became of a finished version, in a few words.
+
+    The results table, the step summary, the line-per-event progress, the
+    sequential progress and the live tables each case and colour it their own
+    way, but all read it from :attr:`TestResult.headline`, so no two of them
+    can tell the same result differently.
+
+    Attributes:
+        what: ``passed``, ``failed``, ``setup failed``, ``not started``,
+            ``skipped`` or ``interrupted``
+        why: What qualifies it -- ``uv too old for this Python``, ``deadline
+            passed``, ``stopped at the deadline``, ``timed out``,
+            ``fail-fast`` -- or None, where a place may add its own detail,
+            such as an ordinary failure's exit code
+        allowed: A failure the run allows (``allow-failure``)
+    """
+
+    what: str
+    why: str | None = None
+    allowed: bool = False
+
+    @property
+    def verdict(self) -> str:
+        """``what``, and ``allowed`` after it when it is: "failed, allowed"."""
+        return f"{self.what}, allowed" if self.allowed else self.what
+
+    def details(self, *extra: str | None) -> str:
+        """``why`` and ``extra``, those that are set, as one bracketed aside.
+
+        Empty when there are none, else with a leading space: " (timed out,
+        30.0s)".
+        """
+        given = [detail for detail in (self.why, *extra) if detail]
+        return f" ({', '.join(given)})" if given else ""
+
+
 @dataclass
 class TestResult:
     """Result of running tests for a single Python version.
@@ -167,6 +204,9 @@ class TestResult:
             downloads, so a cycle released after it is out of its reach. Also
             ``setup_failed``; but upgrading uv fixes it, not the project, so
             a run whose only failures are these exits 3, not 1.
+        timed_out: True when the version's own limit stopped it -- the
+            timeout of its tests, or of its setup (also ``setup_failed``).
+            The run's deadline is ``deadline_reached`` instead.
     """
 
     # Not a test class, whatever pytest makes of the name. See TestStatus.
@@ -189,6 +229,29 @@ class TestResult:
     ran_online: bool = False
     deadline_reached: bool = False
     uv_outdated: bool = False
+    timed_out: bool = False
+
+    @property
+    def headline(self) -> Headline:
+        """How this version reads wherever a finished version is shown."""
+        if self.interrupted:
+            return Headline("interrupted")
+        if self.no_verdict:
+            return Headline("skipped", "fail-fast")
+        if self.success:
+            return Headline("passed")
+        allowed = self.allowed_failure
+        if self.skipped:
+            return Headline("not started", "deadline passed", allowed)
+        if self.deadline_reached:
+            why: str | None = "stopped at the deadline"
+        elif self.uv_outdated:
+            why = "uv too old for this Python"
+        elif self.timed_out:
+            why = "timed out"
+        else:
+            why = None
+        return Headline("setup failed" if self.setup_failed else "failed", why, allowed)
 
     @property
     def no_verdict(self) -> bool:
@@ -408,6 +471,7 @@ def _test_result(
             python=python,
             setup_duration=setup_duration,
             deadline_reached=deadline,
+            timed_out=not deadline,
         )
     return TestResult(
         version=version,
@@ -608,6 +672,7 @@ def _setup_failure(
         setup_duration=setup.duration,
         setup_failed=True,
         deadline_reached=setup.timed_out and deadline,
+        timed_out=setup.timed_out and not deadline,
         uv_outdated=outdated,
     )
 

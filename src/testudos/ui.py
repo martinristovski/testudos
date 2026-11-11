@@ -20,7 +20,7 @@ from rich.text import Text
 
 from testudos import github
 from testudos.coverage import CoverageSummary
-from testudos.executor import TestResult, TestStatus
+from testudos.executor import Headline, TestResult, TestStatus
 from testudos.python_version import version_sort_key
 
 if TYPE_CHECKING:
@@ -160,19 +160,20 @@ class PlainProgress:
                 return
             self._running.pop(label, None)
             self.done += 1
+            duration = f" ({result.duration:.1f}s)" if result and result.duration else ""
             if status == TestStatus.SKIPPED:
                 outcome = Text("skipped", style="dim")
             elif status == TestStatus.PASSED:
                 outcome = Text("passed", style="green")
-            elif result is not None and result.skipped:
-                outcome = Text("NOT STARTED (deadline passed)", style="red")
-            elif result is not None and result.uv_outdated:
-                outcome = Text("SETUP FAILED: uv too old for this Python", style="red")
-            elif result is not None and result.setup_failed:
-                outcome = Text("SETUP FAILED", style="red")
-            else:
+            elif result is None:
                 outcome = Text("FAILED", style="red")
-            duration = f" ({result.duration:.1f}s)" if result and result.duration else ""
+            else:
+                # How long its tests ran goes in the same brackets as why.
+                headline, ran = result.headline, _ran_for(result)
+                outcome = Text(
+                    f"{headline.verdict.upper()}{headline.details(ran)}", style=_style(headline)
+                )
+                duration = ""
             count = f"  {self.done}/{self.total}" if self.total else ""
             console.print(
                 Text.assemble((label, "cyan"), " ", outcome, duration, (count, "dim")),
@@ -249,12 +250,39 @@ async def run_with_progress(
     return result
 
 
+def _style(headline: Headline) -> str:
+    """The colour of a version that did not pass: yellow if the run allows it."""
+    return "yellow" if headline.allowed else "red"
+
+
+def _ran_for(result: TestResult) -> str | None:
+    """How long a version's tests ran, "30.0s", or None when they did not run."""
+    return f"{result.duration:.1f}s" if result.duration and not result.skipped else None
+
+
+def failure_line(result: TestResult, *, brief: bool = False) -> Text:
+    """A finished version that did not pass, as the progress displays put it.
+
+    Its :attr:`~testudos.executor.TestResult.headline` in sentence case, with
+    how long its tests ran: "✗ Failed, allowed (timed out, 30.0s)", in yellow
+    when the run allows it and red otherwise. ``brief`` leaves out why, for a
+    live table's narrow column; the results table that follows says it.
+    """
+    headline = result.headline
+    if brief:
+        headline = headline._replace(why=None)
+    verdict = headline.verdict
+    return Text(
+        f"✗ {verdict[:1].upper()}{verdict[1:]}{headline.details(_ran_for(result))}",
+        style=_style(headline),
+    )
+
+
 def _failed_text(result: TestResult | None) -> Text:
     """A live table's cell for a version that finished FAILED."""
-    if result is not None and result.skipped:
-        return Text("✗ Not started (deadline)", style="red")
-    duration = f" ({result.duration:.1f}s)" if result and result.duration else ""
-    return Text(f"✗ Failed{duration}", style="red")
+    if result is None:
+        return Text("✗ Failed", style="red")
+    return failure_line(result, brief=True)
 
 
 class ParallelProgressDisplay:
@@ -501,17 +529,23 @@ class MultiPackageProgressDisplay:
         return table
 
 
-def _failure_cell(result: TestResult) -> str:
-    """The results table's status for a version that failed, or was allowed to."""
-    if result.skipped:
-        verdict, detail = "NOT STARTED", "deadline passed"
-    elif result.deadline_reached:
-        verdict, detail = "FAILED", "stopped at the deadline"
-    else:
-        verdict, detail = "FAILED", f"exit code: {result.return_code}"
-    if result.allowed_failure:
-        return f"[yellow]{verdict}, ALLOWED[/yellow] ({detail})"
-    return f"[red]{verdict}[/red] ({detail})"
+def _status_cell(result: TestResult) -> str:
+    """The results table's status for a version (:attr:`TestResult.headline`)."""
+    headline = result.headline
+    if headline.what == "interrupted":
+        return "[yellow]INTERRUPTED[/yellow]"
+    if headline.what == "skipped":
+        return "[dim]SKIPPED[/dim]"
+    if headline.what == "passed":
+        return "[green]PASSED[/green]"
+    # An ordinary failure says what the suite exited with.
+    exit_code = (
+        f"exit code: {result.return_code}"
+        if headline.what == "failed" and headline.why is None
+        else None
+    )
+    style = _style(headline)
+    return f"[{style}]{headline.verdict.upper()}[/{style}]{headline.details(exit_code)}"
 
 
 def display_results(
@@ -532,18 +566,7 @@ def display_results(
 
     for version in sorted(results.keys(), key=version_sort_key):
         result = results[version]
-        if result.interrupted:
-            status = "[yellow]INTERRUPTED[/yellow]"
-        elif result.no_verdict:
-            status = "[dim]SKIPPED[/dim]"
-        elif result.success:
-            status = "[green]PASSED[/green]"
-        elif result.uv_outdated and not result.allowed_failure:
-            status = "[red]SETUP FAILED[/red] (uv too old for this Python)"
-        elif result.setup_failed and not result.allowed_failure:
-            status = "[red]SETUP FAILED[/red]"
-        else:
-            status = _failure_cell(result)
+        status = _status_cell(result)
         duration = f"{result.duration:.1f}s" if result.duration else "-"
         # The exact interpreter, when the setup phase reported it: the patch
         # release a cycle resolves to depends on the machine.

@@ -89,7 +89,11 @@ class TestResultAnnotations:
                     error="Setup failed: uv could not provide Python 3.13\nmore",
                 ),
                 "3.14": TestResult(
-                    "3.14", success=False, return_code=-1, error="Test timed out after 60 seconds"
+                    "3.14",
+                    success=False,
+                    return_code=-1,
+                    error="Test timed out after 60 seconds",
+                    timed_out=True,
                 ),
                 "3.15": TestResult("3.15", success=False, return_code=-2, skipped=True),
             },
@@ -288,7 +292,7 @@ class TestStepSummary:
         )
 
         text = summary.read_text()
-        assert "| pkg-a | 3.13 | ⏭️ skipped: fail-fast | – |" in text
+        assert "| pkg-a | 3.13 | ⏭️ skipped (fail-fast) | – |" in text
         assert "| pkg-b | 3.13 | ❌ not started (deadline passed) | – |" in text
 
     def test_the_deadline_in_the_status_column(self, tmp_path, monkeypatch):
@@ -356,7 +360,7 @@ class TestStepSummary:
 
         text = summary.read_text()
         assert "| pkg-a | 3.13 | ❌ setup failed | – |" in text
-        assert "| pkg-a | 3.16 | ❌ setup failed: uv too old for this Python | – |" in text
+        assert "| pkg-a | 3.16 | ❌ setup failed (uv too old for this Python) | – |" in text
 
     def test_no_file_no_summary(self, tmp_path, monkeypatch):
         monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)

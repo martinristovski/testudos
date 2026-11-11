@@ -253,7 +253,7 @@ def annotate_results(
         if result.setup_failed:
             annotate(level, f"{label}: setup failed{allowed}", first_line or "uv could not set up")
             continue
-        if result.deadline_reached or "timed out" in first_line:
+        if result.deadline_reached or result.timed_out:
             # The message says what stopped it, and after how long.
             detail = first_line
         else:
@@ -566,25 +566,19 @@ def annotate_coverage(coverage: CoverageResult, package: str | None = None) -> N
 
 
 def _status(result: TestResult) -> str:
-    if result.interrupted:
+    """The step summary's status for a version (:attr:`TestResult.headline`)."""
+    headline = result.headline
+    if headline.what == "interrupted":
         return "⏹️ interrupted"
-    if result.no_verdict:
-        return "⏭️ skipped: fail-fast"
-    if result.success:
+    if headline.what == "skipped":
+        return f"⏭️ {headline.verdict}{headline.details()}"
+    if headline.what == "passed":
         return "✅ passed"
-    if result.uv_outdated and not result.allowed_failure:
-        return "❌ setup failed: uv too old for this Python"
-    if result.setup_failed and not result.allowed_failure:
-        return "❌ setup failed"
-    if result.skipped:
-        verdict, detail = "not started", "deadline passed"
-    elif result.deadline_reached:
-        verdict, detail = "failed", "stopped at the deadline"
-    else:
-        verdict, detail = "failed", f"exit {result.return_code}"
-    if result.allowed_failure:
-        return f"⚠️ {verdict}, allowed ({detail})"
-    return f"❌ {verdict} ({detail})"
+    # An ordinary failure says what the suite exited with.
+    exit_code = (
+        f"exit {result.return_code}" if headline.what == "failed" and headline.why is None else None
+    )
+    return f"{'⚠️' if headline.allowed else '❌'} {headline.verdict}{headline.details(exit_code)}"
 
 
 def _rows(results: dict[str, TestResult], package: str | None) -> Iterable[str]:
