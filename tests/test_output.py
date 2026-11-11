@@ -178,6 +178,23 @@ class TestTheDeadlineInThePayload:
         ) == (1, 1, 1, 1)
 
 
+class TestAnOutdatedUvInThePayload:
+    def test_a_version_uv_cannot_download_says_so(self):
+        payload = build_run_result_json(
+            {
+                "3.13": TestResult("3.13", success=False, return_code=2, setup_failed=True),
+                "3.16": TestResult(
+                    "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+                ),
+            }
+        )
+
+        results = payload["results"]
+        assert results["3.16"]["uv_outdated"] is True
+        assert results["3.16"]["setup_failed"] is True
+        assert "uv_outdated" not in results["3.13"]
+
+
 class TestEveryPayloadCarriesTheSchema:
     """One machine-readable shape means every shape is version-checkable.
 

@@ -721,6 +721,10 @@ def _report_coverage(report: _Report) -> None:
         # A package that could not be planned never ran and has no data.
         if not settings.enabled or pkg_result.errored or report.interrupted:
             continue
+        versions = executed_versions(pkg_result.results)
+        # Nor does one whose every version needed a newer uv.
+        if not versions and any(r.uv_outdated for r in pkg_result.results.values()):
+            continue
         if not run.single and not run.stdout_json:
             print_info(f"\n[cyan]{escape(pkg_name)}:[/cyan]")
         problem = run_config_problem(pkg_result.package.path)
@@ -734,7 +738,7 @@ def _report_coverage(report: _Report) -> None:
         coverage_result = handle_coverage_reporting(
             pkg_result.package.path,
             # Only the versions that ran: a fail-fast skip measured nothing.
-            executed_versions(pkg_result.results),
+            versions,
             settings.report_formats,
             settings.fail_under,
             settings.combine,
@@ -950,15 +954,23 @@ def _run_exit_code(workspace_result: WorkspaceResult, coverage_failed: bool) -> 
     no longer compiles. Retrying fixes none of those. A version the run's
     deadline kept from starting counts too (``TestResult.failed``): the run did
     not test every version in the time it had, and a retry overruns the same
-    way. Otherwise something kept a package from running at all -- a
-    configuration that will not load, a matrix that could not be resolved.
+    way. The exception is a setup that failed because uv has no
+    download for the Python asked for (``uv_outdated``): the uv is what needs
+    changing, not the project.
+
+    Otherwise something kept a package from running at all -- a
+    configuration that will not load, a matrix that could not be resolved --
+    and those packages decide, a uv too old beside them or not: EXIT_USAGE
+    when every cause is a usage error, since a newer uv leaves a broken
+    configuration broken. Last comes a uv too old for a version's Python,
+    alone: EXIT_ERROR, as a uv too old to run at all is.
     """
     results = [
         result
         for package in workspace_result.package_results.values()
         for result in package.results.values()
     ]
-    if coverage_failed or any(r.failed for r in results):
+    if coverage_failed or any(r.failed and not r.uv_outdated for r in results):
         return EXIT_FAILED
     errored = [p for p in workspace_result.package_results.values() if p.errored]
     if errored:
@@ -1459,6 +1471,8 @@ def _run_sequential_with_display(
                 marker = f"[{style}]✗ Not started (deadline passed){allowed}[/{style}]"
             elif result.allowed_failure:
                 marker = f"[yellow]✗ Failed, allowed{duration}[/yellow]"
+            elif result.uv_outdated:
+                marker = "[red]✗ Setup failed: uv too old for this Python[/red]"
             elif result.setup_failed:
                 marker = "[red]✗ Setup failed[/red]"
             elif result.success:

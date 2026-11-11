@@ -164,6 +164,15 @@ class TestDisplayResults:
         assert "3.14rc1" in text
         assert "2/2 passed" in text
 
+    def test_a_uv_too_old_for_a_version_says_so(self) -> None:
+        results = {
+            "3.16": TestResult(
+                version="3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+            ),
+        }
+        text = capture_console_output(display_results, results)
+        assert "SETUP FAILED (uv too old for this Python)" in text
+
 
 class TestDisplayVersionsTable:
     """Tests for display_versions_table."""
@@ -270,6 +279,16 @@ class TestPlainProgress:
         output = capture_console_output(plain.update, "Python 3.13", TestStatus.SKIPPED, skipped)
 
         assert output.strip() == "Python 3.13 skipped  1/1"
+
+    def test_a_uv_too_old_says_so(self):
+        plain = ui_module.PlainProgress(total=1)
+        outdated = TestResult(
+            "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+        )
+
+        output = capture_console_output(plain.update, "Python 3.16", TestStatus.FAILED, outdated)
+
+        assert output.strip() == "Python 3.16 SETUP FAILED: uv too old for this Python  1/1"
 
     def test_a_deadline_skip_says_so(self):
         from testudos.executor import deadline_skipped

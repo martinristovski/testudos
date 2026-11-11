@@ -753,6 +753,56 @@ class TestCoverageThroughUv:
         assert "subprocess" in text
 
 
+class TestAPythonUvCannotDownload:
+    """uv's hint, and its own list of Pythons, mark a uv too old for the Python asked for.
+
+    Nothing is downloaded: uv refuses from the list of downloads it embeds.
+    """
+
+    @pytest.mark.parametrize(
+        ("version", "downloads", "outdated"),
+        [
+            ("3.99", "automatic", True),
+            # With downloads off, a newer uv would not help: no hint, not marked.
+            ("3.99", "never", False),
+            # uv hints at an update, but its list has later cycles than this.
+            ("3.12.99", "automatic", False),
+        ],
+    )
+    def test_only_a_python_past_uvs_downloads_is_marked(
+        self, tmp_path, monkeypatch, version, downloads, outdated
+    ):
+        from testudos.executor import run_tests_sequential
+
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.11"\n'
+        )
+        # Settings from the machine running the suite would stop the hint.
+        monkeypatch.setenv("UV_NO_CONFIG", "1")
+        for name in (
+            "UV_OFFLINE",
+            "UV_PYTHON_PREFERENCE",
+            "UV_MANAGED_PYTHON",
+            "UV_NO_MANAGED_PYTHON",
+            "UV_PYTHON_DOWNLOADS_JSON_URL",
+        ):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("UV_PYTHON_DOWNLOADS", downloads)
+
+        result = run_tests_sequential(
+            RunPlan(
+                versions=[version],
+                working_dir=tmp_path,
+                setup=True,
+                setup_timeout=NETWORK_TIMEOUT,
+                timeout=NETWORK_TIMEOUT,
+            )
+        )[version]
+
+        assert result.setup_failed, result.error
+        assert result.uv_outdated is outdated, result.error
+
+
 class TestResolutionModes:
     """`lowest-direct` installs the declared floor, `highest` the newest (#303)."""
 

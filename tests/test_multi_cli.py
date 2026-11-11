@@ -975,6 +975,48 @@ class TestRunExitCode:
 
         assert multi_cli._run_exit_code(workspace, coverage_failed=False) == 3
 
+    def test_a_uv_too_old_with_a_deadline_skip_is_failed(self, tmp_path):
+        outdated = TestResult(
+            "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+        )
+        workspace = self._workspace(tmp_path, outdated, deadline_skipped("3.13"))
+
+        assert multi_cli._run_exit_code(workspace, coverage_failed=False) == 1
+
+    def test_a_bad_configuration_wins_over_a_uv_too_old(self, tmp_path):
+        """A newer uv leaves the configuration broken: it goes to whoever owns it."""
+        from testudos.config import ConfigValidationError
+
+        outdated = TestResult(
+            "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+        )
+        workspace = self._workspace(
+            tmp_path, outdated, error="bad", cause=ConfigValidationError("bad")
+        )
+
+        assert multi_cli._run_exit_code(workspace, coverage_failed=False) == 4
+
+    def test_a_uv_too_old_beside_a_package_that_could_not_run_is_three(self, tmp_path):
+        outdated = TestResult(
+            "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+        )
+        workspace = self._workspace(tmp_path, outdated, error="boom", cause=RuntimeError("boom"))
+
+        assert multi_cli._run_exit_code(workspace, coverage_failed=False) == 3
+
+    def test_a_uv_too_old_with_a_test_failure_is_failed(self, tmp_path):
+        from testudos.config import ConfigValidationError
+
+        outdated = TestResult(
+            "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+        )
+        failed = TestResult("3.15", success=False, return_code=1)
+        workspace = self._workspace(
+            tmp_path, outdated, failed, error="bad", cause=ConfigValidationError("bad")
+        )
+
+        assert multi_cli._run_exit_code(workspace, coverage_failed=False) == 1
+
     def test_an_allowed_stop_at_the_deadline_leaves_the_code_alone(self, tmp_path):
         from testudos.config import ConfigValidationError
 

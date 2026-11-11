@@ -2602,6 +2602,64 @@ class TestExitCodes:
 
         assert result.exit_code == 1
 
+    @pytest.mark.parametrize(
+        ("other", "code"),
+        [
+            (TestResult("3.11", success=True, return_code=0), 3),
+            (TestResult("3.11", success=False, return_code=1), 1),
+            (TestResult("3.11", success=False, return_code=2, setup_failed=True), 1),
+        ],
+        ids=["alone", "with-a-test-failure", "with-another-setup-failure"],
+    )
+    def test_a_uv_too_old_for_a_version_is_three_alone(
+        self, temp_project, mock_runner, other, code
+    ):
+        """The uv needs upgrading, not the project; a real failure is still the answer."""
+        outdated = TestResult(
+            "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+        )
+        mock_runner.run.return_value = {"3.11": other, "3.16": outdated}
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project)])
+
+        assert result.exit_code == code
+        assert "uv too old for this Python" in strip_ansi(result.stdout)
+
+    @pytest.mark.parametrize(
+        ("results", "reported"),
+        [({}, None), ({"3.11": TestResult("3.11", success=True, return_code=0)}, ["3.11"])],
+        ids=["alone", "beside-a-pass"],
+    )
+    def test_a_uv_too_old_for_a_version_owes_no_coverage(
+        self, temp_project, mock_runner, results, reported
+    ):
+        """It ran nothing, so a run with --coverage whose only version it is
+        has no data and still exits 3 rather than failing on the coverage."""
+        outdated = TestResult(
+            "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+        )
+        mock_runner.run.return_value = {**results, "3.16": outdated}
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+            patch(
+                "testudos.multi_cli.handle_coverage_reporting",
+                return_value=CoverageResult(success=True),
+            ) as mock_report,
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--coverage"])
+
+        assert result.exit_code == 3
+        if reported is None:
+            mock_report.assert_not_called()
+        else:
+            assert mock_report.call_args.args[1] == reported
+
     def test_versions_the_deadline_kept_from_starting_are_one(self, temp_project, mock_runner):
         """Not every version was tested in the run's time, and a retry overruns too."""
         from testudos.executor import deadline_skipped

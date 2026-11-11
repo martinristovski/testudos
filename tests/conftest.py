@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 
 from testudos import config as testudos_config
-from testudos import coverage, github, plan, tools, versions
+from testudos import coverage, executor, github, plan, tools, versions
 from testudos.versions import CacheConfig, cache_config_context
 
 # The real fetch, before the autouse stub below replaces it, for the tests
@@ -194,6 +194,14 @@ def local_coverage(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
 def _clear_file_caches() -> None:
     plan._LOCK_NAMES.clear()
     testudos_config._TOML.clear()
+
+
+@pytest.fixture(autouse=True)
+def fresh_python_list() -> Iterator[None]:
+    """Each test reads `uv python list` afresh: it is read once per process."""
+    executor._python_list = None
+    yield
+    executor._python_list = None
 
 
 @pytest.fixture(autouse=True)

@@ -600,8 +600,20 @@ of the suite. It downloads the interpreter and installs the environment into
 uv's cache under `setup_timeout`, so `timeout` measures the tests, and it reports
 the exact interpreter (`TestResult.python`), which the cycle alone does not
 say. A setup that fails or times out ends the version as `setup_failed`, with
-uv's output, and no test runs. Both phases go through
-`_run_process_async()`, so they stop the same way.
+uv's output, and no test runs. One that failed because uv has no download for
+the Python asked for is also `uv_outdated`, with the uv version and the
+upgrade (`executor._no_download_reason()`). uv embeds its list of downloads and
+prints a hint (`executor._NO_DOWNLOAD_HINT`) when it was allowed to download
+but had nothing to download; it prints the same for 3.7 or 3.12.99, which no
+newer uv has. So the hint only opens the question, and `uv python list
+--output-format json` answers it: the request's implementation and build has
+downloads, the request is a later cycle or pre-release than all of them, and
+no installed interpreter is of it. The listing is read once per process, by
+the first failure that needs it, through `_run_process_async()`; a listing
+that fails or does not parse, or a hint uv rewords, leaves an ordinary setup
+failure. Only setup's output is read for the hint: with setup off, the same
+failure is the test command's, and what a suite prints is its own. Both phases
+go through `_run_process_async()`, so they stop the same way.
 
 After a setup, the test command carries `--offline` (`_environment_command(...,
 offline=plan.setup)`, so the dry run shows it) and its environment leaves out
@@ -917,6 +929,15 @@ one property; `no_verdict` -- fail-fast's skips, which always come with the
 failure that caused them, and an interrupt's -- is what is counted as skipped.
 The executors decide that a version will not start before they announce it, so
 nothing shows a version as running that never ran.
+The one setup failure that is not a 1 is `TestResult.uv_outdated`, a Python
+released after the uv in use: the uv needs changing, not the project.
+endoflife.date lists a new cycle each October and a pinned uv cannot download
+it, so exit 1 would call every project with an auto-detected matrix broken on
+the same day. A run whose only failures are those exits 3; a real failure or a
+deadline skip beside them keeps 1, and a package with a usage error beside
+them 4, since a newer uv leaves the configuration broken. Nor does one stop
+fail-fast or owe coverage data (`executed_versions()`): uv refused it before
+it looked at the project.
 `cli.entrypoint()` is the console script: click exits 2 for a usage error, the
 code an interrupted run has, so it runs the app outside click's standalone
 mode and maps that to 4. click's exception classes are read off
@@ -1037,6 +1058,7 @@ shipping.
 | 2026-11 | What coverage measures follows the project's coverage config, as coverage reads it | testudos always passed `--source`, which overrides the project's `[run] source`, so it measured different files and a different percentage from the project's own `coverage run`. The rcfile writer already runs coverage's own reader once per run, so the choice is made there: testudos' own source replaces the project's `source`, `source_pkgs`, `source_dirs` and `include`; else the project's choice stands as coverage read it; else the detected layout. Reading the files a second time with tomllib/configparser diverged from coverage (which file counts, list syntax, variables, older coverage versions) and could not keep `source_pkgs` apart from `source`. The command carries no `--source`, so the dry run cannot differ from the run on it; only testudos' own source is checked for existence, since a project's stale entry is a warning in coverage. |
 | 2026-11 | pyproject.toml files are parsed once per version, and a uv workspace worked out once per run | Every member's plan joined the workspace's requires-python by globbing and parsing every member, so planning N packages parsed N² files (7 s at 400 members, twice per run). Parses are keyed on inode, mtime and size, like the lockfile's names, and only a successful one is kept. The workspace is shared by the MultiPackageRunner's plans rather than cached per process: a process-wide cache could only be checked against the root's file, missing a member edited, added or removed, and globbing and checking every member on every plan is quadratic again (5 s at 400 members). |
 | 2026-11 | The pinned coverage ignores exclude-newer; uv 0.13.0 is the floor | A project's exclude-newer before the pin's upload made `coverage==V` unresolvable, failing every setup with `--coverage`, and it would recur with each bump. `coverage_requirement()` adds `--exclude-newer-package coverage=false` wherever coverage is installed: an exact pin lifts the cutoff for nothing else. uv before 0.13.0 (bisected from 0.8.4 to 0.12.4) calls any `uv.lock` stale under `--locked` when that flag is passed, so `MIN_UV_VERSION` is 0.13.0 (also the first uv with CPython 3.15.0). `testudos coverage combine` and `report` check the floor too, since they pass the flag. An install-check leg pins uv to the floor, and a test keeps the two equal. Host coverage takes `--python` rather than the project's `.python-version`, which may name a Python coverage does not support: a run's reports the newest version it measured, since they parse source testudos' own Python may be too old for; combine, the config reader and the `coverage` subcommands testudos' own `sys.executable`. |
+| 2026-11 | A uv too old for a version's Python is exit 3 | uv embeds its Python downloads, so each October's new cycle fails a pinned uv's setup in every repository at once, which exit 1 reported as the project's fault. uv's own hint ("uv embeds available Python downloads...") and its `uv python list` together mark the result `uv_outdated`: the hint alone also comes for 3.7 and 3.12.99, and the listing alone cannot tell `--offline` (no hint) from a uv too old. A patch release counts as its cycle, since whether it exists cannot be told offline. A run whose only failures are these exits 3; any real failure or deadline skip keeps 1, a usage error 4; they neither stop fail-fast nor owe coverage. Only setup output is read, since a suite's output is its own. |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---

@@ -166,6 +166,8 @@ class PlainProgress:
                 outcome = Text("passed", style="green")
             elif result is not None and result.skipped:
                 outcome = Text("NOT STARTED (deadline passed)", style="red")
+            elif result is not None and result.uv_outdated:
+                outcome = Text("SETUP FAILED: uv too old for this Python", style="red")
             elif result is not None and result.setup_failed:
                 outcome = Text("SETUP FAILED", style="red")
             else:
@@ -536,6 +538,8 @@ def display_results(
             status = "[dim]SKIPPED[/dim]"
         elif result.success:
             status = "[green]PASSED[/green]"
+        elif result.uv_outdated and not result.allowed_failure:
+            status = "[red]SETUP FAILED[/red] (uv too old for this Python)"
         elif result.setup_failed and not result.allowed_failure:
             status = "[red]SETUP FAILED[/red]"
         else:

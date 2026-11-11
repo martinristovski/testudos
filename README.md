@@ -771,7 +771,8 @@ What each line buys, and the rest of the baseline:
 
 - **One matrix.** `PYTHON_MATRIX` as an organisation variable, read by every
   repository; each project's `requires-python` still narrows it. Bump it once a
-  year, when a cycle ships and one reaches end of life.
+  year, when a cycle ships and one reaches end of life, and move the pinned uv
+  with it: a uv released before the new cycle cannot download it.
 - **Reproducible runs.** Pin actions by commit SHA, and testudos and uv by
   version. Keep test dependencies in a locked group or extra (`--group test`)
   rather than `--with`; a project without a `uv.lock` resolves fresh every run,
@@ -792,7 +793,8 @@ What each line buys, and the rest of the baseline:
   settings in the root's `[tool.testudos]`, which members inherit.
 - **Routing failures.** Elsewhere than GitHub, use the exit code: 1 is the
   answer (tests, setup or coverage failed, or the deadline passed), 3 is worth
-  a retry, 4 goes to whoever owns the configuration.
+  a retry unless a version in the JSON has `"uv_outdated": true` (upgrade uv
+  instead), 4 goes to whoever owns the configuration.
 
 Whatever the CI system:
 
@@ -807,7 +809,11 @@ Whatever the CI system:
   the release's upload to PyPI.
 - **Pin uv** (`astral-sh/setup-uv` with `version:`, or `[tool.uv]
   required-version`): uv is still 0.x, and its behaviour changes between
-  releases.
+  releases. uv can only download the Pythons it knew of when it was released,
+  so move the pin when the matrix grows -- each October, when endoflife.date
+  lists a new cycle -- or the new version's setup fails, exit 3, in every
+  repository at once. Or set `TESTUDOS_PYTHON_VERSIONS` (or `python-versions`)
+  so the matrix grows only when you decide, and move both together.
 - `--no-fail-fast`, so one run reports every failing version.
 - `--locked` when `uv.lock` is committed, and test dependencies in a
   dependency group or extra (`--group test`) rather than `--with`, so they come
@@ -835,11 +841,12 @@ writes what GitHub reads from a job:
   (`tests.test_x::test_parse -- fails on 3.12, 3.13`): a test that fails
   everywhere is one annotation, not one per version;
 - an `::error` annotation for each failed version the tests do not account
-  for (a setup failure, a timeout, a stop at `--deadline`, a suite that is not
-  pytest), one naming every version `--deadline` kept from starting, one for
-  a missed coverage threshold, and a `::warning` for each
-  warning (a fallback matrix, an unknown config key). These show on the run's
-  summary page and the pull request's checks. GitHub shows at most ten error
+  for (a setup failure, a uv too old to download that Python, a timeout, a
+  stop at `--deadline`, a suite that is not pytest), one naming every version
+  `--deadline` kept from starting, one for a missed coverage threshold, and a
+  `::warning` for each warning (a fallback matrix, an unknown config key).
+  These show on the run's summary page and the pull request's checks. GitHub
+  shows at most ten error
   annotations per step, so the tests failing on the most versions come first
   and the last annotation says how many more there are;
 - a results table appended to `$GITHUB_STEP_SUMMARY`, with a grid of the
@@ -911,15 +918,28 @@ every package, with a warning saying why, rather than failing the run.
 | 0 | Every version passed, and coverage met its threshold |
 | 1 | Tests failed, an environment could not be set up (a stale lock under `--locked`, requirements that do not resolve, a build that fails), `--deadline` passed before every version had run, or coverage missed `--coverage-fail-under` |
 | 2 | Interrupted: Ctrl-C, `SIGTERM` or `SIGHUP` |
-| 3 | testudos could not run: uv missing or older than 0.13.0, no version data under `--strict-versions`, an unwritable `--output`, or testudos itself crashed |
+| 3 | testudos could not run: uv missing or older than 0.13.0, a uv with no download for a version's Python (one released after that uv) when nothing else failed and no configuration is wrong, no version data under `--strict-versions`, an unwritable `--output`, or testudos itself crashed |
 | 4 | The command line or a configuration is wrong: an unknown option or value, an invalid `[tool.testudos]`, a `requires-python` nothing satisfies, a missing coverage source |
 
-CI can retry on 3, send 4 to whoever owns the configuration, and treat 1 as
-the result. A setup failure is a 1 rather than a 3 because retrying it almost
-never helps: the lockfile, the requirements or the build is what needs fixing.
-Nor does retrying a run that ran out of time: it overruns the same way, so a
-missed deadline is a 1 too, whether it stopped a version or kept one from
-starting.
+CI can retry on 3 -- unless a version in the `--format json` results has
+`"uv_outdated": true`, which a retry on the same uv repeats -- send 4 to
+whoever owns the configuration, and treat 1 as the result. A setup failure is
+a 1 rather than a 3 because retrying it almost never helps: the lockfile, the
+requirements or the build is what needs fixing. Nor does retrying a run that
+ran out of time: it overruns the same way, so a missed deadline is a 1 too,
+whether it stopped a version or kept one from starting. The one setup failure
+that is a 3 is a Python the uv in use cannot download: uv embeds its list of
+Python downloads, so a cycle released after that uv is out of its reach, and
+the uv is what needs changing -- as with a uv older than 0.13.0, a retry on
+the same uv fails the same way. testudos marks the version
+(`"uv_outdated": true` in JSON), names the uv version and says to upgrade it,
+when uv says it has no download for that Python and its own list of Pythons
+agrees: the cycle is later than every one it can download, and none is
+installed. A Python older than uv's downloads, or a patch release that may not
+exist (`3.12.99`), stays an ordinary setup failure. Such a version does not
+stop `--fail-fast`, and coverage expects no data from it. Beside a real
+failure or a missed deadline the run is still a 1, and beside a configuration
+error a 4.
 
 ### Environment variables
 

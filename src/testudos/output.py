@@ -68,6 +68,8 @@ def _version_results_json(results: dict[str, TestResult]) -> dict[str, object]:
             entry["setup_duration"] = result.setup_duration
         if result.setup_failed:
             entry["setup_failed"] = True
+        if result.uv_outdated:
+            entry["uv_outdated"] = True
         if result.junit_xml is not None:
             entry["junit_xml"] = result.junit_xml
         if result.stray_processes:
