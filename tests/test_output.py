@@ -371,7 +371,7 @@ class TestDocumentsSayWhatProducedThem:
     def _expected(self):
         from importlib.metadata import version
 
-        return {"testudos": version("testudos"), "uv": "0.11.0"}
+        return {"testudos": version("testudos"), "uv": "0.13.4"}
 
     def test_every_document(self, tmp_path):
         from testudos.executor import TestResult

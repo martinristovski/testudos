@@ -240,7 +240,9 @@ refused with exit 4 (`config.REMOVED_UV_SETTINGS`).
   check, which builds the distributions that are published
 - **Install check:** `install-check.yml` installs the built wheel with its
   dependency ranges resolved at their highest and lowest -- not from
-  `uv.lock` -- and runs it against `.github/smoke-project`; weekly too.
+  `uv.lock` -- and runs it against `.github/smoke-project`; weekly too. A
+  last leg runs it with uv pinned to `executor.MIN_UV_VERSION`; raise both
+  together (`tests/test_executor.py` fails otherwise).
   Never import a package testudos does not declare (click comes through typer)
 - **Fallback list:** a yearly workflow (31 October) opens a PR updating
   `FALLBACK_VERSIONS`, and dispatches CI on it
@@ -265,9 +267,13 @@ and a refreshed record; `tests/test_stability.py` fails otherwise.
   its own `.gitignore` (`coverage.ensure_state_dir()`) and `--changed-since`
   never counts it as a change
 - Coverage runs through uv on the host too (`coverage.coverage_command()`,
-  `coverage_python()`), at one pinned version (`DEFAULT_COVERAGE_VERSION`,
-  `TESTUDOS_COVERAGE_VERSION`); `tests/conftest.py` points both at the dev
-  environment's coverage so the default suite stays hermetic
+  `coverage_python()`, on testudos' own interpreter; reports, a run's and
+  `testudos coverage report`'s, on the newest version that wrote data,
+  `coverage.reporting_python()`), at one pinned version
+  (`DEFAULT_COVERAGE_VERSION`, `TESTUDOS_COVERAGE_VERSION`); every command
+  that installs it takes `coverage.coverage_requirement()`, which exempts the
+  pin from uv's `exclude-newer`. `tests/conftest.py` points both host
+  commands at the dev environment's coverage so the default suite stays hermetic
 - Fallback versions `["3.11", "3.12", "3.13", "3.14", "3.15"]` used when API/cache unavailable
 - `.github/workflows/update-fallback-versions.yml` refreshes that list every
   31 October through `scripts/update_fallback_versions.py`, which rewrites the

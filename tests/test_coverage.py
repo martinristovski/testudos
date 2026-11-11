@@ -729,7 +729,7 @@ class TestUvFailingIsAFailure:
 
         monkeypatch.setattr(coverage, "_run_coverage", AsyncMock(return_value=(0, stdout, b"")))
 
-        assert await _get_coverage_summary(tmp_path, tmp_path / ".coverage") is None
+        assert await _get_coverage_summary(tmp_path, tmp_path / ".coverage", None) is None
 
 
 class TestCoverageSummary:
@@ -1046,6 +1046,9 @@ class TestCoverageRunsThroughUv:
     """One coverage version on both sides, run by uv (#254)."""
 
     def test_the_host_runs_it_with_uv_run(self, monkeypatch):
+        """On testudos' own interpreter, not the one the project's `.python-version`,
+        `.venv` or UV_PYTHON names, which coverage may not support; and the pin
+        exempt from exclude-newer, whose cutoff may predate its upload."""
         monkeypatch.delenv("TESTUDOS_COVERAGE_VERSION", raising=False)
         from testudos.coverage import DEFAULT_COVERAGE_VERSION
 
@@ -1054,10 +1057,32 @@ class TestCoverageRunsThroughUv:
             "run",
             "--quiet",
             "--no-project",
+            "--python",
+            sys.executable,
+            "--exclude-newer-package",
+            "coverage=false",
             "--with",
             f"coverage=={DEFAULT_COVERAGE_VERSION}",
             "coverage",
         ]
+
+    def test_the_rcfile_reader_runs_the_same_way(self):
+        assert coverage_python() == [*coverage_command()[:-1], "python", "-I"]
+
+    def test_a_report_runs_on_the_interpreter_it_is_given(self):
+        expected = coverage_command()
+        expected[expected.index("--python") + 1] = "3.13"
+
+        assert coverage_command("3.13") == expected
+
+    @pytest.mark.parametrize("executable", ["", None])
+    def test_an_interpreter_without_a_path_leaves_the_choice_to_uv(self, monkeypatch, executable):
+        """An embedded interpreter can leave sys.executable empty or None."""
+        monkeypatch.setattr(sys, "executable", executable)
+
+        for argv in (coverage_command(), coverage_python()):
+            assert "--python" not in argv
+            assert argv[:4] == ["uv", "run", "--quiet", "--no-project"]
 
     def test_the_version_comes_from_the_environment(self, monkeypatch):
         from testudos.coverage import coverage_version
@@ -1073,6 +1098,50 @@ class TestCoverageRunsThroughUv:
             assert check_coverage_available() is True
 
         available.assert_called_once_with("uv")
+
+
+class TestReportsRunOnTheNewestMeasuredPython:
+    """Rendering parses the source, which testudos' own Python may be too old for."""
+
+    @pytest.mark.parametrize(
+        ("measured", "expected"),
+        [
+            (["3.11", "3.13", "3.12"], "3.13"),
+            (["3.14", "3.15rc1"], "3.15rc1"),
+            (["3.12.3", "3.11"], "3.12.3"),
+            (["3.13t", "3.13"], "3.13"),
+            (["3.12", "3.13t"], "3.13t"),
+            (["pypy3.11", "3.10"], "3.10"),
+            (["pypy3.10", "pypy3.11"], "pypy3.11"),
+            ([], None),
+        ],
+    )
+    def test_the_newest_cpython_measured(self, measured, expected):
+        from testudos.coverage import reporting_python
+
+        assert reporting_python(measured) == expected
+
+    async def test_reports_run_there_and_combine_on_testudos_own(self, tmp_path, monkeypatch):
+        """3.14 ran but measured nothing, so its interpreter may not even exist."""
+        from testudos import coverage
+
+        asked: list[str | None] = []
+
+        def command(python: str | None = None) -> list[str]:
+            asked.append(python)
+            return [sys.executable, "-m", "coverage"]
+
+        monkeypatch.setattr(coverage, "coverage_command", command)
+        measured = TestTerminalReportsProduceOutput._measured_project(tmp_path)
+        shutil.copy(measured, get_coverage_data_path(tmp_path, "3.13"))
+
+        result = await handle_coverage_reporting_async(
+            tmp_path, ["3.11", "3.13", "3.14"], ["term", "xml"], None, combine=True, quiet=True
+        )
+
+        assert result.success, result.error
+        # combine, then term, xml and the totals.
+        assert asked == [None, "3.13", "3.13", "3.13"]
 
 
 class TestTheRcfileScript:

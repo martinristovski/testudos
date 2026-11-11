@@ -20,7 +20,7 @@ from testudos.cli import app
 from testudos.config import ConfigValidationError, TestudosConfig, validate_config
 from testudos.coverage import INSTALLED_ALIAS, detect_coverage_source
 from testudos.coverage_cli import SOURCE_FROM_CLI, SOURCE_FROM_CONFIG, resolve_coverage_settings
-from testudos.executor import TestResult, build_test_command
+from testudos.executor import TestResult, build_setup_command, build_test_command
 from testudos.runner import RunOptions, RunPlan, TestRunner
 
 cli_runner = CliRunner()
@@ -625,6 +625,16 @@ class TestBuildTestCommand:
         )
 
         assert f"coverage=={DEFAULT_COVERAGE_VERSION}" in cmd
+
+    def test_coverage_alone_is_exempt_from_exclude_newer(self, tmp_path):
+        """A configured cutoff before the pin's upload would fail every setup."""
+        plan = RunPlan(test_command="pytest", coverage=True, working_dir=tmp_path)
+        without = RunPlan(test_command="pytest", working_dir=tmp_path)
+
+        cmd = build_test_command(plan, "3.11")
+        assert cmd[cmd.index("--exclude-newer-package") + 1] == "coverage=false"
+        assert "--exclude-newer-package" in build_setup_command(plan, "3.11")
+        assert "--exclude-newer-package" not in build_test_command(without, "3.11")
 
     def test_the_version_can_be_chosen(self, tmp_path, monkeypatch):
         monkeypatch.setenv("TESTUDOS_COVERAGE_VERSION", "7.10.2")

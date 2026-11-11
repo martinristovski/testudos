@@ -21,7 +21,7 @@ from rich.markup import escape
 from rich.text import Text
 
 from testudos import ui
-from testudos.cli_common import EXIT_USAGE
+from testudos.cli_common import EXIT_USAGE, fail
 from testudos.config import ConfigValidationError, TestudosConfig
 from testudos.coverage import (
     COVERAGE_MISSING_MESSAGE,
@@ -37,8 +37,10 @@ from testudos.coverage import (
     installed_paths_rcfile,
     list_coverage_data_files,
     missing_coverage_sources,
+    reporting_python,
     run_coverage_combine,
 )
+from testudos.executor import uv_version_problem
 from testudos.python_version import version_sort_key
 from testudos.ui import (
     display_coverage_reports,
@@ -281,7 +283,7 @@ async def handle_coverage_reporting_async(
     if not quiet:
         print_info("[bold]Generating coverage report...[/bold]")
     report_result = await generate_coverage_report(
-        working_dir, data_file, report_formats, fail_under
+        working_dir, data_file, report_formats, fail_under, python=reporting_python(covered)
     )
     _warn_if_nothing_was_measured(report_result.summary)
 
@@ -391,6 +393,27 @@ def _past_deadline(quiet: bool) -> CoverageResult:
     return CoverageResult(success=False, error=COVERAGE_DEADLINE_MESSAGE)
 
 
+def _require_uv() -> None:
+    """Stop unless uv, which runs coverage, will take the commands testudos gives it.
+
+    The same check ``testudos run`` makes: an older uv rejects the flags that
+    install coverage, which would read as coverage failing rather than as
+    the upgrade it needs.
+
+    Raises:
+        typer.Exit: 1 when uv is missing; 3 when it is too old
+    """
+    if not check_coverage_available():
+        print_error(COVERAGE_MISSING_MESSAGE)
+        raise typer.Exit(1) from None
+    problem = uv_version_problem()
+    if problem is not None:
+        message, fatal = problem
+        if fatal:
+            fail(message)
+        print_warning(message)
+
+
 @coverage_app.command("combine")
 def coverage_combine(
     path: Annotated[
@@ -413,9 +436,7 @@ def coverage_combine(
         testudos coverage combine
         testudos coverage combine ./my-package
     """
-    if not check_coverage_available():
-        print_error(COVERAGE_MISSING_MESSAGE)
-        raise typer.Exit(1) from None
+    _require_uv()
 
     data_files = list_coverage_data_files(path)
     if not data_files:
@@ -479,9 +500,7 @@ def coverage_report_cmd(
         testudos coverage report --format html --format xml
         testudos coverage report --fail-under 80
     """
-    if not check_coverage_available():
-        print_error(COVERAGE_MISSING_MESSAGE)
-        raise typer.Exit(1) from None
+    _require_uv()
 
     # The package's own threshold when none is given, as `run` applies it:
     # a CI job combining coverage across jobs reports this way, after every
@@ -498,6 +517,8 @@ def coverage_report_cmd(
     if combined_path.exists():
         data_file = combined_path
         print_info(f"[bold]Using combined coverage data:[/bold] {escape(str(data_file))}")
+        # combine keeps the per-version files, which say what was measured.
+        measured = [coverage_data_version(f) for f in list_coverage_data_files(path)]
     else:
         data_files = list_coverage_data_files(path)
         if not data_files:
@@ -513,6 +534,7 @@ def coverage_report_cmd(
             key=lambda f: (f.stat().st_mtime, version_sort_key(coverage_data_version(f))),
         )
         print_info(f"[bold]Using coverage data:[/bold] {escape(str(data_file))}")
+        measured = [coverage_data_version(data_file)]
         if len(data_files) > 1:
             # Reporting on one version out of several, without saying so,
             # looks like a report on the whole run.
@@ -524,7 +546,11 @@ def coverage_report_cmd(
             )
 
     async def do_report() -> CoverageResult:
-        return await generate_coverage_report(path, data_file, format, fail_under)
+        # Rendering parses the source: on the newest Python that measured it,
+        # as a run's reports are, since testudos' own may be older.
+        return await generate_coverage_report(
+            path, data_file, format, fail_under, python=reporting_python(measured)
+        )
 
     result = asyncio.run(do_report())
 

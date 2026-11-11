@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import signal
+import sys
 import tomllib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -354,7 +355,56 @@ def coverage_version() -> str:
     return os.environ.get(COVERAGE_VERSION_ENV, "").strip() or DEFAULT_COVERAGE_VERSION
 
 
-def coverage_command() -> list[str]:
+def coverage_requirement() -> list[str]:
+    """The ``uv run`` options that install this run's coverage.
+
+    Every command that installs coverage -- each test environment, and the
+    host's -- takes them. ``--exclude-newer-package coverage=false`` lifts,
+    for coverage alone, any ``exclude-newer`` cutoff uv's configuration sets
+    (``[tool.uv]``, ``UV_EXCLUDE_NEWER``, uv.toml): a cutoff older than the
+    pin's upload leaves ``coverage==V`` nothing to resolve to. That changes
+    nothing else: the requirement is an exact pin, and in a test environment
+    it shadows whatever coverage the project's own dependencies resolve to.
+    """
+    return [
+        "--exclude-newer-package",
+        "coverage=false",
+        "--with",
+        f"coverage=={coverage_version()}",
+    ]
+
+
+def _host_uv_run(python: str | None) -> list[str]:
+    """The ``uv run`` prefix of host-side coverage, up to the command.
+
+    ``uv run --no-project`` rather than ``uv tool run``: uv's tool commands
+    ignore a project's ``[tool.uv]`` and ``[[tool.uv.index]]``, so coverage
+    would come from PyPI while the environments installed from the project's
+    index. This form discovers configuration from the working directory, as
+    the environment builds do, so coverage comes from where the environments'
+    did -- a private index, where PyPI is out of reach.
+
+    ``--python`` is ``python`` when given (see :func:`reporting_python`), and
+    otherwise testudos' own interpreter, which coverage supports since
+    testudos does. Left to uv, the interpreter would come from the project's
+    ``.python-version``, its ``.venv`` or ``UV_PYTHON`` -- the project's
+    choice, which can be a Python no coverage release supports. uv takes an
+    explicit path under ``UV_PYTHON_PREFERENCE=only-managed`` too. An
+    embedded interpreter can leave ``sys.executable`` empty, and then the
+    choice is uv's.
+    """
+    interpreter = python or sys.executable
+    return [
+        "uv",
+        "run",
+        "--quiet",
+        "--no-project",
+        *(["--python", interpreter] if interpreter else []),
+        *coverage_requirement(),
+    ]
+
+
+def coverage_command(python: str | None = None) -> list[str]:
     """The argv prefix that runs coverage on the host, through uv.
 
     testudos requires uv already, so coverage needs no install of its own --
@@ -362,40 +412,45 @@ def coverage_command() -> list[str]:
     wrote their data with. A console script, so a project with its own
     ``coverage/`` at the root, where combine and report run, cannot shadow it.
 
-    ``uv run --no-project`` rather than ``uv tool run``: uv's tool commands
-    ignore a project's ``[tool.uv]`` and ``[[tool.uv.index]]``, so coverage
-    would come from PyPI while the environments installed from the project's
-    index. This form discovers configuration from the working directory, as
-    the environment builds and :func:`coverage_python` do, so coverage comes
-    from where the environments' did -- a private index, where PyPI is out of
-    reach.
+    Args:
+        python: The interpreter to run it on, as ``--python`` takes it;
+            testudos' own when None
     """
-    return [
-        "uv",
-        "run",
-        "--quiet",
-        "--no-project",
-        "--with",
-        f"coverage=={coverage_version()}",
-        "coverage",
-    ]
+    return [*_host_uv_run(python), "coverage"]
 
 
 def coverage_python() -> list[str]:
-    """The argv prefix of a Python with that coverage importable.
+    """The argv prefix of testudos' Python with that coverage importable.
 
     ``-I`` keeps the working directory and the user's site off its path.
     """
-    return [
-        "uv",
-        "run",
-        "--quiet",
-        "--no-project",
-        "--with",
-        f"coverage=={coverage_version()}",
-        "python",
-        "-I",
-    ]
+    return [*_host_uv_run(None), "python", "-I"]
+
+
+def reporting_python(versions: Iterable[str]) -> str | None:
+    """The interpreter a run's reports are rendered on: the newest it measured.
+
+    Rendering parses the measured source, so it needs a Python that reads the
+    newest syntax the project uses, and testudos' own may be older: coverage
+    on 3.11 cannot parse a ``type`` statement. The newest version that wrote
+    data reads anything the project supports, and is installed, since its
+    tests ran there under coverage. CPython over PyPy, whose language trails
+    CPython's; a free-threaded build only when no other build of its cycle
+    measured anything.
+
+    Args:
+        versions: The versions that wrote coverage data, as the run asked uv
+            for them
+
+    Returns:
+        One of ``versions``, as written, or None when there are none
+    """
+
+    def preference(version: str) -> tuple[int, ...]:
+        implementation, major, minor, final, pre, pre_num, freethreaded = version_sort_key(version)
+        return (-implementation, major, minor, final, pre, pre_num, -freethreaded)
+
+    return max(versions, key=preference, default=None)
 
 
 def check_coverage_available() -> bool:
@@ -1001,6 +1056,8 @@ async def generate_coverage_report(
     data_file: Path,
     formats: list[str],
     fail_under: float | None = None,
+    *,
+    python: str | None = None,
 ) -> CoverageResult:
     """Generate coverage reports in specified formats.
 
@@ -1009,6 +1066,8 @@ async def generate_coverage_report(
         data_file: Path to coverage data file
         formats: List of report formats (term, html, xml, json, lcov)
         fail_under: Minimum coverage percentage (optional)
+        python: The interpreter to render on, which has to parse the measured
+            source (see :func:`reporting_python`); testudos' own when None
 
     Returns:
         CoverageResult with report paths and summary
@@ -1023,7 +1082,7 @@ async def generate_coverage_report(
 
     terminal_reports: list[str] = []
     for fmt in formats:
-        result = await _generate_single_report(working_dir, data_file, fmt)
+        result = await _generate_single_report(working_dir, data_file, fmt, python)
         if not result.success:
             return result
         if result.report_paths:
@@ -1036,7 +1095,7 @@ async def generate_coverage_report(
     # Always read the summary from the JSON report. The terminal report rounds
     # its percentage to a whole number -- 79.6% reads as 80% -- so the
     # fail-under verdict must not depend on which formats were requested.
-    summary = await _get_coverage_summary(working_dir, data_file)
+    summary = await _get_coverage_summary(working_dir, data_file, python)
 
     # Check fail-under threshold
     if fail_under is not None:
@@ -1074,6 +1133,7 @@ async def _generate_single_report(
     working_dir: Path,
     data_file: Path,
     fmt: str,
+    python: str | None,
 ) -> CoverageResult:
     """Generate a single coverage report.
 
@@ -1085,6 +1145,7 @@ async def _generate_single_report(
         working_dir: Project working directory
         data_file: Path to coverage data file
         fmt: Report format
+        python: The interpreter to render on; testudos' own when None
 
     Returns:
         CoverageResult with report path
@@ -1092,7 +1153,7 @@ async def _generate_single_report(
     coverage_dir = ensure_coverage_dir(working_dir)
     report_paths: dict[str, Path] = {}
 
-    cmd = coverage_command()
+    cmd = coverage_command(python)
 
     if fmt in ("term", "term-missing"):
         cmd.append("report")
@@ -1153,12 +1214,15 @@ async def _generate_single_report(
         )
 
 
-async def _get_coverage_summary(working_dir: Path, data_file: Path) -> CoverageSummary | None:
+async def _get_coverage_summary(
+    working_dir: Path, data_file: Path, python: str | None
+) -> CoverageSummary | None:
     """Get coverage summary from a data file.
 
     Args:
         working_dir: Project working directory
         data_file: Path to coverage data file
+        python: The interpreter to render on; testudos' own when None
 
     Returns:
         CoverageSummary or None if failed
@@ -1166,7 +1230,7 @@ async def _get_coverage_summary(working_dir: Path, data_file: Path) -> CoverageS
     try:
         returncode, stdout, _ = await _run_coverage(
             [
-                *coverage_command(),
+                *coverage_command(python),
                 "json",
                 f"--data-file={data_file}",
                 "-o",
