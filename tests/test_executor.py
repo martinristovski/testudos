@@ -24,6 +24,7 @@ from testudos.cpus import (
     resolve_max_concurrency,
 )
 from testudos.executor import (
+    Headline,
     TestResult,
     TestStatus,
     check_uv_available,
@@ -116,6 +117,52 @@ class TestTestResult:
         assert result.return_code == 1
         assert result.output == "test output"
         assert result.error == "test error"
+
+
+class TestHeadline:
+    """What became of a version, in the words every display uses."""
+
+    @pytest.mark.parametrize(
+        ("fields", "expected"),
+        [
+            ({"success": True}, Headline("passed")),
+            ({}, Headline("failed")),
+            ({"allowed_failure": True}, Headline("failed", None, True)),
+            ({"timed_out": True}, Headline("failed", "timed out")),
+            ({"deadline_reached": True}, Headline("failed", "stopped at the deadline")),
+            ({"setup_failed": True}, Headline("setup failed")),
+            (
+                {"setup_failed": True, "timed_out": True},
+                Headline("setup failed", "timed out"),
+            ),
+            (
+                {"setup_failed": True, "uv_outdated": True, "allowed_failure": True},
+                Headline("setup failed", "uv too old for this Python", True),
+            ),
+            (
+                {"skipped": True, "deadline_reached": True},
+                Headline("not started", "deadline passed"),
+            ),
+            ({"skipped": True}, Headline("skipped", "fail-fast")),
+            ({"skipped": True, "interrupted": True}, Headline("interrupted")),
+        ],
+    )
+    def test_each_kind_of_result(self, fields, expected):
+        fields = {"success": False, **fields}
+        result = TestResult("3.12", return_code=0 if fields["success"] else 1, **fields)
+
+        assert result.headline == expected
+
+    def test_the_verdict_names_an_allowed_failure(self):
+        assert Headline("setup failed", allowed=True).verdict == "setup failed, allowed"
+        assert Headline("failed").verdict == "failed"
+
+    def test_the_details_are_one_aside(self):
+        headline = Headline("failed", "timed out")
+
+        assert headline.details("30.0s") == " (timed out, 30.0s)"
+        assert headline.details(None) == " (timed out)"
+        assert Headline("failed").details() == ""
 
 
 class TestCheckUvAvailable:
@@ -2964,15 +3011,22 @@ class TestDeadlines:
             result = run_tests_sequential(plan)["3.12"]
 
         assert result.deadline_reached and result.failed and not result.skipped
+        assert not result.timed_out
         assert result.setup_failed is setup
         assert "Stopped at the run's deadline" in (result.error or "")
 
-    def test_a_timeout_is_not_marked(self, tmp_path):
+    @pytest.mark.parametrize("setup", [True, False])
+    def test_a_timeout_is_not_marked(self, tmp_path, setup):
         """A version's own timeout, well inside the deadline, is not the deadline's."""
         import time
 
         plan = RunPlan(
-            versions=["3.12"], working_dir=tmp_path, timeout=5, deadline_at=time.monotonic() + 3600
+            versions=["3.12"],
+            working_dir=tmp_path,
+            setup=setup,
+            timeout=5,
+            setup_timeout=5,
+            deadline_at=time.monotonic() + 3600,
         )
         stopped = _Outcome(-1, None, None, 5.0, timed_out=True)
 
@@ -2980,6 +3034,7 @@ class TestDeadlines:
             result = run_tests_sequential(plan)["3.12"]
 
         assert not result.deadline_reached
+        assert result.timed_out and result.setup_failed is setup
         assert "timed out" in (result.error or "")
 
     def test_the_cli_rejects_a_bad_deadline(self, tmp_path):

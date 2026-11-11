@@ -962,6 +962,13 @@ deadline skip beside them keeps 1, and a package with a usage error beside
 them 4, since a newer uv leaves the configuration broken. Nor does one stop
 fail-fast or owe coverage data (`executed_versions()`): uv refused it before
 it looked at the project.
+How a finished version reads -- "setup failed, allowed (uv too old for this
+Python)", "failed (timed out)" -- is `TestResult.headline` (an
+`executor.Headline`): the results table, the step summary, the line-per-event
+and sequential progress and the live tables case and colour it, and none
+classifies a result itself. `TestResult.timed_out` marks a version its own
+timeout stopped, as `deadline_reached` marks the deadline's, so none of them
+matches on an error message.
 `cli.entrypoint()` is the console script: click exits 2 for a usage error, the
 code an interrupted run has, so it runs the app outside click's standalone
 mode and maps that to 4. click's exception classes are read off
@@ -1085,6 +1092,7 @@ shipping.
 | 2026-11 | A uv too old for a version's Python is exit 3 | uv embeds its Python downloads, so each October's new cycle fails a pinned uv's setup in every repository at once, which exit 1 reported as the project's fault. uv's own hint ("uv embeds available Python downloads...") and its `uv python list` together mark the result `uv_outdated`: the hint alone also comes for 3.7 and 3.12.99, and the listing alone cannot tell `--offline` (no hint) from a uv too old. A patch release counts as its cycle, since whether it exists cannot be told offline. A run whose only failures are these exits 3; any real failure or deadline skip keeps 1, a usage error 4; they neither stop fail-fast nor owe coverage. Only setup output is read, since a suite's output is its own. |
 | 2026-11 | Coverage reporting runs every package at once, and prints them in turn | Reporting a package is several coverage processes on the host, and a workspace ran them package after package on one core. `report_coverage()` runs them under one semaphore sized by the run's ceiling. Packages are printed one at a time, in workspace order, so the output is what a one-by-one run would print: the one being printed prints as it goes, so a slow combine is not a silent CI log, and each behind it holds its messages and tables (`Output`) until the packages before it have finished. An exception in one package is that package's failed result, not the run's. The deadline cut-off is per package, cancelling a package stops its coverage command's process group, and an interrupt, like the deadline, keeps the packages that had finished. |
 | 2026-11 | Names are imported from the module that defines them | `executor` re-exported about thirty names from `plan`, `process` and `cpus`, and `runner` re-exported `RunOptions` and `RunPlan`, so `multi_cli`, `output`, `junit` and others reached the plan through the executor and their real dependencies could not be read off their imports. The Python API outside `__init__.py` carries no stability promise, so the shims protected nothing; `tests/test_import_graph.py` now fails an import from a module that does not define the name. Supersedes the re-exports in "`executor.py` split in four". |
+| 2026-11 | One wording for a finished version | The results table, the step summary, the line-per-event progress and the sequential progress each had a chain of checks over `TestResult`'s flags, and every flag added (`deadline_reached`, `uv_outdated`) was threaded through four of them by hand. They drifted: a uv too old for an allowed pre-release read "uv too old" in its annotation and "failed, allowed (exit 2)" in the table, a timeout read "exit -1", and the line-per-event progress, CI's usual output, printed every allowed failure as a red FAILED. `TestResult.headline` classifies once; each display only formats. |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. Its version bump is superseded by "Releases are batched". |
 
 ---

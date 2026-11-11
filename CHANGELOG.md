@@ -235,6 +235,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "testudos crashed", `testudos run` exited 3 with an `AttributeError`'s
   message, and a workspace listed that member as "Cannot be planned: 'str'
   object has no attribute 'get'".
+- Every display of a version's result says the same thing. A setup that
+  failed because uv was too old, for a version allowed to fail -- the usual
+  case, a new cycle tried as an allowed pre-release -- read "uv too old" in its
+  annotation but "failed, allowed (exit 2)" in the step summary and the results
+  table; any allowed setup failure read as a failed test; a timeout read
+  "exit -1"; and the line-per-event progress, which CI logs show, printed
+  every allowed failure as a red FAILED. Each now says what happened and why
+  -- "SETUP FAILED, ALLOWED (uv too old for this Python)", "FAILED (timed
+  out)" -- with an allowed failure in yellow. The step summary and progress
+  lines write the reason in brackets, as the results table did: "setup failed
+  (uv too old for this Python)", "skipped (fail-fast)".
 
 ### Security
 - Credentials written into an index URL no longer reach the suite. After
