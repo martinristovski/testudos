@@ -2496,6 +2496,146 @@ class TestDeadlines:
 
         never.assert_not_called()
         assert result.skipped and "deadline" in (result.error or "")
+        assert result.deadline_reached
+
+    def test_the_versions_after_the_deadline_are_marked(self, tmp_path):
+        """What the sequential executor records once the deadline passes mid-run."""
+        import time
+
+        plan = RunPlan(
+            versions=["3.11", "3.12", "3.13"],
+            working_dir=tmp_path,
+            deadline_at=time.monotonic() + 3600,
+        )
+
+        async def first_runs_past_it(_plan, version, **_kwargs):
+            plan.deadline_at = time.monotonic() - 1
+            return TestResult(version=version, success=True, return_code=0)
+
+        with patch("testudos.executor.run_single_test_async", side_effect=first_runs_past_it):
+            results = run_tests_sequential(plan)
+
+        assert not results["3.11"].deadline_reached
+        for version in ("3.12", "3.13"):
+            assert results[version].skipped and results[version].deadline_reached
+            # Due to run in the run's time, and did not: a failure, not a skip.
+            assert results[version].failed and not results[version].no_verdict
+
+    def test_an_allowed_version_the_deadline_kept_from_starting(self, tmp_path):
+        """allow-failure covers it as it covers a version the deadline stopped."""
+        import time
+
+        plan = RunPlan(
+            versions=["3.13", "3.14", "3.15"],
+            working_dir=tmp_path,
+            deadline_at=time.monotonic() + 3600,
+            allow_failure=["3.15"],
+        )
+
+        async def second_runs_past_it(_plan, version, **_kwargs):
+            if version == "3.14":
+                plan.deadline_at = time.monotonic() - 1
+            return TestResult(version=version, success=True, return_code=0)
+
+        with patch("testudos.executor.run_single_test_async", side_effect=second_runs_past_it):
+            results = run_tests_sequential(plan)
+
+        assert results["3.15"].skipped and results["3.15"].deadline_reached
+        assert results["3.15"].allowed_failure and not results["3.15"].failed
+
+    def test_a_version_the_deadline_kept_from_starting_is_not_announced(self, tmp_path):
+        """Checked before RUNNING: no "started" line, Running row or log group
+        for a version that never ran."""
+        import time
+
+        plan = RunPlan(
+            versions=["3.11", "3.12"], working_dir=tmp_path, deadline_at=time.monotonic() + 3600
+        )
+        statuses: list[tuple[str, TestStatus]] = []
+
+        async def first_runs_past_it(_plan, version, **_kwargs):
+            plan.deadline_at = time.monotonic() - 1
+            return TestResult(version=version, success=True, return_code=0)
+
+        with patch("testudos.executor.run_single_test_async", side_effect=first_runs_past_it):
+            run_tests_sequential(plan, lambda v, status, _r: statuses.append((v, status)))
+
+        assert statuses == [
+            ("3.11", TestStatus.RUNNING),
+            ("3.11", TestStatus.PASSED),
+            ("3.12", TestStatus.FAILED),
+        ]
+
+    async def test_a_queued_version_past_the_deadline_is_not_announced(self, tmp_path):
+        """In parallel, a version waiting for a slot when the deadline passes
+        is recorded as not started, without being announced as running."""
+        import time
+
+        plan = RunPlan(
+            versions=["3.11", "3.12"],
+            working_dir=tmp_path,
+            parallel=True,
+            max_jobs=1,
+            deadline_at=time.monotonic() + 3600,
+            allow_failure=["3.12"],
+        )
+        statuses: list[tuple[str, TestStatus]] = []
+
+        async def first_runs_past_it(_plan, version, **_kwargs):
+            plan.deadline_at = time.monotonic() - 1
+            return TestResult(version=version, success=True, return_code=0)
+
+        with patch("testudos.executor.run_single_test_async", side_effect=first_runs_past_it):
+            results = await run_tests_parallel_async(
+                plan, lambda v, status, _r: statuses.append((v, status))
+            )
+
+        assert ("3.12", TestStatus.RUNNING) not in statuses
+        assert results["3.12"].skipped and results["3.12"].deadline_reached
+        assert results["3.12"].allowed_failure
+
+    def test_a_fail_fast_skip_is_not_marked(self, tmp_path):
+        plan = RunPlan(versions=["3.11", "3.12"], working_dir=tmp_path, fail_fast=True)
+
+        with patch(
+            "testudos.executor._run_process_async",
+            new=AsyncMock(return_value=_Outcome(1, None, None, 0.1)),
+        ):
+            results = run_tests_sequential(plan)
+
+        assert results["3.12"].skipped and not results["3.12"].deadline_reached
+
+    @pytest.mark.parametrize("setup", [True, False])
+    def test_a_stop_at_the_deadline_is_marked(self, tmp_path, setup):
+        """In setup or in the tests, a phase the deadline cut short is a failure."""
+        import time
+
+        plan = RunPlan(
+            versions=["3.12"], working_dir=tmp_path, setup=setup, deadline_at=time.monotonic() + 5
+        )
+        stopped = _Outcome(-1, None, None, 5.0, timed_out=True)
+
+        with patch("testudos.executor._run_process_async", new=AsyncMock(return_value=stopped)):
+            result = run_tests_sequential(plan)["3.12"]
+
+        assert result.deadline_reached and result.failed and not result.skipped
+        assert result.setup_failed is setup
+        assert "Stopped at the run's deadline" in (result.error or "")
+
+    def test_a_timeout_is_not_marked(self, tmp_path):
+        """A version's own timeout, well inside the deadline, is not the deadline's."""
+        import time
+
+        plan = RunPlan(
+            versions=["3.12"], working_dir=tmp_path, timeout=5, deadline_at=time.monotonic() + 3600
+        )
+        stopped = _Outcome(-1, None, None, 5.0, timed_out=True)
+
+        with patch("testudos.executor._run_process_async", new=AsyncMock(return_value=stopped)):
+            result = run_tests_sequential(plan)["3.12"]
+
+        assert not result.deadline_reached
+        assert "timed out" in (result.error or "")
 
     def test_the_cli_rejects_a_bad_deadline(self, tmp_path):
         from typer.testing import CliRunner

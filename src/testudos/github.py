@@ -24,7 +24,7 @@ import re
 import secrets
 import sys
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -224,6 +224,9 @@ def annotate_results(
 ) -> None:
     """Annotate every version that failed, or whose setup failed.
 
+    The versions the run's deadline kept from starting are left to
+    :func:`annotate_not_started`, which names them all at once.
+
     Args:
         results: The package's results
         package: The package's name in a workspace
@@ -247,9 +250,53 @@ def annotate_results(
         if result.setup_failed:
             annotate(level, f"{label}: setup failed{allowed}", first_line or "uv could not set up")
             continue
-        duration = f" after {result.duration:.1f}s" if result.duration else ""
-        detail = first_line if "timed out" in first_line else f"exit code {result.return_code}"
-        annotate(level, f"{label} failed{allowed}", f"{detail}{duration}")
+        if result.deadline_reached or "timed out" in first_line:
+            # The message says what stopped it, and after how long.
+            detail = first_line
+        else:
+            duration = f" after {result.duration:.1f}s" if result.duration else ""
+            detail = f"exit code {result.return_code}{duration}"
+        annotate(level, f"{label} failed{allowed}", detail)
+
+
+def _not_started(
+    packages: dict[str | None, dict[str, TestResult]], wanted: Callable[[TestResult], bool]
+) -> str:
+    """``pkg-a Python 3.13, 3.14; pkg-b Python 3.14``: the versions not started that are wanted."""
+    named = []
+    for package, results in packages.items():
+        versions = [
+            version
+            for version in sorted(results, key=version_sort_key)
+            if results[version].skipped and wanted(results[version])
+        ]
+        if versions:
+            named.append(_label(package, ", ".join(versions)))
+    return "; ".join(named)
+
+
+def annotate_not_started(packages: dict[str | None, dict[str, TestResult]]) -> None:
+    """Name every version the run's deadline kept from starting, in one annotation.
+
+    One for the whole run, however many packages: GitHub shows ten errors a
+    step, and the failing tests (:func:`annotate_failed_tests`) get what is
+    left. The versions allowed to fail are named in a warning instead.
+
+    Args:
+        packages: Each package's results, keyed by its name in a workspace
+            (None for a single package)
+    """
+    if not _current().enabled:
+        return
+    advice = "Raise --deadline (and the job's time limit with it), or split the run across jobs."
+    failing = _not_started(packages, lambda result: result.failed)
+    if failing:
+        annotate("error", "Not started: the run's deadline passed", f"{failing}. {advice}")
+    allowed = _not_started(packages, lambda result: result.allowed_failure)
+    if allowed:
+        annotate(
+            "warning", "Not started: the run's deadline passed (allowed)", f"{allowed}. {advice}"
+        )
 
 
 @dataclass
@@ -518,13 +565,21 @@ def annotate_coverage(coverage: CoverageResult, package: str | None = None) -> N
 def _status(result: TestResult) -> str:
     if result.interrupted:
         return "⏹️ interrupted"
-    if result.skipped:
-        return "⏭️ skipped"
-    if result.allowed_failure:
-        return f"⚠️ failed, allowed (exit {result.return_code})"
-    if result.setup_failed:
+    if result.no_verdict:
+        return "⏭️ skipped: fail-fast"
+    if result.success:
+        return "✅ passed"
+    if result.setup_failed and not result.allowed_failure:
         return "❌ setup failed"
-    return "✅ passed" if result.success else f"❌ failed (exit {result.return_code})"
+    if result.skipped:
+        verdict, detail = "not started", "deadline passed"
+    elif result.deadline_reached:
+        verdict, detail = "failed", "stopped at the deadline"
+    else:
+        verdict, detail = "failed", f"exit {result.return_code}"
+    if result.allowed_failure:
+        return f"⚠️ {verdict}, allowed ({detail})"
+    return f"❌ {verdict} ({detail})"
 
 
 def _rows(results: dict[str, TestResult], package: str | None) -> Iterable[str]:

@@ -943,7 +943,8 @@ class TestTheRunsDeadline:
 
         assert time.monotonic() - started < 15
         assert "Stopped at the run's deadline" in (results["3.12"].error or "")
-        assert results["3.13"].skipped
+        assert results["3.12"].deadline_reached and results["3.12"].failed
+        assert results["3.13"].skipped and results["3.13"].deadline_reached
         assert "deadline" in (results["3.13"].error or "")
         assert_tree_is_dead(marker)
 
@@ -965,4 +966,5 @@ class TestTheRunsDeadline:
         ]
         skipped = [v for v, r in results.items() if r.skipped]
         assert len(stopped) == 1 and len(skipped) == 2
+        assert all(r.deadline_reached for r in results.values())
         assert_tree_is_dead(marker)

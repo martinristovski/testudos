@@ -152,7 +152,8 @@ class PackageResult:
 
     @property
     def failed_count(self) -> int:
-        """Number of versions that ran and failed the run."""
+        """Number of versions that failed the run, those the deadline kept
+        from starting included."""
         return sum(1 for r in self.results.values() if r.failed)
 
     @property
@@ -162,8 +163,8 @@ class PackageResult:
 
     @property
     def skipped_count(self) -> int:
-        """Number of versions fail-fast prevented from running."""
-        return sum(1 for r in self.results.values() if r.skipped)
+        """Number of versions fail-fast kept from starting or an interrupt stopped."""
+        return sum(1 for r in self.results.values() if r.no_verdict)
 
     def get_failed_output(self) -> str:
         """Get formatted output for failed tests.

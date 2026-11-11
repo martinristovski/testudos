@@ -20,7 +20,7 @@ from typer.testing import CliRunner
 from testudos import multi_cli, ui
 from testudos.cli import app
 from testudos.coverage import CoverageResult
-from testudos.executor import CommandValidationError, TestResult, TestStatus
+from testudos.executor import CommandValidationError, TestResult, TestStatus, deadline_skipped
 from testudos.multi_cli import (
     WorkspaceRequest,
     _package_plans,
@@ -850,6 +850,18 @@ class TestWorkspaceFailures:
 
         assert exc.value.exit_code == 1
 
+    def test_versions_the_deadline_kept_from_starting_exit_one(self, packages):
+        """Not every version was tested in the run's time, and a retry overruns too."""
+        result = passing_result(packages)
+        result.package_results["pkg-b"].results["3.11"] = deadline_skipped("3.11")
+        request = WorkspaceRequest(paths=packages, options=RunOptions(deadline=60))
+
+        with patch("testudos.multi_cli._run_multi_package_with_display", return_value=result):
+            with pytest.raises(typer.Exit) as exc:
+                run_workspace(request)
+
+        assert exc.value.exit_code == 1
+
     def test_failed_output_is_shown_unless_quiet(self, packages, capsys):
         request = WorkspaceRequest(paths=packages, options=RunOptions())
 
@@ -924,6 +936,56 @@ class TestWorkspaceFailures:
             return_value=passing_result(packages),
         ):
             run_workspace(request)  # does not raise
+
+
+class TestRunExitCode:
+    """Which code a run that did not pass exits with."""
+
+    @staticmethod
+    def _workspace(tmp_path, *results, error=None, cause=None):
+        packages = {"a": PackageResult(package=PackageSpec(path=tmp_path / "a"), results={})}
+        for result in results:
+            packages["a"].results[result.version] = result
+        if error is not None:
+            packages["b"] = PackageResult(
+                package=PackageSpec(path=tmp_path / "b"), error=error, cause=cause
+            )
+        return WorkspaceResult(package_results=packages)
+
+    def test_a_deadline_skip_alone_is_failed(self, tmp_path):
+        workspace = self._workspace(
+            tmp_path, TestResult("3.12", success=True, return_code=0), deadline_skipped("3.13")
+        )
+
+        assert multi_cli._run_exit_code(workspace, coverage_failed=False) == 1
+
+    def test_a_deadline_skip_wins_over_a_package_that_could_not_run(self, tmp_path):
+        """As a failure does: the code is the run's result, not the outage beside it."""
+        workspace = self._workspace(
+            tmp_path, deadline_skipped("3.13"), error="boom", cause=RuntimeError("boom")
+        )
+
+        assert multi_cli._run_exit_code(workspace, coverage_failed=False) == 1
+
+    def test_a_fail_fast_skip_is_not_a_failure_of_its_own(self, tmp_path):
+        """Fail-fast skips always come with the failure that caused them; alone
+        they leave the code to what else happened."""
+        skipped = TestResult("3.13", success=False, return_code=-2, skipped=True)
+        workspace = self._workspace(tmp_path, skipped, error="boom", cause=RuntimeError("boom"))
+
+        assert multi_cli._run_exit_code(workspace, coverage_failed=False) == 3
+
+    def test_an_allowed_stop_at_the_deadline_leaves_the_code_alone(self, tmp_path):
+        from testudos.config import ConfigValidationError
+
+        stopped = TestResult(
+            "3.15", success=False, return_code=-1, deadline_reached=True, allowed_failure=True
+        )
+        workspace = self._workspace(
+            tmp_path, stopped, error="bad", cause=ConfigValidationError("bad")
+        )
+
+        assert multi_cli._run_exit_code(workspace, coverage_failed=False) == 4
 
 
 class TestWorkspaceLiveDisplay:

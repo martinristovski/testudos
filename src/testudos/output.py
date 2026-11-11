@@ -31,7 +31,7 @@ def generated_by() -> dict[str, str | None]:
 
 # Bumped whenever a key is removed or an existing key's meaning changes.
 # Additive fields (a new key) do not require a bump.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def _versions_tested(results: dict[str, TestResult]) -> list[str]:
@@ -52,6 +52,8 @@ def _version_results_json(results: dict[str, TestResult]) -> dict[str, object]:
             entry["skipped"] = True
         if result.interrupted:
             entry["interrupted"] = True
+        if result.deadline_reached:
+            entry["deadline_reached"] = True
         if result.allowed_failure:
             entry["allowed_failure"] = True
         if result.duration is not None:
@@ -84,21 +86,19 @@ def _summary_json(
     results: dict[str, TestResult], *, wall_clock_time: float | None = None
 ) -> dict[str, object]:
     """Build the ``summary`` block shared by both payload shapes."""
-    passed = sum(1 for r in results.values() if r.success)
-    skipped = sum(1 for r in results.values() if r.skipped)
-    allowed = sum(1 for r in results.values() if r.allowed_failure)
-    total = len(results)
     if wall_clock_time is not None:
         total_duration = wall_clock_time
     else:
         total_duration = sum(r.duration or 0 for r in results.values())
 
+    # Each version is counted once: a version the deadline kept from starting
+    # is a failure, or an allowed one, not a skip.
     return {
-        "passed": passed,
-        "failed": total - passed - skipped - allowed,
-        "skipped": skipped,
-        "allowed_failures": allowed,
-        "total": total,
+        "passed": sum(1 for r in results.values() if r.success),
+        "failed": sum(1 for r in results.values() if r.failed),
+        "skipped": sum(1 for r in results.values() if r.no_verdict),
+        "allowed_failures": sum(1 for r in results.values() if r.allowed_failure),
+        "total": len(results),
         "duration": total_duration,
     }
 

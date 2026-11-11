@@ -16,6 +16,7 @@ from testudos.cli import app
 from testudos.config import TestudosConfig
 from testudos.coverage import CoverageResult, CoverageSummary
 from testudos.executor import TestResult, TestStatus
+from testudos.output import SCHEMA_VERSION
 from testudos.runner import RunPlan, TestRunner
 from testudos.versions import (
     FetchError,
@@ -2374,7 +2375,7 @@ class TestVersionsMachineFormats:
 
         assert result.exit_code == 0, result.stderr
         payload = json.loads(result.stdout)
-        assert payload["schema"] == 1
+        assert payload["schema"] == SCHEMA_VERSION
         assert payload["version_source"] in ("api", "cache")
         assert payload["versions"] and "3.11" not in payload["versions"]
         by_cycle = {entry["cycle"]: entry for entry in payload["supported"]}
@@ -2600,6 +2601,80 @@ class TestExitCodes:
             result = runner.invoke(app, ["run", str(temp_project)])
 
         assert result.exit_code == 1
+
+    def test_versions_the_deadline_kept_from_starting_are_one(self, temp_project, mock_runner):
+        """Not every version was tested in the run's time, and a retry overruns too."""
+        from testudos.executor import deadline_skipped
+
+        mock_runner.run.return_value = {
+            "3.11": TestResult("3.11", success=True, return_code=0),
+            "3.12": deadline_skipped("3.12"),
+        }
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--deadline", "50m"])
+
+        assert result.exit_code == 1
+        assert "NOT STARTED (deadline passed)" in strip_ansi(result.stdout)
+
+    def test_an_allowed_version_the_deadline_kept_from_starting_is_zero(
+        self, temp_project, mock_runner
+    ):
+        """allow-failure: reported, and never fails the run -- whatever ended it."""
+        from testudos.executor import deadline_skipped
+
+        not_started = deadline_skipped("3.12")
+        not_started.allowed_failure = True
+        mock_runner.run.return_value = {
+            "3.11": TestResult("3.11", success=True, return_code=0),
+            "3.12": not_started,
+        }
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(
+                app, ["run", str(temp_project), "--deadline", "50m", "--allow-failure", "3.12"]
+            )
+
+        assert result.exit_code == 0
+        assert "NOT STARTED, ALLOWED (deadline passed)" in strip_ansi(result.stdout)
+
+    def test_a_fail_fast_skip_keeps_the_failures_code(self, temp_project, mock_runner):
+        mock_runner.run.return_value = {
+            "3.11": TestResult("3.11", success=False, return_code=1),
+            "3.12": TestResult("3.12", success=False, return_code=-2, skipped=True),
+        }
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--fail-fast"])
+
+        assert result.exit_code == 1
+
+    def test_an_interrupt_after_a_deadline_skip_is_two(self, temp_project, mock_runner):
+        from testudos.executor import deadline_skipped
+
+        def skip_one_then_interrupt(_options, on_status_change=None):
+            if on_status_change is not None:
+                on_status_change("3.11", TestStatus.FAILED, deadline_skipped("3.11"))
+            raise KeyboardInterrupt
+
+        mock_runner.run.side_effect = skip_one_then_interrupt
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--deadline", "50m"])
+
+        assert result.exit_code == 2
 
     def test_a_test_failure_wins_over_a_setup_failure(self, temp_project, mock_runner):
         mock_runner.run.return_value = {

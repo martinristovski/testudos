@@ -794,6 +794,7 @@ def _report_to_github(report: _Report) -> None:
         github.annotate_results(pkg_result.results, label, explained.get(label, set()))
         if pkg_result.errored:
             github.annotate("error", f"{pkg_name}: not run", pkg_result.error or "")
+    github.annotate_not_started({run.label(name): p.results for name, p in packages.items()})
     for pkg_name, coverage_result in report.coverage.items():
         github.annotate_coverage(coverage_result, run.label(pkg_name))
     if report.interrupted:
@@ -952,9 +953,11 @@ def _run_exit_code(workspace_result: WorkspaceResult, coverage_failed: bool) -> 
     missed coverage threshold is the answer CI asked for: EXIT_FAILED. A setup
     failure counts because it is almost always the project's own doing: a
     stale lock under --locked, requirements that do not resolve, a build that
-    no longer compiles. Retrying fixes none of those. Otherwise something kept
-    a package from running at all -- a configuration that will not load, a
-    matrix that could not be resolved.
+    no longer compiles. Retrying fixes none of those. A version the run's
+    deadline kept from starting counts too (``TestResult.failed``): the run did
+    not test every version in the time it had, and a retry overruns the same
+    way. Otherwise something kept a package from running at all -- a
+    configuration that will not load, a matrix that could not be resolved.
     """
     results = [
         result
@@ -1452,10 +1455,14 @@ def _run_sequential_with_display(
                 github.end_group()
             completed += 1
             duration = f" ({result.duration:.1f}s)" if result.duration else ""
-            if result.skipped:
+            if result.no_verdict:
                 # A fail-fast skip is not a success, and not a failure either:
                 # one failure must not be announced as several.
                 marker = "[dim]- Skipped[/dim]"
+            elif result.skipped:
+                allowed = ", allowed" if result.allowed_failure else ""
+                style = "yellow" if result.allowed_failure else "red"
+                marker = f"[{style}]✗ Not started (deadline passed){allowed}[/{style}]"
             elif result.allowed_failure:
                 marker = f"[yellow]✗ Failed, allowed{duration}[/yellow]"
             elif result.setup_failed:
