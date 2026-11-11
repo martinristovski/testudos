@@ -1,9 +1,9 @@
 """Write a project's coverage config plus subprocess measurement, as an rcfile.
 
 Not imported by testudos: it runs as a script under the coverage the run
-measures with (``uv run --with coverage==V python -I _rcfile.py DIR TARGET``),
-because it needs coverage's own config reader and testudos' interpreter does
-not carry coverage. Standard library and coverage only.
+measures with (``uv run --no-project --with coverage==V python -I _rcfile.py
+DIR [ROOT ...]``), because it needs coverage's own config reader and testudos'
+interpreter does not carry coverage. Standard library and coverage only.
 
 ``--rcfile`` replaces the project's configuration rather than adding to it, so
 the project's settings -- omit patterns, exclusions, plugins, path remapping --

@@ -168,7 +168,7 @@ def no_inherited_xdist_size(monkeypatch: pytest.MonkeyPatch) -> None:
 def local_coverage(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """Run the dev environment's coverage rather than one uv would fetch.
 
-    The ``network`` suite steps aside, so the real ``uv tool run`` path is
+    The ``network`` suite steps aside, so the real ``uv run`` path is
     exercised there.
     """
     if request.node.get_closest_marker("network"):

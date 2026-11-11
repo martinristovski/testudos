@@ -13,6 +13,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   can carry several changes and a single `### Breaking` section to read. Pin
   and bump as before; releases are less frequent and fuller.
 
+### Fixed
+- With `--coverage`, combining and reporting on the host now install coverage
+  from the index the project configures in `[[tool.uv.index]]` or `[tool.uv]`
+  -- wherever uv itself finds it -- as the test environments already did.
+  They ran through `uv tool run`, which ignores project configuration, so
+  coverage came from PyPI: behind a firewall the run failed at combine after
+  the whole suite had run, and with egress it bypassed the mirror. Nothing to
+  change; `UV_*` variables were honoured before and still are.
+- A coverage report uv could not run -- an unreachable index, no interpreter
+  -- is a failure, in a `--coverage` run and in `testudos coverage report`. uv
+  exits 2 when it fails, which testudos read as coverage's "report written,
+  below the project's own `fail_under`": wherever no combine ran first to fail
+  instead, the run passed and listed report files that were never written.
+  Reports now run with that threshold switched off (`--fail-under=0`), so any
+  non-zero exit is a failure. The project's own `fail_under` never decided the
+  run; `--coverage-fail-under` still does.
+
 ## [0.71.1] - 2026-11-08
 
 ### Fixed

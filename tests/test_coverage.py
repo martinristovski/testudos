@@ -12,9 +12,10 @@ import pytest
 
 from testudos.coverage import (
     COVERAGE_DIR,
+    NO_FAIL_UNDER,
     CoverageResult,
     CoverageSummary,
-    _leading_json,
+    _get_coverage_summary,
     check_coverage_available,
     clean_coverage_data,
     clear_coverage_data,
@@ -592,11 +593,8 @@ class TestCoverageThresholdPrecision:
 class TestProjectFailUnderIsNotAGenerationFailure:
     """The project's own `[tool.coverage.report] fail_under` is not our verdict.
 
-    Regression: `coverage report/html/json` exit 2 when the project's own
-    threshold is not met -- *after* writing the report. Any non-zero exit was
-    read as a generation failure, so the rendered table was surfaced as an
-    error message, and `_get_coverage_summary()` returned None, which made
-    testudos' own `--coverage-fail-under` unevaluable.
+    Every report command runs with it switched off, so coverage exits 0 below
+    it and testudos judges only its own `--coverage-fail-under`.
     """
 
     @staticmethod
@@ -632,9 +630,9 @@ class TestProjectFailUnderIsNotAGenerationFailure:
         assert result.error is None
         assert result.terminal_report is not None
         assert "TOTAL" in result.terminal_report
+        assert "Coverage failure" not in result.terminal_report
 
     async def test_the_totals_are_still_readable(self, tmp_path):
-        """`coverage json -o -` appends its failure line after the payload."""
         data_file = self._project_below_its_own_threshold(tmp_path)
 
         result = await generate_coverage_report(tmp_path, data_file, ["term"], None)
@@ -653,16 +651,16 @@ class TestProjectFailUnderIsNotAGenerationFailure:
         assert "below threshold" in (failing.error or "")
         assert "cannot be checked" not in (failing.error or "")
 
-    async def test_a_file_format_is_still_written(self, tmp_path):
+    @pytest.mark.parametrize("fmt", ["html", "xml", "json", "lcov"])
+    async def test_a_file_format_is_still_written(self, tmp_path, fmt):
         data_file = self._project_below_its_own_threshold(tmp_path)
 
-        result = await generate_coverage_report(tmp_path, data_file, ["xml"], None)
+        result = await generate_coverage_report(tmp_path, data_file, [fmt], None)
 
         assert result.success is True
-        assert result.report_paths["xml"].exists()
+        assert result.report_paths[fmt].exists()
 
     async def test_a_real_failure_is_still_a_failure(self, tmp_path):
-        """Exit 1 -- no data at all -- must not be swallowed with exit 2."""
         data_file = ensure_coverage_dir(tmp_path) / ".coverage.3.11"
         data_file.write_text("not a coverage database")
 
@@ -672,21 +670,66 @@ class TestProjectFailUnderIsNotAGenerationFailure:
         assert "Failed to generate term report" in (result.error or "")
 
 
-class TestLeadingJson:
-    """Trailing text after the JSON payload is ignored, not fatal."""
+class TestUvFailingIsAFailure:
+    """uv exits 2 when it cannot run coverage: no report was written.
 
-    def test_trailing_failure_line_is_ignored(self):
-        payload = json.dumps({"totals": {"percent_covered": 12.0}})
-        data = _leading_json(payload + "\nCoverage failure: total of 12 is less than 90\n")
+    2 is also coverage's exit for a report below the project's own
+    `fail_under`, which is why that threshold is switched off rather than
+    the exit tolerated.
+    """
 
-        assert data is not None
-        assert data["totals"]["percent_covered"] == 12.0
+    UV_ERROR = b"error: Failed to fetch: `http://127.0.0.1:9/simple/coverage/`\n"
 
-    def test_garbage_is_none(self):
-        assert _leading_json("Coverage failure: nothing to report") is None
+    @staticmethod
+    def _uv_fails(monkeypatch):
+        from testudos import coverage
 
-    def test_a_non_object_payload_is_none(self):
-        assert _leading_json("[1, 2, 3]") is None
+        run = AsyncMock(return_value=(2, b"", TestUvFailingIsAFailure.UV_ERROR))
+        monkeypatch.setattr(coverage, "_run_coverage", run)
+        return run
+
+    async def test_a_single_version_run_fails(self, tmp_path, monkeypatch):
+        """No combine runs first to fail instead."""
+        self._uv_fails(monkeypatch)
+        ensure_coverage_dir(tmp_path)
+        get_coverage_data_path(tmp_path, "3.12").write_text("")
+
+        result = await handle_coverage_reporting_async(
+            tmp_path, ["3.12"], ["xml"], None, combine=True, quiet=True
+        )
+
+        assert result.success is False
+        assert "Failed to fetch" in (result.error or "")
+        assert "xml" not in result.report_paths
+
+    async def test_every_report_command_switches_the_projects_threshold_off(
+        self, tmp_path, monkeypatch
+    ):
+        from testudos import coverage
+
+        payload = json.dumps({"totals": {"percent_covered": 50.0}}).encode()
+        run = AsyncMock(return_value=(0, payload, b""))
+        monkeypatch.setattr(coverage, "_run_coverage", run)
+        data_file = tmp_path / ".coverage"
+        data_file.write_text("")
+        formats = ["term", "term-missing", "html", "xml", "json", "lcov"]
+
+        await generate_coverage_report(tmp_path, data_file, formats)
+
+        # One command per format, and one for the summary.
+        assert run.await_count == len(formats) + 1
+        for call in run.await_args_list:
+            assert NO_FAIL_UNDER in call.args[0]
+
+    @pytest.mark.parametrize("stdout", [b"not json", b"[1, 2, 3]"])
+    async def test_a_payload_that_is_not_an_object_is_no_summary(
+        self, tmp_path, monkeypatch, stdout
+    ):
+        from testudos import coverage
+
+        monkeypatch.setattr(coverage, "_run_coverage", AsyncMock(return_value=(0, stdout, b"")))
+
+        assert await _get_coverage_summary(tmp_path, tmp_path / ".coverage") is None
 
 
 class TestCoverageSummary:
@@ -990,16 +1033,16 @@ class TestNothingMeasuredWarning:
 class TestCoverageRunsThroughUv:
     """One coverage version on both sides, run by uv (#254)."""
 
-    def test_the_host_runs_it_with_uv_tool_run(self, monkeypatch):
+    def test_the_host_runs_it_with_uv_run(self, monkeypatch):
         monkeypatch.delenv("TESTUDOS_COVERAGE_VERSION", raising=False)
         from testudos.coverage import DEFAULT_COVERAGE_VERSION
 
         assert coverage_command() == [
             "uv",
-            "tool",
             "run",
             "--quiet",
-            "--from",
+            "--no-project",
+            "--with",
             f"coverage=={DEFAULT_COVERAGE_VERSION}",
             "coverage",
         ]
@@ -1176,7 +1219,7 @@ class TestHostCoverageUsesTheRunsIndex:
         command = coverage_command(self.OPTIONS)
         python = coverage_python(self.OPTIONS)
 
-        assert command[: command.index("--from")][-2:] == self.OPTIONS
+        assert command[: command.index("--with")][-2:] == self.OPTIONS
         assert python[: python.index("--with")][-2:] == self.OPTIONS
 
     async def test_the_rcfile_reader_gets_them(self, tmp_path):

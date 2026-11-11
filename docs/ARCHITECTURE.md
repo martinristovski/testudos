@@ -360,8 +360,8 @@ environment installs, and the run warns.
 With `--coverage`, the command becomes
 `coverage run --rcfile=… --data-file=… --source=… --branch -m pytest`, and
 `coverage==V` is added to the environment. The host combines and reports with
-the same `V`, run by uv (`coverage.coverage_command()`: `uv tool run --from
-coverage==V coverage`), so there is no host copy to install, find or keep in
+the same `V`, run by uv (`coverage.coverage_command()`: `uv run --no-project
+--with coverage==V coverage`), so there is no host copy to install, find or keep in
 step: data files carry a schema version that another release may not read, and
 both sides are always the one release. `V` is `DEFAULT_COVERAGE_VERSION`,
 bumped deliberately, or `TESTUDOS_COVERAGE_VERSION`. A console script, so a
@@ -370,7 +370,11 @@ cannot shadow it (#254). combine's *output* is read, not just its exit code:
 `coverage combine` exits 0 when only some inputs are unreadable, naming them
 (in wording that changed in 7.14) and carrying on, and trusting the exit code
 would let a version vanish from the combined report while the threshold was
-checked against what was left.
+checked against what was left. Every report runs with `--fail-under=0`
+(`coverage.NO_FAIL_UNDER`): below the project's own `fail_under`, coverage
+writes the report and exits 2, the code uv exits with when it cannot run
+coverage at all, so any non-zero exit is a failure; `--coverage-fail-under` is
+judged by testudos, from the JSON totals.
 
 `coverage run` measures its own process and nothing it starts, so a suite whose
 tests run in pytest-xdist workers would report 0% from a passing run. coverage
@@ -378,7 +382,7 @@ measures subprocesses with `[run] patch = ["subprocess"]`, which is only a
 config-file setting, and `--rcfile` replaces the project's configuration rather
 than adding to it. So `coverage.write_run_config_async()` reads the project's config
 with coverage's own reader -- the same files, in the same order -- by running
-`testudos/_rcfile.py` under `uv run --with coverage==V python -I`, and writes
+`testudos/_rcfile.py` under `uv run --no-project --with coverage==V python -I`, and writes
 it to `.testudos/coverage/coveragerc` with `patch` extended, once per run; the
 command passes `--rcfile` to it, and coverage hands the merged configuration,
 CLI options included, to every subprocess. A config that will not read, or a
@@ -406,9 +410,15 @@ part of reporting, so this is what keeps a cancelled or time-boxed job's
 reports.
 
 Every host-side coverage command -- the config reader, combine, report --
-takes the run's index and `exclude-newer` options (`RunPlan.host_uv_options`,
-built by `plan.uv_index_options()`, which builds the environments' too), and
-the `coverage` subcommands take the package's configured ones
+is `uv run --no-project --with coverage==V`, run in the package's directory,
+so uv finds the same `[tool.uv]`, `[[tool.uv.index]]` and `uv.toml` (a uv
+workspace root's included) that the environment builds do. Not `uv tool run`:
+uv's tool commands ignore project configuration, so coverage came from PyPI
+while the environments installed from the project's index -- behind a
+firewall, combine failed after the whole suite had run. Each also takes the
+run's index and `exclude-newer` options (`RunPlan.host_uv_options`, built by
+`plan.uv_index_options()`, which builds the environments' too), and the
+`coverage` subcommands take the package's configured ones
 (`config_uv_options()`). Without them a private index reached the environments
 and not the host, which went to PyPI: behind a firewall, combine and report
 failed and the config reader fell back in silence.
@@ -939,6 +949,7 @@ shipping.
 | 2026-11 | No `plan` command, and no package-level concurrency | `plan` printed the matrix `run --matrix` prints, from a smaller set of options, and the two had already drifted (#293); `run --dry-run --format json` carries what its `--format json` added. `--parallel-packages` and `--package-jobs` only lowered the packages' share of the one limiter; `--max-concurrency` covers both. |
 | 2026-11 | One execution path, async | The sync path (`Popen`, `deferring_interrupts`, its own drain and cleanup) duplicated the async one line for line for a single caller, a package run sequentially with output streamed. Inheriting the terminal is a spawn argument, so that caller runs the async path under `asyncio.run()`; every fix to a version's run now lands once. Moving it over showed that neither path kept the README's promise of five seconds' teardown after an interrupt: the group was killed once `uv` exited, except where `proc.wait()` (Python 3.14) happened to wait for the pipes. A stop now waits for the group itself. |
 | 2026-11 | Releases are batched | Every PR bumped the version and opened its own CHANGELOG section, so any two open PRs conflicted on the same three lines, and an evening's work shipped as four releases for pinned users to review one by one. A PR adds to `## [Unreleased]`; `just release X.Y.Z` files it under a version, and merging that PR is the release -- `release.yml` already released only versions with no tag, so the publishing path is unchanged. `scripts/check_changelog.py` holds both kinds of PR to it. The yearly fallback job adds to `[Unreleased]` too, rather than releasing itself. |
+| 2026-11 | Host-side coverage runs as `uv run --no-project`, not `uv tool run` | uv's tool commands ignore `[tool.uv]` and `[[tool.uv.index]]`, so combine and report fetched coverage from PyPI while the environments used the project's index: behind a firewall `--coverage` failed after the whole suite ran. `uv run --no-project --with coverage==V coverage` finds configuration the way the environment builds and the rcfile reader do, and is still a console script, so a project's `coverage/` cannot shadow it. |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
 
 ---
