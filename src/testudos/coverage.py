@@ -608,9 +608,9 @@ _UNREAD_CONFIG = "# The project's coverage config was not used: "
 def run_config_problem(working_dir: Path) -> str | None:
     """Why the run's rcfile lacks the project's coverage configuration, if it does.
 
-    The run then measured with coverage's defaults plus subprocess
-    measurement: the project's ``plugins``, ``concurrency`` and the rest
-    were not applied. The reason is in the file, as a comment;
+    The run then measured testudos' own source or the detected layout, with
+    subprocess measurement: the project's ``plugins``, ``concurrency`` and
+    the rest were not applied. The reason is in the file, as a comment;
     this is how the CLI finds it to say so.
     """
     try:

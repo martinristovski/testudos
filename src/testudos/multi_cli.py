@@ -747,9 +747,9 @@ def _report_coverage(report: _Report) -> None:
         if problem is not None:
             print_warning(
                 f"{run.prefix(pkg_name)}The project's coverage configuration "
-                f"could not be read ({problem}), so the run measured with coverage's "
-                "defaults plus subprocess measurement: its plugins, concurrency and "
-                "other [run] settings were not applied"
+                f"could not be read ({problem}), so the run measured --coverage-source or "
+                "the detected layout, with subprocess measurement, and none of its "
+                "settings: its plugins, concurrency and the rest were not applied"
             )
 
     report_coverage(
