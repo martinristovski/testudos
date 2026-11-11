@@ -1350,7 +1350,7 @@ class TestAWorkspacesCoverageIsReportedAtOnce:
         """A stand-in for coverage's reports in which pkg-a finishes after pkg-b."""
         pkg_b_done = asyncio.Event()
 
-        async def generate(working_dir, *_args):
+        async def generate(working_dir, *_args, **_kwargs):
             if working_dir.name == "pkg-a":
                 try:
                     await pkg_b_done.wait()
@@ -1479,7 +1479,7 @@ class TestAWorkspacesCoverageIsReportedAtOnce:
             format="json",
         )
 
-        async def generate(working_dir, *_args):
+        async def generate(working_dir, *_args, **_kwargs):
             if working_dir.name == "pkg-a":
                 raise OSError(24, "Too many open files")
             return CoverageResult(success=True)

@@ -2650,8 +2650,8 @@ class TestExitCodes:
             patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch(
-                "testudos.multi_cli.handle_coverage_reporting",
-                return_value=CoverageResult(success=True),
+                "testudos.coverage_cli.handle_coverage_reporting_async",
+                AsyncMock(return_value=CoverageResult(success=True)),
             ) as mock_report,
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--coverage"])

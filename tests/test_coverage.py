@@ -733,29 +733,37 @@ class TestUvFailingIsAFailure:
         get_coverage_data_path(tmp_path, "3.12").write_text("")
 
         result = await handle_coverage_reporting_async(
-            tmp_path, ["3.12"], ["xml"], None, combine=True, quiet=True
+            tmp_path, ["3.12"], ["xml"], None, combine=True, quiet=True, output=Output()
         )
 
         assert result.success is False
         assert "Failed to fetch" in (result.error or "")
         assert "xml" not in result.report_paths
 
+    @pytest.mark.parametrize(
+        ("formats", "commands"),
+        [
+            # One command per format, and one for the summary...
+            (["term", "term-missing", "html", "xml", "lcov"], 6),
+            # ...which a json report written in the same run stands in for.
+            (["term", "json"], 2),
+        ],
+    )
     async def test_every_report_command_switches_the_projects_threshold_off(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, formats, commands
     ):
         from testudos import coverage
 
         payload = json.dumps({"totals": {"percent_covered": 50.0}}).encode()
         run = AsyncMock(return_value=(0, payload, b""))
         monkeypatch.setattr(coverage, "_run_coverage", run)
+        monkeypatch.setattr(coverage, "_read_summary", lambda _path: None)
         data_file = tmp_path / ".coverage"
         data_file.write_text("")
-        formats = ["term", "term-missing", "html", "xml", "json", "lcov"]
 
         await generate_coverage_report(tmp_path, data_file, formats)
 
-        # One command per format, and one for the summary.
-        assert run.await_count == len(formats) + 1
+        assert run.await_count == commands
         for call in run.await_args_list:
             assert NO_FAIL_UNDER in call.args[0]
 
@@ -1174,7 +1182,13 @@ class TestReportsRunOnTheNewestMeasuredPython:
         shutil.copy(measured, get_coverage_data_path(tmp_path, "3.13"))
 
         result = await handle_coverage_reporting_async(
-            tmp_path, ["3.11", "3.13", "3.14"], ["term", "xml"], None, combine=True, quiet=True
+            tmp_path,
+            ["3.11", "3.13", "3.14"],
+            ["term", "xml"],
+            None,
+            combine=True,
+            quiet=True,
+            output=Output(),
         )
 
         assert result.success, result.error
