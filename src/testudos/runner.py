@@ -3,11 +3,6 @@
 This module provides a high-level TestRunner class that orchestrates
 test execution across multiple Python versions, abstracting the details
 of version resolution, execution strategy, and result collection.
-
-``RunOptions`` and ``RunPlan`` are defined in ``executor.py`` and re-exported
-here. The plan is the executor's input contract -- every executor entry point
-takes one -- so it lives with its consumer, and neither module has to import
-the other back. Importing either name from here works.
 """
 
 from __future__ import annotations
@@ -18,16 +13,13 @@ from pathlib import Path
 
 from testudos.config import TestudosConfig
 from testudos.executor import (
-    RunOptions,
-    RunPlan,
     StatusCallback,
     TestResult,
-    resolve_flag,
     run_tests_parallel_async,
     run_tests_sequential,
     run_tests_sequential_async,
 )
-from testudos.plan import UvWorkspaces
+from testudos.plan import RunOptions, RunPlan, UvWorkspaces, resolve_flag
 from testudos.versions import (
     PYTHON_VERSIONS_ENV,
     UNTESTED_FLOOR_ENV,
@@ -405,7 +397,5 @@ class TestRunner:
 
 
 __all__ = [
-    "RunOptions",
-    "RunPlan",
     "TestRunner",
 ]

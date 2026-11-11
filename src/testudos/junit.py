@@ -15,7 +15,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from testudos.coverage import ignore_state_dir_of
-from testudos.executor import TestResult, junit_suite_name
+from testudos.executor import TestResult
+from testudos.plan import junit_suite_name
 
 # How much of what a failing version printed goes into its <failure>.
 _TAIL_CHARS = 20_000

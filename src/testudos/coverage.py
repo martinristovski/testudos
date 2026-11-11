@@ -598,16 +598,19 @@ def installed_paths_rcfile(working_dir: Path) -> Path | None:
         return None
 
 
-# How the rcfile says the project's own configuration is not in it.
-_UNREAD_CONFIG = "# The project's coverage config could not be read: "
+# How the rcfile says the project's own configuration is not in it, whether
+# the reader could not run or the project's config would not read:
+# _rcfile.UNREAD_CONFIG writes the same line. The reason follows on that line,
+# whitespace collapsed, since a line after the comment would be read as INI.
+_UNREAD_CONFIG = "# The project's coverage config was not used: "
 
 
 def run_config_problem(working_dir: Path) -> str | None:
     """Why the run's rcfile lacks the project's coverage configuration, if it does.
 
-    The run then measured with coverage's defaults plus subprocess
-    measurement: the project's ``plugins``, ``concurrency`` and the rest
-    were not applied. The reason is in the file, as a comment;
+    The run then measured testudos' own source or the detected layout, with
+    subprocess measurement: the project's ``plugins``, ``concurrency`` and
+    the rest were not applied. The reason is in the file, as a comment;
     this is how the CLI finds it to say so.
     """
     try:
@@ -762,9 +765,9 @@ def _rcfile_argv(working_dir: Path) -> list[str]:
 
 
 def _subprocess_measurement_alone(reason: str) -> str:
-    """An rcfile without the project's config, saying why."""
+    """An rcfile without the project's config, saying why on its one comment line."""
     return (
-        f"{_UNREAD_CONFIG}{reason}\n"
+        f"{_UNREAD_CONFIG}{' '.join(reason.split())}\n"
         "[run]\npatch =\n\tsubprocess\ndisable_warnings =\n\tno-data-collected\n"
     )
 

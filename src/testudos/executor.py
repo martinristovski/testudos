@@ -6,8 +6,8 @@ using uv's isolated environment feature.
 Security Note:
     Commands are always executed as an argv list with shell=False, so shell
     metacharacters are inert bytes: there is no shell for them to reach. The
-    validation below is not a second boundary -- it catches values that would
-    otherwise produce a confusing `uv` failure. See docs/ARCHITECTURE.md.
+    validation in `plan` is not a second boundary -- it catches values that
+    would otherwise produce a confusing `uv` failure. See docs/ARCHITECTURE.md.
 
 Process lifecycle:
     Test processes lead their own process group and are signalled as a group,
@@ -38,120 +38,9 @@ from testudos.coverage import (
     run_config_path,
     write_run_config_async,
 )
-
-# `X as X` re-exports: the public names this module defined before plan,
-# process and cpus were split out of it, so imports of them from here keep
-# working. Private names are not re-exported -- import (and patch) them in the
-# module that defines and uses them.
-from testudos.cpus import (
-    FALLBACK_MAX_CONCURRENCY as FALLBACK_MAX_CONCURRENCY,
-)
-from testudos.cpus import (
-    XDIST_WORKERS_ENV as XDIST_WORKERS_ENV,
-)
-from testudos.cpus import (
-    default_max_concurrency as default_max_concurrency,
-)
-from testudos.cpus import (
-    resolve_max_concurrency as resolve_max_concurrency,
-)
-from testudos.cpus import (
-    xdist_workers as xdist_workers,
-)
-from testudos.plan import (
-    ALLOW_FAILURE_KEYWORDS as ALLOW_FAILURE_KEYWORDS,
-)
-from testudos.plan import (
-    DEFAULT_SETUP_TIMEOUT as DEFAULT_SETUP_TIMEOUT,
-)
-from testudos.plan import (
-    DEFAULT_TIMEOUT as DEFAULT_TIMEOUT,
-)
-from testudos.plan import (
-    PYTHON_COMMANDS as PYTHON_COMMANDS,
-)
-from testudos.plan import (
-    SETUP_PROBE as SETUP_PROBE,
-)
-from testudos.plan import (
-    CommandValidationError as CommandValidationError,
-)
-from testudos.plan import (
-    RunOptions as RunOptions,
-)
-from testudos.plan import (
-    RunPlan as RunPlan,
-)
-from testudos.plan import (
-    allowed_failures as allowed_failures,
-)
-from testudos.plan import (
-    build_setup_command as build_setup_command,
-)
-from testudos.plan import (
-    build_test_command as build_test_command,
-)
-from testudos.plan import (
-    junit_path as junit_path,
-)
-from testudos.plan import (
-    junit_suite_name as junit_suite_name,
-)
-from testudos.plan import (
-    locked_names as locked_names,
-)
-from testudos.plan import (
-    parse_duration as parse_duration,
-)
-from testudos.plan import (
-    redact_credentials as redact_credentials,
-)
-from testudos.plan import (
-    resolve_flag as resolve_flag,
-)
-from testudos.plan import (
-    resolve_timeout as resolve_timeout,
-)
-from testudos.plan import (
-    runs_pytest as runs_pytest,
-)
-from testudos.plan import (
-    validate_allow_failure as validate_allow_failure,
-)
-from testudos.plan import (
-    validate_dependency_name as validate_dependency_name,
-)
-from testudos.plan import (
-    validate_test_command as validate_test_command,
-)
-from testudos.plan import (
-    validate_test_dependencies as validate_test_dependencies,
-)
-from testudos.plan import (
-    validate_test_dependency as validate_test_dependency,
-)
-from testudos.plan import (
-    validate_version as validate_version,
-)
-from testudos.plan import without_uv_credentials
-from testudos.process import (
-    CAPTURE_HEAD_BYTES as CAPTURE_HEAD_BYTES,
-)
-from testudos.process import (
-    CAPTURE_TAIL_BYTES as CAPTURE_TAIL_BYTES,
-)
-from testudos.process import (
-    ELISION_PREFIX as ELISION_PREFIX,
-)
-from testudos.process import (
-    CappedBuffer as CappedBuffer,
-)
-from testudos.process import (
-    _Outcome as _Outcome,
-)
-from testudos.process import (
-    _run_process_async as _run_process_async,
-)
+from testudos.cpus import XDIST_WORKERS_ENV, xdist_workers
+from testudos.plan import RunPlan, junit_path, without_uv_credentials
+from testudos.process import ELISION_PREFIX, _Outcome, _run_process_async
 from testudos.python_version import InvalidPythonVersionError, PythonVersion
 from testudos.tools import tool_available
 

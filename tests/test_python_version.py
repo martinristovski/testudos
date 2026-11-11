@@ -228,7 +228,7 @@ class TestRequest:
 
 class TestThePatchReachesTheCommand:
     def test_the_command_runs_the_patch_requested(self, tmp_path):
-        from testudos.executor import RunPlan
+        from testudos.plan import RunPlan
 
         plan = RunPlan(versions=["3.12.3"], working_dir=tmp_path)
 
@@ -279,7 +279,7 @@ class TestVariants:
             PythonVersion.parse("pypy3.10t")
 
     def test_the_command_asks_uv_for_the_build(self, tmp_path):
-        from testudos.executor import RunPlan
+        from testudos.plan import RunPlan
 
         plan = RunPlan(versions=["3.14t", "pypy3.10"], working_dir=tmp_path)
 

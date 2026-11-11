@@ -10,7 +10,7 @@ import pytest
 from testudos.config import TestudosConfig
 from testudos.executor import TestResult, TestStatus
 from testudos.multi_runner import MultiPackageRunner, _describe
-from testudos.runner import RunOptions
+from testudos.plan import RunOptions
 from testudos.versions import SupportedVersion, VersionResolution, VersionSource
 from testudos.workspace import PackageResult, WorkspaceConfig
 

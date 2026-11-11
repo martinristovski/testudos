@@ -17,7 +17,8 @@ from testudos.config import TestudosConfig
 from testudos.coverage import CoverageResult, CoverageSummary
 from testudos.executor import TestResult, TestStatus
 from testudos.output import SCHEMA_VERSION
-from testudos.runner import RunPlan, TestRunner
+from testudos.plan import RunPlan
+from testudos.runner import TestRunner
 from testudos.versions import (
     FetchError,
     SupportedVersion,

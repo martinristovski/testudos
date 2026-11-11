@@ -34,9 +34,7 @@ from testudos.coverage_cli import (
 )
 from testudos.executor import (
     UV_MISSING_MESSAGE,
-    CommandValidationError,
     check_uv_available,
-    parse_duration,
     uv_version_problem,
 )
 from testudos.multi_cli import WorkspaceRequest, run_workspace
@@ -45,7 +43,8 @@ from testudos.output import (
     SCHEMA_VERSION,
     build_versions_json,
 )
-from testudos.runner import RunOptions, TestRunner
+from testudos.plan import CommandValidationError, RunOptions, parse_duration
+from testudos.runner import TestRunner
 from testudos.tools import (
     HAVE_PROCESS_GROUPS,
     interrupt_on_termination_signals,

@@ -11,8 +11,7 @@ import ast
 from pathlib import Path
 
 import pytest
-
-SRC = Path(__file__).resolve().parent.parent / "src" / "testudos"
+from conftest import SRC, defined_names
 
 # Modules that render for the CLI. Nothing below them should import them.
 PRESENTATION = {"ui", "output", "cli", "multi_cli", "coverage_cli", "cli_common"}
@@ -44,20 +43,49 @@ def _imports(module: str) -> tuple[set[str], set[str]]:
     runtime: set[str] = set()
     type_only: set[str] = set()
     for node in ast.walk(tree):
-        if not isinstance(node, ast.ImportFrom) or not node.module:
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module == "testudos":
+            # `from testudos import ui` imports the module ui.
+            names = [f"testudos.{alias.name}" for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            names = [node.module]
+        else:
             continue
-        if not node.module.startswith("testudos"):
-            continue
-        dep = node.module.split(".")[-1]
-        if dep not in known or dep == module:
-            continue
-        (type_only if id(node) in guarded else runtime).add(dep)
+        for name in names:
+            dep = name.removeprefix("testudos.")
+            if name.startswith("testudos.") and dep in known and dep != module:
+                (type_only if id(node) in guarded else runtime).add(dep)
     return runtime, type_only
 
 
 @pytest.fixture(scope="module")
 def graph() -> dict[str, set[str]]:
     return {m: _imports(m)[0] for m in modules()}
+
+
+class TestEveryFormOfImportIsAnEdge:
+    """An import the graph does not see is an edge no check above can catch."""
+
+    @pytest.mark.parametrize(
+        "statement",
+        ["from testudos import b", "from testudos.b import name", "import testudos.b"],
+    )
+    def test_it_is_seen(self, statement: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        (tmp_path / "a.py").write_text(f"{statement}\n")
+        (tmp_path / "b.py").write_text("name = 1\n")
+        monkeypatch.setitem(globals(), "SRC", tmp_path)
+
+        assert _imports("a") == ({"b"}, set())
+
+    def test_a_name_from_the_package_is_not_a_module(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        (tmp_path / "a.py").write_text("from testudos import RunPlan\nfrom coverage import b\n")
+        (tmp_path / "b.py").write_text("")
+        monkeypatch.setitem(globals(), "SRC", tmp_path)
+
+        assert _imports("a") == (set(), set())
 
 
 class TestTheRuntimeGraphIsAcyclic:
@@ -117,18 +145,35 @@ class TestThePlanSitsWithItsConsumer:
         assert "runner" not in type_only
 
     def test_the_plan_is_defined_below_its_consumer(self):
-        """In testudos.plan since executor.py was split (#310), and still
-        nothing it needs sits above it."""
-        from testudos import executor
-
-        assert executor.RunPlan.__module__ == "testudos.plan"
-        assert executor.RunOptions.__module__ == "testudos.plan"
+        """The executor imports the plan, and nothing the plan needs sits above it."""
+        assert "plan" in _imports("executor")[0]
         runtime, type_only = _imports("plan")
         assert not {"executor", "runner"} & (runtime | type_only)
 
-    def test_the_old_import_path_still_works(self):
-        """Re-exported, so no caller has to move."""
-        from testudos.executor import RunPlan as FromExecutor
-        from testudos.runner import RunPlan as FromRunner
 
-        assert FromRunner is FromExecutor
+class TestNamesAreImportedFromWhereTheyAreDefined:
+    """No module re-exports another's names.
+
+    Each import then names the module the code lives in, so the graph tested
+    above is the real one, and a name bound in a module is one its own code
+    uses -- where a test's patch on it takes effect. `__init__.py` gathers the
+    public API, importing each name from its home.
+    """
+
+    def test_every_internal_import_names_the_defining_module(self):
+        files = [*SRC.glob("*.py"), *sorted((SRC.parent.parent / "tests").glob("*.py"))]
+        misplaced = []
+        for path in files:
+            for node in ast.walk(ast.parse(path.read_text())):
+                if not isinstance(node, ast.ImportFrom) or not node.module:
+                    continue
+                if not node.module.startswith("testudos."):
+                    continue
+                module = node.module.removeprefix("testudos.")
+                misplaced += [
+                    f"{path.name}:{node.lineno}: {alias.name} from {module}"
+                    for alias in node.names
+                    if alias.name not in defined_names(module)
+                ]
+
+        assert misplaced == []

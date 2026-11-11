@@ -23,7 +23,7 @@ import sys
 
 import pytest
 
-from testudos.runner import RunPlan
+from testudos.plan import RunPlan
 
 # Generous: these builds are slow on a cold cache, and the timeout is here to
 # turn a hang into a failure, not to police how long a resolve may take.
@@ -341,7 +341,8 @@ class TestDependencyInstallation:
 
     def test_runner_handles_dependencies(self, package_with_dependencies):
         """Test that the full TestRunner properly handles dependencies."""
-        from testudos.runner import RunOptions, TestRunner
+        from testudos.plan import RunOptions
+        from testudos.runner import TestRunner
 
         runner = TestRunner(
             project_path=package_with_dependencies,

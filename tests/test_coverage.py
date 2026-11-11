@@ -1047,10 +1047,10 @@ class TestSubprocessMeasurementConfig:
         with patch.object(coverage, "coverage_python", return_value=["/nonexistent/uv"]):
             text = (await coverage.write_run_config_async(tmp_path)).read_text()
 
-        assert "could not be read" in text and "subprocess" in text
+        assert "was not used" in text and "subprocess" in text
 
     def test_the_command_names_the_config(self, tmp_path):
-        from testudos.runner import RunPlan
+        from testudos.plan import RunPlan
 
         plan = RunPlan(versions=["3.12"], working_dir=tmp_path, coverage=True)
 
@@ -1349,7 +1349,8 @@ class TestTheRcfileIsWrittenOffTheEventLoop:
     async def test_the_runs_deadline_caps_it(self, tmp_path, monkeypatch):
         import time
 
-        from testudos.executor import RunPlan, _prepare_coverage_async
+        from testudos.executor import _prepare_coverage_async
+        from testudos.plan import RunPlan
 
         self._slow(monkeypatch, 30)
         plan = RunPlan(
@@ -1373,6 +1374,41 @@ class TestAnUnreadProjectConfigIsReported:
             await coverage.write_run_config_async(tmp_path)
 
         assert coverage.run_config_problem(tmp_path)
+
+    async def test_a_malformed_project_config_is_found(self, tmp_path):
+        """The reader ran, but the project's own config would not read."""
+        from testudos import coverage
+
+        (tmp_path / "pyproject.toml").write_text('[tool.coverage.report]\nexclude_also = ["("]\n')
+        await coverage.write_run_config_async(tmp_path)
+
+        assert "exclude_also" in (coverage.run_config_problem(tmp_path) or "")
+
+    async def test_a_reason_over_several_lines_leaves_a_readable_rcfile(self, tmp_path):
+        """configparser's message for a key before any section runs over lines."""
+        from testudos import coverage
+
+        (tmp_path / ".coveragerc").write_text("branch = true\n[run]\n")
+        rcfile = await coverage.write_run_config_async(tmp_path)
+
+        assert "no section headers" in (coverage.run_config_problem(tmp_path) or "")
+        assert "subprocess" in TestSubprocessMeasurementConfig._read_back(rcfile).patch
+
+    async def test_a_reason_over_several_lines_from_testudos_leaves_a_readable_rcfile(
+        self, tmp_path
+    ):
+        from testudos import coverage
+
+        with patch.object(coverage, "_run_coverage", side_effect=OSError("one\ntwo")):
+            rcfile = await coverage.write_run_config_async(tmp_path)
+
+        assert coverage.run_config_problem(tmp_path) == "one two"
+        assert "subprocess" in TestSubprocessMeasurementConfig._read_back(rcfile).patch
+
+    def test_both_writers_say_it_the_same_way(self):
+        from testudos import _rcfile, coverage
+
+        assert _rcfile.UNREAD_CONFIG == coverage._UNREAD_CONFIG
 
     async def test_a_config_that_was_read_has_none(self, tmp_path):
         from testudos import coverage

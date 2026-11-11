@@ -37,6 +37,14 @@ def _ini_value(value: object) -> str:
     return str(value).replace("$", "$$")
 
 
+# The comment that says the project's configuration is not in the file, which
+# coverage.run_config_problem() looks for: the same text as
+# coverage._UNREAD_CONFIG, which this script cannot import. The reason follows
+# on the same line, whitespace collapsed: configparser's messages run over
+# several lines, and a line after the comment would be read as INI.
+UNREAD_CONFIG = "# The project's coverage config was not used: "
+
+
 def render(working_dir: Path) -> str:
     """The rcfile's text for a project."""
     config = CoverageConfig()
@@ -92,7 +100,7 @@ def render(working_dir: Path) -> str:
 
     buffer = io.StringIO()
     if unreadable is not None:
-        buffer.write(f"# The project's coverage config was not used: {unreadable}\n")
+        buffer.write(f"{UNREAD_CONFIG}{' '.join(unreadable.split())}\n")
     parser.write(buffer)
     return buffer.getvalue()
 

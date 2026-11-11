@@ -12,9 +12,9 @@ from pathlib import Path
 
 from testudos import tools
 from testudos.coverage import CoverageResult, ignore_state_dir_of
-from testudos.executor import TestResult, redact_credentials
+from testudos.executor import TestResult
+from testudos.plan import RunPlan, redact_credentials
 from testudos.python_version import version_sort_key
-from testudos.runner import RunPlan
 from testudos.versions import SupportedVersion, VersionSource
 from testudos.workspace import WorkspaceResult
 

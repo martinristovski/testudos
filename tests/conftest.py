@@ -14,6 +14,8 @@ Three things are isolated for every test in the suite:
   ``uv`` path.
 """
 
+import ast
+import functools
 import signal
 import sys
 from collections.abc import Callable, Iterator
@@ -290,3 +292,33 @@ def report_coverage_of(
         on_reported=reported.__setitem__,
     )
     return reported
+
+
+SRC = Path(__file__).resolve().parent.parent / "src" / "testudos"
+
+
+@functools.cache
+def defined_names(module: str) -> frozenset[str]:
+    """The names a testudos module binds at top level itself; a name it imports does not count."""
+    names: set[str] = set()
+
+    def visit(body: list[ast.stmt]) -> None:
+        for node in body:
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                names.add(node.name)
+            elif isinstance(node, ast.Assign | ast.AnnAssign):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
+                    names.update(n.id for n in ast.walk(target) if isinstance(n, ast.Name))
+            elif isinstance(node, ast.If):
+                visit(node.body)
+                visit(node.orelse)
+            elif isinstance(node, ast.Try):
+                visit(node.body)
+                visit(node.orelse)
+                visit(node.finalbody)
+                for handler in node.handlers:
+                    visit(handler.body)
+
+    visit(ast.parse((SRC / f"{module}.py").read_text()).body)
+    return frozenset(names)
