@@ -31,10 +31,8 @@ from testudos import tools
 from testudos.coverage import (
     RCFILE_TIMEOUT,
     clear_coverage_data,
-    detect_coverage_source,
     ensure_coverage_dir,
     ignore_state_dir_of,
-    installed_sources,
     run_config_path,
     write_run_config_async,
 )
@@ -397,14 +395,6 @@ def _allowing(plan: RunPlan, version: str, result: TestResult) -> TestResult:
     return result
 
 
-def _installed_roots(plan: RunPlan) -> list[str] | None:
-    """The source roots reports map back to, when the installed package is tested."""
-    if plan.editable:
-        return None
-    sources = plan.coverage_source or detect_coverage_source(plan.working_dir)
-    return installed_sources(plan.working_dir, sources)[1]
-
-
 async def prepare_coverage_run_async(plan: RunPlan) -> None:
     """Make what a coverage run's command refers to exist.
 
@@ -417,7 +407,8 @@ async def prepare_coverage_run_async(plan: RunPlan) -> None:
         limit, _ = _capped(RCFILE_TIMEOUT, plan)
         await write_run_config_async(
             plan.working_dir,
-            _installed_roots(plan),
+            plan.coverage_source,
+            installed=not plan.editable,
             timeout=limit or RCFILE_TIMEOUT,
         )
 
@@ -662,7 +653,8 @@ async def _prepare_coverage_async(plan: RunPlan) -> None:
     limit, _ = _capped(RCFILE_TIMEOUT, plan)
     await write_run_config_async(
         plan.working_dir,
-        _installed_roots(plan),
+        plan.coverage_source,
+        installed=not plan.editable,
         timeout=limit or RCFILE_TIMEOUT,
     )
 

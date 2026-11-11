@@ -1503,8 +1503,8 @@ coverage = true
         options = mock_runner.plan.call_args.args[0]
         assert options.parallel is None
         # Coverage is the exception: the CLI has to know whether coverage is
-        # on before the plan exists (to check the tool is installed and to
-        # resolve the source dirs), so resolve_coverage_settings() is its
+        # on before the plan exists (to check the tool is installed and that
+        # the source it is given exists), so resolve_coverage_settings() is its
         # merge point and RunOptions carries the answer it produced.
         assert options.coverage is False
 

@@ -466,6 +466,67 @@ class TestCoverageMeasuresSubprocesses:
         assert report.summary.percent_covered == 100.0
 
 
+class TestWhatTheProjectChoosesIsMeasured:
+    """The project's own coverage config chooses what is measured, installed or not."""
+
+    @pytest.mark.parametrize("editable", [True, False], ids=["editable", "installed"])
+    @pytest.mark.parametrize(
+        ("coverage_run", "measured"),
+        [
+            ("", ["src/choosy/__init__.py", "src/choosy/core.py", "src/choosy/extra.py"]),
+            ('source_pkgs = ["choosy.core"]', ["src/choosy/core.py"]),
+            ('include = ["src/choosy/extra.py"]', ["src/choosy/extra.py"]),
+        ],
+        ids=["the layout", "source_pkgs", "include"],
+    )
+    def test_the_reported_files(self, tmp_path, editable, coverage_run, measured):
+        import json
+
+        from testudos.coverage_cli import handle_coverage_reporting
+        from testudos.executor import run_tests_sequential
+
+        project = tmp_path / "choosy"
+        (project / "src" / "choosy").mkdir(parents=True)
+        (project / "tests").mkdir()
+        (project / "pyproject.toml").write_text(
+            "[build-system]\n"
+            'requires = ["hatchling"]\n'
+            'build-backend = "hatchling.build"\n'
+            "[project]\n"
+            'name = "choosy"\n'
+            'version = "0.1.0"\n'
+            'requires-python = ">=3.11"\n'
+            f"[tool.coverage.run]\n{coverage_run}\n"
+        )
+        (project / "src" / "choosy" / "__init__.py").write_text("")
+        (project / "src" / "choosy" / "core.py").write_text("def f():\n    return 1\n")
+        (project / "src" / "choosy" / "extra.py").write_text("def g():\n    return 2\n")
+        (project / "tests" / "test_choosy.py").write_text(
+            "from choosy.core import f\nfrom choosy.extra import g\n\n"
+            "def test_both():\n    assert f() + g() == 3\n"
+        )
+        version = f"3.{sys.version_info.minor}"
+
+        results = run_tests_sequential(
+            RunPlan(
+                versions=[version],
+                working_dir=project,
+                test_dependencies=["pytest"],
+                coverage=True,
+                editable=editable,
+                timeout=NETWORK_TIMEOUT,
+            ),
+            capture_output=True,
+        )
+        assert results[version].success, results[version].error
+
+        report = handle_coverage_reporting(project, [version], ["json"], None, True, quiet=True)
+
+        assert report.success, report.error
+        files = json.loads(report.report_paths["json"].read_text())["files"]
+        assert sorted(files) == measured
+
+
 class TestCoverageThroughUv:
     """The host's coverage is uv's, at the run's version (#254)."""
 

@@ -58,6 +58,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stopped. Per version, such a result still carries `"skipped": true`, now
   beside `"deadline_reached": true`, and `"allowed_failure": true` when
   allowed. Every JSON document's `schema` goes from 1 to 2 for it.
+- With `--coverage`, testudos measures what your project's own coverage
+  configuration chooses -- `source`, `source_pkgs`, `source_dirs` or
+  `[run] include`, read by coverage itself from the same files as
+  `coverage run` -- and detects the layout only when it chooses nothing. It
+  always passed its own `--source`, which overrode that choice, so it measured
+  different files from your `coverage run` or `pytest --cov`. If your
+  configuration chooses, the files measured, the percentage and the
+  `--coverage-fail-under` verdict can change after upgrading; check the
+  threshold, and if you set `coverage-source` only to match your coverage
+  configuration, you can remove it.
+  - `--coverage-source` and `coverage-source` now replace your configuration's
+    choice entirely: coverage no longer measures your `source_pkgs` or
+    `source_dirs` beside them.
+  - Only those two are checked before the run. An entry of your own
+    configuration that does not exist no longer stops the run with
+    "Coverage source not found" (exit 4); coverage warns about it and measures
+    the rest, as in your own runs. Nor does a project in which testudos finds
+    nothing to measure: coverage measures by its own default instead.
+  - The `coverage run` command shows no `--source`: what to measure is in
+    `.testudos/coverage/coveragerc`, which the command names.
 
 ### Added
 - `"deadline_reached": true` on a version in the JSON results when the run's

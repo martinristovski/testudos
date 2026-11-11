@@ -2,14 +2,16 @@
 
 Not imported by testudos: it runs as a script under the coverage the run
 measures with (``uv run --no-project --with coverage==V python -I _rcfile.py
-DIR [ROOT ...]``), because it needs coverage's own config reader and testudos'
+DIR``), because it needs coverage's own config reader and testudos'
 interpreter does not carry coverage. Standard library and coverage only.
 
 ``--rcfile`` replaces the project's configuration rather than adding to it, so
 the project's settings -- omit patterns, exclusions, plugins, path remapping --
 are read with coverage's reader, from the files it would read in the project,
 and written back out with ``patch`` extended, so pytest-xdist workers and other
-subprocesses are measured too.
+subprocesses are measured too. What to measure is written as coverage read it,
+and testudos decides from it whether the project's selection applies
+(``coverage._measuring()``).
 """
 
 import configparser
@@ -35,19 +37,8 @@ def _ini_value(value: object) -> str:
     return str(value).replace("$", "$$")
 
 
-# Alias names for the installed-package remapping, which reporting looks for.
-INSTALLED_ALIAS = "testudos_installed_"
-
-
-def render(working_dir: Path, installed_roots: list[str] | None = None) -> str:
-    """The rcfile's text for a project.
-
-    ``installed_roots`` are the directories holding the measured packages, for
-    a run that tests the installed package (``--no-editable``): the code ran
-    from a temporary environment's site-packages, which is gone by the time
-    reports are made, so each root gets a ``[paths]`` alias mapping
-    ``*/site-packages/`` back to it, applied when the data is combined.
-    """
+def render(working_dir: Path) -> str:
+    """The rcfile's text for a project."""
     config = CoverageConfig()
     unreadable = None
     try:
@@ -93,13 +84,6 @@ def render(working_dir: Path, installed_roots: list[str] | None = None) -> str:
         parser.add_section("paths")
         for alias, locations in config.paths.items():
             parser.set("paths", alias, _ini_value(locations))
-    for index, root in enumerate(installed_roots or []):
-        if not parser.has_section("paths"):
-            parser.add_section("paths")
-        canonical = root.rstrip("/") + "/"
-        parser.set(
-            "paths", f"{INSTALLED_ALIAS}{index}", _ini_value([canonical, "*/site-packages/"])
-        )
     for plugin, options in config.plugin_options.items():
         if not parser.has_section(plugin):
             parser.add_section(plugin)
@@ -114,4 +98,4 @@ def render(working_dir: Path, installed_roots: list[str] | None = None) -> str:
 
 
 if __name__ == "__main__":
-    sys.stdout.write(render(Path(sys.argv[1]), sys.argv[2:]))
+    sys.stdout.write(render(Path(sys.argv[1])))

@@ -31,7 +31,6 @@ from testudos.coverage import (
     clean_coverage_data,
     coverage_data_files,
     coverage_data_version,
-    detect_coverage_source,
     generate_coverage_report,
     get_combined_coverage_path,
     get_coverage_data_path,
@@ -69,7 +68,11 @@ class CoverageSettings:
         report_formats: Report formats to generate
         fail_under: Minimum coverage percentage (None = no threshold)
         combine: Whether per-version data is combined before reporting
-        source: Source directories for coverage measurement
+        source: testudos' own coverage source, which replaces the project's
+            choice of what to measure; None leaves that to the project's
+            coverage config, then the layout, when the run's rcfile is
+            written (``coverage._measuring()``)
+        source_option: Where ``source`` was set, for a message about it
     """
 
     enabled: bool
@@ -77,6 +80,12 @@ class CoverageSettings:
     fail_under: float | None
     combine: bool
     source: list[str] | None
+    source_option: str | None = None
+
+
+# Where a package's coverage source was set, as messages name it.
+SOURCE_FROM_CLI = "--coverage-source"
+SOURCE_FROM_CONFIG = "coverage-source in [tool.testudos]"
 
 
 def resolve_coverage_settings(
@@ -85,14 +94,8 @@ def resolve_coverage_settings(
     coverage_report: list[str] | None,
     coverage_fail_under: float | None,
     coverage_source: list[str] | None = None,
-    project_path: Path | None = None,
 ) -> CoverageSettings:
     """Merge coverage CLI options over a package's configuration.
-
-    The source directories are resolved here, defaults included, so the value
-    that is warned about is the value that will be measured: a default filled
-    in later, downstream of the filesystem check, could name a ``src``
-    directory a flat-layout project does not have.
 
     Args:
         config: The package's loaded configuration
@@ -100,17 +103,17 @@ def resolve_coverage_settings(
             neither was passed and the configuration decides
         coverage_report: Report formats from --coverage-report
         coverage_fail_under: Threshold from --coverage-fail-under
-        coverage_source: Source directories from --coverage-source
-        project_path: The package directory, used to detect the layout when
-            no source is configured. Without it the source stays None and the
-            executor's own fallback applies.
+        coverage_source: Sources from --coverage-source
 
     Returns:
         The settings that apply to this package
     """
-    source = coverage_source if coverage_source else (config.coverage_source or None)
-    if source is None and project_path is not None:
-        source = detect_coverage_source(project_path)
+    if coverage_source:
+        source, option = list(coverage_source), SOURCE_FROM_CLI
+    elif config.coverage_source:
+        source, option = list(config.coverage_source), SOURCE_FROM_CONFIG
+    else:
+        source, option = None, None
 
     return CoverageSettings(
         enabled=config.coverage if coverage is None else coverage,
@@ -120,21 +123,26 @@ def resolve_coverage_settings(
         ),
         combine=config.coverage_combine,
         source=source,
+        source_option=option,
     )
 
 
 def check_coverage_source(
     project_path: Path,
-    source: list[str] | None,
+    settings: CoverageSettings,
     *,
     package_name: str | None = None,
 ) -> bool:
-    """Report coverage source directories that do not exist.
+    """Report entries of testudos' own coverage source that do not exist.
 
     Coverage collects nothing at all from a source that is not there: the
     test run still exits 0, every report format then fails with "No data to
-    report", and nothing in that names the source. So it stops the run
-    rather than let the build's coverage verdict be reached on no data.
+    report", and nothing in that names the source. So a mistyped
+    ``--coverage-source`` stops the run rather than let the build's coverage
+    verdict be reached on no data. What the project's own coverage config
+    chooses is not checked: coverage warns about an entry it cannot find
+    and measures the rest, as in the project's own runs. Nor is the layout
+    testudos detects, which names only what exists.
 
     Every package of a workspace is checked, so a missing
     ``coverage-source`` is caught whether the package is tested on its own
@@ -142,22 +150,23 @@ def check_coverage_source(
 
     Args:
         project_path: The package directory the sources are relative to
-        source: The resolved source directories, or None
+        settings: The package's coverage settings
         package_name: Names the package in the message, for a workspace run
             where several packages are being checked at once
 
     Returns:
         True when every source exists, False when at least one does not
     """
-    missing = missing_coverage_sources(project_path, source)
+    missing = missing_coverage_sources(project_path, settings.source)
     if not missing:
         return True
 
     where = f"{package_name}: " if package_name else ""
     print_error(
-        f"{where}Coverage source not found: {', '.join(missing)}. "
-        "Nothing would be measured, so the coverage report would be empty "
-        "(set coverage-source in [tool.testudos] or pass --coverage-source)"
+        f"{where}Coverage source not found: {', '.join(missing)} (set by "
+        f"{settings.source_option or 'coverage-source'}). Nothing would be measured "
+        "there: correct it, or remove it to measure what the project's coverage "
+        "config or layout says"
     )
     return False
 
@@ -308,7 +317,10 @@ def _warn_if_nothing_was_measured(summary: CoverageSummary | None) -> None:
     """
     if summary is None or summary.total_lines == 0 or summary.covered_lines > 0:
         return
-    hint = "check that --coverage-source names the code the tests import"
+    hint = (
+        "check that what it measures -- --coverage-source, else the source your "
+        "coverage config sets, else the detected layout -- is the code the tests import"
+    )
     print_warning(
         f"Coverage measured none of the {summary.total_lines} lines in its source: {hint}."
     )
