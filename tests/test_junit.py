@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from testudos.executor import TestResult, junit_path, run_single_test, runs_pytest
+from testudos.executor import TestResult, deadline_skipped, run_single_test
 from testudos.junit import write_fallback_report
-from testudos.runner import RunPlan
+from testudos.plan import RunPlan, junit_path, runs_pytest
 
 
 def _suite(path: Path) -> ET.Element:
@@ -46,6 +46,31 @@ class TestFallbackReport:
         suite = _suite(report)
         assert suite.get("skipped") == "1" and suite.get("failures") == "0"
         assert suite.find("testcase/skipped") is not None
+
+    def test_a_version_the_deadline_kept_from_starting_is_a_failure(self, tmp_path):
+        """It fails the run, so a report reader must not show nothing failed."""
+        report = tmp_path / "3.13.xml"
+
+        write_fallback_report(report, deadline_skipped("3.13"))
+
+        suite = _suite(report)
+        assert suite.get("failures") == "1" and suite.get("skipped") == "0"
+        assert suite.find("testcase/skipped") is None
+        failure = suite.find("testcase/failure")
+        assert failure is not None
+        assert "deadline passed before this version started" in (failure.get("message") or "")
+
+    def test_an_allowed_version_the_deadline_kept_from_starting_is_a_skip(self, tmp_path):
+        """Allowed to fail, it fails nothing: a skip, as fail-fast's are."""
+        report = tmp_path / "3.15.xml"
+        allowed = deadline_skipped("3.15")
+        allowed.allowed_failure = True
+
+        write_fallback_report(report, allowed)
+
+        suite = _suite(report)
+        assert suite.get("skipped") == "1" and suite.get("failures") == "0"
+        assert suite.find("testcase/failure") is None
 
     def test_a_setup_failure_is_named(self, tmp_path):
         report = tmp_path / "3.9.xml"
@@ -129,7 +154,7 @@ class TestWorkspacePackagesDoNotCollide:
     """Two packages never share a report or a suite name (#253)."""
 
     def test_an_absolute_directory_is_keyed_on_the_package_name(self, tmp_path):
-        from testudos.executor import junit_path
+        from testudos.plan import junit_path
 
         shared = tmp_path / "reports"
         core_a = junit_path(tmp_path / "libs" / "core", shared, "3.12", "core")
@@ -139,21 +164,21 @@ class TestWorkspacePackagesDoNotCollide:
         assert core_b == shared / "core-services" / "3.12.xml"
 
     def test_one_package_keeps_its_directory_name(self, tmp_path):
-        from testudos.executor import junit_path
+        from testudos.plan import junit_path
 
         assert junit_path(tmp_path / "pkg", tmp_path / "r", "3.12") == tmp_path / "r" / "pkg" / (
             "3.12.xml"
         )
 
     def test_a_relative_directory_is_inside_the_package(self, tmp_path):
-        from testudos.executor import junit_path
+        from testudos.plan import junit_path
 
         report = junit_path(tmp_path / "pkg", Path(".testudos/junit"), "3.12", "pkg")
 
         assert report == tmp_path / "pkg" / ".testudos" / "junit" / "3.12.xml"
 
     def test_pytest_is_told_the_qualified_suite_name(self, tmp_path):
-        from testudos.executor import RunPlan
+        from testudos.plan import RunPlan
 
         plan = RunPlan(
             versions=["3.12"], working_dir=tmp_path, junit_dir=Path(".j"), package="core"

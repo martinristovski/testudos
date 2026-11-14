@@ -6,8 +6,8 @@ using uv's isolated environment feature.
 Security Note:
     Commands are always executed as an argv list with shell=False, so shell
     metacharacters are inert bytes: there is no shell for them to reach. The
-    validation below is not a second boundary -- it catches values that would
-    otherwise produce a confusing `uv` failure. See docs/ARCHITECTURE.md.
+    validation in `plan` is not a second boundary -- it catches values that
+    would otherwise produce a confusing `uv` failure. See docs/ARCHITECTURE.md.
 
 Process lifecycle:
     Test processes lead their own process group and are signalled as a group,
@@ -17,13 +17,15 @@ Process lifecycle:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import json
 import os
 import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
-from typing import TypeAlias
+from typing import NamedTuple, TypeAlias
 
 from packaging.version import InvalidVersion, Version
 
@@ -31,142 +33,15 @@ from testudos import tools
 from testudos.coverage import (
     RCFILE_TIMEOUT,
     clear_coverage_data,
-    detect_coverage_source,
     ensure_coverage_dir,
     ignore_state_dir_of,
-    installed_sources,
     run_config_path,
     write_run_config_async,
 )
-
-# `X as X` re-exports: the public names this module defined before plan,
-# process and cpus were split out of it, so imports of them from here keep
-# working. Private names are not re-exported -- import (and patch) them in the
-# module that defines and uses them.
-from testudos.cpus import (
-    FALLBACK_MAX_CONCURRENCY as FALLBACK_MAX_CONCURRENCY,
-)
-from testudos.cpus import (
-    XDIST_WORKERS_ENV as XDIST_WORKERS_ENV,
-)
-from testudos.cpus import (
-    default_max_concurrency as default_max_concurrency,
-)
-from testudos.cpus import (
-    resolve_max_concurrency as resolve_max_concurrency,
-)
-from testudos.cpus import (
-    xdist_workers as xdist_workers,
-)
-from testudos.plan import (
-    ALLOW_FAILURE_KEYWORDS as ALLOW_FAILURE_KEYWORDS,
-)
-from testudos.plan import (
-    DANGEROUS_ARG_PATTERN as DANGEROUS_ARG_PATTERN,
-)
-from testudos.plan import (
-    DEFAULT_SETUP_TIMEOUT as DEFAULT_SETUP_TIMEOUT,
-)
-from testudos.plan import (
-    DEFAULT_TIMEOUT as DEFAULT_TIMEOUT,
-)
-from testudos.plan import (
-    PYTHON_COMMANDS as PYTHON_COMMANDS,
-)
-from testudos.plan import (
-    SETUP_PROBE as SETUP_PROBE,
-)
-from testudos.plan import (
-    CommandValidationError as CommandValidationError,
-)
-from testudos.plan import (
-    RunOptions as RunOptions,
-)
-from testudos.plan import (
-    RunPlan as RunPlan,
-)
-from testudos.plan import (
-    allowed_failures as allowed_failures,
-)
-from testudos.plan import (
-    build_setup_command as build_setup_command,
-)
-from testudos.plan import (
-    build_test_command as build_test_command,
-)
-from testudos.plan import (
-    junit_path as junit_path,
-)
-from testudos.plan import (
-    junit_suite_name as junit_suite_name,
-)
-from testudos.plan import (
-    locked_names as locked_names,
-)
-from testudos.plan import (
-    parse_duration as parse_duration,
-)
-from testudos.plan import (
-    redact_credentials as redact_credentials,
-)
-from testudos.plan import (
-    resolve_flag as resolve_flag,
-)
-from testudos.plan import (
-    resolve_timeout as resolve_timeout,
-)
-from testudos.plan import (
-    runs_pytest as runs_pytest,
-)
-from testudos.plan import (
-    validate_allow_failure as validate_allow_failure,
-)
-from testudos.plan import (
-    validate_dependency_name as validate_dependency_name,
-)
-from testudos.plan import (
-    validate_exclude_newer as validate_exclude_newer,
-)
-from testudos.plan import (
-    validate_find_links as validate_find_links,
-)
-from testudos.plan import (
-    validate_index_strategy as validate_index_strategy,
-)
-from testudos.plan import (
-    validate_index_url as validate_index_url,
-)
-from testudos.plan import (
-    validate_test_command as validate_test_command,
-)
-from testudos.plan import (
-    validate_test_dependencies as validate_test_dependencies,
-)
-from testudos.plan import (
-    validate_test_dependency as validate_test_dependency,
-)
-from testudos.plan import (
-    validate_version as validate_version,
-)
-from testudos.plan import without_uv_credentials
-from testudos.process import (
-    CAPTURE_HEAD_BYTES as CAPTURE_HEAD_BYTES,
-)
-from testudos.process import (
-    CAPTURE_TAIL_BYTES as CAPTURE_TAIL_BYTES,
-)
-from testudos.process import (
-    ELISION_PREFIX as ELISION_PREFIX,
-)
-from testudos.process import (
-    CappedBuffer as CappedBuffer,
-)
-from testudos.process import (
-    _Outcome as _Outcome,
-)
-from testudos.process import (
-    _run_process_async as _run_process_async,
-)
+from testudos.cpus import XDIST_WORKERS_ENV, xdist_workers
+from testudos.plan import RunPlan, junit_path, without_uv_credentials
+from testudos.process import ELISION_PREFIX, _Outcome, _run_process_async
+from testudos.python_version import InvalidPythonVersionError, PythonVersion
 from testudos.tools import tool_available
 
 # Called with (version, status, result); result is None until the run finishes.
@@ -245,6 +120,43 @@ class TestStatus(Enum):
     SKIPPED = "skipped"
 
 
+class Headline(NamedTuple):
+    """What became of a finished version, in a few words.
+
+    The results table, the step summary, the line-per-event progress, the
+    sequential progress and the live tables each case and colour it their own
+    way, but all read it from :attr:`TestResult.headline`, so no two of them
+    can tell the same result differently.
+
+    Attributes:
+        what: ``passed``, ``failed``, ``setup failed``, ``not started``,
+            ``skipped`` or ``interrupted``
+        why: What qualifies it -- ``uv too old for this Python``, ``deadline
+            passed``, ``stopped at the deadline``, ``timed out``,
+            ``fail-fast`` -- or None, where a place may add its own detail,
+            such as an ordinary failure's exit code
+        allowed: A failure the run allows (``allow-failure``)
+    """
+
+    what: str
+    why: str | None = None
+    allowed: bool = False
+
+    @property
+    def verdict(self) -> str:
+        """``what``, and ``allowed`` after it when it is: "failed, allowed"."""
+        return f"{self.what}, allowed" if self.allowed else self.what
+
+    def details(self, *extra: str | None) -> str:
+        """``why`` and ``extra``, those that are set, as one bracketed aside.
+
+        Empty when there are none, else with a leading space: " (timed out,
+        30.0s)".
+        """
+        given = [detail for detail in (self.why, *extra) if detail]
+        return f" ({', '.join(given)})" if given else ""
+
+
 @dataclass
 class TestResult:
     """Result of running tests for a single Python version.
@@ -256,9 +168,11 @@ class TestResult:
         output: Captured stdout from the test run (if captured)
         error: Captured stderr from the test run (if captured)
         duration: How long the test took in seconds (if measured)
-        skipped: True when fail-fast stopped the run before this version
-            was reached. Skipped versions are not successes, but they are
-            not failures either, and reports distinguish the two.
+        skipped: True when the version did not run to the end: fail-fast or
+            the run's deadline kept it from starting, or an interrupt stopped
+            it. Nothing was measured and no report written for it. One the
+            deadline kept from starting fails the run (``failed``); the
+            others are neither successes nor failures (``no_verdict``).
         python: The exact interpreter the tests ran on, e.g. "3.12.11", as
             the setup phase reported it (None without one)
         setup_duration: How long the setup phase took, in seconds -- not part
@@ -270,8 +184,9 @@ class TestResult:
         interrupted: True when Ctrl-C, SIGTERM or SIGHUP stopped the run
             before this version finished. Such a version is also ``skipped``:
             it reached no verdict, so counts treat it as one that did not run.
-        allowed_failure: True when the version failed but was allowed to
-            (``allow-failure``): reported, and kept out of the verdict
+        allowed_failure: True when the version would have failed the run but
+            is allowed to fail (``allow-failure``): reported, and kept out of
+            the verdict
         stray_processes: True when processes the suite started were still
             running after its tests finished, and testudos stopped them. The
             verdict is uv's exit code either way.
@@ -279,6 +194,19 @@ class TestResult:
             rebuilt from uv's cache offline -- no cache to keep, or a
             requirement uv cannot resolve offline -- so the tests ran online,
             with uv's credentials in their environment.
+        deadline_reached: True when the run's deadline passed before this
+            version finished. One it kept from starting is also ``skipped``;
+            one it stopped, in setup or its tests, failed, as a timeout does.
+            Either way it was not tested in the time the run had, so it fails
+            the run unless it is allowed to fail.
+        uv_outdated: True when setup failed because the uv in use has no
+            download for the Python asked for: uv embeds its list of
+            downloads, so a cycle released after it is out of its reach. Also
+            ``setup_failed``; but upgrading uv fixes it, not the project, so
+            a run whose only failures are these exits 3, not 1.
+        timed_out: True when the version's own limit stopped it -- the
+            timeout of its tests, or of its setup (also ``setup_failed``).
+            The run's deadline is ``deadline_reached`` instead.
     """
 
     # Not a test class, whatever pytest makes of the name. See TestStatus.
@@ -299,12 +227,46 @@ class TestResult:
     allowed_failure: bool = False
     stray_processes: bool = False
     ran_online: bool = False
+    deadline_reached: bool = False
+    uv_outdated: bool = False
+    timed_out: bool = False
+
+    @property
+    def headline(self) -> Headline:
+        """How this version reads wherever a finished version is shown."""
+        if self.interrupted:
+            return Headline("interrupted")
+        if self.no_verdict:
+            return Headline("skipped", "fail-fast")
+        if self.success:
+            return Headline("passed")
+        allowed = self.allowed_failure
+        if self.skipped:
+            return Headline("not started", "deadline passed", allowed)
+        if self.deadline_reached:
+            why: str | None = "stopped at the deadline"
+        elif self.uv_outdated:
+            why = "uv too old for this Python"
+        elif self.timed_out:
+            why = "timed out"
+        else:
+            why = None
+        return Headline("setup failed" if self.setup_failed else "failed", why, allowed)
+
+    @property
+    def no_verdict(self) -> bool:
+        """Whether fail-fast kept this version from starting or an interrupt
+        stopped it: neither a success nor a failure, it is counted as skipped.
+        A version the deadline kept from starting is not one of these: it was
+        due to run in the time the run had, and did not."""
+        return self.skipped and not self.deadline_reached
 
     @property
     def failed(self) -> bool:
-        """Whether this version fails the run: it did not pass, was not
-        skipped, and was not allowed to fail. Every verdict reads this."""
-        return not self.success and not self.skipped and not self.allowed_failure
+        """Whether this version fails the run: it did not pass, it is not one
+        with ``no_verdict``, and it was not allowed to fail. Every verdict and
+        count reads this."""
+        return not self.success and not self.no_verdict and not self.allowed_failure
 
     @property
     def output_truncated(self) -> bool:
@@ -347,17 +309,23 @@ def check_uv_available() -> bool:
     return tool_available("uv")
 
 
-# The oldest uv whose `uv run` takes every flag testudos passes: `--group`
-# arrived in 0.4.27, the newest of them.
-MIN_UV_VERSION = Version("0.4.27")
+# The oldest uv whose `uv run` takes every flag testudos passes without
+# invalidating `--locked`: before 0.13.0, `--exclude-newer-package` (which
+# every coverage run passes) made uv judge any uv.lock out of date. 0.13.0 is
+# also the first uv that can download CPython 3.15.0. install-check.yml runs
+# the smoke project at this version; a test keeps the two equal.
+MIN_UV_VERSION = Version("0.13.0")
 
 
 def uv_version_problem() -> tuple[str, bool] | None:
     """Why the uv on PATH will not do, if it will not.
 
-    An older uv rejects flags testudos passes, so every version would fail
-    its setup with a usage error -- reported as the project's failure rather
-    than as the upgrade it needs.
+    Below :data:`MIN_UV_VERSION`, uv mishandles ``--exclude-newer-package``,
+    which every command installing coverage passes -- rejecting it, or
+    calling any ``uv.lock`` out of date under ``--locked`` -- and cannot
+    download CPython 3.15. Versions would fail their setup, and the host its
+    coverage combine and report, as if the project were at fault rather
+    than uv.
 
     Returns:
         None when uv is new enough; otherwise the message, and whether it is
@@ -388,18 +356,10 @@ def uv_version_problem() -> tuple[str, bool] | None:
 
 
 def _allowing(plan: RunPlan, version: str, result: TestResult) -> TestResult:
-    """Mark a failure the plan allows."""
-    if not result.success and not result.skipped and version in plan.allow_failure:
+    """Mark a failure the plan allows, a version the deadline kept from starting included."""
+    if result.failed and version in plan.allow_failure:
         result.allowed_failure = True
     return result
-
-
-def _installed_roots(plan: RunPlan) -> list[str] | None:
-    """The source roots reports map back to, when the installed package is tested."""
-    if plan.editable:
-        return None
-    sources = plan.coverage_source or detect_coverage_source(plan.working_dir)
-    return installed_sources(plan.working_dir, sources)[1]
 
 
 async def prepare_coverage_run_async(plan: RunPlan) -> None:
@@ -414,9 +374,9 @@ async def prepare_coverage_run_async(plan: RunPlan) -> None:
         limit, _ = _capped(RCFILE_TIMEOUT, plan)
         await write_run_config_async(
             plan.working_dir,
-            _installed_roots(plan),
+            plan.coverage_source,
+            installed=not plan.editable,
             timeout=limit or RCFILE_TIMEOUT,
-            uv_options=plan.host_uv_options,
         )
 
 
@@ -438,16 +398,20 @@ def _past_deadline(plan: RunPlan) -> bool:
     return plan.deadline_at is not None and time.monotonic() >= plan.deadline_at
 
 
-DEADLINE_SKIP_MESSAGE = "Skipped: the run's deadline passed before this version started"
+DEADLINE_SKIP_MESSAGE = "Not started: the run's deadline passed before this version started"
 
 
 def deadline_skipped(version: str) -> TestResult:
-    """The result recorded for a version the run's deadline kept from starting."""
+    """The result recorded for a version the run's deadline kept from starting.
+
+    It fails the run, so the executors pass it through :func:`_allowing`.
+    """
     return TestResult(
         version=version,
         success=False,
         return_code=SKIPPED_RETURN_CODE,
         skipped=True,
+        deadline_reached=True,
         error=DEADLINE_SKIP_MESSAGE,
     )
 
@@ -506,6 +470,8 @@ def _test_result(
             duration=outcome.duration,
             python=python,
             setup_duration=setup_duration,
+            deadline_reached=deadline,
+            timed_out=not deadline,
         )
     return TestResult(
         version=version,
@@ -520,16 +486,165 @@ def _test_result(
     )
 
 
+# What uv prints when it found no interpreter for the request and was allowed
+# to download one, but has no download for it. With downloads disabled,
+# --offline or only-system interpreters it prints no such hint, and a newer uv
+# would not help those. uv prints it as well for a Python older than its
+# downloads (3.7) or one that does not exist (3.12.99), so the hint alone
+# decides nothing: see _no_download_reason().
+_NO_DOWNLOAD_HINT = "uv embeds available Python downloads and may require an update"
+
+# The interpreters uv finds and the downloads it embeds, the newest release of
+# each cycle; uv 0.13.0 has the JSON output. It honours the same settings and
+# environment the setup ran under: no downloads are listed when they are off.
+_PYTHON_LIST_COMMAND = ["uv", "python", "list", "--output-format", "json"]
+
+
+class _Listed(NamedTuple):
+    """One interpreter ``uv python list`` printed."""
+
+    # The cycle, build and implementation, as a request names them.
+    python: PythonVersion
+    # The release, as uv printed it: "3.15.0".
+    release: str
+    installed: bool
+
+    def __str__(self) -> str:
+        """The release in testudos' notation: ``3.15.0``, ``3.15.0t``, ``pypy3.11.13``."""
+        prefix = "pypy" if self.python.implementation == "pypy" else ""
+        return f"{prefix}{self.release}{'t' if self.python.freethreaded else ''}"
+
+
+def _listed_pythons(printed: str | None) -> list[_Listed]:
+    """What ``uv python list --output-format json`` printed, as far as it can be read.
+
+    Implementations a request cannot name (GraalPy) and builds other than the
+    default and the free-threaded one (debug) are left out; so is anything
+    that does not read, and output that is not the JSON expected is nothing.
+    """
+    try:
+        entries = json.loads(printed or "")
+    except ValueError:
+        return []
+    listed: list[_Listed] = []
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict) or entry.get("variant") not in ("default", "freethreaded"):
+            continue
+        release = str(entry.get("version"))
+        try:
+            python = dataclasses.replace(
+                PythonVersion.parse(release),
+                freethreaded=entry["variant"] == "freethreaded",
+                implementation=str(entry.get("implementation")),
+            )
+        except InvalidPythonVersionError:
+            continue
+        listed.append(_Listed(python, release, entry.get("path") is not None))
+    return listed
+
+
+async def _read_python_list(plan: RunPlan) -> list[_Listed]:
+    """Run ``uv python list``; nothing when it fails or prints something else."""
+    limit, _ = _capped(tools.TOOL_CHECK_TIMEOUT, plan)
+    outcome = await _run_process_async(
+        _PYTHON_LIST_COMMAND, plan.working_dir, limit, deadline=plan.deadline_at
+    )
+    return _listed_pythons(outcome.stdout) if outcome.returncode == 0 else []
+
+
+# The listing, read once per process, by the first setup failure that needs it.
+_python_list: asyncio.Task[list[_Listed]] | None = None
+
+
+async def _known_pythons(plan: RunPlan) -> list[_Listed]:
+    """What ``uv python list`` says, read once per process and only when asked.
+
+    Read in the directory of the version that first asks, so a project's own
+    uv settings apply. Versions that ask while it is being read wait for the
+    same read, and one an interrupt cancelled is read again.
+    """
+    global _python_list
+    listing = _python_list
+    if (
+        listing is None
+        or listing.cancelled()
+        or (not listing.done() and listing.get_loop() is not asyncio.get_running_loop())
+    ):
+        listing = _python_list = asyncio.ensure_future(_read_python_list(plan))
+    if listing.done():
+        return listing.result()
+    return await asyncio.shield(listing)
+
+
+def _newest_download(version: str, listed: list[_Listed]) -> _Listed | None:
+    """The newest download of ``version``'s kind, if ``version`` is past all of them.
+
+    That is: this uv downloads that implementation and build, ``version`` is
+    a later cycle or pre-release than every one of them, and no installed
+    interpreter is of it. A patch release counts as its cycle: 3.12.99 is of
+    a cycle this uv has, and whether that patch exists, or a later uv has it,
+    cannot be told without the network, so it stays an ordinary failure.
+    """
+    try:
+        requested = PythonVersion.parse(version)
+    except InvalidPythonVersionError:
+        return None
+    kind = [
+        listing
+        for listing in listed
+        if listing.python.implementation == requested.implementation
+        and listing.python.freethreaded == requested.freethreaded
+    ]
+    downloads = [listing for listing in kind if not listing.installed]
+    if not downloads or any(listing.installed and listing.python == requested for listing in kind):
+        return None
+    newest = max(downloads, key=lambda listing: listing.python)
+    return newest if newest.python < requested else None
+
+
+async def _no_download_reason(plan: RunPlan, version: str, setup: _Outcome) -> str | None:
+    """Why setup failed, when it is that this uv is too old for the Python asked for.
+
+    It is when uv said it has no download for the request (the hint), and
+    its own list of Pythons agrees that the request is newer than any it can
+    download: upgrading uv is then what fixes it. None otherwise, and for a
+    hint uv rewords, which leaves an ordinary setup failure.
+    """
+    if setup.missing or setup.timed_out or setup.returncode == 0:
+        return None
+    if _NO_DOWNLOAD_HINT not in " ".join((setup.stderr or "").split()):
+        return None
+    newest = _newest_download(version, await _known_pythons(plan))
+    if newest is None:
+        return None
+    # Cached for the pre-flight check, but not for a library caller's first run.
+    uv = await asyncio.to_thread(tools.uv_version)
+    return (
+        f"Setup failed: uv {uv or '(version unknown)'} has no download for Python {version}; "
+        f"the newest it can download is {newest}. uv embeds the list of Pythons it can "
+        "install, so one released after it needs a newer uv: upgrade uv (`uv self update`, "
+        "or move the version you pin); no test ran"
+    )
+
+
 def _setup_failure(
-    version: str, setup: _Outcome, timeout: float | None, *, deadline: bool = False
+    version: str,
+    setup: _Outcome,
+    timeout: float | None,
+    *,
+    deadline: bool = False,
+    no_download: str | None = None,
 ) -> TestResult | None:
     """The result for a version whose setup failed, or None if it worked.
 
     A setup failure is uv failing to provide the interpreter or install the
     environment -- an unreachable index, a version uv cannot download, a
     dependency that will not resolve -- before any test ran. It is reported
-    as that, not as a test failure, and with what uv printed.
+    as that, not as a test failure, and with what uv printed. ``no_download``
+    is :func:`_no_download_reason`'s: such a setup is marked ``uv_outdated``,
+    with the upgrade it needs.
     """
+    outdated = False
     if setup.missing:
         reason = UV_MISSING_MESSAGE
     elif setup.timed_out and deadline:
@@ -539,6 +654,8 @@ def _setup_failure(
             f"Setup timed out after {format_seconds(timeout or 0)} seconds, downloading "
             f"Python {version} or installing the environment; no test ran"
         )
+    elif no_download is not None:
+        outdated, reason = True, no_download
     elif setup.returncode != 0:
         reason = (
             f"Setup failed: uv could not provide Python {version} or install the "
@@ -554,6 +671,9 @@ def _setup_failure(
         error=f"{reason}\n{setup.stderr}" if setup.stderr else reason,
         setup_duration=setup.duration,
         setup_failed=True,
+        deadline_reached=setup.timed_out and deadline,
+        timed_out=setup.timed_out and not deadline,
+        uv_outdated=outdated,
     )
 
 
@@ -570,6 +690,10 @@ async def run_single_test_async(
 ) -> TestResult:
     """Run tests for a single Python version: setup, then the tests.
 
+    The version starts whatever the time: the executors decide whether the
+    run's deadline keeps it from starting, before they announce it. Past the
+    deadline, each phase is stopped as it starts.
+
     Args:
         plan: The execution plan
         version: Python version to test (e.g., "3.11")
@@ -583,8 +707,6 @@ async def run_single_test_async(
     Returns:
         TestResult with the outcome
     """
-    if _past_deadline(plan):
-        return deadline_skipped(version)
     if plan.coverage:
         await prepare_coverage_run_async(plan)
     if plan.junit_dir is not None:
@@ -602,7 +724,13 @@ async def run_single_test_async(
         setup = await _run_process_async(
             plan.setup_command_for(version), plan.working_dir, limit, deadline=plan.deadline_at
         )
-        failed = _setup_failure(version, setup, limit, deadline=by_deadline)
+        failed = _setup_failure(
+            version,
+            setup,
+            limit,
+            deadline=by_deadline,
+            no_download=await _no_download_reason(plan, version, setup),
+        )
         if failed is not None:
             return _allowing(plan, version, failed)
         limit, _ = _capped(plan.setup_timeout, plan)
@@ -652,9 +780,9 @@ async def _prepare_coverage_async(plan: RunPlan) -> None:
     limit, _ = _capped(RCFILE_TIMEOUT, plan)
     await write_run_config_async(
         plan.working_dir,
-        _installed_roots(plan),
+        plan.coverage_source,
+        installed=not plan.editable,
         timeout=limit or RCFILE_TIMEOUT,
-        uv_options=plan.host_uv_options,
     )
 
 
@@ -663,9 +791,15 @@ def executed_versions(results: dict[str, TestResult]) -> list[str]:
 
     Fail-fast records the versions it skipped rather than dropping them, so
     the results dict is not the same thing as the list of versions that ran.
-    Coverage reporting needs the latter: a skipped version measured nothing.
+    Coverage reporting needs the latter: a skipped version measured nothing,
+    and nor did one whose uv was too old to set it up (``uv_outdated``),
+    which uv refused before it looked at the project.
     """
-    return [version for version, result in results.items() if not result.skipped]
+    return [
+        version
+        for version, result in results.items()
+        if not result.skipped and not result.uv_outdated
+    ]
 
 
 def _notify(
@@ -680,8 +814,12 @@ def _notify(
 
 
 def _completion_status(result: TestResult) -> TestStatus:
-    """Map a finished result to its terminal status."""
-    if result.skipped:
+    """Map a finished result to its terminal status.
+
+    A version the deadline kept from starting is FAILED, as one it stopped
+    is: only a version with no verdict is SKIPPED.
+    """
+    if result.no_verdict:
         return TestStatus.SKIPPED
     return TestStatus.PASSED if result.success else TestStatus.FAILED
 
@@ -746,6 +884,13 @@ async def run_tests_sequential_async(
 
     for index, version in enumerate(plan.versions):
         async with limiter:
+            # Checked once a slot is free, before the version is announced:
+            # the deadline can pass while another package holds the slot.
+            if _past_deadline(plan):
+                _record_skipped(
+                    plan, plan.versions[index:], results, on_status_change, deadline=True
+                )
+                break
             _notify(on_status_change, version, TestStatus.RUNNING)
             result = await run_single_test_async(
                 plan, version, slots=slots, capture_output=capture_output
@@ -754,13 +899,12 @@ async def run_tests_sequential_async(
 
         _notify(on_status_change, version, _completion_status(result), result)
 
-        if _past_deadline(plan):
-            _record_skipped(
-                plan.versions[index + 1 :], results, on_status_change, DEADLINE_SKIP_MESSAGE
-            )
-            break
-        if plan.fail_fast and result.failed:
-            _record_skipped(plan.versions[index + 1 :], results, on_status_change)
+        # Once the deadline has passed it is why the rest do not start, even
+        # after a failure: the next turn of the loop records them. A uv too old
+        # for one version says nothing about the project, so it does not stop
+        # the versions after it from saying something.
+        if plan.fail_fast and result.failed and not result.uv_outdated and not _past_deadline(plan):
+            _record_skipped(plan, plan.versions[index + 1 :], results, on_status_change)
             break
 
     return results
@@ -815,18 +959,22 @@ async def run_tests_parallel_async(
 
     async def run_with_semaphore(version: str) -> tuple[str, TestResult]:
         async with semaphore, limiter:
-            _notify(on_status_change, version, TestStatus.RUNNING)
-
-            try:
-                result = await run_single_test_async(plan, version, slots=slots)
-            except Exception as e:
-                # Handle unexpected errors
-                result = TestResult(
-                    version=version,
-                    success=False,
-                    return_code=-1,
-                    error=str(e),
-                )
+            # Checked once a slot is free, before the version is announced:
+            # the deadline can pass while the version waits for one.
+            if _past_deadline(plan):
+                result = _allowing(plan, version, deadline_skipped(version))
+            else:
+                _notify(on_status_change, version, TestStatus.RUNNING)
+                try:
+                    result = await run_single_test_async(plan, version, slots=slots)
+                except Exception as e:
+                    # Handle unexpected errors
+                    result = TestResult(
+                        version=version,
+                        success=False,
+                        return_code=-1,
+                        error=str(e),
+                    )
 
             _notify(on_status_change, version, _completion_status(result), result)
 
@@ -856,23 +1004,29 @@ def interrupted_result(version: str) -> TestResult:
 
 
 def _record_skipped(
+    plan: RunPlan,
     versions: list[str],
     results: dict[str, TestResult],
     on_status_change: StatusCallback | None,
-    reason: str = "Skipped: an earlier Python version failed and fail-fast is enabled",
+    *,
+    deadline: bool = False,
 ) -> None:
-    """Record versions that fail-fast prevented from running.
+    """Record versions that fail-fast, or the run's deadline, kept from running.
 
     Skipped versions stay in the results so reports and JSON output can say
     "3 requested, 1 failed, 2 skipped" instead of quietly losing them.
     """
     for version in versions:
-        result = TestResult(
-            version=version,
-            success=False,
-            return_code=SKIPPED_RETURN_CODE,
-            skipped=True,
-            error=reason,
+        result = (
+            _allowing(plan, version, deadline_skipped(version))
+            if deadline
+            else TestResult(
+                version=version,
+                success=False,
+                return_code=SKIPPED_RETURN_CODE,
+                skipped=True,
+                error="Skipped: an earlier Python version failed and fail-fast is enabled",
+            )
         )
         results[version] = result
-        _notify(on_status_change, version, TestStatus.SKIPPED, result)
+        _notify(on_status_change, version, _completion_status(result), result)

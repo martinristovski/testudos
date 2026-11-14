@@ -240,6 +240,35 @@ class TestMultiPackageProgressDisplay:
         assert "2/2" in output
         assert "1 skipped" in output
 
+    def test_a_version_the_deadline_kept_from_starting_is_not_all_passed(
+        self, sample_packages: list[PackageSpec], tmp_path: Path
+    ) -> None:
+        """It fails the run, so the package's row says it failed, as the
+        executor reports it."""
+        import time
+        from unittest.mock import patch
+
+        from testudos.executor import run_tests_sequential
+        from testudos.plan import RunPlan
+
+        display = MultiPackageProgressDisplay(sample_packages[:1])
+        display.register_versions("pkg1", ["3.11", "3.12"])
+        plan = RunPlan(
+            versions=["3.11", "3.12"], working_dir=tmp_path, deadline_at=time.monotonic() + 3600
+        )
+
+        async def first_runs_past_it(_plan, version, **_kwargs):
+            plan.deadline_at = time.monotonic() - 1
+            return TestResult(version=version, success=True, return_code=0)
+
+        with patch("testudos.executor.run_single_test_async", side_effect=first_runs_past_it):
+            run_tests_sequential(plan, lambda v, status, r: display.update("pkg1", v, status, r))
+
+        output = self._rendered(display)
+        assert "2/2" in output
+        assert "1 failed" in output
+        assert "passed" not in output
+
     def test_render_running_shows_count(self, sample_packages: list[PackageSpec]) -> None:
         """Test rendering shows running count."""
         display = MultiPackageProgressDisplay(sample_packages[:1])
@@ -435,6 +464,29 @@ class TestSkippedVersionsReachTheWorkspaceOutput:
         output = self._render(self._fail_fast_result(tmp_path))
 
         assert "0/4 version tests passed, 3 skipped" in output
+
+    def test_a_version_the_deadline_kept_from_starting_is_a_failure(self, tmp_path: Path) -> None:
+        """Counted where the exit code puts it: failed, not skipped."""
+        from testudos.executor import deadline_skipped
+
+        pkg = PackageSpec(path=tmp_path / "pkg", name="pkg")
+        result = WorkspaceResult(
+            package_results={
+                "pkg": PackageResult(
+                    package=pkg,
+                    results={
+                        "3.11": TestResult(version="3.11", success=True, return_code=0),
+                        "3.12": deadline_skipped("3.12"),
+                    },
+                )
+            }
+        )
+
+        output = self._render(result)
+        row = next(line for line in output.splitlines() if line.startswith("│ pkg"))
+        assert [cell.strip() for cell in row.split("│")[2:6]] == ["2", "1", "1", "0"]
+        assert "FAILED" in row
+        assert "skipped" not in output
 
     def test_nothing_skipped_says_nothing(self, tmp_path: Path) -> None:
         pkg = PackageSpec(path=tmp_path / "pkg", name="pkg")

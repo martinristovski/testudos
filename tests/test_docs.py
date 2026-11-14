@@ -1,11 +1,14 @@
-"""The Markdown documentation renders, and its CI examples fail when they should."""
+"""The Markdown documentation renders, its CI examples fail when they should, and
+the code it names by module exists there."""
 
 import re
 from pathlib import Path
 
 import pytest
+from conftest import defined_names
 
 ROOT = Path(__file__).resolve().parent.parent
+SRC = ROOT / "src" / "testudos"
 DOCUMENTS = [ROOT / "README.md", ROOT / "CHANGELOG.md", *sorted((ROOT / "docs").glob("*.md"))]
 
 # A fence opens with an optional info string (one word: the language) and
@@ -38,3 +41,31 @@ def test_no_example_hides_a_failing_command_in_echo():
     for document in (ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))):
         for number, line in enumerate(document.read_text().splitlines(), start=1):
             assert not re.search(r"\b(?:echo|printf)\b.*\$\(", line), f"{document.name}:{number}"
+
+
+# A whole span of `module.name` or `module.name()`. More parts (`github.event.before`)
+# are something else, and `cli.py` is a file.
+MODULE_REFERENCE = re.compile(r"`([a-z_]+)\.([A-Za-z_]\w*)(?:\(\))?`")
+
+
+@pytest.mark.parametrize(
+    "document", [ROOT / "CLAUDE.md", ROOT / "docs" / "ARCHITECTURE.md"], ids=lambda p: p.name
+)
+def test_every_module_reference_names_what_the_module_defines(document):
+    """A module-qualified name is where a reader goes to look, so it must be there.
+
+    The decision log is left out: each decision records the names of its day.
+    """
+    text = document.read_text()
+    log = text.find("\n## Decision log\n")
+    if log != -1:
+        text = text[:log] + text[text.index("\n## ", log + 1) :]
+    modules = {p.stem for p in SRC.glob("*.py")}
+
+    stale = [
+        f"{module}.{name}"
+        for module, name in MODULE_REFERENCE.findall(text)
+        if module in modules and name != "py" and name not in defined_names(module)
+    ]
+
+    assert stale == []

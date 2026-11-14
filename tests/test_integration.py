@@ -8,7 +8,7 @@ import subprocess
 import pytest
 from conftest import endoflife_release, endoflife_response
 
-from testudos.runner import RunPlan
+from testudos.plan import RunPlan
 
 
 @pytest.fixture

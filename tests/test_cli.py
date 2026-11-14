@@ -16,7 +16,9 @@ from testudos.cli import app
 from testudos.config import TestudosConfig
 from testudos.coverage import CoverageResult, CoverageSummary
 from testudos.executor import TestResult, TestStatus
-from testudos.runner import RunPlan, TestRunner
+from testudos.output import SCHEMA_VERSION
+from testudos.plan import RunPlan
+from testudos.runner import TestRunner
 from testudos.versions import (
     FetchError,
     SupportedVersion,
@@ -833,7 +835,7 @@ python-versions = ["3.11"]
             patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch(
-                "testudos.multi_cli.handle_coverage_reporting",
+                "testudos.coverage_cli.handle_coverage_reporting_async",
                 return_value=CoverageResult(
                     success=True,
                     summary=CoverageSummary(
@@ -1257,10 +1259,9 @@ python-versions = ["3.11"]
 class TestOfflineAndPrereleaseCanBeRefused:
     """A configured `true` has to be refusable from the CLI.
 
-    Regression: these two merged with `or` while `parallel`, `coverage` and
-    `no_index` went through the tri-state `resolve_flag()`, so a project
-    with `offline = true` in `[tool.testudos]` had no value the CLI could
-    pass that meant "no" -- there was no `--no-offline` at all.
+    They go through the tri-state `resolve_flag()`, like `parallel` and
+    `coverage`, so a project with `offline = true` in `[tool.testudos]` can
+    still be run with `--no-offline`.
     """
 
     @staticmethod
@@ -1450,10 +1451,9 @@ class TestOfflineIsAnnouncedWhereverItComesFrom:
 class TestConfigEnabledFlagsCanBeTurnedOff:
     """A configured true has to be refusable from the CLI.
 
-    These three merged with ``or``, so once ``[tool.testudos]`` said true no
-    invocation could say false — the decision log's own rule (an absence and
-    a refusal are different pieces of intent) applied to ``--timeout`` but
-    not to these.
+    The decision log's rule -- an absence and a refusal are different pieces
+    of intent -- applies to these as it does to ``--timeout``: once
+    ``[tool.testudos]`` says true, an invocation can still say false.
     """
 
     @staticmethod
@@ -1468,7 +1468,6 @@ version = "0.1.0"
 python-versions = ["3.11"]
 parallel = true
 coverage = true
-no-index = true
 """
         )
         package = tmp_path / "probe"
@@ -1487,16 +1486,12 @@ no-index = true
         out = self._dry_run(tmp_path)
         assert "parallel" in out
         assert "enabled" in out
-        assert "--no-index" in out
 
     def test_no_parallel_turns_off_a_configured_parallel(self, tmp_path):
         assert "sequential" in self._dry_run(tmp_path, "--no-parallel")
 
     def test_no_coverage_turns_off_a_configured_coverage(self, tmp_path):
         assert "disabled" in self._dry_run(tmp_path, "--no-coverage")
-
-    def test_use_index_turns_off_a_configured_no_index(self, tmp_path):
-        assert "--no-index" not in self._dry_run(tmp_path, "--use-index")
 
     def test_options_carry_intent_rather_than_a_merged_value(self, temp_project, mock_runner):
         """cli.py must not pre-merge; the plan builder is the one merge point."""
@@ -1508,10 +1503,9 @@ no-index = true
 
         options = mock_runner.plan.call_args.args[0]
         assert options.parallel is None
-        assert options.no_index is None
         # Coverage is the exception: the CLI has to know whether coverage is
-        # on before the plan exists (to check the tool is installed and to
-        # resolve the source dirs), so resolve_coverage_settings() is its
+        # on before the plan exists (to check the tool is installed and that
+        # the source it is given exists), so resolve_coverage_settings() is its
         # merge point and RunOptions carries the answer it produced.
         assert options.coverage is False
 
@@ -1527,7 +1521,6 @@ no-index = true
                     str(temp_project),
                     "--no-parallel",
                     "--no-coverage",
-                    "--use-index",
                     "--dry-run",
                 ],
             )
@@ -1535,7 +1528,6 @@ no-index = true
         options = mock_runner.plan.call_args.args[0]
         assert options.parallel is False
         assert options.coverage is False
-        assert options.no_index is False
 
     def test_a_configured_coverage_reaches_the_options_when_not_refused(
         self, temp_project, mock_runner
@@ -1654,7 +1646,7 @@ class TestCoverageReportedAfterFailures:
             patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch(
-                "testudos.multi_cli.handle_coverage_reporting",
+                "testudos.coverage_cli.handle_coverage_reporting_async",
                 return_value=CoverageResult(success=True),
             ) as mock_report,
         ):
@@ -1674,7 +1666,7 @@ class TestCoverageReportedAfterFailures:
             patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch(
-                "testudos.multi_cli.handle_coverage_reporting",
+                "testudos.coverage_cli.handle_coverage_reporting_async",
                 return_value=CoverageResult(success=False, error="coverage below threshold"),
             ) as mock_report,
         ):
@@ -1700,7 +1692,7 @@ class TestCoverageReportedAfterFailures:
             patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch(
-                "testudos.multi_cli.handle_coverage_reporting",
+                "testudos.coverage_cli.handle_coverage_reporting_async",
                 return_value=CoverageResult(success=True),
             ) as mock_report,
         ):
@@ -1711,7 +1703,7 @@ class TestCoverageReportedAfterFailures:
     async def test_report_names_the_versions_it_covers(self, tmp_path):
         """Versions that produced no data are named rather than glossed over."""
         from testudos.coverage import ensure_coverage_dir, get_coverage_data_path
-        from testudos.coverage_cli import handle_coverage_reporting_async
+        from testudos.coverage_cli import Output, handle_coverage_reporting_async
 
         ensure_coverage_dir(tmp_path)
         get_coverage_data_path(tmp_path, "3.11").touch()
@@ -1721,9 +1713,11 @@ class TestCoverageReportedAfterFailures:
         ) as mock_gen:
             mock_gen.return_value = CoverageResult(success=True)
             with patch("testudos.coverage_cli.print_warning") as mock_warning:
+                output = Output()
                 result = await handle_coverage_reporting_async(
-                    tmp_path, ["3.11", "3.12"], ["term"], None, combine=True
+                    tmp_path, ["3.11", "3.12"], ["term"], None, combine=True, output=output
                 )
+                output.go_live()
 
         assert result.success
         message = mock_warning.call_args.args[0]
@@ -1789,7 +1783,7 @@ python-versions = ["3.11"]
                 return_value=self._workspace_result([pkg_a, pkg_b]),
             ),
             patch(
-                "testudos.multi_cli.handle_coverage_reporting",
+                "testudos.coverage_cli.handle_coverage_reporting_async",
                 return_value=CoverageResult(success=True),
             ) as mock_report,
         ):
@@ -1834,7 +1828,7 @@ python-versions = ["3.11"]
                 return_value=workspace_result,
             ),
             patch(
-                "testudos.multi_cli.handle_coverage_reporting",
+                "testudos.coverage_cli.handle_coverage_reporting_async",
                 return_value=CoverageResult(success=True),
             ) as mock_report,
         ):
@@ -1856,7 +1850,7 @@ python-versions = ["3.11"]
                 return_value=self._workspace_result([pkg_a, pkg_b]),
             ),
             patch(
-                "testudos.multi_cli.handle_coverage_reporting",
+                "testudos.coverage_cli.handle_coverage_reporting_async",
                 return_value=CoverageResult(success=True),
             ) as mock_report,
         ):
@@ -1892,7 +1886,7 @@ python-versions = ["3.11"]
                 return_value=self._workspace_result([pkg_a, pkg_b]),
             ),
             patch(
-                "testudos.multi_cli.handle_coverage_reporting",
+                "testudos.coverage_cli.handle_coverage_reporting_async",
                 return_value=CoverageResult(success=True),
             ) as mock_report,
         ):
@@ -2316,7 +2310,7 @@ class TestVersionsTableSeparatesCompatibleFromTested:
 
 
 class TestDependencyFlagsReachThePlan:
-    """--group, --extra, --locked, --frozen and --exclude-newer (#209-#211)."""
+    """--group, --extra, --locked and --frozen (#209-#211)."""
 
     @staticmethod
     def _project(tmp_path):
@@ -2343,15 +2337,13 @@ class TestDependencyFlagsReachThePlan:
                 "--extra",
                 "fast",
                 "--locked",
-                "--exclude-newer",
-                "2026-10-01",
             ],
         )
 
         assert result.exit_code == 0, result.stderr
         payload = json.loads(result.stdout)
         command = payload["commands"][0]
-        assert "--locked --group test --extra fast --exclude-newer 2026-10-01" in command
+        assert "--locked --group test --extra fast" in command
         assert payload["unpinned_dependencies"] == ["pytest", "pytest-asyncio>=1"]
 
     def test_text_dry_run_names_unpinned_dependencies(self, tmp_path):
@@ -2386,7 +2378,7 @@ class TestVersionsMachineFormats:
 
         assert result.exit_code == 0, result.stderr
         payload = json.loads(result.stdout)
-        assert payload["schema"] == 1
+        assert payload["schema"] == SCHEMA_VERSION
         assert payload["version_source"] in ("api", "cache")
         assert payload["versions"] and "3.11" not in payload["versions"]
         by_cycle = {entry["cycle"]: entry for entry in payload["supported"]}
@@ -2425,48 +2417,6 @@ class TestVersionsMachineFormats:
 
         assert result.exit_code == 3
         assert "strict-versions" in strip_ansi(result.stderr)
-
-
-class TestPythonPreference:
-    """--python-preference makes the tested patch release reproducible (#222)."""
-
-    def test_flag_reaches_the_command(self, tmp_path):
-        (tmp_path / "pyproject.toml").write_text(
-            '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.11"\n'
-        )
-
-        result = runner.invoke(
-            app,
-            [
-                "run",
-                str(tmp_path),
-                "-p",
-                "3.12",
-                "--python-preference",
-                "only-managed",
-                "--dry-run",
-                "--format",
-                "json",
-            ],
-        )
-
-        assert result.exit_code == 0, result.stderr
-        assert (
-            "--python=3.12 --python-preference only-managed"
-            in json.loads(result.stdout)["commands"][0]
-        )
-
-    def test_an_invalid_value_is_refused(self, tmp_path):
-        (tmp_path / "pyproject.toml").write_text(
-            '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.11"\n'
-        )
-
-        result = runner.invoke(
-            app, ["run", str(tmp_path), "-p", "3.12", "--python-preference", "any", "--dry-run"]
-        )
-
-        assert result.exit_code == 4
-        assert "python-preference" in strip_ansi(result.stderr)
 
 
 class TestOptionsFromTheEnvironment:
@@ -2508,6 +2458,101 @@ class TestOptionsFromTheEnvironment:
         result = runner.invoke(app, ["run", "--help"], env={"COLUMNS": "200"})
 
         assert "TESTUDOS_TIMEOUT" in strip_ansi(result.stdout)
+
+
+class TestRemovedUvSettings:
+    """The options that only passed through to uv are gone, and fail loudly.
+
+    Ignored, a removed index setting would send installs to PyPI, and a
+    removed exclude-newer would drop the cutoff, without a word.
+    """
+
+    @staticmethod
+    def _project(tmp_path):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.11"\n'
+        )
+        return tmp_path
+
+    @pytest.mark.parametrize(
+        ("variable", "replacement"),
+        [
+            ("TESTUDOS_DEFAULT_INDEX", "UV_DEFAULT_INDEX"),
+            ("TESTUDOS_INDEX", "UV_INDEX"),
+            ("TESTUDOS_EXCLUDE_NEWER", "UV_EXCLUDE_NEWER"),
+            ("TESTUDOS_PYTHON_PREFERENCE", "UV_PYTHON_PREFERENCE"),
+        ],
+    )
+    def test_a_removed_variable_is_a_usage_error(
+        self, tmp_path, monkeypatch, variable, replacement
+    ):
+        monkeypatch.setenv(variable, "https://pypi.internal.example/simple")
+
+        result = runner.invoke(app, ["run", str(self._project(tmp_path)), "--dry-run"])
+
+        assert result.exit_code == 4
+        message = " ".join(strip_ansi(result.stderr).split())
+        assert f"{variable} was removed" in message
+        assert replacement in message
+
+    def test_json_mode_gets_an_error_document(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("TESTUDOS_DEFAULT_INDEX", "https://pypi.internal.example/simple")
+
+        result = runner.invoke(
+            app, ["run", str(self._project(tmp_path)), "--dry-run", "--format", "json"]
+        )
+
+        assert result.exit_code == 4
+        payload = json.loads(result.stdout)
+        assert payload["success"] is False
+        assert "UV_DEFAULT_INDEX" in payload["error"]
+
+    def test_an_empty_variable_is_unset(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("TESTUDOS_DEFAULT_INDEX", "")
+
+        result = runner.invoke(app, ["run", str(self._project(tmp_path)), "--dry-run"])
+
+        assert result.exit_code == 0, result.stderr
+
+    @pytest.mark.parametrize(
+        "flag",
+        [
+            "--default-index=https://pypi.internal.example/simple",
+            "--index=https://pypi.internal.example/simple",
+            "--find-links=wheels",
+            "--no-index",
+            "--use-index",
+            "--index-strategy=first-index",
+            "--exclude-newer=2026-10-01",
+            "--python-preference=only-managed",
+        ],
+    )
+    def test_a_removed_flag_is_an_unknown_option(self, tmp_path, monkeypatch, capsys, flag):
+        """Exit 4, from the console script: click's own code for it is 2, "interrupted"."""
+        from testudos import cli_common
+        from testudos.cli import entrypoint
+
+        monkeypatch.setattr(cli_common, "_json_target", (False, None))
+        monkeypatch.setattr(
+            sys, "argv", ["testudos", "run", str(self._project(tmp_path)), "--dry-run", flag]
+        )
+        with pytest.raises(SystemExit) as exited:
+            entrypoint()
+
+        assert exited.value.code == 4
+        assert "No such option" in strip_ansi(capsys.readouterr().err)
+
+    def test_a_removed_key_is_a_usage_error(self, tmp_path):
+        project = self._project(tmp_path)
+        with open(project / "pyproject.toml", "a") as f:
+            f.write('[tool.testudos]\nexclude-newer = "2026-10-01"\n')
+
+        result = runner.invoke(app, ["run", str(project), "--dry-run"])
+
+        assert result.exit_code == 4
+        message = " ".join(strip_ansi(result.stderr).split())
+        assert "'exclude-newer' was removed" in message
+        assert "UV_EXCLUDE_NEWER" in message
 
 
 class TestExitCodes:
@@ -2559,6 +2604,138 @@ class TestExitCodes:
             result = runner.invoke(app, ["run", str(temp_project)])
 
         assert result.exit_code == 1
+
+    @pytest.mark.parametrize(
+        ("other", "code"),
+        [
+            (TestResult("3.11", success=True, return_code=0), 3),
+            (TestResult("3.11", success=False, return_code=1), 1),
+            (TestResult("3.11", success=False, return_code=2, setup_failed=True), 1),
+        ],
+        ids=["alone", "with-a-test-failure", "with-another-setup-failure"],
+    )
+    def test_a_uv_too_old_for_a_version_is_three_alone(
+        self, temp_project, mock_runner, other, code
+    ):
+        """The uv needs upgrading, not the project; a real failure is still the answer."""
+        outdated = TestResult(
+            "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+        )
+        mock_runner.run.return_value = {"3.11": other, "3.16": outdated}
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project)])
+
+        assert result.exit_code == code
+        assert "uv too old for this Python" in strip_ansi(result.stdout)
+
+    @pytest.mark.parametrize(
+        ("results", "reported"),
+        [({}, None), ({"3.11": TestResult("3.11", success=True, return_code=0)}, ["3.11"])],
+        ids=["alone", "beside-a-pass"],
+    )
+    def test_a_uv_too_old_for_a_version_owes_no_coverage(
+        self, temp_project, mock_runner, results, reported
+    ):
+        """It ran nothing, so a run with --coverage whose only version it is
+        has no data and still exits 3 rather than failing on the coverage."""
+        outdated = TestResult(
+            "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+        )
+        mock_runner.run.return_value = {**results, "3.16": outdated}
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+            patch(
+                "testudos.coverage_cli.handle_coverage_reporting_async",
+                AsyncMock(return_value=CoverageResult(success=True)),
+            ) as mock_report,
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--coverage"])
+
+        assert result.exit_code == 3
+        if reported is None:
+            mock_report.assert_not_called()
+        else:
+            assert mock_report.call_args.args[1] == reported
+
+    def test_versions_the_deadline_kept_from_starting_are_one(self, temp_project, mock_runner):
+        """Not every version was tested in the run's time, and a retry overruns too."""
+        from testudos.executor import deadline_skipped
+
+        mock_runner.run.return_value = {
+            "3.11": TestResult("3.11", success=True, return_code=0),
+            "3.12": deadline_skipped("3.12"),
+        }
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--deadline", "50m"])
+
+        assert result.exit_code == 1
+        assert "NOT STARTED (deadline passed)" in strip_ansi(result.stdout)
+
+    def test_an_allowed_version_the_deadline_kept_from_starting_is_zero(
+        self, temp_project, mock_runner
+    ):
+        """allow-failure: reported, and never fails the run -- whatever ended it."""
+        from testudos.executor import deadline_skipped
+
+        not_started = deadline_skipped("3.12")
+        not_started.allowed_failure = True
+        mock_runner.run.return_value = {
+            "3.11": TestResult("3.11", success=True, return_code=0),
+            "3.12": not_started,
+        }
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(
+                app, ["run", str(temp_project), "--deadline", "50m", "--allow-failure", "3.12"]
+            )
+
+        assert result.exit_code == 0
+        assert "NOT STARTED, ALLOWED (deadline passed)" in strip_ansi(result.stdout)
+
+    def test_a_fail_fast_skip_keeps_the_failures_code(self, temp_project, mock_runner):
+        mock_runner.run.return_value = {
+            "3.11": TestResult("3.11", success=False, return_code=1),
+            "3.12": TestResult("3.12", success=False, return_code=-2, skipped=True),
+        }
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--fail-fast"])
+
+        assert result.exit_code == 1
+
+    def test_an_interrupt_after_a_deadline_skip_is_two(self, temp_project, mock_runner):
+        from testudos.executor import deadline_skipped
+
+        def skip_one_then_interrupt(_options, on_status_change=None):
+            if on_status_change is not None:
+                on_status_change("3.11", TestStatus.FAILED, deadline_skipped("3.11"))
+            raise KeyboardInterrupt
+
+        mock_runner.run.side_effect = skip_one_then_interrupt
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project), "--deadline", "50m"])
+
+        assert result.exit_code == 2
 
     def test_a_test_failure_wins_over_a_setup_failure(self, temp_project, mock_runner):
         mock_runner.run.return_value = {
@@ -3229,7 +3406,7 @@ class TestVersionOption:
         result = runner.invoke(app, ["--version"])
 
         assert result.exit_code == 0, result.output
-        assert result.stdout.splitlines() == [f"testudos {version('testudos')}", "uv 0.11.0"]
+        assert result.stdout.splitlines() == [f"testudos {version('testudos')}", "uv 0.13.4"]
 
 
 class TestReportingAfterTheRun:
@@ -3247,7 +3424,10 @@ class TestReportingAfterTheRun:
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
-            patch("testudos.multi_cli.handle_coverage_reporting", side_effect=KeyboardInterrupt),
+            patch(
+                "testudos.coverage_cli.handle_coverage_reporting_async",
+                side_effect=KeyboardInterrupt,
+            ),
         ):
             result = runner.invoke(
                 app,
@@ -3277,10 +3457,7 @@ class TestReportingAfterTheRun:
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
-            patch(
-                "testudos.multi_cli.handle_coverage_reporting",
-                return_value=CoverageResult(success=True),
-            ) as mock_report,
+            patch("testudos.multi_cli.report_coverage") as mock_report,
         ):
             runner.invoke(app, ["run", str(temp_project), "--coverage", "--deadline", "50m"])
 

@@ -21,7 +21,7 @@ from testudos.output import (
     build_workspace_result_json,
     write_json_output,
 )
-from testudos.runner import RunPlan
+from testudos.plan import RunPlan
 from testudos.versions import VersionSource
 from testudos.workspace import PackageResult, PackageSpec, WorkspaceResult
 
@@ -111,6 +111,88 @@ class TestCoverageMissingLinesInJson:
         )
 
         assert "missing_lines" not in payload["coverage"]
+
+
+class TestTheDeadlineInThePayload:
+    """A consumer tells what the deadline cut short from a fail-fast skip."""
+
+    def test_a_version_it_cut_short_says_so(self):
+        from testudos.executor import deadline_skipped
+
+        payload = build_run_result_json(
+            {
+                "3.11": TestResult(
+                    version="3.11", success=False, return_code=-1, deadline_reached=True
+                ),
+                "3.12": deadline_skipped("3.12"),
+                "3.13": TestResult(version="3.13", success=False, return_code=-2, skipped=True),
+            }
+        )
+
+        results = payload["results"]
+        assert results["3.11"]["deadline_reached"] is True
+        assert "skipped" not in results["3.11"]
+        assert results["3.12"]["deadline_reached"] is True
+        assert results["3.12"]["skipped"] is True
+        assert "deadline_reached" not in results["3.13"]
+
+    def test_the_summary_counts_a_version_not_started_as_failed(self):
+        """Where the exit code puts it, each version counted once: failed, or
+        allowed to fail, never skipped as well."""
+        from testudos.executor import deadline_skipped
+
+        allowed = deadline_skipped("3.15")
+        allowed.allowed_failure = True
+        results = {
+            "3.12": TestResult(version="3.12", success=True, return_code=0),
+            "3.13": deadline_skipped("3.13"),
+            "3.14": TestResult(version="3.14", success=False, return_code=-2, skipped=True),
+            "3.15": allowed,
+        }
+
+        payload = build_run_result_json(results)
+        assert payload["summary"] | {"duration": 0} == {
+            "passed": 1,
+            "failed": 1,
+            "skipped": 1,
+            "allowed_failures": 1,
+            "total": 4,
+            "duration": 0,
+        }
+        assert payload["success"] is False
+        assert payload["results"]["3.15"]["allowed_failure"] is True
+
+        workspace = build_workspace_result_json(
+            WorkspaceResult(
+                package_results={
+                    "a": PackageResult(package=PackageSpec(path=Path("a")), results=results)
+                }
+            )
+        )
+        summary = workspace["summary"]
+        assert (
+            summary["passed_versions"],
+            summary["failed_versions"],
+            summary["skipped_versions"],
+            summary["allowed_failures"],
+        ) == (1, 1, 1, 1)
+
+
+class TestAnOutdatedUvInThePayload:
+    def test_a_version_uv_cannot_download_says_so(self):
+        payload = build_run_result_json(
+            {
+                "3.13": TestResult("3.13", success=False, return_code=2, setup_failed=True),
+                "3.16": TestResult(
+                    "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+                ),
+            }
+        )
+
+        results = payload["results"]
+        assert results["3.16"]["uv_outdated"] is True
+        assert results["3.16"]["setup_failed"] is True
+        assert "uv_outdated" not in results["3.13"]
 
 
 class TestEveryPayloadCarriesTheSchema:
@@ -306,7 +388,7 @@ class TestDocumentsSayWhatProducedThem:
     def _expected(self):
         from importlib.metadata import version
 
-        return {"testudos": version("testudos"), "uv": "0.11.0"}
+        return {"testudos": version("testudos"), "uv": "0.13.4"}
 
     def test_every_document(self, tmp_path):
         from testudos.executor import TestResult
@@ -316,7 +398,7 @@ class TestDocumentsSayWhatProducedThem:
             build_run_result_json,
             build_workspace_result_json,
         )
-        from testudos.runner import RunPlan
+        from testudos.plan import RunPlan
         from testudos.workspace import WorkspaceResult
 
         result = TestResult(version="3.12", success=True, return_code=0)

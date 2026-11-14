@@ -89,6 +89,14 @@ class TestParallelProgressDisplay:
         )
         assert "Failed" in render_to_text(display.render())
 
+    def test_renders_a_version_the_deadline_kept_from_starting(self) -> None:
+        from testudos.executor import deadline_skipped
+
+        display = ParallelProgressDisplay(["3.11"])
+        display.update("3.11", TestStatus.FAILED, deadline_skipped("3.11"))
+
+        assert "✗ Not started" in render_to_text(display.render())
+
     @pytest.mark.parametrize("version", ["3.14a1", "3.14b2", "3.14rc1", "3.14.0rc1"])
     def test_prerelease_versions_render(self, version: str) -> None:
         """Regression: pre-release versions used to raise ValueError while sorting."""
@@ -115,6 +123,32 @@ class TestDisplayResults:
         assert "FAILED" in text
         assert "1/2 passed" in text
 
+    def test_the_deadline(self) -> None:
+        """What the deadline ended says so rather than "exit code: -1", and a
+        version it kept from starting counts as a failure, not a skip."""
+        from testudos.executor import deadline_skipped
+
+        allowed = deadline_skipped("3.15")
+        allowed.allowed_failure = True
+        results = {
+            "3.12": TestResult("3.12", success=False, return_code=-1, deadline_reached=True),
+            "3.13": TestResult(
+                "3.13", success=False, return_code=-1, deadline_reached=True, allowed_failure=True
+            ),
+            "3.14": deadline_skipped("3.14"),
+            "3.15": allowed,
+        }
+
+        text = capture_console_output(display_results, results)
+
+        assert "FAILED (stopped at the deadline)" in text
+        assert "FAILED, ALLOWED (stopped at the deadline)" in text
+        assert "NOT STARTED (deadline passed)" in text
+        assert "NOT STARTED, ALLOWED (deadline passed)" in text
+        assert "exit code" not in text
+        assert "skipped" not in text
+        assert "2 failed but allowed to" in text
+
     def test_uses_wall_clock_time_when_given(self) -> None:
         results = {"3.11": TestResult(version="3.11", success=True, return_code=0, duration=9.0)}
         text = capture_console_output(display_results, results, wall_clock_time=3.0)
@@ -129,6 +163,15 @@ class TestDisplayResults:
         text = capture_console_output(display_results, results)
         assert "3.14rc1" in text
         assert "2/2 passed" in text
+
+    def test_a_uv_too_old_for_a_version_says_so(self) -> None:
+        results = {
+            "3.16": TestResult(
+                version="3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+            ),
+        }
+        text = capture_console_output(display_results, results)
+        assert "SETUP FAILED (uv too old for this Python)" in text
 
 
 class TestDisplayVersionsTable:
@@ -237,6 +280,27 @@ class TestPlainProgress:
 
         assert output.strip() == "Python 3.13 skipped  1/1"
 
+    def test_a_uv_too_old_says_so(self):
+        plain = ui_module.PlainProgress(total=1)
+        outdated = TestResult(
+            "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+        )
+
+        output = capture_console_output(plain.update, "Python 3.16", TestStatus.FAILED, outdated)
+
+        assert output.strip() == "Python 3.16 SETUP FAILED (uv too old for this Python)  1/1"
+
+    def test_a_deadline_skip_says_so(self):
+        from testudos.executor import deadline_skipped
+
+        plain = ui_module.PlainProgress(total=1)
+
+        output = capture_console_output(
+            plain.update, "Python 3.13", TestStatus.FAILED, deadline_skipped("3.13")
+        )
+
+        assert output.strip() == "Python 3.13 NOT STARTED (deadline passed)  1/1"
+
     def test_heartbeat_names_what_is_still_running(self, monkeypatch):
         monkeypatch.setattr(ui_module, "HEARTBEAT_INTERVAL", 0.05)
         plain = ui_module.PlainProgress()
@@ -270,3 +334,93 @@ class TestPlainProgress:
             return 7
 
         assert asyncio.run(ui_module.run_with_progress(run(), lambda: "table", None)) == 7
+
+
+def _not_passed(**fields: object) -> TestResult:
+    return TestResult("3.16", success=False, return_code=2, **fields)  # type: ignore[arg-type]
+
+
+# A version that did not pass, of each kind the displays have told apart.
+_NOT_PASSED = {
+    "failed": _not_passed(duration=1.5),
+    "allowed failure": _not_passed(allowed_failure=True, duration=1.5),
+    "timed out": _not_passed(timed_out=True, duration=60.0),
+    "stopped at the deadline": _not_passed(deadline_reached=True, duration=12.0),
+    "setup failed": _not_passed(setup_failed=True),
+    "allowed setup failure": _not_passed(setup_failed=True, allowed_failure=True),
+    "uv too old": _not_passed(setup_failed=True, uv_outdated=True),
+    "allowed uv too old": _not_passed(setup_failed=True, uv_outdated=True, allowed_failure=True),
+    "not started": _not_passed(skipped=True, deadline_reached=True),
+    "allowed not started": _not_passed(skipped=True, deadline_reached=True, allowed_failure=True),
+}
+
+
+class TestOneWordingEverywhere:
+    """Every display of a finished version reads it from TestResult.headline.
+
+    The results table, the step summary, the line-per-event progress and the
+    sequential progress each had their own chain of checks, and they drifted:
+    a uv too old for an allowed pre-release read "uv too old" in its
+    annotation but "failed, allowed (exit 2)" in the step summary and the
+    table, and the line-per-event progress printed every allowed failure as
+    a red FAILED.
+    """
+
+    @staticmethod
+    def _renderings(result: TestResult) -> dict[str, str]:
+        from testudos import github
+
+        def plain() -> None:
+            ui_module.PlainProgress(total=1).update("Python 3.16", TestStatus.FAILED, result)
+
+        return {
+            "table": capture_console_output(display_results, {"3.16": result}),
+            "summary": github._status(result),
+            "plain": capture_console_output(plain),
+            "sequential": ui_module.failure_line(result).plain,
+        }
+
+    @pytest.mark.parametrize("result", _NOT_PASSED.values(), ids=_NOT_PASSED.keys())
+    def test_every_display_says_the_same(self, result):
+        headline = result.headline
+
+        for where, text in self._renderings(result).items():
+            said = " ".join(text.lower().split())
+            assert headline.verdict in said, where
+            if headline.why:
+                assert headline.why.lower() in said, where
+
+    def test_a_uv_too_old_for_an_allowed_version_says_so(self):
+        renderings = self._renderings(_NOT_PASSED["allowed uv too old"])
+
+        assert "SETUP FAILED, ALLOWED (uv too old for this Python)" in renderings["table"]
+        assert renderings["summary"] == "⚠️ setup failed, allowed (uv too old for this Python)"
+        assert renderings["sequential"] == "✗ Setup failed, allowed (uv too old for this Python)"
+
+    def test_a_timeout_says_so_rather_than_exit_minus_one(self):
+        renderings = self._renderings(_NOT_PASSED["timed out"])
+
+        assert "FAILED (timed out)" in renderings["table"]
+        assert renderings["summary"] == "❌ failed (timed out)"
+        assert renderings["plain"].strip() == "Python 3.16 FAILED (timed out, 60.0s)  1/1"
+        assert "-1" not in renderings["table"] + renderings["summary"]
+
+    def test_an_ordinary_failure_still_gives_its_exit_code(self):
+        renderings = self._renderings(_NOT_PASSED["failed"])
+
+        assert "FAILED (exit code: 2)" in renderings["table"]
+        assert renderings["summary"] == "❌ failed (exit 2)"
+        assert renderings["sequential"] == "✗ Failed (1.5s)"
+
+    @pytest.mark.parametrize(("name", "style"), [("allowed failure", "yellow"), ("failed", "red")])
+    def test_an_allowed_failure_is_yellow_in_the_progress(self, name, style):
+        assert ui_module.failure_line(_NOT_PASSED[name]).style == style
+
+    def test_a_live_table_leaves_out_why_for_its_narrow_column(self):
+        display = ParallelProgressDisplay(["3.16"])
+        display.update("3.16", TestStatus.FAILED, _NOT_PASSED["allowed uv too old"])
+
+        text = render_to_text(display.render())
+
+        assert "✗ Setup failed, allowed" in text
+        assert "uv too old" not in text

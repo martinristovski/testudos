@@ -38,22 +38,19 @@ from testudos.coverage import (
     run_config_problem,
 )
 from testudos.coverage_cli import (
+    CoverageJob,
     CoverageSettings,
     check_coverage_source,
-    handle_coverage_reporting,
+    report_coverage,
     resolve_coverage_settings,
 )
 from testudos.executor import (
-    CommandValidationError,
     StatusCallback,
     TestResult,
     TestStatus,
     executed_versions,
     format_seconds,
     interrupted_result,
-    junit_path,
-    redact_credentials,
-    resolve_flag,
 )
 from testudos.junit import write_fallback_report
 from testudos.multi_runner import MultiPackageRunner, PackageStatusCallback
@@ -64,8 +61,16 @@ from testudos.output import (
     build_workspace_result_json,
     generated_by,
 )
+from testudos.plan import (
+    CommandValidationError,
+    RunOptions,
+    RunPlan,
+    junit_path,
+    redact_credentials,
+    resolve_flag,
+)
 from testudos.python_version import version_sort_key
-from testudos.runner import RunOptions, RunPlan, TestRunner
+from testudos.runner import TestRunner
 from testudos.tools import ignoring_termination_signals
 from testudos.ui import (
     MultiPackageProgressDisplay,
@@ -407,34 +412,28 @@ def _plan_run(request: WorkspaceRequest) -> _Run:
             coverage=options.coverage,
             coverage_report=request.coverage_report,
             coverage_fail_under=request.coverage_fail_under,
-            # Resolved with the same inputs the plan builder uses, so these
-            # settings describe what will really be measured.
             coverage_source=options.coverage_source,
-            project_path=pkg.path,
         )
         for pkg in workspace_config.packages
     }
 
-    # A source that does not exist would measure nothing and reach a coverage
-    # verdict on no data. Every package is checked before any is failed, so
-    # one run names all of them.
+    # A coverage source testudos was given that does not exist would measure
+    # nothing and reach a coverage verdict on no data. Every package is
+    # checked before any is failed, so one run names all of them.
     checked = [
-        check_coverage_source(
-            pkg.path, settings.source, package_name=request.label(pkg.display_name)
-        )
+        check_coverage_source(pkg.path, settings, package_name=request.label(pkg.display_name))
         for pkg in workspace_config.packages
         if (settings := package_coverage[pkg.display_name]).enabled
     ]
     if not all(checked):
         _stop(
             request,
-            "Coverage would measure nothing; see the source reported above",
+            "Coverage source not found; see the source reported above",
             code=EXIT_USAGE,
         )
 
     # The plan a single package runs from, built now so that an invalid
-    # command stops the run before it starts. Coverage is passed resolved:
-    # the detected default is what will be measured.
+    # command stops the run before it starts, with coverage as resolved.
     single_run: tuple[PackageSpec, TestRunner, RunPlan] | None = None
     if solo is not None:
         only, runner = solo
@@ -718,38 +717,49 @@ def _report_results(report: _Report) -> None:
 
 
 def _report_coverage(report: _Report) -> None:
-    """Each package's coverage: combined, reported, and checked against its threshold."""
+    """Each package's coverage: combined, reported, and checked against its threshold.
+
+    The packages report concurrently, within the run's ceiling on processes,
+    and each one's section is printed whole, in workspace order.
+    """
     run = report.run
-    if run.any_coverage and not run.stdout_json and not report.interrupted:
+    if report.interrupted or not run.any_coverage:
+        return
+    if not run.stdout_json:
         print_info("" if run.single else "\n[bold]Coverage Reports:[/bold]")
-    for pkg_name, pkg_result in report.workspace_result.package_results.items():
-        settings = run.package_coverage[pkg_name]
+    packages = report.workspace_result.package_results
+    jobs: dict[str, CoverageJob] = {}
+    for name, pkg_result in packages.items():
+        settings = run.package_coverage[name]
         # A package that could not be planned never ran and has no data.
-        if not settings.enabled or pkg_result.errored or report.interrupted:
-            continue
+        if settings.enabled and not pkg_result.errored:
+            # Only the versions that ran: a fail-fast skip measured nothing.
+            versions = executed_versions(pkg_result.results)
+            # Nor does one whose every version needed a newer uv.
+            if not versions and any(r.uv_outdated for r in pkg_result.results.values()):
+                continue
+            jobs[name] = CoverageJob(pkg_result.package.path, versions, settings)
+
+    def heading(pkg_name: str) -> None:
         if not run.single and not run.stdout_json:
             print_info(f"\n[cyan]{escape(pkg_name)}:[/cyan]")
-        problem = run_config_problem(pkg_result.package.path)
+        problem = run_config_problem(packages[pkg_name].package.path)
         if problem is not None:
             print_warning(
                 f"{run.prefix(pkg_name)}The project's coverage configuration "
-                f"could not be read ({problem}), so the run measured with coverage's "
-                "defaults plus subprocess measurement: its plugins, concurrency and "
-                "other [run] settings were not applied"
+                f"could not be read ({problem}), so the run measured --coverage-source or "
+                "the detected layout, with subprocess measurement, and none of its "
+                "settings: its plugins, concurrency and the rest were not applied"
             )
-        package_plan = run.planned.get(pkg_name)
-        coverage_result = handle_coverage_reporting(
-            pkg_result.package.path,
-            # Only the versions that ran: a fail-fast skip measured nothing.
-            executed_versions(pkg_result.results),
-            settings.report_formats,
-            settings.fail_under,
-            settings.combine,
-            quiet=run.stdout_json,
-            uv_options=package_plan.host_uv_options if package_plan is not None else (),
-            deadline_at=report.options.deadline_at,
-        )
-        report.coverage[pkg_name] = coverage_result
+
+    report_coverage(
+        jobs,
+        limit=run.multi_runner.max_concurrency(report.options),
+        quiet=run.stdout_json,
+        deadline_at=report.options.deadline_at,
+        heading=heading,
+        on_reported=report.coverage.__setitem__,
+    )
 
 
 def _write_junit_reports(report: _Report) -> None:
@@ -796,6 +806,7 @@ def _report_to_github(report: _Report) -> None:
         github.annotate_results(pkg_result.results, label, explained.get(label, set()))
         if pkg_result.errored:
             github.annotate("error", f"{pkg_name}: not run", pkg_result.error or "")
+    github.annotate_not_started({run.label(name): p.results for name, p in packages.items()})
     for pkg_name, coverage_result in report.coverage.items():
         github.annotate_coverage(coverage_result, run.label(pkg_name))
     if report.interrupted:
@@ -954,16 +965,26 @@ def _run_exit_code(workspace_result: WorkspaceResult, coverage_failed: bool) -> 
     missed coverage threshold is the answer CI asked for: EXIT_FAILED. A setup
     failure counts because it is almost always the project's own doing: a
     stale lock under --locked, requirements that do not resolve, a build that
-    no longer compiles. Retrying fixes none of those. Otherwise something kept
-    a package from running at all -- a configuration that will not load, a
-    matrix that could not be resolved.
+    no longer compiles. Retrying fixes none of those. A version the run's
+    deadline kept from starting counts too (``TestResult.failed``): the run did
+    not test every version in the time it had, and a retry overruns the same
+    way. The exception is a setup that failed because uv has no
+    download for the Python asked for (``uv_outdated``): the uv is what needs
+    changing, not the project.
+
+    Otherwise something kept a package from running at all -- a
+    configuration that will not load, a matrix that could not be resolved --
+    and those packages decide, a uv too old beside them or not: EXIT_USAGE
+    when every cause is a usage error, since a newer uv leaves a broken
+    configuration broken. Last comes a uv too old for a version's Python,
+    alone: EXIT_ERROR, as a uv too old to run at all is.
     """
     results = [
         result
         for package in workspace_result.package_results.values()
         for result in package.results.values()
     ]
-    if coverage_failed or any(r.failed for r in results):
+    if coverage_failed or any(r.failed and not r.uv_outdated for r in results):
         return EXIT_FAILED
     errored = [p for p in workspace_result.package_results.values() if p.errored]
     if errored:
@@ -1170,8 +1191,8 @@ def _display_multi_package_dry_run(
     ui.console.print("")
 
     # Per-package details. The commands matter most here: per-package
-    # configuration -- a differing test-command, test-dependencies or index
-    # setting -- is exactly what a workspace dry-run is for, and it is
+    # configuration -- a differing test-command, test-dependencies or
+    # resolution -- is exactly what a workspace dry-run is for, and it is
     # invisible in the settings above. The JSON rendering carries them too.
     for pkg in packages:
         plan, error = plans[pkg.display_name]
@@ -1454,18 +1475,14 @@ def _run_sequential_with_display(
                 github.end_group()
             completed += 1
             duration = f" ({result.duration:.1f}s)" if result.duration else ""
-            if result.skipped:
+            if result.no_verdict:
                 # A fail-fast skip is not a success, and not a failure either:
                 # one failure must not be announced as several.
-                marker = "[dim]- Skipped[/dim]"
-            elif result.allowed_failure:
-                marker = f"[yellow]✗ Failed, allowed{duration}[/yellow]"
-            elif result.setup_failed:
-                marker = "[red]✗ Setup failed[/red]"
+                marker = Text("- Skipped", style="dim")
             elif result.success:
-                marker = f"[green]✓ Passed{duration}[/green]"
+                marker = Text(f"✓ Passed{duration}", style="green")
             else:
-                marker = f"[red]✗ Failed{duration}[/red]"
-            ui.console.print(f"{marker}  [dim]({completed}/{total} completed)[/dim]")
+                marker = ui.failure_line(result)
+            ui.console.print(Text.assemble(marker, (f"  ({completed}/{total} completed)", "dim")))
 
     return runner.run(options, on_status_change=on_status_change)

@@ -14,9 +14,11 @@ Security note:
 
 from __future__ import annotations
 
+import functools
 import re
 import shlex
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -25,17 +27,16 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 
 from testudos.config import (
-    PYTHON_PREFERENCES,
     RESOLUTIONS,
     TestudosConfig,
+    file_signature,
     find_workspace_root,
     is_valid_dependency_name,
+    read_toml,
 )
 from testudos.coverage import (
-    coverage_version,
-    detect_coverage_source,
+    coverage_requirement,
     get_coverage_data_path,
-    installed_sources,
     run_config_path,
 )
 from testudos.cpus import default_max_concurrency, resolve_max_concurrency
@@ -65,15 +66,11 @@ def _names_a_file(program: str) -> bool:
     return "/" in program or "\\" in program
 
 
-# Values that become part of a `uv` flag rather than being passed through to
-# the test command: index URLs and --find-links paths. A malformed one produces
-# a confusing uv failure, so they are still checked. Test arguments are not —
-# see validate_test_command for why.
-DANGEROUS_ARG_PATTERN = re.compile(r"[`$]|\$\(|;\s*[a-zA-Z]|&&|\|\|")
-
 # The userinfo of a URL: `https://user:token@host`, `git+https://token@host`.
 # A slash before the `@` means it is in the path (`repo.git@main`), not here.
-_URL_USERINFO = re.compile(r"(?P<scheme>\b[A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@")
+# It runs to the last `@` before the host, as a URL parser reads it, so a
+# token with a raw `@` in it goes whole.
+_URL_USERINFO = re.compile(r"(?P<scheme>\b[A-Za-z][A-Za-z0-9+.-]*://)[^/?#\s]+@")
 
 
 def redact_credentials(text: str) -> str:
@@ -97,22 +94,34 @@ def redact_credentials(text: str) -> str:
 # The variables uv reads an index's or a publish's credentials from, and
 # nothing else from. A test phase run --offline needs none of them, and the
 # suite is code from the pull request, so they are kept out of its reach.
-# Credentials written into a URL are not among them: uv keys its cache on the
-# whole URL, so an offline run with them removed would find nothing cached.
 _UV_CREDENTIAL_VARIABLE = re.compile(
     r"^UV_(?:INDEX_[A-Z0-9_]+_(?:USERNAME|PASSWORD)|PUBLISH_(?:USERNAME|PASSWORD|TOKEN))$"
 )
 
+# The variables uv reads index URLs from. The offline phase keeps them, since
+# uv looks up what setup cached by index URL, but without their userinfo: uv
+# keys that cache on the URL without it. Not UV_FIND_LINKS, whose pages uv
+# caches under the URL as written, credentials included.
+_UV_INDEX_URL_VARIABLES = frozenset(
+    {"UV_DEFAULT_INDEX", "UV_INDEX", "UV_INDEX_URL", "UV_EXTRA_INDEX_URL"}
+)
+
 
 def without_uv_credentials(env: dict[str, str]) -> dict[str, str]:
-    """``env`` without the variables uv reads credentials from.
+    """``env`` without the credentials uv reads.
 
     For a test phase after setup, which runs ``uv run --offline`` from the
     cache setup filled: uv needs no credential, and the suite must not be able
     to read one. ``UV_INDEX_<NAME>_USERNAME`` / ``_PASSWORD`` and
-    ``UV_PUBLISH_*`` go; everything else stays.
+    ``UV_PUBLISH_*`` go, and the URLs in ``UV_DEFAULT_INDEX``, ``UV_INDEX``,
+    ``UV_INDEX_URL`` and ``UV_EXTRA_INDEX_URL`` lose their userinfo;
+    everything else stays.
     """
-    return {name: value for name, value in env.items() if not _UV_CREDENTIAL_VARIABLE.match(name)}
+    return {
+        name: _URL_USERINFO.sub(r"\g<scheme>", value) if name in _UV_INDEX_URL_VARIABLES else value
+        for name, value in env.items()
+        if not _UV_CREDENTIAL_VARIABLE.match(name)
+    }
 
 
 def validate_version(version: str) -> str:
@@ -159,6 +168,14 @@ def python_request(version: str, requires_python: str | None) -> str:
     Returns:
         The value for ``--python``
     """
+    return _python_request(version, requires_python)
+
+
+# Cached: every plan asks once per version for each command it renders, and
+# every member of a uv workspace asks with the same requires-python. Behind a
+# plain function, which keeps its argument types at the call sites.
+@functools.cache
+def _python_request(version: str, requires_python: str | None) -> str:
     match = _CYCLE_REQUEST.fullmatch(version)
     if not requires_python or match is None:
         return version
@@ -173,15 +190,7 @@ def python_request(version: str, requires_python: str | None) -> str:
     return f"{specifier},=={major}.{minor}.*"
 
 
-def _toml(path: Path) -> dict[str, object]:
-    try:
-        with open(path, "rb") as f:
-            return tomllib.load(f)
-    except (OSError, tomllib.TOMLDecodeError):
-        return {}
-
-
-def _requires_python(pyproject: dict[str, object]) -> str | None:
+def _requires_python(pyproject: Mapping[str, object]) -> str | None:
     project = pyproject.get("project")
     value = project.get("requires-python") if isinstance(project, dict) else None
     if not isinstance(value, str):
@@ -193,7 +202,7 @@ def _requires_python(pyproject: dict[str, object]) -> str | None:
     return value
 
 
-def _uv_workspace(pyproject: dict[str, object]) -> dict[str, object] | None:
+def _uv_workspace(pyproject: Mapping[str, object]) -> dict[str, object] | None:
     tool = pyproject.get("tool")
     uv = tool.get("uv") if isinstance(tool, dict) else None
     workspace = uv.get("workspace") if isinstance(uv, dict) else None
@@ -209,29 +218,63 @@ def _glob_dirs(root: Path, patterns: object) -> set[Path]:
     return found
 
 
-def _uv_workspace_members(working_dir: Path) -> list[Path] | None:
-    """The uv workspace a project belongs to, as its members' directories.
+def _joined_requires_python(directories: list[Path]) -> str | None:
+    """The projects' ``requires-python``, joined with commas, which intersects them.
 
-    The nearest directory at or above the project whose pyproject.toml has
-    ``[tool.uv.workspace]``, when the project is that root or one of its
-    members. None for a project in no uv workspace.
+    A missing or malformed one is left out.
     """
-    working_dir = working_dir.resolve()
-    for root in (working_dir, *working_dir.parents):
-        workspace = _uv_workspace(_toml(root / "pyproject.toml"))
-        if workspace is None:
-            continue
-        members = {
-            d
-            for d in _glob_dirs(root, workspace.get("members"))
-            if (d / "pyproject.toml").is_file()
-        }
-        members = (members - _glob_dirs(root, workspace.get("exclude"))) | {root}
-        return sorted(members) if working_dir in members else None
-    return None
+    found = (_requires_python(read_toml(d / "pyproject.toml")) for d in directories)
+    return ",".join(dict.fromkeys(spec for spec in found if spec)) or None
 
 
-def project_requires_python(working_dir: Path) -> str | None:
+class UvWorkspaces:
+    """The uv workspaces a set of plans belongs to, each worked out once.
+
+    Every member's plan joins the whole workspace's ``requires-python``, and
+    working that out globs the members and reads each one's pyproject.toml,
+    so planning N members one at a time would read N * N files. A
+    ``MultiPackageRunner`` shares one of these between its packages' plans,
+    for as long as it holds their configuration.
+    """
+
+    def __init__(self) -> None:
+        # Each uv workspace's root, with its members' directories (the root's
+        # included) and the requires-python they join to.
+        self._found: dict[Path, tuple[frozenset[Path], str | None]] = {}
+
+    def requires_python(self, working_dir: Path) -> str | None:
+        """See :func:`project_requires_python`.
+
+        The project's uv workspace is the nearest directory at or above it
+        whose pyproject.toml has ``[tool.uv.workspace]``, when the project is
+        that root or one of its members.
+        """
+        working_dir = working_dir.resolve()
+        for root in (working_dir, *working_dir.parents):
+            workspace = _uv_workspace(read_toml(root / "pyproject.toml"))
+            if workspace is None:
+                continue
+            if root not in self._found:
+                members = {
+                    d
+                    for d in _glob_dirs(root, workspace.get("members"))
+                    if (d / "pyproject.toml").is_file()
+                }
+                members = (members - _glob_dirs(root, workspace.get("exclude"))) | {root}
+                self._found[root] = (
+                    frozenset(members),
+                    _joined_requires_python(sorted(members)),
+                )
+            members_of_root, joined = self._found[root]
+            if working_dir in members_of_root:
+                return joined
+            break
+        return _joined_requires_python([working_dir])
+
+
+def project_requires_python(
+    working_dir: Path, *, uv_workspaces: UvWorkspaces | None = None
+) -> str | None:
     """The ``requires-python`` uv holds the project's interpreter to, or None.
 
     The project's own -- and in a uv workspace, every member's, since uv
@@ -242,11 +285,15 @@ def project_requires_python(working_dir: Path) -> str | None:
     does not need it.
 
     Never raises.
+
+    Args:
+        working_dir: The project's directory
+        uv_workspaces: Workspaces already worked out, to share with other
+            plans; without them, the project's workspace is read afresh
     """
-    members = _uv_workspace_members(working_dir) or [working_dir]
-    found = [_requires_python(_toml(member / "pyproject.toml")) for member in members]
-    specifiers = list(dict.fromkeys(spec for spec in found if spec))
-    return ",".join(specifiers) or None
+    if uv_workspaces is None:
+        uv_workspaces = UvWorkspaces()
+    return uv_workspaces.requires_python(working_dir)
 
 
 def validate_test_command(command: str) -> list[str]:
@@ -280,16 +327,18 @@ def validate_test_command(command: str) -> list[str]:
     try:
         parts = shlex.split(command)
     except ValueError as e:
-        raise CommandValidationError(f"Test command '{command}' could not be parsed: {e}") from e
+        raise CommandValidationError(
+            f"Test command '{redact_credentials(command)}' could not be parsed: {e}"
+        ) from e
 
     if not parts:
         raise CommandValidationError("Test command cannot be empty")
 
     if parts[0].startswith("-"):
         raise CommandValidationError(
-            f"Test command '{command}' starts with '-', which `uv run` reads as one of "
-            "its own options rather than as the command to run. Name the program first, "
-            'for example test-command = "python -m pytest".'
+            f"Test command '{redact_credentials(command)}' starts with '-', which `uv run` "
+            "reads as one of its own options rather than as the command to run. Name the "
+            'program first, for example test-command = "python -m pytest".'
         )
 
     return parts
@@ -343,8 +392,8 @@ def validate_test_dependency(requirement: str) -> str:
 
     if value.startswith(_OPTION_LIKE):
         raise CommandValidationError(
-            f"Test dependency '{value}' starts with '-', which `uv run` reads as one of "
-            "its own options rather than as a package to install."
+            f"Test dependency '{redact_credentials(value)}' starts with '-', which `uv run` "
+            "reads as one of its own options rather than as a package to install."
         )
 
     try:
@@ -379,24 +428,22 @@ def locked_names(working_dir: Path) -> frozenset[str]:
     return frozenset()
 
 
-# Each lockfile's names, with the (mtime, size) they were read at. Every member
+# Each lockfile's names, with the file_signature() they were read at. Every member
 # of a uv workspace shares the root's lock, a plan asks for it more than once,
 # and parsing takes time in proportion to the lock's size, so a large workspace
 # would otherwise parse one large file once per package per question.
-_LOCK_NAMES: dict[Path, tuple[tuple[int, int], frozenset[str]]] = {}
+_LOCK_NAMES: dict[Path, tuple[tuple[int, int, int], frozenset[str]]] = {}
 
 
 def _lock_names(lock: Path) -> frozenset[str] | None:
     """The canonical package names in one lockfile, or None if it will not read.
 
-    Read once per version of the file: a changed modification time or size
-    reads it again.
+    Read once per version of the file (:func:`~testudos.config.file_signature`).
     """
     try:
-        stat = lock.stat()
+        signature = file_signature(lock)
     except OSError:
         return None
-    signature = (stat.st_mtime_ns, stat.st_size)
     cached = _LOCK_NAMES.get(lock)
     if cached is not None and cached[0] == signature:
         return cached[1]
@@ -489,86 +536,6 @@ def validate_dependency_name(name: str, kind: str) -> str:
     return name
 
 
-def validate_exclude_newer(value: str) -> str:
-    """Validate an ``--exclude-newer`` value.
-
-    uv accepts a date or a timestamp, and parses it itself; what is caught
-    here is a value it would read as one of its own options.
-
-    Raises:
-        CommandValidationError: If the value is empty or starts with ``-``
-    """
-    value = value.strip()
-    if not value or value.startswith("-"):
-        raise CommandValidationError(
-            f"Invalid --exclude-newer value: '{value}'. Expected a date like 2026-10-01."
-        )
-    return value
-
-
-def validate_index_url(url: str) -> str:
-    """Validate a package index URL.
-
-    Args:
-        url: URL string to validate
-
-    Returns:
-        The validated URL
-
-    Raises:
-        CommandValidationError: If the URL is invalid
-    """
-    if not url.startswith(("http://", "https://")):
-        raise CommandValidationError(
-            f"Index URL must start with http:// or https://, got: {redact_credentials(url)}"
-        )
-    if DANGEROUS_ARG_PATTERN.search(url):
-        raise CommandValidationError(
-            f"Index URL contains potentially dangerous characters: {redact_credentials(url)}"
-        )
-    return url
-
-
-def validate_find_links(path: str) -> str:
-    """Validate a find-links path or URL.
-
-    Args:
-        path: Path or URL string to validate
-
-    Returns:
-        The validated path/URL
-
-    Raises:
-        CommandValidationError: If the path contains dangerous patterns
-    """
-    if DANGEROUS_ARG_PATTERN.search(path):
-        raise CommandValidationError(
-            f"Find-links path contains potentially dangerous characters: {redact_credentials(path)}"
-        )
-    return path
-
-
-def validate_index_strategy(strategy: str) -> str:
-    """Validate an index strategy.
-
-    Args:
-        strategy: Strategy string to validate
-
-    Returns:
-        The validated strategy
-
-    Raises:
-        CommandValidationError: If the strategy is not valid
-    """
-    valid_strategies = {"first-index", "unsafe-first-match", "unsafe-best-match"}
-    if strategy not in valid_strategies:
-        raise CommandValidationError(
-            f"Invalid index-strategy: '{strategy}'. "
-            f"Valid strategies are: {', '.join(sorted(valid_strategies))}"
-        )
-    return strategy
-
-
 @dataclass
 class RunOptions:
     """Options for a test run.
@@ -593,7 +560,8 @@ class RunOptions:
             said nothing", and only the second may fall back to config.
         coverage: Whether to collect coverage data, or None to take whatever
             the configuration says
-        coverage_source: Source directories for coverage measurement
+        coverage_source: What coverage measures (``--coverage-source``),
+            replacing the project's own coverage config's choice
         test_dependencies: Extra packages to install in each isolated
             environment, added to any configured in pyproject.toml
         test_args: Arguments for the test command, added after any configured
@@ -606,15 +574,6 @@ class RunOptions:
             the configuration says
         frozen: Use uv.lock without checking it, or None to take whatever the
             configuration says
-        exclude_newer: Ignore packages released after this date
-        python_preference: Which interpreters uv may use (``only-managed``,
-            ``managed``, ``system``, ``only-system``)
-        default_index: URL of the default package index (replaces PyPI)
-        index: List of additional package index URLs
-        find_links: List of local/remote directories for packages
-        no_index: Whether to disable registry indexes, or None to take
-            whatever the configuration says
-        index_strategy: Strategy for resolving across multiple indexes
         capture_output: Capture stdout/stderr instead of streaming to the
             terminal (sequential mode only; parallel mode always captures)
         setup: Whether to run the setup phase before each version's tests,
@@ -654,13 +613,6 @@ class RunOptions:
     extras: list[str] | None = None
     locked: bool | None = None
     frozen: bool | None = None
-    exclude_newer: str | None = None
-    python_preference: str | None = None
-    default_index: str | None = None
-    index: list[str] | None = None
-    find_links: list[str] | None = None
-    no_index: bool | None = None
-    index_strategy: str | None = None
     capture_output: bool = False
     setup: bool | None = None
     setup_timeout: float | None = None
@@ -796,8 +748,6 @@ class RunPlan:
         extras: Optional-dependency extras to install
         locked: Fail when uv.lock is out of date
         frozen: Use uv.lock without checking it
-        exclude_newer: Ignore packages released after this date
-        python_preference: Which interpreters uv may use for ``--python``
         working_dir: Working directory for test execution
         parallel: Whether tests will run in parallel
         max_jobs: Maximum parallel jobs (None = one per version)
@@ -808,12 +758,9 @@ class RunPlan:
         timeout: Timeout in seconds per Python version (None = no timeout)
         fail_fast: Stop after the first failing version (sequential modes only)
         coverage: Whether coverage collection is enabled
-        coverage_source: Source directories for coverage
-        default_index: URL of the default package index (replaces PyPI)
-        index: List of additional package index URLs
-        find_links: List of local/remote directories for packages
-        no_index: Whether to disable registry indexes
-        index_strategy: Strategy for resolving across multiple indexes
+        coverage_source: testudos' own coverage source, which replaces the
+            project's choice; None leaves it to the project's coverage config,
+            then the layout (``coverage._measuring()``)
         setup: Whether each version first runs the setup phase: the same
             ``uv run`` with a probe instead of the suite, which installs the
             interpreter and environment and reports the exact interpreter.
@@ -853,8 +800,6 @@ class RunPlan:
     extras: list[str] = field(default_factory=list)
     locked: bool = False
     frozen: bool = False
-    exclude_newer: str | None = None
-    python_preference: str | None = None
     working_dir: Path = Path(".")
     parallel: bool = False
     max_jobs: int | None = None
@@ -863,11 +808,6 @@ class RunPlan:
     fail_fast: bool = True
     coverage: bool = False
     coverage_source: list[str] | None = None
-    default_index: str | None = None
-    index: list[str] | None = None
-    find_links: list[str] | None = None
-    no_index: bool = False
-    index_strategy: str | None = None
     setup: bool = False
     setup_timeout: float | None = None
     junit_dir: Path | None = None
@@ -896,26 +836,14 @@ class RunPlan:
         # it to an absolute path once, here.
         self.working_dir = self.working_dir.resolve()
         self.command_args = [build_test_command(self, version) for version in self.versions]
-        # Renderings, for display and the JSON payload: an index URL with
-        # credentials in it is redacted here, and only here; the argv is not.
+        # Renderings, for display and the JSON payload: a URL with credentials
+        # in it is redacted here, and only here; the argv is not.
         self.commands = [redact_credentials(shlex.join(args)) for args in self.command_args]
         if self.setup:
             self.setup_commands = [
                 redact_credentials(shlex.join(build_setup_command(self, version)))
                 for version in self.versions
             ]
-
-    @property
-    def host_uv_options(self) -> list[str]:
-        """The index and ``exclude-newer`` options of every uv command this run makes."""
-        return uv_index_options(
-            exclude_newer=self.exclude_newer,
-            no_index=self.no_index,
-            default_index=self.default_index,
-            index=self.index,
-            find_links=self.find_links,
-            index_strategy=self.index_strategy,
-        )
 
     def setup_command_for(self, version: str) -> list[str]:
         """Return the setup argv for one Python version."""
@@ -988,11 +916,7 @@ class RunPlan:
 
     def _project_requirements(self) -> list[str]:
         """What the environment installs from the project: dependencies, groups, extras."""
-        try:
-            with open(self.working_dir / "pyproject.toml", "rb") as f:
-                data = tomllib.load(f)
-        except (OSError, tomllib.TOMLDecodeError):
-            return []
+        data = read_toml(self.working_dir / "pyproject.toml")
 
         def table(parent: object, key: str) -> dict[str, object]:
             value = parent.get(key) if isinstance(parent, dict) else None
@@ -1031,10 +955,14 @@ class RunPlan:
         options: RunOptions,
         package: str | None = None,
         prerelease_cycles: frozenset[str] = frozenset(),
+        *,
+        uv_workspaces: UvWorkspaces | None = None,
     ) -> RunPlan:
         """Resolve CLI options against project configuration into a plan.
 
         CLI options win where they were given; the config supplies the rest.
+        ``uv_workspaces`` shares the uv workspaces' ``requires-python`` between
+        the plans of one run (:func:`project_requires_python`).
 
         Every list is copied on the way in, so the plan never shares mutable
         state with the ``TestudosConfig`` it came from -- a workspace holds
@@ -1074,8 +1002,6 @@ class RunPlan:
             resolution=resolution,
             no_sources=no_sources,
             editable=resolve_flag(options.editable, config.editable),
-            exclude_newer=options.exclude_newer or config.exclude_newer,
-            python_preference=options.python_preference or config.python_preference,
             working_dir=working_dir,
             parallel=resolve_flag(options.parallel, config.parallel),
             max_jobs=options.max_jobs if options.max_jobs is not None else config.max_jobs,
@@ -1086,11 +1012,6 @@ class RunPlan:
             fail_fast=options.fail_fast,
             coverage=resolve_flag(options.coverage, config.coverage),
             coverage_source=_copy_list(options.coverage_source or config.coverage_source),
-            default_index=options.default_index or config.default_index,
-            index=_copy_list(options.index or config.index),
-            find_links=_copy_list(options.find_links or config.find_links),
-            no_index=resolve_flag(options.no_index, config.no_index),
-            index_strategy=options.index_strategy or config.index_strategy,
             setup=resolve_flag(options.setup, config.setup),
             setup_timeout=options.setup_timeout or config.setup_timeout or DEFAULT_SETUP_TIMEOUT,
             junit_dir=_junit_dir(options.junit_xml or config.junit_xml),
@@ -1101,7 +1022,7 @@ class RunPlan:
                 prerelease_cycles,
             ),
             deadline_at=options.deadline_at,
-            requires_python=project_requires_python(working_dir),
+            requires_python=project_requires_python(working_dir, uv_workspaces=uv_workspaces),
         )
         if resolve_flag(options.require_pinned, config.require_pinned):
             unpinned = plan.unpinned_dependencies
@@ -1180,64 +1101,18 @@ def allowed_failures(
     return allowed
 
 
-def uv_index_options(
-    *,
-    exclude_newer: str | None = None,
-    no_index: bool = False,
-    default_index: str | None = None,
-    index: list[str] | None = None,
-    find_links: list[str] | None = None,
-    index_strategy: str | None = None,
-) -> list[str]:
-    """The uv options that say where packages come from, and how new they may be.
-
-    Every uv command a run makes takes these -- each test environment, and
-    the coverage testudos runs on the host to read the project's
-    configuration, combine and report -- so a private index or an
-    ``exclude-newer`` reaches all of them, not only the environments.
-
-    Raises:
-        CommandValidationError: If any value fails validation
-    """
-    options: list[str] = []
-    if exclude_newer:
-        options.extend(["--exclude-newer", validate_exclude_newer(exclude_newer)])
-    if no_index:
-        options.append("--no-index")
-    if default_index:
-        options.extend(["--default-index", validate_index_url(default_index)])
-    for url in index or []:
-        options.extend(["--index", validate_index_url(url)])
-    for location in find_links or []:
-        options.extend(["--find-links", validate_find_links(location)])
-    if index_strategy:
-        options.extend(["--index-strategy", validate_index_strategy(index_strategy)])
-    return options
-
-
-def config_uv_options(config: TestudosConfig) -> list[str]:
-    """:func:`uv_index_options` from a package's configuration alone.
-
-    For the ``coverage`` subcommands, which have no run to take them from.
-    """
-    return uv_index_options(
-        exclude_newer=config.exclude_newer,
-        no_index=bool(config.no_index),
-        default_index=config.default_index,
-        index=config.index,
-        find_links=config.find_links,
-        index_strategy=config.index_strategy,
-    )
-
-
 def _environment_command(
     plan: RunPlan, version: str, *, offline: bool = False
 ) -> tuple[list[str], list[str]]:
     """The ``uv run`` that builds one version's environment, up to the command.
 
-    Everything that decides what the environment holds -- the interpreter,
-    the lockfile, groups, extras, indexes, ``--with`` packages -- and where it
-    runs. :func:`build_test_command` appends the test command to it, and
+    Everything testudos decides about what the environment holds -- the
+    interpreter, the lockfile, groups, extras, ``--with`` packages -- and
+    where it runs. Where packages come from, how new they may be and which
+    interpreter satisfies ``--python`` are uv's own configuration, which it
+    reads from the environment and the project.
+
+    :func:`build_test_command` appends the test command to it, and
     :func:`build_setup_command` a probe, so the setup phase builds exactly the
     environment the tests then run in.
 
@@ -1269,17 +1144,6 @@ def _environment_command(
         *(["--offline"] if offline else []),
         f"--python={python_request(validated_version, plan.requires_python)}",
     ]
-
-    # Which interpreter satisfies --python. By default uv takes a system
-    # Python of the right minor version if one is installed, so the patch
-    # release tested -- 3.12.3 or 3.12.11 -- depends on the runner image.
-    if plan.python_preference:
-        if plan.python_preference not in PYTHON_PREFERENCES:
-            raise CommandValidationError(
-                f"Invalid python-preference: '{plan.python_preference}'. "
-                f"Valid values are: {', '.join(sorted(PYTHON_PREFERENCES))}"
-            )
-        cmd.extend(["--python-preference", plan.python_preference])
 
     # The lockfile and what to install from it. Groups and extras come from
     # uv.lock, pinned; --with packages below do not.
@@ -1314,8 +1178,6 @@ def _environment_command(
         cmd.extend(["--group", validate_dependency_name(group, "group")])
     for extra in plan.extras:
         cmd.extend(["--extra", validate_dependency_name(extra, "extra")])
-    # Where packages come from, and how new they may be.
-    cmd.extend(plan.host_uv_options)
 
     # Ensure the test command is installed in the isolated environment.
     # Without --with, uv may use a globally installed tool (e.g., pytest from uv tool)
@@ -1329,7 +1191,7 @@ def _environment_command(
     if plan.coverage:
         # The same coverage the host combines and reports with: data files
         # carry a schema version that another release may not read.
-        cmd.extend(["--with", f"coverage=={coverage_version()}"])
+        cmd.extend(coverage_requirement())
 
     # `uv run --isolated` installs the project, its runtime dependencies and
     # its `dev` group. Anything else the suite needs and the project does not
@@ -1403,27 +1265,15 @@ def build_test_command(plan: RunPlan, version: str, *, offline: bool | None = No
     if plan.coverage:
         # Run tests through coverage
         coverage_data_file = get_coverage_data_path(plan.working_dir or Path("."), version)
-        # The default is resolved in resolve_coverage_settings(), which
-        # detects the project's layout and warns when the result does not
-        # exist. This stays only as a backstop for a plan built directly.
-        source_dirs = plan.coverage_source or detect_coverage_source(plan.working_dir or Path("."))
-        if not plan.editable:
-            # The code runs from site-packages: measured by import name, and
-            # mapped back to these directories when combined (_installed_roots).
-            source_dirs = installed_sources(plan.working_dir, source_dirs)[0]
-
         cmd.extend(["coverage", "run"])
         # The project's config plus `patch = ["subprocess"]`, written before
         # the run, so tests run in subprocesses -- pytest-xdist workers -- are
-        # measured too.
+        # measured too. It says what to measure as well -- the plan's
+        # coverage_source, else the project's own choice, else the layout --
+        # since only coverage's reader, run when the file is written, knows
+        # whether the project's config chooses (coverage._measuring).
         cmd.append(f"--rcfile={run_config_path(plan.working_dir or Path('.'))}")
-        cmd.extend(
-            [
-                f"--data-file={coverage_data_file}",
-                f"--source={','.join(source_dirs)}",
-                "--branch",
-            ]
-        )
+        cmd.extend([f"--data-file={coverage_data_file}", "--branch"])
         cmd.extend(_coverage_target(command_parts))
     else:
         cmd.extend(command_parts)

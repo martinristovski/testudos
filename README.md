@@ -44,15 +44,20 @@ pip install testudos
 Coverage needs nothing extra. testudos runs coverage through uv -- in each
 test environment, and on your machine to combine and report the data -- at one
 version for both, so the data files always read. It is pinned with testudos
-(currently 7.17.0); `TESTUDOS_COVERAGE_VERSION` picks another. The `coverage`
-extra still installs, and does nothing.
+(currently 7.17.0); `TESTUDOS_COVERAGE_VERSION` picks another. Your uv
+`exclude-newer` cutoff does not apply to that one exact pin, so a cutoff older
+than its release still lets coverage install. On your machine it ignores
+the Python your project's `.python-version` names: a run's reports, which
+parse your code, use the newest Python the run tested, and everything else
+uses testudos' own. The `coverage` extra still installs, and does nothing.
 
 ### Requirements
 
 - Python 3.11 or newer
-- [uv](https://docs.astral.sh/uv/) 0.4.27 or newer (the first with `uv run --group`).
-  An older uv stops the run with exit 3 and says so, rather than failing every
-  version's setup.
+- [uv](https://docs.astral.sh/uv/) 0.13.0 or newer: the first whose `uv run
+  --locked` accepts the flags a coverage run passes, and the first that can
+  download CPython 3.15.0. An older uv stops the run with exit 3 and says so,
+  rather than failing every version's setup.
 - Linux or macOS. On other platforms testudos runs, but a timeout or an
   interrupt stops `uv` and can leave the test process it started running, and
   testudos warns about this when a run starts.
@@ -115,9 +120,9 @@ lists them as `unpinned_dependencies`, and `--dry-run` as "Unpinned --with". A
 package `uv.lock` pins is not counted: the environment already has it at its
 locked version. `--require-pinned` (`require-pinned = true`,
 `TESTUDOS_REQUIRE_PINNED=1`) refuses to run with any, exit 4. Prefer a
-group or an extra; otherwise pin them, or pass `--exclude-newer 2026-10-01`
-(config `exclude-newer`) so resolution ignores anything released after that
-date. The same applies to a project with no `uv.lock` -- a Poetry or setuptools
+group or an extra; otherwise pin them, or set uv's own `exclude-newer`
+(`exclude-newer = "2026-10-01"` in `[tool.uv]`, or `UV_EXCLUDE_NEWER`) so
+resolution ignores anything released after that date. The same applies to a project with no `uv.lock` -- a Poetry or setuptools
 project, say -- whose whole dependency tree is resolved fresh each run, since uv
 does not read other tools' lock files.
 
@@ -233,7 +238,8 @@ matched by cycle and build, so `3.15` covers `3.15.0b1` but not `3.15t` --
 and the words `prerelease` and `freethreaded`. Such a version runs and reports
 as usual: `FAILED, ALLOWED` in the table, `"allowed_failure": true` in the
 JSON, a `::warning` rather than an `::error` on GitHub. It does not change the
-exit code, and fail-fast does not stop on it.
+exit code, even when `--deadline` keeps it from starting, and fail-fast does
+not stop on it.
 
 #### Deciding the matrix centrally
 
@@ -281,9 +287,11 @@ an error instead.
 #### Which interpreter
 
 `uv run --python=3.12` uses a 3.12 already installed on the machine if there is
-one, so the patch release tested depends on the runner image.
-`--python-preference only-managed` (config `python-preference`) makes uv use
-its own managed builds only, so every machine tests the same release.
+one, so the patch release tested depends on the runner image. uv's own
+`python-preference` decides that: `UV_PYTHON_PREFERENCE=only-managed` (or
+`python-preference = "only-managed"` in `[tool.uv]`) makes uv use its managed
+builds only, so every machine tests the same release. Newer uv releases also
+spell it `UV_MANAGED_PYTHON=1`, which is the one `uv help run` lists.
 
 When `requires-python` rules out some releases of a cycle -- `>=3.12.4` --
 testudos asks uv for a release it allows (`--python=>=3.12.4,==3.12.*`) rather
@@ -342,14 +350,19 @@ lines; they do not turn the live table on.
 version: `90`, `90s`, `50m`, `1h30m`. When it passes, versions not yet started
 are recorded as skipped, running ones are stopped the way a timeout stops them,
 and the results are reported as usual -- set it a few minutes inside a CI job's
-own limit, which kills the job with nothing written. Reporting what ran gets two
-minutes past the deadline: coverage still reported for a run the deadline cut
-short, but no longer than that -- a package whose coverage is not reported by
-then fails it (a threshold nobody checked has not passed), and the JUnit
-reports, step summary and JSON are still written. So leave the job at least
-that much more than the deadline. An interrupt while results are being
-reported ends only the step it arrives in: the rest are written, and the run
-exits 2.
+own limit, which kills the job with nothing written. A run the deadline cut
+short exits 1, as a failing one does: not every version was tested in the time
+it had, and a retry would overrun the same way. The versions it cut short say
+so (`"deadline_reached": true` in JSON, beside `"skipped": true` for those that
+never started) and count as failed, not skipped, in the summary -- unless they
+are allowed to fail. On GitHub Actions the ones that never started are named
+in one error annotation. Reporting what ran gets two minutes past the
+deadline: coverage still reported for a run the deadline cut short, but no
+longer than that -- a package whose coverage is not reported by then fails it
+(a threshold nobody checked has not passed), and the JUnit reports, step
+summary and JSON are still written. So leave the job at least that much more
+than the deadline. An interrupt while results are being reported ends only the
+step it arrives in: the rest are written, and the run exits 2.
 
 A version is over when its tests are. A process the suite started and never
 stopped -- a server a fixture left running -- is stopped once the tests have
@@ -448,26 +461,36 @@ testudos run --coverage                                  # collect (-c)
 testudos run --coverage --coverage-report html
 testudos run --coverage --coverage-report html --coverage-report xml
 testudos run --coverage --coverage-fail-under 80
-testudos run --coverage --coverage-source mypackage      # default: detected
+testudos run --coverage --coverage-source mypackage      # default: your coverage config
 testudos run --no-coverage                               # override a configured coverage
 ```
 
 Formats: `term`, `term-missing`, `html`, `xml`, `json`, `lcov`. Data lands in
 `.testudos/coverage/`. `.testudos/` holds what a run writes and ignores itself,
 with a `.gitignore` of its own, so it stays out of `git status` and of
-`--changed-since`. Without `--coverage-source` (or `coverage-source` in
-config), what to measure is read from the project: the packages your build
-backend declares, else `src/`, else the importable packages at the project
-root. A source that does not exist stops the run before any test starts, since
-coverage would measure nothing. The `--coverage-fail-under` threshold is checked
-against exact totals, so it gives the same verdict whichever report formats
-you asked for.
+`--changed-since`.
+
+What is measured is what your own coverage configuration chooses -- `source`,
+`source_pkgs`, `source_dirs` or `[run] include` -- read by coverage itself, from
+the same files in the same order as `coverage run` (`$COVERAGE_RCFILE`,
+`.coveragerc`, `.coveragerc.toml`, `setup.cfg`, `tox.ini`, `pyproject.toml`),
+so testudos measures the same files, and gets the same percentage, as your own
+`coverage run` or `pytest --cov`. Without such a setting, the packages your
+build backend declares are measured, else `src/`, else the importable packages
+at the project root. `--coverage-source` (or `coverage-source` in config)
+replaces your configuration's choice entirely, `source_pkgs`, `source_dirs` and
+`include` included; one of its entries that does not exist stops the run before
+any test starts (exit 4), since coverage would measure nothing there. An entry
+in your own configuration that does not exist is coverage's to warn about, as
+in your own runs. The `--coverage-fail-under` threshold is checked against
+exact totals, so it gives the same verdict whichever report formats you asked
+for.
 
 Tests that run in subprocesses -- pytest-xdist workers, `multiprocessing` --
 are measured too: the run is given your project's coverage configuration plus
 coverage's `patch = ["subprocess"]`, written to `.testudos/coverage/coveragerc`
-(edit your project's own config, not that file). A run that measures 0% of its
-source says so on stderr.
+(edit your project's own config, not that file), which says what to measure as
+well. A run that measures 0% of its source says so on stderr.
 
 Coverage is reported whenever data was collected, including when a version
 failed its tests. The two verdicts are independent and both feed the exit
@@ -513,32 +536,53 @@ person can read.
 
 ### Private indexes
 
-```bash
-testudos run --default-index https://pypi.internal.example.com/simple
-testudos run --index https://extra.example.com/simple
-testudos run --find-links /path/to/wheels
-testudos run --no-index --find-links /path/to/wheels
-testudos run --index-strategy first-index
+Indexes are uv's configuration, not testudos'. Every uv command a run makes --
+each test environment, and the coverage testudos runs on the host to read your
+coverage configuration, combine and report -- inherits the environment and runs
+in the package's directory, so uv finds the same settings it would for a `uv
+run` of your own. With `--coverage`, nothing goes to PyPI behind your back.
+
+Name the index where uv reads it. uv takes `[tool.uv]` from one file: in a uv
+workspace (`[tool.uv.workspace]`), the root's `pyproject.toml`, for every
+member; otherwise the first `pyproject.toml` with a `[tool.uv]` table, or
+`uv.toml`, going up from the package's directory. So in a monorepo uv does not
+manage (`[tool.testudos.workspace]`), an index in the root reaches only the
+members with no `[tool.uv]` of their own: one that has a table -- even just
+`[tool.uv.sources]` -- resolves from PyPI unless it names the index too.
+
+```toml
+[[tool.uv.index]]
+name = "internal"
+url = "https://pypi.internal.example.com/simple"
+default = true            # in place of PyPI; without it, ahead of PyPI
 ```
 
-These reach every uv command a run makes: each test environment, and the
-coverage testudos runs on the host to read your coverage configuration, combine
-and report -- so with `--coverage` nothing goes to PyPI behind your back. The
-`[tool.testudos]` keys apply to `testudos coverage combine` and `report` too.
-`exclude-newer` travels the same way.
+Or set it for a job, which is how a shared CI template does it, and which
+reaches every uv testudos starts, whatever the layout: `UV_DEFAULT_INDEX`
+(in place of PyPI), `UV_INDEX` (more indexes, space-separated), `UV_FIND_LINKS`,
+`UV_INDEX_STRATEGY`. Both of the index variables take `name=url`
+(`UV_DEFAULT_INDEX=internal=https://pypi.internal.example.com/simple`), which
+names the index for its credentials. To install from `find-links` alone, set
+`no-index = true` in `[tool.uv]` or a `uv.toml`; uv has no variable for it.
+A `[tool.testudos]` key or `TESTUDOS_*` variable for one of these
+(`default-index`, `TESTUDOS_INDEX`, ...) is refused, exit 4, with a message
+naming uv's spelling.
 
-Keep credentials out of the URLs. uv reads them from the environment for an
-index the project names in `[[tool.uv.index]]` (`UV_INDEX_<NAME>_USERNAME`,
-`UV_INDEX_<NAME>_PASSWORD`), from `.netrc`, or from a keyring, and the setup
-phase gets the environment as it is. A URL with credentials in it still works,
-but anywhere testudos renders a command or a URL -- `--dry-run`, the JSON
-document, error messages -- its userinfo is written `****`.
+Keep credentials out of the URLs. uv reads them from the environment for a
+named index (`UV_INDEX_<NAME>_USERNAME`, `UV_INDEX_<NAME>_PASSWORD`, the name
+upper-cased with anything else written `_`), from `.netrc`, or from a keyring,
+and the setup phase gets the environment as it is. A URL with credentials in
+it still works, and where testudos renders one -- a `--with` requirement or a
+test argument, in `--dry-run`, the JSON document or an error message -- its
+userinfo is written `****`.
 
 The suite never sees those variables. After setup, the tests run with `uv run
 --offline` from what setup put in uv's cache, so uv needs no credentials, and
 testudos leaves `UV_INDEX_<NAME>_USERNAME`, `UV_INDEX_<NAME>_PASSWORD` and
-`UV_PUBLISH_*` out of the test process's environment. A suite that needs a
-credential itself gets it under a name of its own (`TEST_INDEX_TOKEN`).
+`UV_PUBLISH_*` out of the test process's environment, and takes the
+credentials out of the URLs in `UV_DEFAULT_INDEX`, `UV_INDEX`, `UV_INDEX_URL`
+and `UV_EXTRA_INDEX_URL`. A suite that needs a credential itself gets it under
+a name of its own (`TEST_INDEX_TOKEN`).
 
 The tests run online, with the credentials, when uv's cache cannot rebuild
 the environment offline -- no cache to keep (`UV_NO_CACHE`, or `no-cache` in
@@ -552,9 +596,10 @@ This keeps a token from being exposed **by accident** -- a test, a plugin or a
 crash report that dumps `os.environ`. It is not a defence against a hostile
 pull request: setup installs the project, which runs the pull request's build
 code (a `setup.py`, a hatch build hook, whatever `[build-system]` names) with
-the credentials in its environment. Nor does it cover credentials written into
-a URL (uv's cache is keyed on the whole URL, so they stay), or `.netrc` or a
-keyring, which any process can read. A job that tests pull requests from
+the credentials in its environment. Nor does it cover a `UV_FIND_LINKS` URL's
+credentials (uv caches a find-links page under the URL as written, so they
+stay), an index URL written into `pyproject.toml` or `uv.toml`, or `.netrc` or
+a keyring, all of which the suite can read. A job that tests pull requests from
 outside the organisation should hold no credential that matters: a read-only,
 short-lived token, or none -- a token that can read a private index can often
 publish to it.
@@ -587,6 +632,7 @@ test:
   permissions: { contents: read }       # the suite is code from the pull request
   env:
     TESTUDOS_DEADLINE: 55m              # stop and report inside the job's limit
+    UV_PYTHON_PREFERENCE: only-managed  # the same interpreter on every runner
   steps:
     - uses: actions/checkout@<sha>
       with: { persist-credentials: false }   # keep the token out of .git/config
@@ -594,7 +640,7 @@ test:
       with: { version: "<uv-version>", enable-cache: true }
     - run: >-
         uvx --exclude-newer <upload-time> testudos@<version>
-        run --parallel --no-fail-fast --strict-versions --python-preference only-managed
+        run --parallel --no-fail-fast --strict-versions
         --junit-xml .testudos/junit --coverage --coverage-fail-under 80
     - uses: actions/upload-artifact@<sha>
       if: always()                      # failed and interrupted runs most of all
@@ -636,6 +682,7 @@ test:
   permissions: { contents: read }
   env:
     TESTUDOS_DEADLINE: 25m
+    UV_PYTHON_PREFERENCE: only-managed
   strategy:
     fail-fast: false
     matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -646,10 +693,14 @@ test:
       with: { persist-credentials: false }
     - uses: astral-sh/setup-uv@<sha>
       with: { version: "<uv-version>", enable-cache: true }
-    - run: >-
-        uvx --exclude-newer <upload-time> testudos@<version>
-        run ${{ matrix.path }} --python ${{ matrix.python }} --locked
-        --python-preference only-managed --junit-xml .testudos/junit
+    - env: { MATRIX_PATH: "${{ matrix.path }}", MATRIX_PYTHON: "${{ matrix.python }}" }
+      # A --matrix package entry has `python: all`, which --python refuses: that
+      # job resolves the versions itself, with the plan's --strict-versions.
+      run: |
+        set -- --python "$MATRIX_PYTHON"
+        if [ "$MATRIX_PYTHON" = all ]; then set --; fi
+        uvx --exclude-newer <upload-time> testudos@<version> run "$MATRIX_PATH" "$@" \
+          --locked --strict-versions --junit-xml .testudos/junit
     - uses: actions/upload-artifact@<sha>
       if: always()
       with:
@@ -662,18 +713,39 @@ A test suite is code, and on a pull request it is the pull request's code: run
 it with `permissions: { contents: read }` and `persist-credentials: false`, so
 it can read neither a write token nor the one `actions/checkout` would leave in
 `.git/config`, and never under `pull_request_target`, which runs with the base
-repository's secrets.
+repository's secrets. The matrix's paths come from the repository's tree --
+the pull request's, on a pull request -- so the test step passes them to its
+script through `env:` rather than writing `${{ matrix.path }}` into `run:`,
+where a shell would read them as code; workflow linters such as zizmor flag
+the inline form as template injection.
+
+`enable-cache` keeps uv's cache between jobs, but not its interpreters, which
+live in uv's Python directory (`UV_PYTHON_INSTALL_DIR`): each job downloads the
+ones it tests. On GitHub-hosted runners leave it so: downloading them there is
+typically faster than restoring them from the Actions cache, which is why
+setup-uv leaves them out by default. Where downloads are slow or go through a
+mirror -- a self-hosted runner that starts empty, a firewall -- add
+`cache-python: true`, with a `cache-suffix` naming the uv version and, in the
+fan-out, the job's Python: `"<uv-version>-${{ matrix.python }}"`. setup-uv
+saves an entry only when its key missed, and the key names neither (the Python
+in it is not the job's): without the Python, every job in the fan-out shares
+one entry, holding one job's interpreter; without the uv version, a new pin
+keeps restoring what the old one downloaded.
 
 `testudos run --matrix package-version` (or `package`: one entry per package,
-with `python: all`) prints `{"include": [{"package", "path", "python", "id",
-"allow-failure"}, ...]}` and runs nothing; every option a run takes applies, so
-`--include-prerelease`, `--exclude`, `--package`, `--python` and
-`--allow-failure` shape the matrix exactly as they would a run. An entry whose
-version may fail has `"allow-failure": true`, for `continue-on-error`. GitHub
-caps a matrix at 256 jobs; past that, `package-version` falls back to one entry
-per package and says so. `--format json` does not change this output: for the
-packages, their versions, which may fail and what `--changed-since` left out,
-run the same command with `--dry-run --format json` in place of `--matrix`.
+with `python: all` and its versions in `versions`) prints `{"include":
+[{"package", "path", "python", "id", "allow-failure"}, ...]}` and runs nothing;
+every option a run takes applies, so `--include-prerelease`, `--exclude`,
+`--package`, `--python` and `--allow-failure` shape the matrix exactly as they
+would a run. An entry whose version may fail has `"allow-failure": true`, for
+`continue-on-error`. GitHub caps a matrix at 256 jobs; past that,
+`package-version` falls back to one entry per package and says so. A job given
+`python: all` runs without `--python`, as the test step above does, and
+resolves the versions itself, so pass it the options that shaped them in the
+plan: `--strict-versions` above, and `--include-prerelease` if the plan had it.
+`--format json` does not change this output: for the packages, their versions,
+which may fail and what `--changed-since` left out, run the same command with
+`--dry-run --format json` in place of `--matrix`.
 
 With one job per version, each job's coverage covers one version, so code
 gated on the version reads as uncovered in every job. Run those jobs without a
@@ -683,7 +755,10 @@ to its source under `--no-editable`; `upload-artifact` needs
 `include-hidden-files: true` for them), and check the threshold once, in a job
 that downloads them all into place: `testudos coverage combine`, then
 `testudos coverage report`, which applies the package's own
-`coverage-fail-under` when `--fail-under` is not given.
+`coverage-fail-under` when `--fail-under` is not given. The report is rendered
+on the newest Python whose data it finds, as a run's are, since it parses your
+source and testudos' own Python may be older than its syntax: uv uses that
+Python if the job has it and downloads it otherwise.
 
 #### For an organisation
 
@@ -696,26 +771,37 @@ permissions: { contents: read }
 env:
   TESTUDOS_PYTHON_VERSIONS: ${{ vars.PYTHON_MATRIX }}   # one org-level variable decides the matrix
   TESTUDOS_STRICT_VERSIONS: "1"                          # never test the bundled guess
-  TESTUDOS_PYTHON_PREFERENCE: only-managed               # the same interpreter on every runner
   TESTUDOS_LOCKED: "1"                                   # a stale uv.lock fails
   TESTUDOS_REQUIRE_PINNED: "1"                           # no test dependency outside the lock
   TESTUDOS_PARALLEL: "1"
   TESTUDOS_FAIL_FAST: "0"                                # one run reports every failing version
   TESTUDOS_JUNIT_XML: .testudos/junit                    # per-test annotations, and the reports
   TESTUDOS_DEADLINE: 55m                                 # inside timeout-minutes: 60
+  UV_PYTHON_PREFERENCE: only-managed                     # the same interpreter on every runner
+  UV_DEFAULT_INDEX: internal=${{ vars.INDEX_URL }}       # every uv command testudos runs uses it
   UV_INDEX_INTERNAL_USERNAME: ${{ secrets.INDEX_USER }}  # credentials via env, never in URLs:
   UV_INDEX_INTERNAL_PASSWORD: ${{ secrets.INDEX_TOKEN }} # setup uses them, the suite never sees them
 ```
+
+This `env:` also reaches the `uvx` that installs testudos. Under
+`--exclude-newer`, uv skips every file whose upload time the index does not
+report (PEP 700), so from an index that reports none, uvx finds no testudos to
+install. A flag on uvx's own command line applies to uvx alone: `uvx
+--default-index https://pypi.org/simple --exclude-newer <upload-time>
+testudos@<version>`, or a mirror that reports upload times. Likewise,
+`only-managed` has uvx run testudos on a uv-managed Python, downloading one on
+a runner that has none.
 
 What each line buys, and the rest of the baseline:
 
 - **One matrix.** `PYTHON_MATRIX` as an organisation variable, read by every
   repository; each project's `requires-python` still narrows it. Bump it once a
-  year, when a cycle ships and one reaches end of life.
+  year, when a cycle ships and one reaches end of life, and move the pinned uv
+  with it: a uv released before the new cycle cannot download it.
 - **Reproducible runs.** Pin actions by commit SHA, and testudos and uv by
   version. Keep test dependencies in a locked group or extra (`--group test`)
   rather than `--with`; a project without a `uv.lock` resolves fresh every run,
-  so give it `exclude-newer`.
+  so give it uv's `exclude-newer` (`[tool.uv]`, or `UV_EXCLUDE_NEWER`).
 - **Time limits.** `timeout-minutes` above the worst case, and a deadline a
   few minutes inside it, so a run that would overrun stops itself and reports.
 - **Early warning, not blocked merges.** `--include-prerelease --allow-failure
@@ -731,8 +817,9 @@ What each line buys, and the rest of the baseline:
   (`[tool.uv.workspace]`, or `[tool.testudos.workspace]`), and put shared
   settings in the root's `[tool.testudos]`, which members inherit.
 - **Routing failures.** Elsewhere than GitHub, use the exit code: 1 is the
-  answer (tests, setup or coverage failed), 3 is worth a retry, 4 goes to
-  whoever owns the configuration.
+  answer (tests, setup or coverage failed, or the deadline passed), 3 is worth
+  a retry unless a version in the JSON has `"uv_outdated": true` (upgrade uv
+  instead), 4 goes to whoever owns the configuration.
 
 Whatever the CI system:
 
@@ -747,14 +834,24 @@ Whatever the CI system:
   the release's upload to PyPI.
 - **Pin uv** (`astral-sh/setup-uv` with `version:`, or `[tool.uv]
   required-version`): uv is still 0.x, and its behaviour changes between
-  releases.
+  releases. uv can only download the Pythons it knew of when it was released,
+  so move the pin when the matrix grows -- each October, when endoflife.date
+  lists a new cycle -- or the new version's setup fails, exit 3, in every
+  repository at once. Or set `TESTUDOS_PYTHON_VERSIONS` (or `python-versions`)
+  so the matrix grows only when you decide, and move both together.
 - `--no-fail-fast`, so one run reports every failing version.
 - `--locked` when `uv.lock` is committed, and test dependencies in a
   dependency group or extra (`--group test`) rather than `--with`, so they come
   from the lockfile; `--require-pinned` makes that a rule.
 - `--strict-versions`, or a central `TESTUDOS_PYTHON_VERSIONS`, so the matrix
   is never the bundled guess.
-- `--python-preference only-managed` for the same interpreter everywhere.
+- `UV_PYTHON_PREFERENCE=only-managed` for the same interpreter everywhere.
+- Access to uv's interpreter downloads: CPython from `releases.astral.sh`
+  (Astral's mirror of python-build-standalone's GitHub releases), PyPy from
+  `downloads.python.org`. Where a firewall blocks them, point
+  `UV_PYTHON_INSTALL_MIRROR` (CPython) and `UV_PYPY_INSTALL_MIRROR` (PyPy) at a
+  mirror of those downloads, or a setup that has to download an interpreter
+  fails.
 - The default 30-minute timeout, or a `--timeout` sized for your suite; the
   setup phase keeps interpreter downloads out of it.
 - `--format json --output results.json` for a machine-readable record next to
@@ -770,17 +867,23 @@ writes what GitHub reads from a job:
   per version, and inside a `::stop-commands::` block with a random token, so
   a line the suite prints that starts with `::` -- a fake `::error`, an
   `::add-mask::` -- is shown as text rather than obeyed;
-- with `--junit-xml`, an `::error` annotation for each failing test, on its
-  line in the pull request's diff and naming every version it fails on
+- an `::error` annotation for each failing test, on its line in the pull
+  request's diff and naming every version it fails on
   (`tests.test_x::test_parse -- fails on 3.12, 3.13`): a test that fails
-  everywhere is one annotation, not one per version;
+  everywhere is one annotation, not one per version. These, and the grid in
+  the step summary below, are read from the JUnit reports, so they need
+  `--junit-xml` (or `TESTUDOS_JUNIT_XML`, or `junit-xml` in `[tool.testudos]`),
+  as in the examples above; without it, a failing version gets one annotation
+  for the whole version;
 - an `::error` annotation for each failed version the tests do not account
-  for -- a setup failure, a timeout, a suite that is not pytest -- and for a
-  missed coverage threshold, and a `::warning` for each warning (a fallback
-  matrix, an unknown config key). These show on the run's summary page and the
-  pull request's checks. GitHub shows at most ten error annotations per step,
-  so the tests failing on the most versions come first and the last annotation
-  says how many more there are;
+  for (a setup failure, a uv too old to download that Python, a timeout, a
+  stop at `--deadline`, a suite that is not pytest), one naming every version
+  `--deadline` kept from starting, one for a missed coverage threshold, and a
+  `::warning` for each warning (a fallback matrix, an unknown config key).
+  These show on the run's summary page and the pull request's checks. GitHub
+  shows at most ten error
+  annotations per step, so the tests failing on the most versions come first
+  and the last annotation says how many more there are;
 - a results table appended to `$GITHUB_STEP_SUMMARY`, with a grid of the
   failing tests by Python version (❌ failed, ✅ passed, – not run),
   cut to fit GitHub's 1 MiB per step -- the tests failing most widely kept, and
@@ -796,8 +899,9 @@ For pytest, each version writes `.testudos/junit/<version>.xml` itself, with a
 suite named `python-<version>` -- `<package>/python-<version>` when the run has
 more than one package, so a report viewer reading every file keeps them apart
 -- which test-report actions and GitLab or Jenkins read. A version pytest did
-not write one for -- its setup failed, it timed out, fail-fast skipped it, or
-the suite is not pytest -- gets a one-test-case report from testudos, so no
+not write one for -- its setup failed, it timed out, fail-fast skipped it,
+`--deadline` kept it from starting (a failure, unless it is allowed to fail),
+or the suite is not pytest -- gets a one-test-case report from testudos, so no
 version is missing. A relative directory is inside each package; an absolute
 one gets a subdirectory per package, named after the package (two packages can
 share a directory name, never a package name). The paths are in the JSON as
@@ -847,14 +951,30 @@ every package, with a warning saying why, rather than failing the run.
 | Code | Meaning |
 |---|---|
 | 0 | Every version passed, and coverage met its threshold |
-| 1 | Tests failed, an environment could not be set up (a stale lock under `--locked`, requirements that do not resolve, a build that fails), or coverage missed `--coverage-fail-under` |
+| 1 | Tests failed, an environment could not be set up (a stale lock under `--locked`, requirements that do not resolve, a build that fails), `--deadline` passed before every version had run, or coverage missed `--coverage-fail-under` |
 | 2 | Interrupted: Ctrl-C, `SIGTERM` or `SIGHUP` |
-| 3 | testudos could not run: uv missing or older than 0.4.27, no version data under `--strict-versions`, an unwritable `--output`, or testudos itself crashed |
+| 3 | testudos could not run: uv missing or older than 0.13.0, a uv with no download for a version's Python (one released after that uv) when nothing else failed and no configuration is wrong, no version data under `--strict-versions`, an unwritable `--output`, or testudos itself crashed |
 | 4 | The command line or a configuration is wrong: an unknown option or value, an invalid `[tool.testudos]`, a `requires-python` nothing satisfies, a missing coverage source |
 
-CI can retry on 3, send 4 to whoever owns the configuration, and treat 1 as
-the result. A setup failure is a 1 rather than a 3 because retrying it almost
-never helps: the lockfile, the requirements or the build is what needs fixing.
+CI can retry on 3 -- unless a version in the `--format json` results has
+`"uv_outdated": true`, which a retry on the same uv repeats -- send 4 to
+whoever owns the configuration, and treat 1 as the result. A setup failure is
+a 1 rather than a 3 because retrying it almost never helps: the lockfile, the
+requirements or the build is what needs fixing. Nor does retrying a run that
+ran out of time: it overruns the same way, so a missed deadline is a 1 too,
+whether it stopped a version or kept one from starting. The one setup failure
+that is a 3 is a Python the uv in use cannot download: uv embeds its list of
+Python downloads, so a cycle released after that uv is out of its reach, and
+the uv is what needs changing -- as with a uv older than 0.13.0, a retry on
+the same uv fails the same way. testudos marks the version
+(`"uv_outdated": true` in JSON), names the uv version and says to upgrade it,
+when uv says it has no download for that Python and its own list of Pythons
+agrees: the cycle is later than every one it can download, and none is
+installed. A Python older than uv's downloads, or a patch release that may not
+exist (`3.12.99`), stays an ordinary setup failure. Such a version does not
+stop `--fail-fast`, and coverage expects no data from it. Beside a real
+failure or a missed deadline the run is still a 1, and beside a configuration
+error a 4.
 
 ### Environment variables
 
@@ -864,16 +984,16 @@ templates are usually configured; a flag on the command line still wins.
 `TESTUDOS_JOBS`, `TESTUDOS_MAX_CONCURRENCY`, `TESTUDOS_FAIL_FAST`,
 `TESTUDOS_COVERAGE`, `TESTUDOS_COVERAGE_REPORT`, `TESTUDOS_COVERAGE_FAIL_UNDER`,
 `TESTUDOS_WITH`, `TESTUDOS_GROUP`, `TESTUDOS_EXTRA`, `TESTUDOS_LOCKED`,
-`TESTUDOS_FROZEN`, `TESTUDOS_EXCLUDE_NEWER`, `TESTUDOS_PYTHON_PREFERENCE`,
-`TESTUDOS_SETUP`, `TESTUDOS_SETUP_TIMEOUT`, `TESTUDOS_DEFAULT_INDEX`,
-`TESTUDOS_INDEX`, `TESTUDOS_TEST_ARGS`, `TESTUDOS_ALLOW_FAILURE`, `TESTUDOS_COVERAGE_VERSION`, `TESTUDOS_DEADLINE`, `TESTUDOS_FORMAT`, `TESTUDOS_OUTPUT`, `TESTUDOS_REQUIRE_PINNED`,
+`TESTUDOS_FROZEN`, `TESTUDOS_SETUP`, `TESTUDOS_SETUP_TIMEOUT`,
+`TESTUDOS_TEST_ARGS`, `TESTUDOS_ALLOW_FAILURE`, `TESTUDOS_COVERAGE_VERSION`, `TESTUDOS_DEADLINE`, `TESTUDOS_FORMAT`, `TESTUDOS_OUTPUT`, `TESTUDOS_REQUIRE_PINNED`,
 `TESTUDOS_RESOLUTION`, `TESTUDOS_NO_SOURCES`, `TESTUDOS_EDITABLE`.
 `TESTUDOS_UNTESTED_FLOOR` (`warn`, `ignore`, `error`) is read the same way, below a
 project's own `untested-floor`.
 Repeatable options take a space-separated list (`TESTUDOS_GROUP="test lint"`).
 `TESTUDOS_OFFLINE`, `TESTUDOS_STRICT_VERSIONS`, `TESTUDOS_PYTHON_VERSIONS`,
 `TESTUDOS_ENDOFLIFE_URL` and `TESTUDOS_TRACEBACK` are described with their
-features above.
+features above. uv's own variables (`UV_DEFAULT_INDEX`, `UV_EXCLUDE_NEWER`,
+`UV_PYTHON_PREFERENCE`, ...) reach every uv command testudos starts.
 
 ### Proxies and certificates
 
@@ -899,7 +1019,6 @@ include-variants = ["freethreaded"]           # add 3.13t, 3.14t, ... to auto-de
 allow-failure = ["prerelease", "freethreaded"] # report these, but do not fail on them
 offline = false                               # never call endoflife.date
 strict-versions = false                       # fail rather than test the bundled list
-python-preference = "only-managed"            # uv-managed interpreters only
 
 # What to run
 test-command = "pytest"
@@ -919,7 +1038,6 @@ untested-floor = "warn"                       # requires-python admitting EOL ve
 resolution = "locked"                         # or highest / lowest-direct, resolved outside uv.lock
 no-sources = false                            # ignore [tool.uv.sources]
 editable = true                               # false: test the built wheel
-exclude-newer = "2026-10-01"                  # ignore releases after this date
 
 # How to run it
 junit-xml = ".testudos/junit"                 # a JUnit XML report per version
@@ -934,13 +1052,6 @@ coverage-report = ["term"]
 coverage-fail-under = 80
 coverage-source = ["src"]
 
-# Package indexes
-default-index = "https://pypi.internal.example.com/simple"
-index = ["https://extra.example.com/simple"]
-find-links = ["/path/to/wheels"]
-no-index = false
-index-strategy = "first-index"
-
 # --changed-since rules (read from the repository root's pyproject.toml)
 # The workspace's packages, for a monorepo uv does not manage
 [tool.testudos.workspace]
@@ -954,7 +1065,9 @@ global = []                                   # changes that affect every packag
 
 CLI options win over configuration. Values are validated on load: a wrong
 type or an out-of-range value is an error, and an unrecognised key is a
-warning.
+warning. Indexes, `exclude-newer` and `python-preference` are uv's settings,
+in `[tool.uv]` or `uv.toml` (see [Private indexes](#private-indexes)); the
+`[tool.testudos]` keys of those names are an error.
 
 `test-command` is a command line, not just a program name, so a runner that
 needs arguments to name itself fits in one setting:

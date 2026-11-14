@@ -7,11 +7,257 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+- The options that only passed a value through to uv are removed. uv reads its
+  own configuration -- the environment, `[tool.uv]`, `[[tool.uv.index]]`,
+  `uv.toml` -- for every command testudos runs, the test environments and the
+  host's coverage alike, so set uv's spelling instead:
+  - `--default-index`, `TESTUDOS_DEFAULT_INDEX`, `default-index`:
+    `UV_DEFAULT_INDEX`, or a `[[tool.uv.index]]` with `default = true`
+  - `--index`, `TESTUDOS_INDEX`, `index`: `UV_INDEX` (space-separated;
+    `name=url` names the index, which `UV_INDEX_<NAME>_USERNAME` / `_PASSWORD`
+    credentials need), or `[[tool.uv.index]]`
+  - `--find-links`, `find-links`: `UV_FIND_LINKS`, or `find-links` in
+    `[tool.uv]`
+  - `--no-index` / `--use-index`, `no-index`: `no-index = true` in `[tool.uv]`
+    or `uv.toml` (uv has no variable for it)
+  - `--index-strategy`, `index-strategy`: `UV_INDEX_STRATEGY`, or
+    `index-strategy` in `[tool.uv]`
+  - `--exclude-newer`, `TESTUDOS_EXCLUDE_NEWER`, `exclude-newer`:
+    `UV_EXCLUDE_NEWER`, or `exclude-newer` in `[tool.uv]`
+  - `--python-preference`, `TESTUDOS_PYTHON_PREFERENCE`, `python-preference`:
+    `UV_PYTHON_PREFERENCE`, or `python-preference` in `[tool.uv]`
+
+  Moving a workspace root's key into its `[tool.uv]` is enough for a uv
+  workspace. In a `[tool.testudos.workspace]` monorepo it is not: uv reads
+  `[tool.uv]` from the first `pyproject.toml` that has one, going up from the
+  package, so a member with a `[tool.uv]` table of its own -- even only
+  `[tool.uv.sources]` -- ignores the root's and resolves from PyPI. Name the
+  index in that member too, or use the `UV_*` variable, which reaches every
+  package.
+
+  None of them is ignored, since that could send installs to PyPI or drop a
+  cutoff without a word: a removed `[tool.testudos]` key -- the package's own,
+  or one inherited from a workspace root -- is a configuration error, and one
+  of the four removed `TESTUDOS_*` variables set to a value stops
+  `testudos run`; both exit 4 and name the replacement. The flags fail as
+  unknown options (exit 4).
+- A run whose `--deadline` kept versions from running exits 1, not 3. Exit 3
+  means testudos could not run and a retry may help; a run that ran out of
+  time overruns the same way when retried, so it is now reported as the
+  result, like a version the deadline stopped mid-run already was. If your CI
+  retries on 3 to cover deadline overruns, raise `--deadline` (and the job's
+  time limit) or split the run across jobs instead. A version on the
+  `allow-failure` list is the exception: the deadline keeping it from starting
+  no longer fails the run at all (it exited 3).
+- In the JSON summary, a version `--deadline` kept from starting counts under
+  `failed` (`failed_versions` for a workspace), or under `allowed_failures`
+  when it is allowed to fail, and no longer under `skipped`, so the counts
+  agree with the exit code and each version is counted once. `skipped` now
+  counts only the versions fail-fast kept from starting or an interrupt
+  stopped. Per version, such a result still carries `"skipped": true`, now
+  beside `"deadline_reached": true`, and `"allowed_failure": true` when
+  allowed. Every JSON document's `schema` goes from 1 to 2 for it.
+- With `--coverage`, testudos measures what your project's own coverage
+  configuration chooses -- `source`, `source_pkgs`, `source_dirs` or
+  `[run] include`, read by coverage itself from the same files as
+  `coverage run` -- and detects the layout only when it chooses nothing. It
+  always passed its own `--source`, which overrode that choice, so it measured
+  different files from your `coverage run` or `pytest --cov`. If your
+  configuration chooses, the files measured, the percentage and the
+  `--coverage-fail-under` verdict can change after upgrading; check the
+  threshold, and if you set `coverage-source` only to match your coverage
+  configuration, you can remove it.
+  - `--coverage-source` and `coverage-source` now replace your configuration's
+    choice entirely: coverage no longer measures your `source_pkgs` or
+    `source_dirs` beside them.
+  - Only those two are checked before the run. An entry of your own
+    configuration that does not exist no longer stops the run with
+    "Coverage source not found" (exit 4); coverage warns about it and measures
+    the rest, as in your own runs. Nor does a project in which testudos finds
+    nothing to measure: coverage measures by its own default instead.
+  - The `coverage run` command shows no `--source`: what to measure is in
+    `.testudos/coverage/coveragerc`, which the command names.
+- testudos needs uv 0.13.0 or newer (was 0.4.27); an older uv stops a run,
+  `testudos coverage combine` and `testudos coverage report` with exit 3 and
+  says so. Before 0.13.0, the flag that exempts coverage from
+  `exclude-newer` (below) made `uv run --locked` call any `uv.lock` out of
+  date, and 0.13.0 is also the first uv that can download CPython 3.15.0,
+  which the default matrix includes. Upgrade uv (`uv self update`), or move
+  the version you pin in CI.
+- A version whose setup failed because the uv in use cannot download its
+  Python now exits 3, not 1, when nothing else failed. uv embeds its list of
+  Python downloads, so a uv released before a cycle cannot install it, and
+  when endoflife.date lists a new cycle each October a pinned uv failed that
+  version as though every project were broken. It counts when uv says it has
+  no download for the Python and `uv python list` agrees that the cycle is
+  later than any it can download; an older Python or a patch release that may
+  not exist (`3.12.99`) stays an ordinary setup failure. Such a version does
+  not stop `--fail-fast`, and coverage expects no data from it. A real failure
+  or a missed deadline alongside it still exits 1, and a configuration error
+  4. A retry with the same uv fails the same way: move the uv pin when the
+  matrix grows, or set `TESTUDOS_PYTHON_VERSIONS` so the matrix grows only
+  when you decide.
+
+### Added
+- `"deadline_reached": true` on a version in the JSON results when the run's
+  deadline cut it short: beside `"skipped": true` for one it kept from
+  starting, alone for one it stopped.
+- `"uv_outdated": true` on a version in the JSON results when uv had no
+  download for its Python, beside `"setup_failed": true`. The message names the
+  uv version and says to upgrade it; the GitHub annotation, the step summary
+  and the results table say "uv too old".
+
 ### Changed
 - Releases are batched. A merged change no longer publishes a release on its
   own: it waits under `## [Unreleased]` until a release is cut, so one release
   can carry several changes and a single `### Breaking` section to read. Pin
   and bump as before; releases are less frequent and fuller.
+- Python API: `RunOptions`, `RunPlan` and `TestudosConfig` lose their index,
+  `exclude_newer` and `python_preference` fields; `validate_index_url`,
+  `validate_find_links`, `validate_index_strategy`, `validate_exclude_newer`,
+  `DANGEROUS_ARG_PATTERN`, `PYTHON_PREFERENCES`, `uv_index_options`,
+  `config_uv_options`, `RunPlan.host_uv_options` and
+  `coverage_cli.package_uv_options` are gone, and the coverage functions no
+  longer take `uv_options`. The Python API is not part of the stable surface
+  (`docs/STABILITY.md`).
+- A workspace's coverage is reported for every package at once, within
+  `--max-concurrency`, rather than one package after another once the tests
+  have finished: combining and rendering reports is coverage's own work, and a
+  monorepo spent minutes of it on one core. What is printed is unchanged --
+  each package's section appears whole, in workspace order, the one being
+  printed as it goes -- and the deadline and Ctrl-C still stop it: a package
+  not finished two minutes past `--deadline` fails its coverage, an interrupt
+  stops every coverage command still running, and either way the packages
+  that finished keep theirs. A package whose reporting raises fails its own
+  coverage rather than ending the run. When `json` is among the report
+  formats, the totals are read from that report rather than by running
+  coverage a second time.
+- Docs: the fan-out example passes the matrix's path and version to its script
+  through `env:` rather than writing `${{ matrix.path }}` into `run:`, which
+  workflow linters flag as template injection, and runs a `--matrix package`
+  entry (`python: all`, as `package-version` gives past 256 jobs) without
+  `--python`, which refused `all` with exit 4 in every job. The README now says
+  where uv downloads interpreters from (CPython from `releases.astral.sh`, PyPy
+  from `downloads.python.org`) and which variables point it at a mirror
+  (`UV_PYTHON_INSTALL_MIRROR`, `UV_PYPY_INSTALL_MIRROR`); that interpreters
+  are best left uncached on GitHub-hosted runners, and which `cache-suffix` to
+  give setup-uv's `cache-python` elsewhere; and that per-test annotations need
+  a JUnit directory.
+- Internal: every module and test imports a name from the module that
+  defines it. `executor` no longer re-exports what moved to `plan`, `process`
+  and `cpus`, nor `runner` `RunOptions` and `RunPlan`; the Python API outside
+  `testudos/__init__.py`, which is unchanged, was never part of the stable
+  surface.
+- Internal: docs/ARCHITECTURE.md names the code as it is, its decision log
+  marks the decisions later rows replaced, and a test fails when it or
+  CLAUDE.md names a function a module does not define.
+
+### Fixed
+- With `--coverage`, combining and reporting on the host now install coverage
+  from the index the project configures in `[[tool.uv.index]]` or `[tool.uv]`
+  -- wherever uv itself finds it -- as the test environments already did.
+  They ran through `uv tool run`, which ignores project configuration, so
+  coverage came from PyPI: behind a firewall the run failed at combine after
+  the whole suite had run, and with egress it bypassed the mirror. Nothing to
+  change; `UV_*` variables were honoured before and still are.
+- A coverage report uv could not run -- an unreachable index, no interpreter
+  -- is a failure, in a `--coverage` run and in `testudos coverage report`. uv
+  exits 2 when it fails, which testudos read as coverage's "report written,
+  below the project's own `fail_under`": wherever no combine ran first to fail
+  instead, the run passed and listed report files that were never written.
+  Reports now run with that threshold switched off (`--fail-under=0`), so any
+  non-zero exit is a failure. The project's own `fail_under` never decided the
+  run; `--coverage-fail-under` still does.
+- On GitHub Actions, versions `--deadline` kept from starting had no
+  annotation, so the run failed with nothing on the checks page saying why.
+  They are now named in one error annotation for the whole run, which leaves
+  the rest of GitHub's ten for the failing tests (a warning for those allowed
+  to fail). A version stopped mid-run at the deadline was annotated, and shown
+  in the step summary and the results table, as "exit code -1"; it now says it
+  was stopped at the deadline. The step summary, the results table and the
+  progress lines show a version the deadline kept from starting as not
+  started -- a failure, unless it is allowed to fail -- rather than as skipped
+  like a fail-fast one, and a workspace's live table no longer reads "All
+  passed" for its package.
+- With `--junit-xml`, the report testudos writes for a version `--deadline`
+  kept from starting is a failure rather than a skip, so GitLab's and
+  Jenkins' test reports no longer show nothing failed in a job that did.
+- A version `--deadline` kept from starting while it waited for a free slot
+  was first announced as started: a "started" line, a Running row, and in a
+  sequential run on GitHub Actions a log group left open, so the annotations
+  written after it appeared as plain text.
+- Planning a uv workspace no longer takes time in proportion to the square of
+  its size. Every member's plan globbed the workspace and parsed every
+  member's `pyproject.toml` to join their `requires-python`, and every package
+  re-read the root's, so at 400 members `run --matrix` and `run --dry-run`
+  took 7 seconds, and a real run paid it twice before its first test started.
+  A run now works out each uv workspace once, and a `pyproject.toml` that
+  several packages read is parsed once per version of the file; the same runs
+  take a third of a second.
+- With `--coverage`, a uv `exclude-newer` cutoff older than the pinned
+  coverage's release (`[tool.uv]`, `UV_EXCLUDE_NEWER`, `uv.toml`) no longer
+  fails every version's setup and the host's combine and report. Every uv
+  command that installs coverage passes
+  `--exclude-newer-package coverage=false`, so the cutoff is lifted for that
+  one exact pin and nothing else. You no longer need to move your cutoff each
+  time testudos bumps coverage.
+- Host-side coverage no longer runs on the Python your project's
+  `.python-version`, `.venv` or `UV_PYTHON` names, so a project pinned to a
+  Python coverage does not support no longer fails at combine after the whole
+  suite has run. A run's reports use the newest Python it measured (CPython
+  first), which reads all of your code, even syntax newer than testudos' own
+  Python. `testudos coverage report` does the same with the versions whose
+  data it finds, so a CI job that combines the per-version jobs' data reports
+  on the newest of them (uv downloads it if the runner lacks it); combining
+  and reading the coverage configuration use testudos' own Python.
+- A version stopped by its timeout or the run's deadline, or interrupted while
+  testudos read the last of its output, no longer prints an
+  "_GatheringFuture exception was never retrieved" traceback, ending in
+  `CancelledError`, on stderr. It looked like a crash beside a timeout that
+  had been handled. If reading a version's output fails, its processes are
+  now stopped before the error is reported, rather than left running.
+- When the project's own coverage configuration does not parse, the run now
+  warns that it measured without it (the project's plugins, `concurrency` and
+  other `[run]` settings), as documented. The rcfile said so in one wording and
+  the check looked for another, so the warning only appeared when the reader
+  itself could not run; and a parse error that ran over several lines, such
+  as a setting before any `[section]`, broke the rcfile, so every version
+  failed instead.
+- `testudos coverage combine` and `testudos coverage report` find the data of
+  a free-threaded build (`3.14t`), PyPy (`pypy3.10`) or a pinned patch release
+  (`3.12.3`). They looked only for names like `3.12` and `3.14rc1`, so a
+  fan-out's last job combined every other job's data and dropped those
+  without a word, and its report and `--coverage-fail-under` verdict covered
+  less than the run had measured. A run's own reporting was not affected.
+- A `pyproject.toml` whose `project` is not a table (`project = "x"`) is a
+  configuration error, exit 4, naming the file. `testudos versions` said
+  "testudos crashed", `testudos run` exited 3 with an `AttributeError`'s
+  message, and a workspace listed that member as "Cannot be planned: 'str'
+  object has no attribute 'get'".
+- Every display of a version's result says the same thing. A setup that
+  failed because uv was too old, for a version allowed to fail -- the usual
+  case, a new cycle tried as an allowed pre-release -- read "uv too old" in its
+  annotation but "failed, allowed (exit 2)" in the step summary and the results
+  table; any allowed setup failure read as a failed test; a timeout read
+  "exit -1"; and the line-per-event progress, which CI logs show, printed
+  every allowed failure as a red FAILED. Each now says what happened and why
+  -- "SETUP FAILED, ALLOWED (uv too old for this Python)", "FAILED (timed
+  out)" -- with an allowed failure in yellow. The step summary and progress
+  lines write the reason in brackets, as the results table did: "setup failed
+  (uv too old for this Python)", "skipped (fail-fast)".
+
+### Security
+- Credentials written into an index URL no longer reach the suite. After
+  setup, the offline test phase takes the userinfo out of the URLs in
+  `UV_DEFAULT_INDEX`, `UV_INDEX`, `UV_INDEX_URL` and `UV_EXTRA_INDEX_URL`, as
+  it already left out `UV_INDEX_<NAME>_*`; uv finds what setup cached without
+  it. A `UV_FIND_LINKS` URL keeps its credentials, since uv caches a find-links
+  page under the URL as written: put those in `.netrc` or a keyring.
+- The error for a `--with` requirement or test command that starts with `-`
+  (`--with "--extra-index-url=https://user:token@host/simple"`), or a test
+  command that does not parse, writes a URL's credentials `****`, as the other
+  validation errors already did.
 
 ## [0.71.1] - 2026-11-08
 

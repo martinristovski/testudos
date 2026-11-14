@@ -18,8 +18,8 @@ import typer
 
 from testudos import ui
 from testudos.config import ConfigValidationError, TestudosConfig
-from testudos.executor import CommandValidationError
 from testudos.output import OutputWriteError, build_error_json, write_json_output
+from testudos.plan import CommandValidationError
 from testudos.runner import TestRunner
 from testudos.ui import print_error, print_warning
 from testudos.versions import VersionDataUnavailableError, VersionResolutionError

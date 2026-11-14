@@ -28,15 +28,13 @@ from testudos.cli_common import (
     warn_about_untested_floor,
     write_json_or_exit,
 )
-from testudos.config import COVERAGE_REPORT_FORMATS
+from testudos.config import COVERAGE_REPORT_FORMATS, removed_variables
 from testudos.coverage_cli import (
     coverage_app,
 )
 from testudos.executor import (
     UV_MISSING_MESSAGE,
-    CommandValidationError,
     check_uv_available,
-    parse_duration,
     uv_version_problem,
 )
 from testudos.multi_cli import WorkspaceRequest, run_workspace
@@ -45,7 +43,8 @@ from testudos.output import (
     SCHEMA_VERSION,
     build_versions_json,
 )
-from testudos.runner import RunOptions, TestRunner
+from testudos.plan import CommandValidationError, RunOptions, parse_duration
+from testudos.runner import TestRunner
 from testudos.tools import (
     HAVE_PROCESS_GROUPS,
     interrupt_on_termination_signals,
@@ -411,15 +410,6 @@ def run(
             show_default=False,
         ),
     ] = None,
-    python_preference: Annotated[
-        str | None,
-        typer.Option(
-            "--python-preference",
-            envvar="TESTUDOS_PYTHON_PREFERENCE",
-            help="Which interpreters uv may use: only-managed, managed, system, only-system "
-            "(only-managed tests the same patch release on every machine)",
-        ),
-    ] = None,
     fail_fast: Annotated[
         bool,
         typer.Option(
@@ -626,21 +616,13 @@ def run(
             "imported from the source tree, so packaging mistakes fail the run",
         ),
     ] = None,
-    exclude_newer: Annotated[
-        str | None,
-        typer.Option(
-            "--exclude-newer",
-            envvar="TESTUDOS_EXCLUDE_NEWER",
-            help="Ignore packages released after this date (e.g. 2026-10-01), so "
-            "unpinned dependencies resolve the same way every run",
-        ),
-    ] = None,
     coverage_source: Annotated[
         list[str] | None,
         typer.Option(
             "--coverage-source",
-            help="Source directories for coverage measurement (can be repeated; "
-            "default: detected from the project layout)",
+            help="What coverage measures, in place of what the project's coverage config "
+            "chooses (can be repeated; default: the project's coverage config, else "
+            "detected from the layout)",
         ),
     ] = None,
     timeout: Annotated[
@@ -681,47 +663,6 @@ def run(
             help="Disable timeout (overrides config file setting)",
         ),
     ] = False,
-    default_index: Annotated[
-        str | None,
-        typer.Option(
-            "--default-index",
-            envvar="TESTUDOS_DEFAULT_INDEX",
-            help="URL of the default package index (replaces PyPI)",
-        ),
-    ] = None,
-    index: Annotated[
-        list[str] | None,
-        typer.Option(
-            "--index",
-            envvar="TESTUDOS_INDEX",
-            help="Additional package index URLs (can be repeated)",
-        ),
-    ] = None,
-    find_links: Annotated[
-        list[str] | None,
-        typer.Option(
-            "--find-links",
-            help="Directories/URLs to search for packages (can be repeated)",
-        ),
-    ] = None,
-    no_index: Annotated[
-        bool | None,
-        typer.Option(
-            # --index is already taken (it names an extra index URL), so the
-            # off switch for a configured no-index = true is --use-index.
-            "--no-index/--use-index",
-            help="Ignore registry indexes, use only --find-links "
-            "(--use-index overrides a configured no-index = true)",
-            show_default=False,
-        ),
-    ] = None,
-    index_strategy: Annotated[
-        str | None,
-        typer.Option(
-            "--index-strategy",
-            help="Index resolution strategy (first-index/unsafe-first-match/unsafe-best-match)",
-        ),
-    ] = None,
     changed_since: Annotated[
         str | None,
         typer.Option(
@@ -830,6 +771,10 @@ def run(
         fail("--output is only supported with --format json", code=EXIT_USAGE)
     expect_json(json_mode, output)
 
+    removed = removed_variables(os.environ)
+    if removed:
+        fail("; ".join(removed), json_mode=json_mode, output=output, code=EXIT_USAGE)
+
     if ci_format not in github.CI_FORMATS:
         fail(
             f"Invalid --ci-format '{ci_format}'. Must be one of: {', '.join(github.CI_FORMATS)}",
@@ -896,13 +841,6 @@ def run(
         resolution=resolution,
         no_sources=no_sources,
         editable=editable,
-        exclude_newer=exclude_newer,
-        python_preference=python_preference,
-        default_index=default_index,
-        index=index,
-        find_links=find_links,
-        no_index=no_index,
-        index_strategy=index_strategy,
         capture_output=json_mode,
         setup=setup,
         setup_timeout=setup_timeout,

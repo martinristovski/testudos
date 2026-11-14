@@ -13,9 +13,13 @@
 # and wheel it built for publishing, so what reaches PyPI is exactly what was
 # installed and run here -- and the release needs no build job of its own.
 #
-# One job, both resolutions in turn: each takes about 20s, and Actions bills a
-# job rounded up to a whole minute, so two jobs cost twice as much for the same
-# work. A failure still names its resolution: each has its own steps.
+# A last leg runs the same check with uv pinned to the oldest release testudos
+# accepts (executor.MIN_UV_VERSION): every other workflow runs the newest uv,
+# so nothing else would notice testudos passing a flag the floor mishandles.
+#
+# One job, every leg in turn: each takes about 20s, and Actions bills a job
+# rounded up to a whole minute, so a job per leg costs more for the same work.
+# A failure still names its leg: each has its own steps.
 
 name: Install check
 
@@ -78,6 +82,19 @@ jobs:
       - name: Install and run it (lowest-direct, Python 3.11)
         if: ${{ !cancelled() }}
         run: scripts/install_check.sh lowest-direct 3.11
+
+      # tests/test_executor.py keeps this equal to MIN_UV_VERSION. A second
+      # setup-uv puts that release ahead of the newest on PATH for the steps
+      # after it.
+      - name: Install uv at testudos' floor
+        if: ${{ !cancelled() }}
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.0"
+
+      - name: Install and run it (uv at the floor, highest, Python 3.13)
+        if: ${{ !cancelled() }}
+        run: scripts/install_check.sh highest 3.13
 
       - name: Keep the distributions for publishing
         if: inputs.upload-dists

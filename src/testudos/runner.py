@@ -3,11 +3,6 @@
 This module provides a high-level TestRunner class that orchestrates
 test execution across multiple Python versions, abstracting the details
 of version resolution, execution strategy, and result collection.
-
-``RunOptions`` and ``RunPlan`` are defined in ``executor.py`` and re-exported
-here. The plan is the executor's input contract -- every executor entry point
-takes one -- so it lives with its consumer, and neither module has to import
-the other back. Importing either name from here works.
 """
 
 from __future__ import annotations
@@ -18,15 +13,13 @@ from pathlib import Path
 
 from testudos.config import TestudosConfig
 from testudos.executor import (
-    RunOptions,
-    RunPlan,
     StatusCallback,
     TestResult,
-    resolve_flag,
     run_tests_parallel_async,
     run_tests_sequential,
     run_tests_sequential_async,
 )
+from testudos.plan import RunOptions, RunPlan, UvWorkspaces, resolve_flag
 from testudos.versions import (
     PYTHON_VERSIONS_ENV,
     UNTESTED_FLOOR_ENV,
@@ -75,6 +68,8 @@ class TestRunner:
         version_source: VersionSource | None = None,
         strict_versions: bool | None = None,
         package_name: str | None = None,
+        *,
+        uv_workspaces: UvWorkspaces | None = None,
     ) -> None:
         """Initialize the test runner.
 
@@ -102,6 +97,8 @@ class TestRunner:
                 the configuration says.
             package_name: The package's name when it is one of several in a
                 workspace, which qualifies its JUnit suites (``RunPlan.package``)
+            uv_workspaces: The uv workspaces this runner's plans share with
+                other packages' (``RunPlan.from_options``)
         """
         self.project_path = project_path
         self.pyproject_path = project_path / "pyproject.toml"
@@ -112,6 +109,7 @@ class TestRunner:
         self._version_source: VersionSource | None = version_source
         self._strict_versions = strict_versions
         self.package_name = package_name
+        self._uv_workspaces = uv_workspaces
 
         # Load configuration if not provided
         if config is None:
@@ -311,6 +309,7 @@ class TestRunner:
             options=options,
             package=self.package_name,
             prerelease_cycles=self._prerelease_cycles(options),
+            uv_workspaces=self._uv_workspaces,
         )
 
     def _prerelease_cycles(self, options: RunOptions) -> frozenset[str]:
@@ -398,7 +397,5 @@ class TestRunner:
 
 
 __all__ = [
-    "RunOptions",
-    "RunPlan",
     "TestRunner",
 ]

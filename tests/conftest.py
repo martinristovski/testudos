@@ -14,15 +14,21 @@ Three things are isolated for every test in the suite:
   ``uv`` path.
 """
 
+import ast
+import functools
+import signal
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from testudos import coverage, github, plan, tools, versions
+from testudos import config as testudos_config
+from testudos import coverage, executor, github, plan, tools, versions
+from testudos.coverage import CoverageResult
+from testudos.coverage_cli import CoverageJob, CoverageSettings, report_coverage
 from testudos.versions import CacheConfig, cache_config_context
 
 # The real fetch, before the autouse stub below replaces it, for the tests
@@ -165,41 +171,154 @@ def no_inherited_xdist_size(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_coverage_rcfile(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read each test project's own coverage config.
+
+    coverage reads the file $COVERAGE_RCFILE names ahead of a project's, and so
+    does testudos when it works out what a project measures.
+    """
+    monkeypatch.delenv("COVERAGE_RCFILE", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def local_coverage(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """Run the dev environment's coverage rather than one uv would fetch.
 
-    The ``network`` suite steps aside, so the real ``uv tool run`` path is
-    exercised there.
+    The ``network`` suite steps aside, so the real ``uv run`` path is
+    exercised there. Reports run on this interpreter too, whichever one a
+    run asks for.
     """
     if request.node.get_closest_marker("network"):
         return
     monkeypatch.setattr(
-        coverage, "coverage_command", lambda uv_options=(): [sys.executable, "-m", "coverage"]
+        coverage, "coverage_command", lambda python=None: [sys.executable, "-m", "coverage"]
     )
-    monkeypatch.setattr(coverage, "coverage_python", lambda uv_options=(): [sys.executable, "-I"])
+    monkeypatch.setattr(coverage, "coverage_python", lambda: [sys.executable, "-I"])
+
+
+def _clear_file_caches() -> None:
+    plan._LOCK_NAMES.clear()
+    testudos_config._TOML.clear()
 
 
 @pytest.fixture(autouse=True)
-def fresh_lock_cache() -> Iterator[None]:
-    """Each test reads lockfiles afresh: the cache is per process, and a test
-    that rewrites a lock within one mtime tick at the same size would
-    otherwise see the last test's answer."""
-    plan._LOCK_NAMES.clear()
+def fresh_python_list() -> Iterator[None]:
+    """Each test reads `uv python list` afresh: it is read once per process."""
+    executor._python_list = None
     yield
-    plan._LOCK_NAMES.clear()
+    executor._python_list = None
+
+
+@pytest.fixture(autouse=True)
+def fresh_file_caches() -> Iterator[None]:
+    """Each test reads lockfiles and pyproject.toml files afresh: the caches
+    are per process, and a test that rewrites a file within one mtime tick
+    at the same size would otherwise see the last test's answer."""
+    _clear_file_caches()
+    yield
+    _clear_file_caches()
 
 
 # What the stubbed `uv --version` reports in documents and the step summary.
-STUB_UV_VERSION = "0.11.0"
+STUB_UV_VERSION = "0.13.4"
 
 
 @pytest.fixture(autouse=True)
-def stub_uv_version(monkeypatch: pytest.MonkeyPatch) -> None:
+def stub_uv_version(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """Answer `uv --version` with a fixed version rather than running it.
 
     The pre-flight check and every document read it, and many tests patch
     subprocess.Popen while they build one; a real call there would talk to
     the mock. It is cached per process, so a stub also keeps one test's uv
     from becoming the next one's.
+
+    The ``network`` suite steps aside: it runs the real uv, so the pre-flight
+    check judges the real uv's version.
     """
+    if request.node.get_closest_marker("network"):
+        return
     monkeypatch.setattr(tools, "uv_version_output", lambda: f"uv {STUB_UV_VERSION}\n")
+
+
+@pytest.fixture
+def ctrl_c() -> Iterator[None]:
+    """SIGINT at its default handler, as the CLI leaves it, for the test's duration.
+
+    asyncio.run() turns SIGINT into a cancellation of its main task only over
+    the default handler, so a test that raises SIGINT inside a run sees what
+    Ctrl-C does there.
+    """
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
+def report_coverage_of(
+    paths: dict[str, Path],
+    ran: list[str] | None = None,
+    formats: list[str] | None = None,
+    *,
+    fail_under: float | None = None,
+    combine: bool = True,
+    limit: int = 8,
+    deadline_at: float | None = None,
+    heading: Callable[[str], None] = lambda _name: None,
+    reported: dict[str, CoverageResult] | None = None,
+) -> dict[str, CoverageResult]:
+    """Each package's coverage through ``report_coverage()``, printed as a run prints it.
+
+    Args:
+        paths: Package name -> its directory, in the order they are printed
+        ran: The versions that ran in each, 3.12 by default
+        formats: The report formats, term by default
+        reported: Where each package's result goes, to read when it raises
+    """
+    settings = CoverageSettings(
+        enabled=True,
+        report_formats=formats or ["term"],
+        fail_under=fail_under,
+        combine=combine,
+        source=None,
+    )
+    reported = {} if reported is None else reported
+    report_coverage(
+        {name: CoverageJob(path, ran or ["3.12"], settings) for name, path in paths.items()},
+        limit=limit,
+        quiet=False,
+        deadline_at=deadline_at,
+        heading=heading,
+        on_reported=reported.__setitem__,
+    )
+    return reported
+
+
+SRC = Path(__file__).resolve().parent.parent / "src" / "testudos"
+
+
+@functools.cache
+def defined_names(module: str) -> frozenset[str]:
+    """The names a testudos module binds at top level itself; a name it imports does not count."""
+    names: set[str] = set()
+
+    def visit(body: list[ast.stmt]) -> None:
+        for node in body:
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                names.add(node.name)
+            elif isinstance(node, ast.Assign | ast.AnnAssign):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
+                    names.update(n.id for n in ast.walk(target) if isinstance(n, ast.Name))
+            elif isinstance(node, ast.If):
+                visit(node.body)
+                visit(node.orelse)
+            elif isinstance(node, ast.Try):
+                visit(node.body)
+                visit(node.orelse)
+                visit(node.finalbody)
+                for handler in node.handlers:
+                    visit(handler.body)
+
+    visit(ast.parse((SRC / f"{module}.py").read_text()).body)
+    return frozenset(names)

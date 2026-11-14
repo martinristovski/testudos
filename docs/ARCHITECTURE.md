@@ -37,6 +37,7 @@ The approach is drawn from:
 | `python_version.py` | The validated `PythonVersion` type and sorting |
 | `config.py` | `[tool.testudos]` loading and schema validation |
 | `coverage.py` | Coverage collection, combining, reporting |
+| `_rcfile.py` | Not imported: run as a script under the run's coverage, it writes the project's coverage config plus subprocess measurement as an rcfile |
 | `tools.py` | Pre-flight checks for the external tools we shell out to, and process-tree termination |
 | `workspace.py` | Package discovery and multi-package result types |
 | `multi_runner.py` | Concurrent orchestration across packages |
@@ -74,7 +75,7 @@ ones that worked.
 
 Every document -- run, workspace, dry run, error -- carries `generated_by`:
 the testudos and uv versions (`tools.testudos_version()`, `tools.uv_version()`,
-the latter asked once per process), and the GitHub step summary's headline
+each read once per process), and the GitHub step summary's headline
 says the same. `testudos --version` prints both. An organisation bumping
 testudos across many repositories reads results side by side, and a result is
 only comparable with the tools that produced it.
@@ -118,15 +119,15 @@ drawn here, so read the source (or `tests/test_import_graph.py`) for coupling
 and this for shape.
 
 `RunOptions` and `RunPlan` live in `plan.py`, below the executor that
-consumes them, and `executor.py` and `runner.py` re-export both. The plan is
-the executor's input contract -- every executor entry point takes one -- and
-nothing it needs sits above it. `runner.py` owns what it is for: resolving
-versions and orchestrating a run. `executor.py` was one 2,200-line module
-holding the plan, process supervision, scheduling and CPU detection; each is
-now its own module (`plan`, `process`, `executor`, `cpus`), and `executor`
-re-exports the public names it used to define so no caller had to move. Private
-names are not re-exported: a test patches a name in the module whose code uses
-it, and a patch on a re-export changes nothing.
+consumes them. The plan is the executor's input contract -- every executor
+entry point takes one -- and nothing it needs sits above it. `runner.py` owns
+what it is for: resolving versions and orchestrating a run. `executor.py` was
+one 2,200-line module holding the plan, process supervision, scheduling and
+CPU detection; each is now its own module (`plan`, `process`, `executor`,
+`cpus`). No module re-exports another's names: each is imported from the
+module that defines it, so an import shows the real dependency, and only
+`__init__.py` gathers names, for the public API. A test patches a name in the
+module whose code uses it.
 
 ### Layers
 
@@ -138,8 +139,8 @@ The runtime import graph is acyclic. Ordered by what depends on what:
 | L1 | `config`, `versions`, `coverage`, `process` |
 | L2 | `plan`, `workspace` |
 | L3 | `executor` |
-| L4 | `runner`, `github`, `junit` |
-| L5 | `ui`, `multi_runner`, `output` |
+| L4 | `runner`, `github`, `junit`, `output` |
+| L5 | `ui`, `multi_runner` |
 | L6 | `cli_common` |
 | L7 | `coverage_cli` |
 | L8 | `multi_cli` |
@@ -150,10 +151,10 @@ Two edges run the other way, and both are the same thing: `versions.py` and
 moment it happens — a version matrix that had to fall back, a package name
 that would not parse. Nothing else below L4 depends on presentation.
 
-`tests/test_import_graph.py` holds all of this to it: no runtime cycles, and
+`tests/test_import_graph.py` holds all of this to it: no runtime cycles,
 no core module importing the presentation layer except those two, named
-explicitly. A new edge fails the test, so widening the set is a decision
-rather than a drift.
+explicitly, and every import naming the module that defines the name. A new
+edge fails the test, so widening the set is a decision rather than a drift.
 
 ---
 
@@ -300,15 +301,14 @@ timeout would win. An absence and a refusal are different pieces of intent, and
 only the merge point may collapse them.
 
 The boolean settings say the same thing with a tri-state instead of a second
-field: `parallel`, `coverage` and `no_index` are `bool | None`, `None`
-meaning "the user said nothing", so a configured `true` can still be refused
-(merged with `or`, no value the CLI passed could mean no). `resolve_flag()`
-collapses them at the merge point, and the CLI
-spells the refusal `--no-parallel`, `--no-coverage` and `--use-index` (the
-last because `--index` already names an extra index URL).
+field: `parallel`, `coverage`, `locked` and the rest are `bool | None`,
+`None` meaning "the user said nothing", so a configured `true` can still be
+refused (merged with `or`, no value the CLI passed could mean no).
+`resolve_flag()` collapses them at the merge point, and the CLI spells the
+refusal `--no-parallel`, `--no-coverage`, `--no-locked`.
 
 `RunPlan.__post_init__` builds the argv for every version through
-`executor.build_test_command()` and stores it, alongside a `shlex`-quoted
+`plan.build_test_command()` and stores it, alongside a `shlex`-quoted
 rendering for display. Three consequences follow:
 
 - `--dry-run` shows the command that would run, because it is the same object
@@ -344,9 +344,20 @@ root's and a 5 MB lock took most of a minute to plan fifty packages against) --
 and a run warns about them, the
 JSON lists them and `require-pinned` refuses them, since an unpinned plugin is
 how a run changes with no change to the project.
-`--locked` / `--frozen` and `--exclude-newer` pass straight through: without
-`--locked`, a `uv.lock` older than `pyproject.toml` is re-resolved in memory,
-silently.
+`--locked` / `--frozen` pass straight through: without `--locked`, a
+`uv.lock` older than `pyproject.toml` is re-resolved in memory, silently.
+
+Where packages come from, how new they may be and which interpreter satisfies
+`--python` are uv's own configuration -- `[tool.uv]`, `[[tool.uv.index]]`,
+`uv.toml`, `UV_*` -- and testudos has no options for them. Every uv it starts
+inherits the environment and runs in the package's directory, so uv reads that
+configuration for itself, a workspace root's included. Options of testudos'
+own were a second, narrower path to the same settings (an index given as a bare
+URL has no name, and uv's `UV_INDEX_<NAME>_*` credentials need one), and a
+path that reached the environments but not the host's coverage. Their
+`[tool.testudos]` keys and `TESTUDOS_*` variables are refused, exit 4, naming
+uv's spelling (`config.REMOVED_UV_SETTINGS`): ignored, they would send
+installs to PyPI, or drop an `exclude-newer` cutoff, without a word.
 
 `RunPlan.resolution` other than `locked` adds `--upgrade --resolution
 highest|lowest-direct`, and `no_sources` adds `--no-sources`: a fresh
@@ -358,11 +369,11 @@ too, so `RunPlan.unbounded_requirements` names those with no floor anywhere the
 environment installs, and the run warns.
 
 With `--coverage`, the command becomes
-`coverage run --rcfile=… --data-file=… --source=… --branch -m pytest`, and
+`coverage run --rcfile=… --data-file=… --branch -m pytest`, and
 `coverage==V` is added to the environment. The host combines and reports with
-the same `V`, run by uv (`coverage.coverage_command()`: `uv tool run --from
-coverage==V coverage`), so there is no host copy to install, find or keep in
-step: data files carry a schema version that another release may not read, and
+the same `V`, run by uv (`coverage.coverage_command()`: `uv run --no-project
+--python <interpreter> --with coverage==V coverage`), so there is no
+host copy to install, find or keep in step: data files carry a schema version that another release may not read, and
 both sides are always the one release. `V` is `DEFAULT_COVERAGE_VERSION`,
 bumped deliberately, or `TESTUDOS_COVERAGE_VERSION`. A console script, so a
 project with its own `coverage/` at the root, where combine and report run,
@@ -370,7 +381,11 @@ cannot shadow it (#254). combine's *output* is read, not just its exit code:
 `coverage combine` exits 0 when only some inputs are unreadable, naming them
 (in wording that changed in 7.14) and carrying on, and trusting the exit code
 would let a version vanish from the combined report while the threshold was
-checked against what was left.
+checked against what was left. Every report runs with `--fail-under=0`
+(`coverage.NO_FAIL_UNDER`): below the project's own `fail_under`, coverage
+writes the report and exits 2, the code uv exits with when it cannot run
+coverage at all, so any non-zero exit is a failure; `--coverage-fail-under` is
+judged by testudos, from the JSON totals.
 
 `coverage run` measures its own process and nothing it starts, so a suite whose
 tests run in pytest-xdist workers would report 0% from a passing run. coverage
@@ -378,13 +393,15 @@ measures subprocesses with `[run] patch = ["subprocess"]`, which is only a
 config-file setting, and `--rcfile` replaces the project's configuration rather
 than adding to it. So `coverage.write_run_config_async()` reads the project's config
 with coverage's own reader -- the same files, in the same order -- by running
-`testudos/_rcfile.py` under `uv run --with coverage==V python -I`, and writes
+`testudos/_rcfile.py` under `uv run --no-project --with coverage==V python -I`, and writes
 it to `.testudos/coverage/coveragerc` with `patch` extended, once per run; the
 command passes `--rcfile` to it, and coverage hands the merged configuration,
-CLI options included, to every subprocess. A config that will not read, or a
-reader that cannot run, still produces the file, with subprocess measurement
-alone and the reason in a comment, since the command names it; combine and
-report then report the project's error in coverage's words. A report that covers none of its lines warns either
+CLI options included, to every subprocess. The rcfile also says what to
+measure (below), so the command carries no `--source`. A config that will not
+read, or a reader that cannot run, still produces the file, with subprocess
+measurement, testudos' own source or the layout, and the reason in a comment,
+since the command names it; combine and report then report the project's error in
+coverage's words. A report that covers none of its lines warns either
 way (`_warn_if_nothing_was_measured()`). A config that could not be read is
 also a warning when the run reports (`coverage.run_config_problem()` finds the
 reason in the file): the run measured without the project's `plugins` or
@@ -393,51 +410,123 @@ reason in the file): the run measured without the project's `plugins` or
 Every host-side coverage command runs in its own process group under
 `COVERAGE_COMMAND_TIMEOUT` (`coverage._run_coverage()`), and is stopped, tree
 and all, when it times out or is cancelled. Reporting is part of the run, not
-something after it: `handle_coverage_reporting()` takes the run's deadline and
+something after it: `coverage_cli.report_coverage()` takes the run's deadline and
 cuts reporting off `REPORTING_GRACE` (two minutes) past it, as a failed coverage
-result -- the deadline stops the tests, and the margin before the job's own
-limit is for reporting what ran. `multi_cli._report()` runs the reporting
-steps in turn (`_report_results`, `_report_coverage`, `_write_junit_reports`,
-`_report_to_github`, `_write_json`): the first interrupt, during the tests or
-in a step, ends only that step, the rest still write what they can, and
-SIGTERM is held off from the moment it is caught -- one `ExitStack` spans
-execution and reporting; a later interrupt stops at once. Coverage is the slow
-part of reporting, so this is what keeps a cancelled or time-boxed job's
-reports.
+result for each package not finished by then -- the deadline stops the tests,
+and the margin before the job's own limit is for reporting what ran.
 
-Every host-side coverage command -- the config reader, combine, report --
-takes the run's index and `exclude-newer` options (`RunPlan.host_uv_options`,
-built by `plan.uv_index_options()`, which builds the environments' too), and
-the `coverage` subcommands take the package's configured ones
-(`config_uv_options()`). Without them a private index reached the environments
-and not the host, which went to PyPI: behind a firewall, combine and report
-failed and the config reader fell back in silence.
+Combining and rendering reports are coverage's own work, one host process at a
+time per package, so `report_coverage()` runs every package's at once, under a
+semaphore sized by the run's ceiling (`MultiPackageRunner.max_concurrency()`):
+a monorepo's reports cost the slowest package's time, not the sum. They are
+printed one at a time, in workspace order. `handle_coverage_reporting_async()`
+prints through the package's `Output` -- a call per message, table and panel.
+The package being printed is live: its heading (`multi_cli._report_coverage()`
+supplies it) and its output appear as they come, so a slow combine shows
+progress in a CI log and a single package prints exactly as it would alone.
+Each package behind it holds its output until every package before it has
+finished, then prints what it held and goes live: the output is what reporting
+the packages one by one would have printed. An exception in one package's
+reporting -- a read-only directory, a process that will not start -- is that
+package's failed coverage result; the others report on and the later steps
+still run. A json report, when one is asked for, is where the summary is read
+from, rather than running `coverage json` a second time.
+
+`multi_cli._report()` runs the reporting steps in turn (`_report_results`,
+`_report_coverage`, `_write_junit_reports`, `_report_to_github`,
+`_write_json`): the first interrupt, during the tests or in a step, ends only
+that step, the rest still write what they can, and SIGTERM is held off from the
+moment it is caught -- one `ExitStack` spans execution and reporting; a later
+interrupt stops at once. An interrupt during coverage cancels every package
+still reporting, and so stops each one's coverage command, process group and
+all; the packages that had finished are printed and keep their results, as
+under the deadline. Coverage is the slow part of reporting, so this is what
+keeps a cancelled or time-boxed job's reports.
+
+Every host-side coverage command -- the config reader, combine, report, in
+a run or a `coverage` subcommand -- is `uv run --no-project --with
+coverage==V`, run in the package's directory, so uv finds the same
+`[tool.uv]`, `[[tool.uv.index]]`, `uv.toml` and `UV_*` variables (a uv
+workspace root's included) that the environment builds do. Not `uv tool run`: uv's tool
+commands ignore project configuration, so coverage would come from PyPI while
+the environments installed from the project's index -- behind a firewall,
+combine would fail after the whole suite had run. The interpreter is the one
+setting it does not take from the project, where uv would pick the project's
+`.python-version`, `.venv` or `UV_PYTHON` -- possibly a Python no coverage
+release supports. Rendering a report parses the measured source, so a run's
+reports go to the newest version that wrote data (`coverage.reporting_python()`:
+CPython over PyPy, a free-threaded build only when no other build of its cycle
+measured anything). It reads any syntax the project uses, where testudos' own
+Python may not -- coverage on 3.11 cannot parse a `type` statement -- and it is
+installed, since its tests ran there. Combine and the config reader parse no
+source and run on testudos' own `sys.executable`, a Python the pinned coverage
+supports (both need 3.11 or newer). `testudos coverage report`, run where the
+versions' data was gathered (a fan-out's last job), reads the measured versions
+from the `.coverage.<version>` files, which combine keeps, and renders on the
+newest of them the same way, uv finding or downloading it. uv accepts an explicit path
+under `UV_PYTHON_PREFERENCE=only-managed`, so that setting does not refuse it,
+and an embedded interpreter with an empty `sys.executable` leaves the choice
+to uv.
+
+Every command that installs coverage, the environments' and the host's, takes
+`coverage.coverage_requirement()`: `--with coverage==V` and
+`--exclude-newer-package coverage=false`. A project's `exclude-newer` -- the
+cutoff the README recommends for a project without a lock -- predating `V`'s
+upload would otherwise leave nothing to resolve, failing every version's setup
+with `--coverage`, and recurring with each bump of `V`. Lifting the cutoff for
+an exact pin admits no other release, and in an environment the pinned
+coverage shadows any the project's own dependencies resolve to. Before uv
+0.13.0, any `--exclude-newer-package` on `uv run` made uv judge every
+`uv.lock` out of date under `--locked`, which is what sets `MIN_UV_VERSION`.
+
+What to measure matters more than it looks: coverage collects nothing at all
+from a source that does not exist, the test run still exits 0, and every report
+format then fails with "No data to report" — naming nothing that would point at
+the source. And a project whose own coverage config chooses what to measure
+(`source`, `source_pkgs`, `source_dirs`, or `[run] include`) gets a different
+percentage from anything else, so a `fail_under` calibrated in its own CI does
+not carry over. `coverage._measuring()` settles it when the rcfile is written,
+from the project's config as `_rcfile.py` wrote it out -- coverage's own reading,
+from the same files in the same order as `coverage run`, whatever coverage
+version `TESTUDOS_COVERAGE_VERSION` pins:
+
+1. testudos' own source (`--coverage-source`, then `[tool.testudos]
+   coverage-source`) replaces the project's whole choice -- `source`,
+   `source_pkgs`, `source_dirs` and `include` -- since coverage measures
+   `source_pkgs` and `source_dirs` beside any `source` and ignores `include`
+   once one is set;
+2. else the project's choice stands, as coverage read it;
+3. else the layout (`detect_coverage_source()`): the packages a build backend
+   has been told about, else `src/`, else the importable packages and modules
+   at the project root; with none of those, coverage's own default.
+
+Every backend is read — hatchling (wheel target and the global
+`[tool.hatch.build]`), setuptools, Poetry, flit and PDM — because reading only
+some of them sent the rest to a `src/` their layout does not have. The project
+root is never a detected source: `source = .` measures `tests/` and everything
+else lying around. Detection returns only what exists, so the one value checked
+against the filesystem is testudos' own source (`check_coverage_source()`): a
+mistyped `--coverage-source` stops the run (exit 4) rather than reach a coverage
+verdict on no data. The project's entries are coverage's to warn about, as in
+its own runs: one stale entry does not stop a run that measures the rest. Only
+coverage's reader knows whether the project chooses, and it runs when the
+rcfile is written, so the dry run shows the `--rcfile` the command names rather
+than a value that could differ from what is measured.
 
 With `--no-editable` (`RunPlan.editable` off) the project is installed as a
 built wheel into the temporary environment, and the code under test runs from
-its site-packages, which is gone before any report is made. The sources are
-then measured by import name (`coverage.installed_sources()`), the rcfile gets
-a `[paths]` alias per source root mapping `*/site-packages/` back to it
-(`testudos_installed_N`, which `installed_paths_rcfile()` looks for), and
-reporting always combines through that rcfile -- one version included -- so
-the data names the repository's files. Combining data from separate CI jobs
-needs each job's rcfile with its data for the same reason.
-
-`--source` matters more than it looks: coverage collects nothing at all from a
-source that does not exist, the test run still exits 0, and every report format
-then fails with "No data to report" — naming nothing that would point at the
-source. So an unconfigured source is detected rather than assumed
-(`detect_coverage_source()`): the packages a build backend has been told
-about, else `src/`, else the importable packages and modules at the project
-root. Every backend is read — hatchling (wheel target and the global
-`[tool.hatch.build]`), setuptools, Poetry, flit and PDM — because reading only
-some of them sent the rest to a `src/` their layout does not have. The project
-root is never a source: `--source=.` measures `tests/` and everything else
-lying around. The resolution happens in `resolve_coverage_settings()`, the same
-place the value is checked against the filesystem, so what gets reported is
-what gets measured. `["src"]` remains only as the last resort, and a source
-that does not exist stops the run (`check_coverage_source()`) rather than
-letting it reach a coverage verdict on no data.
+its site-packages, which is gone before any report is made. A directory or an
+`include` pattern in the source tree measures none of that, so each is matched
+against the layout's packages (`coverage._installed_copies()`): the packages a
+chosen directory holds are added to `source_pkgs` by import name -- `.` adds
+the package, not `conftest` -- and a pattern inside a package gains its
+`*/site-packages/` twin; a package named outright is measured as it is. The
+rcfile gets a `[paths]` alias per root holding the layout's packages, mapping
+`*/site-packages/` back to it (`testudos_installed_N`, which
+`installed_paths_rcfile()` looks for). Reporting always combines through that
+rcfile -- one version included -- so the data names the repository's files.
+Combining data from separate CI jobs needs each job's rcfile with its data for
+the same reason.
 
 ### Execution modes
 
@@ -533,8 +622,20 @@ of the suite. It downloads the interpreter and installs the environment into
 uv's cache under `setup_timeout`, so `timeout` measures the tests, and it reports
 the exact interpreter (`TestResult.python`), which the cycle alone does not
 say. A setup that fails or times out ends the version as `setup_failed`, with
-uv's output, and no test runs. Both phases go through
-`_run_process_async()`, so they stop the same way.
+uv's output, and no test runs. One that failed because uv has no download for
+the Python asked for is also `uv_outdated`, with the uv version and the
+upgrade (`executor._no_download_reason()`). uv embeds its list of downloads and
+prints a hint (`executor._NO_DOWNLOAD_HINT`) when it was allowed to download
+but had nothing to download; it prints the same for 3.7 or 3.12.99, which no
+newer uv has. So the hint only opens the question, and `uv python list
+--output-format json` answers it: the request's implementation and build has
+downloads, the request is a later cycle or pre-release than all of them, and
+no installed interpreter is of it. The listing is read once per process, by
+the first failure that needs it, through `_run_process_async()`; a listing
+that fails or does not parse, or a hint uv rewords, leaves an ordinary setup
+failure. Only setup's output is read for the hint: with setup off, the same
+failure is the test command's, and what a suite prints is its own. Both phases
+go through `_run_process_async()`, so they stop the same way.
 
 After a setup, the test command carries `--offline` (`_environment_command(...,
 offline=plan.setup)`, so the dry run shows it) and its environment leaves out
@@ -542,9 +643,11 @@ the variables uv reads credentials from (`plan.without_uv_credentials()`:
 `UV_INDEX_<NAME>_USERNAME` / `_PASSWORD`, `UV_PUBLISH_*`). uv builds the
 environment from the cache setup filled and needs neither the network nor a
 credential, and the suite -- a pull request's code, and every plugin it loads
--- cannot read an index token from `os.environ`. Credentials written into an
-index URL are left alone: uv keys its cache on the whole URL, so an offline run
-without them would find nothing cached. The setup phase inherits the
+-- cannot read an index token from `os.environ`. The URLs in
+`UV_DEFAULT_INDEX`, `UV_INDEX`, `UV_INDEX_URL` and `UV_EXTRA_INDEX_URL` stay,
+since uv looks up what setup cached by index, but lose their userinfo: uv keys
+that cache on the URL without it. `UV_FIND_LINKS` keeps its, since uv caches a
+find-links page under the URL as written. The setup phase inherits the
 environment unchanged, and so does a test phase with no setup before it.
 
 Setup ends by checking that the offline phase will work: the probe again,
@@ -641,13 +744,15 @@ one ceiling once, at the top of the payload, rather than each package's own
 value, which is not the number that will be enforced.
 
 Each package keeps its own configuration, its own results and its own
-`.testudos/coverage/`, and a coverage source that does not exist stops the
+`.testudos/coverage/`, and a `coverage-source` that does not exist stops the
 run exactly as it would on its own (`check_coverage_source()` is shared, so the
 two paths cannot drift apart again). That includes the coverage settings: report formats,
 `coverage-fail-under` and `coverage-combine` are read from the package being
 reported on (`MultiPackageRunner.get_package_config()`), with CLI options
 overriding, exactly as in single-package mode. Output is captured per package
-and only shown after the run, so nothing interleaves. `workspace.py` holds the
+and only shown after the run, so nothing interleaves; coverage reporting, which
+runs for every package at once, is printed a package at a time, each held
+until the packages before it have finished. `workspace.py` holds the
 value types
 (`PackageSpec`, `PackageResult`, `WorkspaceResult`, `WorkspaceConfig`) and the
 `--discover` search.
@@ -735,6 +840,19 @@ A package inherits the `[tool.testudos]` of the nearest directory above it whose
 keys replace the root's, and `workspace` and `changed-since` are not inherited.
 The declaration is required so an unrelated parent cannot reach in (#257).
 
+Planning reads the same few files for every package: each one looks up the
+root's settings, and each uv workspace member's plan joins every member's
+`requires-python`. `config.load_toml()` parses a file once per version of it
+(`config.file_signature()`: its inode, modification time and size) and keeps
+only a successful parse, since a chmod changes none of those; `read_toml()`
+reads a missing or broken file as empty. The parsed table is shared, so a
+caller copies what it keeps. A `plan.UvWorkspaces` works out each uv
+workspace's members and joined `requires-python` once, and a
+`MultiPackageRunner` shares one between its packages' plans for as long as it
+holds their configuration -- one run, from the CLI -- so planning N members
+globs once and parses N files rather than N². A plan given none reads the
+workspace as it is then.
+
 The root is included when its own `pyproject.toml` declares a
 package -- a `[project]` or `[tool.poetry]` table -- and skipped when it
 holds only tool configuration with the real packages underneath: a
@@ -744,7 +862,7 @@ a monorepo must not go untested.
 Display names are made unique at construction. Two packages declaring the
 same `[project].name` -- which `--discover` can find on the user's behalf --
 must not abort the workspace, and cannot simply share a name either:
-`_contexts`, `WorkspaceResult.package_results` and `multi_cli.package_coverage`
+`_contexts`, `WorkspaceResult.package_results` and `multi_cli._Run.package_coverage`
 are all keyed by display name, so one of the two would drop out of the run and
 of every count.
 `WorkspaceConfig.__post_init__` renames a collision to `shared (libs/a)`
@@ -769,7 +887,6 @@ plan time. What is checked, and why:
 | Python version | yes | becomes `--python=`; a malformed value fails deep inside uv |
 | `test-command` | program only | a program starting with `-` is read by `uv run` as one of its own options, which answers with a usage error |
 | `test-args` | **no** | they sit after the command name, where uv stops parsing its own flags, and pass through verbatim |
-| index URLs, `--find-links` | yes | become values of uv flags |
 | `test-dependencies` | yes | become `--with` values, so they must look like requirements |
 
 Credentials in a URL never reach a rendering. `redact_credentials()` writes
@@ -824,7 +941,34 @@ to exit 1. `fail()` takes the code; an exception recorded rather than handled
 errors, except `VersionDataUnavailableError` (strict mode with no data), which
 nothing in a project fixes. A setup failure is a failure (1), like a test
 failure: it is almost always the project's lockfile, requirements or build,
-which no retry fixes (#247).
+which no retry fixes (#247). So is a version the run's deadline kept from
+starting, though it is `skipped`: the run did not test every version in the
+time it had, as with one the deadline stopped (already a failure), and a retry
+overruns the same way. `TestResult.deadline_reached` marks both, and
+`TestResult.failed` is true of such a skip unless the version is allowed to
+fail (`allowed_failure`, set by `_allowing()` as for a version that ran). The
+exit code, the counts (`PackageResult.failed_count`, the JSON summary), the
+progress status (`FAILED`), the annotations and the JUnit report all read that
+one property; `no_verdict` -- fail-fast's skips, which always come with the
+failure that caused them, and an interrupt's -- is what is counted as skipped.
+The executors decide that a version will not start before they announce it, so
+nothing shows a version as running that never ran.
+The one setup failure that is not a 1 is `TestResult.uv_outdated`, a Python
+released after the uv in use: the uv needs changing, not the project.
+endoflife.date lists a new cycle each October and a pinned uv cannot download
+it, so exit 1 would call every project with an auto-detected matrix broken on
+the same day. A run whose only failures are those exits 3; a real failure or a
+deadline skip beside them keeps 1, and a package with a usage error beside
+them 4, since a newer uv leaves the configuration broken. Nor does one stop
+fail-fast or owe coverage data (`executed_versions()`): uv refused it before
+it looked at the project.
+How a finished version reads -- "setup failed, allowed (uv too old for this
+Python)", "failed (timed out)" -- is `TestResult.headline` (an
+`executor.Headline`): the results table, the step summary, the line-per-event
+and sequential progress and the live tables case and colour it, and none
+classifies a result itself. `TestResult.timed_out` marks a version its own
+timeout stopped, as `deadline_reached` marks the deadline's, so none of them
+matches on an error message.
 `cli.entrypoint()` is the console script: click exits 2 for a usage error, the
 code an interrupted run has, so it runs the app outside click's standalone
 mode and maps that to 4. click's exception classes are read off
@@ -850,7 +994,7 @@ shipping.
 | 2025-10 | `test-command` is configurable | Not everyone uses pytest. |
 | 2025-10 | Fail-fast on by default (sequential) | The first failure is usually the informative one. `--no-fail-fast` opts out. |
 | 2025-10 | Rich live display for parallel runs | Interleaved raw output from several versions at once is unreadable. |
-| 2026-08 | Python 3.10+, not 3.11+ | 3.10 is still supported upstream; `tomli` covers the `tomllib` gap. |
+| 2026-08 | Python 3.10+, not 3.11+ | 3.10 is still supported upstream; `tomli` covers the `tomllib` gap. Superseded by "Python 3.11+". |
 | 2026-08 | One `RunPlan`, passed whole | Unpacking options at each layer meant one new flag touched eight places, and the copies drifted. |
 | 2026-08 | One command builder | A dry-run built by different code from the real run cannot do its job. |
 | 2026-08 | Pre-release cycles excluded by default | endoflife.date lists a cycle before it ships; an unreleased Python should not silently join a matrix. |
@@ -869,7 +1013,7 @@ shipping.
 | 2026-10 | Messages are plain text, never markup | `print_error`/`print_warning` are almost always handed an exception, a path or a tool's output. Rendered as markup, `[tool.testudos]` vanished as a style tag, and the markup that testudos itself wrote leaked into the JSON error document. |
 | 2026-10 | Config warnings are printed by the CLI | `warnings.warn` named a testudos source line instead of the pyproject.toml, printed once per typo however many packages shared it, and was silenced by `PYTHONWARNINGS=ignore`. `config` cannot print -- it sits below the presentation layer -- so it records them and the CLI reports them. |
 | 2026-11 | The release build is pinned by hash | `pip install build` on "3.x" was the one unpinned link in the release path; `uv build` with `--build-constraint` and `--require-hashes` fixes the interpreter, hatchling and its dependencies. |
-| 2026-11 | A reusable workflow ships with testudos | The settings that matter in CI -- strict versions, managed interpreters, the lockfile, JUnit -- are easy to miss one by one; one `uses:` line gets them all. |
+| 2026-11 | A reusable workflow ships with testudos | The settings that matter in CI -- strict versions, managed interpreters, the lockfile, JUnit -- are easy to miss one by one; one `uses:` line gets them all. Superseded by "No reusable workflow or composite action". |
 | 2026-11 | GitHub Actions output is plain text | Groups, annotations and the step summary are lines on stdout and a file; no API, token or dependency is needed, and `--ci-format` turns it off. |
 | 2026-11 | Every planned version has a JUnit report | pytest writes its own; a version it never reached gets one from testudos, so a report cannot silently lack a version. A stale report is removed before each version runs. |
 | 2026-11 | `--changed-since` follows dependents and is conservative | A shared library's change must test its consumers; a change outside every package might reach any of them, so it tests all. |
@@ -887,21 +1031,21 @@ shipping.
 | 2026-11 | SIGTERM and SIGHUP stop a run like Ctrl-C | Test processes lead their own sessions, so a signal to testudos never reaches them; Python's default SIGTERM action orphaned every running suite. Translating to SIGINT reuses the cleanup Ctrl-C already has on every path. |
 | 2026-11 | Linux and macOS only | Process-group termination is POSIX. On Windows a timeout stops `uv` but not the interpreter it forks, so the platform is declared unsupported and a run there warns, rather than shipping a partial tree-kill. |
 | 2026-11 | click is reached through typer, never imported | typer 0.26 vendored click and dropped the dependency, so `import click` crashed every fresh install of 0.42.0–0.44.1 (#243). |
-| 2026-11 | No reusable workflow or composite action | testudos is a command; how an organisation lays out its jobs -- fan-out, required checks, caching, credentials -- is its own decision, and a workflow and action that tried to cover every layout were most of this repository's CI surface and upkeep. The README shows a plain job, and the `run --matrix` fan-out. `run --matrix`, `plan`, the GitHub output and `coverage combine`/`report` stay: they are what a workflow of one's own builds on. Supersedes the rows below on the reusable workflow, the composite action, their pins and their self-tests. |
-| 2026-11 | Fewer, fuller CI jobs | Each job is billed rounded up to a minute. The suite is a step in Checks (2 billed minutes, not 1 + 2); the default-mode reusable-workflow call goes, since the composite action runs the same single test job and the fan-out call covers plan, coverage and result; branch protection requires the jobs, not a Status Check job; the install check builds the release distributions, so publishing has no build job and uploads what was tested; Dependabot's Actions updates are monthly. About 12 billed minutes of CI a pull request, from 17, and 5 a merge, from 8. |
+| 2026-11 | No reusable workflow or composite action | testudos is a command; how an organisation lays out its jobs -- fan-out, required checks, caching, credentials -- is its own decision, and a workflow and action that tried to cover every layout were most of this repository's CI surface and upkeep. The README shows a plain job, and the `run --matrix` fan-out. `run --matrix`, `plan`, the GitHub output and `coverage combine`/`report` stay: they are what a workflow of one's own builds on. Supersedes the rows below on the reusable workflow, the composite action, their pins and their self-tests. Keeping `plan` is superseded by "No `plan` command, and no package-level concurrency". |
+| 2026-11 | Fewer, fuller CI jobs | Each job is billed rounded up to a minute. The suite is a step in Checks (2 billed minutes, not 1 + 2); the default-mode reusable-workflow call goes, since the composite action runs the same single test job and the fan-out call covers plan, coverage and result; branch protection requires the jobs, not a Status Check job; the install check builds the release distributions, so publishing has no build job and uploads what was tested; Dependabot's Actions updates are monthly. About 12 billed minutes of CI a pull request, from 17, and 5 a merge, from 8. The composite-action and fan-out jobs it kept are superseded by "No reusable workflow or composite action". |
 | 2026-11 | CI repeats nothing a merge already ran, and pays setup once per job | A pull request and its merge cost about 43 billed minutes for about 12 of work: each job is rounded up to a minute, and main re-ran all of CI on the code its pull request had just tested, though nothing waits on main's run. A push to main now runs Checks and Test only; the OSV scan is a step in Checks (every pull request bumps `pyproject.toml`, so its path filter never skipped one); the install check is one job running both resolutions, with a path filter and cancellation of superseded runs. About 25 minutes a pull request. |
-| 2026-11 | testudos' dependencies are pinned by the release's upload time | A committed `constraints.txt`, its sha256 in the workflow and action, a release asset and a regeneration step on every `uv.lock` change kept the install on uv.lock's pins -- but the asset 404s while the repository is private, and the upkeep fell on every change. `--exclude-newer` a minute after the release's last upload to PyPI (read from PyPI's JSON API) gives what `install-check.yml`'s `highest` leg tested at the time, needs nothing per release, and a later typer still cannot break it (#243). Callers then get the newest dependencies of release day rather than uv.lock's, so Dependabot updates `uv.lock` weekly to keep the full suite on that set. Supersedes the two constraints rows below. |
+| 2026-11 | testudos' dependencies are pinned by the release's upload time | A committed `constraints.txt`, its sha256 in the workflow and action, a release asset and a regeneration step on every `uv.lock` change kept the install on uv.lock's pins -- but the asset 404s while the repository is private, and the upkeep fell on every change. `--exclude-newer` a minute after the release's last upload to PyPI (read from PyPI's JSON API) gives what `install-check.yml`'s `highest` leg tested at the time, needs nothing per release, and a later typer still cannot break it (#243). Callers then get the newest dependencies of release day rather than uv.lock's, so Dependabot updates `uv.lock` weekly to keep the full suite on that set. Supersedes the two constraints rows below. The workflow and action that applied it are superseded by "No reusable workflow or composite action"; the README recommends the same pin. |
 | 2026-11 | The wheel is installed fresh before every release | Everything else in CI installs from `uv.lock` and could not see that. `install-check.yml` resolves the declared ranges at their highest and lowest, runs the result end to end, gates `python-publish.yml` and runs weekly, since upstream drift needs no commit here (#244). |
 | 2026-11 | A crash exits 3 | Python's own exit code for an uncaught exception is 1, which CI reads as failing tests (#249). |
-| 2026-11 | CI calls the reusable workflow on itself | `testudos-from: "."` installs the commit under test, and `.github/smoke-project` gives it a suite to run with coverage, so a broken workflow fails here before it fails a caller -- the `--coverage` example had never worked (#245). |
-| 2026-11 | Releases publish their dependency pins | `uvx testudos==X` pins testudos and nothing under it; #243 was a new typer release breaking every pipeline at once. `constraints.txt` (uv.lock, hashed) is attached to each release and the reusable workflow installs through it (#260). |
-| 2026-11 | The reusable workflow takes environment as inputs | A caller's `env:` does not reach a reusable workflow, so the central matrix and private-index credentials could not get in (#259). |
+| 2026-11 | CI calls the reusable workflow on itself | `testudos-from: "."` installs the commit under test, and `.github/smoke-project` gives it a suite to run with coverage, so a broken workflow fails here before it fails a caller -- the `--coverage` example had never worked (#245). Superseded by "No reusable workflow or composite action". |
+| 2026-11 | Releases publish their dependency pins | `uvx testudos==X` pins testudos and nothing under it; #243 was a new typer release breaking every pipeline at once. `constraints.txt` (uv.lock, hashed) is attached to each release and the reusable workflow installs through it (#260). Superseded by "testudos' dependencies are pinned by the release's upload time". |
+| 2026-11 | The reusable workflow takes environment as inputs | A caller's `env:` does not reach a reusable workflow, so the central matrix and private-index credentials could not get in (#259). Superseded by "No reusable workflow or composite action". |
 | 2026-11 | A package's own changes reach the packages nested in it | A root that is also a package contains every file, so its lockfile and CI changes stopped widening to the members it holds (#246). Conservative by design; `ignore` and `global` rules narrow or widen it (#258). |
 | 2026-11 | A setup failure exits 1 | It was 3, "could not run, retry", but a stale lock, unresolvable requirements and a broken build are the project's and no retry fixes them; it also made the code depend on `--no-setup` (#247). |
 | 2026-11 | An interrupt reports what finished | A cancelled or timed-out CI job left no JSON, summary or JUnit, so everything before the cancellation was lost (#248). |
 | 2026-11 | A workspace's JUnit is qualified by package | An absolute `--junit-xml` was keyed on the directory name, so `libs/core` and `services/core` overwrote -- and deleted -- each other's reports, and every package's suite was `python-3.12`. `RunPlan.package` (the unique display name, set only when there are several packages) names both (#253). |
 | 2026-11 | Annotations are per test, from the JUnit reports | "Python 3.12 failed: exit code 1" sent every reader to the log. `github.failed_tests()` reads the reports pytest already writes, merges a test's failures across versions, finds the test's own frame in the traceback for `file=`/`line=`, and spends GitHub's ten-per-step limit on the tests failing most widely (#263). |
-| 2026-11 | `testudos plan` emits the CI matrix | A monorepo ran every package and version in one job on one runner, a single red check that re-ran everything. `plan` selects packages with the same code as `run` (`cli._select_packages()`), so the jobs together test what one run would; the reusable workflow's `fan-out` consumes it (#261). |
+| 2026-11 | `testudos plan` emits the CI matrix | A monorepo ran every package and version in one job on one runner, a single red check that re-ran everything. `plan` selects packages with the same code as `run` (`cli._select_packages()`), so the jobs together test what one run would; the reusable workflow's `fan-out` consumes it (#261). Superseded by "The matrix comes from `run --matrix`" and "No `plan` command, and no package-level concurrency". |
 | 2026-11 | Test output is read verbatim on GitHub | A suite's output comes from a pull request's code and its dependencies, and any line starting with `::` was obeyed by the runner. Streamed and replayed output sits inside `::stop-commands::<random token>`; an interrupted run ends an open block before it reports (#264). |
 | 2026-11 | Test arguments can come from the command line | CI varies them by context -- `-m "not slow"` on pull requests -- and editing `pyproject.toml` for that was the only way. `testudos run -- ARGS` is rewritten to `--test-arg=` options by the console script before click parses it, since the optional PATH would take the first word after `--`; they are appended to `test-args` and pass through `build_test_command()` unfiltered like the rest (#265). |
 | 2026-11 | pytest-xdist gets a share of the CPUs | The limiter bounds `uv` processes, but each suite's `-n auto` claimed every CPU, so N parallel versions ran N x N workers. Each child gets `PYTEST_XDIST_AUTO_NUM_WORKERS` = usable CPUs / concurrent suites: `plan_slots()` for one package, `MultiPackageRunner.concurrent_demand()` (carried on the `Limiter`) for a workspace (#256). |
@@ -909,20 +1053,20 @@ shipping.
 | 2026-11 | Some versions may fail | `--include-prerelease` let a 3.15 beta break the build, which nobody wants and is why nobody turned it on. `RunPlan.allow_failure` (from `allow-failure`, `--allow-failure`, and the cycles auto-detection found unreleased) marks a failure `allowed_failure`; `TestResult.failed` is what every verdict reads -- exit code, fail-fast, package success, counts (#266). |
 | 2026-11 | Host-side coverage runs through uv | A coverage installed next to testudos meant an extra that was easy to miss, a pin to whatever the host had, skew detection, and a degraded mode without subprocess measurement. testudos requires uv, so one pinned coverage version runs on both sides through it (#254). |
 | 2026-11 | A run can have a deadline | Per-version timeouts leave a workspace's total unbounded, so the CI job's limit ended long runs, losing their results. `--deadline` sets `RunOptions.deadline_at` once as the run starts, shared by every package; each phase's timeout is capped at the time left (`_capped()`), and versions not started are skipped for it (#267). |
-| 2026-11 | `executor.py` split in four; GitHub output state per command | One module held the plan, validation and command building, process supervision, scheduling and CPU detection, so a change to one reviewed alongside the rest. `plan`, `process`, `executor` and `cpus` each hold one, `executor` re-exporting so imports keep working; `github`'s globals became one state object in a `ContextVar`, set by each `configure()` (#310). |
-| 2026-11 | A recorded stable surface | Organisations pin and bump on a schedule and need to know what a bump can break; exit codes had changed meaning in an ordinary release. `docs/STABILITY.md` names the surface and the deprecation policy, and `tests/test_stability.py` fails when anything recorded disappears (#309). |
+| 2026-11 | `executor.py` split in four; GitHub output state per command | One module held the plan, validation and command building, process supervision, scheduling and CPU detection, so a change to one reviewed alongside the rest. `plan`, `process`, `executor` and `cpus` each hold one, `executor` re-exporting so imports keep working; `github`'s globals became one state object in a `ContextVar`, set by each `configure()` (#310). The re-exports are superseded by "Names are imported from the module that defines them". |
+| 2026-11 | A recorded stable surface | Organisations pin and bump on a schedule and need to know what a bump can break; exit codes had changed meaning in an ordinary release. `docs/STABILITY.md` names the surface and the deprecation policy, and `tests/test_stability.py` fails when anything recorded disappears (#309). Its deprecation policy is superseded by "No deprecation period". |
 | 2026-11 | The rcfile is written off the event loop | A blocking `subprocess.run()` per package serialised a workspace's coverage runs and froze the live display; the async executors await `write_run_config_async()`, in its own process group so a timeout or Ctrl-C stops it, and a run's deadline caps its timeout (#312). |
 | 2026-11 | The step summary fits GitHub's 1 MiB | Over the limit GitHub drops the whole summary, and a broken shared fixture fails thousands of tests; the results and coverage tables are kept and the failing-tests grid is cut to what fits, counting what earlier steps wrote (#313). |
 | 2026-11 | `--no-editable` tests the built wheel, coverage included | An editable install imports the source tree, so a module or data file the wheel left out passed; tox builds first. Coverage measures by import name and remaps site-packages through the generated rcfile's `[paths]`, combining always, because the environment is deleted before reporting (#304). |
 | 2026-11 | Other dependency resolutions: highest, lowest-direct, no sources | Only the lock (or the newest, without one) was ever tested, so a library's declared floors and the next upstream release went unverified; testudos checks itself this way in `install-check.yml`. A fresh resolution turns `--locked`/`--frozen` off, since `--frozen` would ignore it silently (#303, #305). |
 | 2026-11 | An untested requires-python floor is reported | `>=3.9` tested 3.11+ in silence while telling installers 3.9 works. The untested cycles are the admitted ones below the oldest supported, so no end-of-life data or cache change is needed; `error` lets an organisation require floors that match the matrix (#306). |
-| 2026-11 | A composite action beside the reusable workflow | A reusable workflow owns its jobs, so callers needing `services:`, a `container:`, earlier steps or a runner group fell back to an unpinned hand-written job. `action.yml` installs and runs testudos in the caller's job. `uses:` cannot be computed, so the workflow cannot call the action at its own ref; the install step is copied, and `tests/test_release_pins.py` holds the copies identical (#300). |
-| 2026-11 | The workflow's ref pins testudos and its constraints | Two pins that had to agree drifted with every automated bump, and the constraints file was a release asset anyone with write access could replace. `testudos-version` defaults to the workflow's own release, `constraints.txt` is committed, and its sha256 is in the workflow, which checks what it downloads; `tests/test_release_pins.py` keeps all three current (#302). |
-| 2026-11 | The CI cache is one entry per Python version, saved from the default branch | One entry per matrix job, saved by every pull request, filled the repository's 10 GB and evicted main's entries, so jobs started cold (#301). |
-| 2026-11 | A minimum uv, checked before a run | testudos passes flags an older uv rejects, so every version failed its setup -- exit 1, "the project is broken". `uv --version` is checked against `MIN_UV_VERSION` (0.4.27, the first `uv run --group`, found by running old releases), exit 3 (#308). |
+| 2026-11 | A composite action beside the reusable workflow | A reusable workflow owns its jobs, so callers needing `services:`, a `container:`, earlier steps or a runner group fell back to an unpinned hand-written job. `action.yml` installs and runs testudos in the caller's job. `uses:` cannot be computed, so the workflow cannot call the action at its own ref; the install step is copied, and `tests/test_release_pins.py` holds the copies identical (#300). Superseded by "No reusable workflow or composite action". |
+| 2026-11 | The workflow's ref pins testudos and its constraints | Two pins that had to agree drifted with every automated bump, and the constraints file was a release asset anyone with write access could replace. `testudos-version` defaults to the workflow's own release, `constraints.txt` is committed, and its sha256 is in the workflow, which checks what it downloads; `tests/test_release_pins.py` keeps all three current (#302). Superseded by "testudos' dependencies are pinned by the release's upload time" and "No reusable workflow or composite action". |
+| 2026-11 | The CI cache is one entry per Python version, saved from the default branch | One entry per matrix job, saved by every pull request, filled the repository's 10 GB and evicted main's entries, so jobs started cold (#301). The cache was the reusable workflow's: superseded by "No reusable workflow or composite action". |
+| 2026-11 | A minimum uv, checked before a run | testudos passes flags an older uv rejects, so every version failed its setup -- exit 1, "the project is broken". `uv --version` is checked against `MIN_UV_VERSION` (0.4.27, the first `uv run --group`, found by running old releases), exit 3 (#308). Superseded by the 0.13.0 floor ("The pinned coverage ignores exclude-newer"). |
 | 2026-11 | Unpinned requirements are named in real runs, and can be refused | Reported only in dry runs, and counting packages `uv.lock` already pins, the list was unseen and noisy. It skips locked names, warns before every run, is in the run JSON, and `require-pinned` refuses a plan with any (#307). |
-| 2026-11 | The reusable workflow ends in one `Result` job | Fanned-out job names follow the packages and versions, and the test job is skipped when nothing changed, so branch protection had nothing stable to require (#299). |
-| 2026-11 | Coverage under per-version fan-out is combined in its own job | Each job measured one version, so `--coverage-fail-under` failed on version-gated code the versions covered together. The jobs keep their raw data and run with the threshold at 0; a `Coverage` job combines per package and checks it, and `coverage report` defaults to the package's configured threshold (#295). |
+| 2026-11 | The reusable workflow ends in one `Result` job | Fanned-out job names follow the packages and versions, and the test job is skipped when nothing changed, so branch protection had nothing stable to require (#299). Superseded by "No reusable workflow or composite action". |
+| 2026-11 | Coverage under per-version fan-out is combined in its own job | Each job measured one version, so `--coverage-fail-under` failed on version-gated code the versions covered together. The jobs keep their raw data and run with the threshold at 0; a `Coverage` job combines per package and checks it, and `coverage report` defaults to the package's configured threshold (#295). The workflow's `Coverage` job is superseded by "No reusable workflow or composite action"; the README describes the same job. |
 | 2026-11 | The matrix comes from `run --matrix` | The reusable workflow passed its `args` to `run` and not to `plan`, so `--include-prerelease`, `--exclude` and `--allow-failure` shaped the run and not the jobs. `run --matrix` plans with `run`'s own parser, so no selection option can be missed, now or later; entries carry `allow-failure`, and named versions fetch the supported list when `prerelease` is asked for, so `--python 3.16` still knows 3.16 is unreleased (#293, #294). |
 | 2026-11 | Unknown dependencies are every package | Poetry monorepos and setuptools `dynamic` dependencies were invisible to `--changed-since`, so a shared library's consumers went untested; what cannot be read is assumed to be everything (#298). |
 | 2026-11 | A ref that cannot be compared tests everything | GitHub's own `github.event.before` is the null commit on a branch's first push, so failing on it made the documented expression fail; a full run with a warning cannot miss a change (#297). |
@@ -939,8 +1083,18 @@ shipping.
 | 2026-11 | No `plan` command, and no package-level concurrency | `plan` printed the matrix `run --matrix` prints, from a smaller set of options, and the two had already drifted (#293); `run --dry-run --format json` carries what its `--format json` added. `--parallel-packages` and `--package-jobs` only lowered the packages' share of the one limiter; `--max-concurrency` covers both. |
 | 2026-11 | One execution path, async | The sync path (`Popen`, `deferring_interrupts`, its own drain and cleanup) duplicated the async one line for line for a single caller, a package run sequentially with output streamed. Inheriting the terminal is a spawn argument, so that caller runs the async path under `asyncio.run()`; every fix to a version's run now lands once. Moving it over showed that neither path kept the README's promise of five seconds' teardown after an interrupt: the group was killed once `uv` exited, except where `proc.wait()` (Python 3.14) happened to wait for the pipes. A stop now waits for the group itself. |
 | 2026-11 | Releases are batched | Every PR bumped the version and opened its own CHANGELOG section, so any two open PRs conflicted on the same three lines, and an evening's work shipped as four releases for pinned users to review one by one. A PR adds to `## [Unreleased]`; `just release X.Y.Z` files it under a version, and merging that PR is the release -- `release.yml` already released only versions with no tag, so the publishing path is unchanged. `scripts/check_changelog.py` holds both kinds of PR to it. The yearly fallback job adds to `[Unreleased]` too, rather than releasing itself. |
+| 2026-11 | Host-side coverage runs as `uv run --no-project`, not `uv tool run` | uv's tool commands ignore `[tool.uv]` and `[[tool.uv.index]]`, so combine and report fetched coverage from PyPI while the environments used the project's index: behind a firewall `--coverage` failed after the whole suite ran. `uv run --no-project --with coverage==V coverage` finds configuration the way the environment builds and the rcfile reader do, and is still a console script, so a project's `coverage/` cannot shadow it. |
+| 2026-11 | No options that only pass a value through to uv | `default-index`, `index`, `find-links`, `no-index`, `index-strategy`, `exclude-newer` and `python-preference` copied uv's configuration through the CLI, variables, config, plan and every host coverage call; that parallel path missed the host's coverage, and a bare-URL `--index` could not name an index for `UV_INDEX_<NAME>_*` credentials. Every uv testudos starts inherits the environment and runs in the package's directory, so uv's own settings reach all of them. The removed keys and variables are errors naming uv's spelling, not ignored, since ignoring one could send installs to PyPI or drop a cutoff. An index URL now comes through `UV_DEFAULT_INDEX` / `UV_INDEX`, where the suite would read its credentials, so the offline test phase takes the userinfo out of those variables' URLs: uv keys its index cache on the URL without it (uv 0.4.27 to 0.13.4 alike), and the setup's offline check runs the same way. |
+| 2026-11 | A missed deadline exits 1 | A run whose `--deadline` kept versions from starting fell through to 3, "could not run, retry", because those versions are skipped, not failed; a retry overruns the same way, and a version the deadline stopped mid-run was already a failure. `TestResult.deadline_reached` marks both, and `TestResult.failed` holds the rule: such a skip fails the run unless the version is allowed to fail, and is counted as a failure, not a skip, so the counts agree with the exit code. The versions not started are one annotation for the whole run, inside GitHub's ten-error limit, and a failure in the JUnit fallback report. |
+| 2026-11 | What coverage measures follows the project's coverage config, as coverage reads it | testudos always passed `--source`, which overrides the project's `[run] source`, so it measured different files and a different percentage from the project's own `coverage run`. The rcfile writer already runs coverage's own reader once per run, so the choice is made there: testudos' own source replaces the project's `source`, `source_pkgs`, `source_dirs` and `include`; else the project's choice stands as coverage read it; else the detected layout. Reading the files a second time with tomllib/configparser diverged from coverage (which file counts, list syntax, variables, older coverage versions) and could not keep `source_pkgs` apart from `source`. The command carries no `--source`, so the dry run cannot differ from the run on it; only testudos' own source is checked for existence, since a project's stale entry is a warning in coverage. |
+| 2026-11 | pyproject.toml files are parsed once per version, and a uv workspace worked out once per run | Every member's plan joined the workspace's requires-python by globbing and parsing every member, so planning N packages parsed N² files (7 s at 400 members, twice per run). Parses are keyed on inode, mtime and size, like the lockfile's names, and only a successful one is kept. The workspace is shared by the MultiPackageRunner's plans rather than cached per process: a process-wide cache could only be checked against the root's file, missing a member edited, added or removed, and globbing and checking every member on every plan is quadratic again (5 s at 400 members). |
+| 2026-11 | The pinned coverage ignores exclude-newer; uv 0.13.0 is the floor | A project's exclude-newer before the pin's upload made `coverage==V` unresolvable, failing every setup with `--coverage`, and it would recur with each bump. `coverage_requirement()` adds `--exclude-newer-package coverage=false` wherever coverage is installed: an exact pin lifts the cutoff for nothing else. uv before 0.13.0 (bisected from 0.8.4 to 0.12.4) calls any `uv.lock` stale under `--locked` when that flag is passed, so `MIN_UV_VERSION` is 0.13.0 (also the first uv with CPython 3.15.0). `testudos coverage combine` and `report` check the floor too, since they pass the flag. An install-check leg pins uv to the floor, and a test keeps the two equal. Host coverage takes `--python` rather than the project's `.python-version`, which may name a Python coverage does not support: a run's reports the newest version it measured, since they parse source testudos' own Python may be too old for; combine, the config reader and the `coverage` subcommands testudos' own `sys.executable`. |
+| 2026-11 | A uv too old for a version's Python is exit 3 | uv embeds its Python downloads, so each October's new cycle fails a pinned uv's setup in every repository at once, which exit 1 reported as the project's fault. uv's own hint ("uv embeds available Python downloads...") and its `uv python list` together mark the result `uv_outdated`: the hint alone also comes for 3.7 and 3.12.99, and the listing alone cannot tell `--offline` (no hint) from a uv too old. A patch release counts as its cycle, since whether it exists cannot be told offline. A run whose only failures are these exits 3; any real failure or deadline skip keeps 1, a usage error 4; they neither stop fail-fast nor owe coverage. Only setup output is read, since a suite's output is its own. |
+| 2026-11 | Coverage reporting runs every package at once, and prints them in turn | Reporting a package is several coverage processes on the host, and a workspace ran them package after package on one core. `report_coverage()` runs them under one semaphore sized by the run's ceiling. Packages are printed one at a time, in workspace order, so the output is what a one-by-one run would print: the one being printed prints as it goes, so a slow combine is not a silent CI log, and each behind it holds its messages and tables (`Output`) until the packages before it have finished. An exception in one package is that package's failed result, not the run's. The deadline cut-off is per package, cancelling a package stops its coverage command's process group, and an interrupt, like the deadline, keeps the packages that had finished. |
+| 2026-11 | Names are imported from the module that defines them | `executor` re-exported about thirty names from `plan`, `process` and `cpus`, and `runner` re-exported `RunOptions` and `RunPlan`, so `multi_cli`, `output`, `junit` and others reached the plan through the executor and their real dependencies could not be read off their imports. The Python API outside `__init__.py` carries no stability promise, so the shims protected nothing; `tests/test_import_graph.py` now fails an import from a module that does not define the name. Supersedes the re-exports in "`executor.py` split in four". |
+| 2026-11 | One wording for a finished version | The results table, the step summary, the line-per-event progress and the sequential progress each had a chain of checks over `TestResult`'s flags, and every flag added (`deadline_reached`, `uv_outdated`) was threaded through four of them by hand. They drifted: a uv too old for an allowed pre-release read "uv too old" in its annotation and "failed, allowed (exit 2)" in the table, a timeout read "exit -1", and the line-per-event progress, CI's usual output, printed every allowed failure as a red FAILED. `TestResult.headline` classifies once; each display only formats. |
 | 2026-11 | Changes outside the release need no CHANGELOG entry | Batched, the CHANGELOG is what a pinned user reads before a bump, and an entry says what a change does for them; a test, a maintainer script or a `.gitignore` line does nothing for them, so the check demanded entries with nothing to say. A change confined to `uv.lock`, `tests/`, `scripts/`, `justfile`, `.gitignore`, `CLAUDE.md` and this document passes without one -- an allowlist, so a path nobody classified still needs an entry. `.github/`, the README and `docs/STABILITY.md` are left out of it: a workflow can change what is published, and the other two are what users read. This document describes the code; a change users would notice shows in `src/` or the README too. |
-| 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. |
+| 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. Its version bump is superseded by "Releases are batched". |
 
 ---
 
@@ -982,8 +1136,12 @@ never stopped it).
 the wheel from it, installs the wheel with the declared dependency ranges resolved at their highest and
 at their lowest (the declared requirements passed as direct ones, so
 `lowest-direct` lowers them and not just testudos), and runs it end to end
-against `.github/smoke-project`. It runs on pull requests, weekly, and before
-every publish, where the distributions it built and ran are the ones uploaded.
+against `.github/smoke-project`, locked and with `--locked`. A last leg
+repeats that with uv pinned to `MIN_UV_VERSION` (a second `setup-uv` step;
+`tests/test_executor.py` keeps the two equal), since every other workflow runs
+the newest uv and nothing else would see a flag the floor mishandles. It runs
+on pull requests, weekly, and before every publish, where the distributions it
+built and ran are the ones uploaded.
 
 CI runs lint, strict mypy, the suite on 3.11 (the floor `requires-python`
 admits) with an 80% coverage gate, and a dogfood run of testudos against

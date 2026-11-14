@@ -1,45 +1,57 @@
 """Tests for test execution."""
 
 import asyncio
+import json
+import re
+import threading
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from testudos import executor as testudos_executor
-from testudos.config import TestudosConfig
+from testudos.config import TestudosConfig, read_toml
 from testudos.coverage import (
     ensure_coverage_dir,
     get_combined_coverage_path,
     get_coverage_data_path,
+    run_config_path,
 )
-from testudos.cpus import _cgroup_cpu_quota
-from testudos.executor import (
-    CAPTURE_HEAD_BYTES,
-    CAPTURE_TAIL_BYTES,
+from testudos.cpus import (
     FALLBACK_MAX_CONCURRENCY,
-    CappedBuffer,
-    CommandValidationError,
+    _cgroup_cpu_quota,
+    default_max_concurrency,
+    resolve_max_concurrency,
+)
+from testudos.executor import (
+    Headline,
     TestResult,
     TestStatus,
-    _Outcome,
-    build_test_command,
     check_uv_available,
-    default_max_concurrency,
     executed_versions,
     format_seconds,
     make_limiter,
-    resolve_max_concurrency,
     run_single_test,
     run_single_test_async,
     run_tests_parallel_async,
     run_tests_sequential,
     run_tests_sequential_async,
+)
+from testudos.plan import (
+    DEFAULT_SETUP_TIMEOUT,
+    DEFAULT_TIMEOUT,
+    SETUP_PROBE,
+    CommandValidationError,
+    RunOptions,
+    RunPlan,
+    UvWorkspaces,
+    build_test_command,
+    python_request,
     validate_test_command,
     validate_test_dependency,
+    without_uv_credentials,
 )
-from testudos.plan import python_request
-from testudos.runner import RunOptions, RunPlan
+from testudos.process import CAPTURE_HEAD_BYTES, CAPTURE_TAIL_BYTES, CappedBuffer, _Outcome
 
 
 class fake_stream:  # noqa: N801 - reads as the factory it replaced
@@ -105,6 +117,52 @@ class TestTestResult:
         assert result.return_code == 1
         assert result.output == "test output"
         assert result.error == "test error"
+
+
+class TestHeadline:
+    """What became of a version, in the words every display uses."""
+
+    @pytest.mark.parametrize(
+        ("fields", "expected"),
+        [
+            ({"success": True}, Headline("passed")),
+            ({}, Headline("failed")),
+            ({"allowed_failure": True}, Headline("failed", None, True)),
+            ({"timed_out": True}, Headline("failed", "timed out")),
+            ({"deadline_reached": True}, Headline("failed", "stopped at the deadline")),
+            ({"setup_failed": True}, Headline("setup failed")),
+            (
+                {"setup_failed": True, "timed_out": True},
+                Headline("setup failed", "timed out"),
+            ),
+            (
+                {"setup_failed": True, "uv_outdated": True, "allowed_failure": True},
+                Headline("setup failed", "uv too old for this Python", True),
+            ),
+            (
+                {"skipped": True, "deadline_reached": True},
+                Headline("not started", "deadline passed"),
+            ),
+            ({"skipped": True}, Headline("skipped", "fail-fast")),
+            ({"skipped": True, "interrupted": True}, Headline("interrupted")),
+        ],
+    )
+    def test_each_kind_of_result(self, fields, expected):
+        fields = {"success": False, **fields}
+        result = TestResult("3.12", return_code=0 if fields["success"] else 1, **fields)
+
+        assert result.headline == expected
+
+    def test_the_verdict_names_an_allowed_failure(self):
+        assert Headline("setup failed", allowed=True).verdict == "setup failed, allowed"
+        assert Headline("failed").verdict == "failed"
+
+    def test_the_details_are_one_aside(self):
+        headline = Headline("failed", "timed out")
+
+        assert headline.details("30.0s") == " (timed out, 30.0s)"
+        assert headline.details(None) == " (timed out)"
+        assert Headline("failed").details() == ""
 
 
 class TestCheckUvAvailable:
@@ -659,8 +717,8 @@ class TestConcurrencyCeiling:
     def test_affinity_beats_the_host_cpu_count(self):
         """A pinned process must not size its ceiling from the whole host."""
         with (
-            patch("testudos.executor.os.cpu_count", return_value=64),
-            patch("testudos.executor.os.process_cpu_count", return_value=2, create=True),
+            patch("testudos.cpus.os.cpu_count", return_value=64),
+            patch("testudos.cpus.os.process_cpu_count", return_value=2, create=True),
             patch("testudos.cpus._cgroup_cpu_quota", return_value=None),
         ):
             assert default_max_concurrency() == 2
@@ -668,25 +726,25 @@ class TestConcurrencyCeiling:
     def test_sched_getaffinity_is_used_before_3_13(self):
         """os.process_cpu_count() only exists from 3.13."""
         with (
-            patch("testudos.executor.os.cpu_count", return_value=64),
-            patch("testudos.executor.os.sched_getaffinity", return_value={0, 1}, create=True),
+            patch("testudos.cpus.os.cpu_count", return_value=64),
+            patch("testudos.cpus.os.sched_getaffinity", return_value={0, 1}, create=True),
             patch("testudos.cpus._cgroup_cpu_quota", return_value=None),
         ):
-            with patch.object(testudos_executor.os, "process_cpu_count", None, create=True):
+            with patch("testudos.cpus.os.process_cpu_count", None, create=True):
                 assert default_max_concurrency() == 2
 
     def test_a_cgroup_quota_beats_an_unrestricted_affinity_mask(self):
         """A container CPU limit does not narrow the affinity mask."""
         with (
-            patch("testudos.executor.os.cpu_count", return_value=64),
-            patch("testudos.executor.os.process_cpu_count", return_value=64, create=True),
+            patch("testudos.cpus.os.cpu_count", return_value=64),
+            patch("testudos.cpus.os.process_cpu_count", return_value=64, create=True),
             patch("testudos.cpus._cgroup_cpu_quota", return_value=2),
         ):
             assert default_max_concurrency() == 2
 
     def test_the_tightest_limit_wins(self):
         with (
-            patch("testudos.executor.os.process_cpu_count", return_value=2, create=True),
+            patch("testudos.cpus.os.process_cpu_count", return_value=2, create=True),
             patch("testudos.cpus._cgroup_cpu_quota", return_value=8),
         ):
             assert default_max_concurrency() == 2
@@ -719,8 +777,8 @@ class TestConcurrencyCeiling:
     def test_process_cpu_count_returning_none_falls_through(self):
         """os.process_cpu_count() is documented as possibly undeterminable."""
         with (
-            patch("testudos.executor.os.process_cpu_count", return_value=None, create=True),
-            patch("testudos.executor.os.sched_getaffinity", return_value={0, 1, 2}, create=True),
+            patch("testudos.cpus.os.process_cpu_count", return_value=None, create=True),
+            patch("testudos.cpus.os.sched_getaffinity", return_value={0, 1, 2}, create=True),
             patch("testudos.cpus._cgroup_cpu_quota", return_value=None),
         ):
             assert default_max_concurrency() == 3
@@ -856,7 +914,7 @@ class TestSingleCommandBuilder:
     """
 
     def test_plan_command_args_match_build_test_command(self, tmp_path):
-        from testudos.runner import RunPlan
+        from testudos.plan import RunPlan
 
         plan = RunPlan(
             versions=["3.11", "3.12"],
@@ -865,7 +923,7 @@ class TestSingleCommandBuilder:
             working_dir=tmp_path,
             parallel=True,
             max_jobs=2,
-            index=["https://example.com/simple"],
+            groups=["test"],
         )
 
         for version, argv in zip(plan.versions, plan.command_args, strict=True):
@@ -874,13 +932,13 @@ class TestSingleCommandBuilder:
                     test_command="pytest",
                     test_args=["-v", "--tb=short"],
                     working_dir=tmp_path,
-                    index=["https://example.com/simple"],
+                    groups=["test"],
                 ),
                 version,
             )
 
     def test_displayed_command_is_shell_quoted(self, tmp_path):
-        from testudos.runner import RunPlan
+        from testudos.plan import RunPlan
 
         plan = RunPlan(
             versions=["3.11"],
@@ -894,7 +952,7 @@ class TestSingleCommandBuilder:
         assert "'slow tests'" in plan.commands[0]
 
     def test_plan_rejects_what_execution_would_reject(self, tmp_path):
-        from testudos.runner import RunPlan
+        from testudos.plan import RunPlan
 
         with pytest.raises(CommandValidationError):
             RunPlan(
@@ -1152,7 +1210,7 @@ class TestTestDependencies:
 
     def test_cli_with_flag_adds_to_configured_dependencies(self, tmp_path):
         from testudos.config import TestudosConfig
-        from testudos.runner import RunOptions
+        from testudos.plan import RunOptions
 
         plan = RunPlan.from_options(
             versions=["3.11"],
@@ -1392,7 +1450,7 @@ class TestConcurrencyHasAFloor:
 
     def test_a_zero_reaches_the_plan_as_one(self, tmp_path):
         from testudos.config import TestudosConfig
-        from testudos.runner import RunOptions
+        from testudos.plan import RunOptions
 
         plan = RunPlan.from_options(
             versions=["3.11"],
@@ -1404,9 +1462,9 @@ class TestConcurrencyHasAFloor:
         assert plan.max_concurrency == 1
 
     async def test_a_zero_ceiling_still_runs_the_tests(self, tmp_path):
-        """The regression: this used to hang instead of finishing."""
+        """A ceiling of zero admits one at a time, rather than none forever."""
         from testudos.config import TestudosConfig
-        from testudos.runner import RunOptions
+        from testudos.plan import RunOptions
 
         plan = RunPlan.from_options(
             versions=["3.11", "3.12"],
@@ -1463,6 +1521,17 @@ class TestExecutedVersions:
     def test_no_results_is_no_versions(self):
         assert executed_versions({}) == []
 
+    def test_a_uv_too_old_for_a_version_ran_nothing(self):
+        """uv refused it before it looked at the project: no coverage is due."""
+        results = {
+            "3.15": TestResult(version="3.15", success=False, return_code=2, setup_failed=True),
+            "3.16": TestResult(
+                "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+            ),
+        }
+
+        assert executed_versions(results) == ["3.15"]
+
 
 class TestOnlyASequentialRunChoosesToCapture:
     """A plan field that meant "maybe" on one path and nothing on two.
@@ -1478,7 +1547,7 @@ class TestOnlyASequentialRunChoosesToCapture:
 
     def test_the_option_still_does(self):
         """It is what the user asked for; the plan is what will happen."""
-        from testudos.runner import RunOptions
+        from testudos.plan import RunOptions
 
         assert RunOptions(capture_output=True).capture_output is True
 
@@ -1526,10 +1595,9 @@ class TestDependencySelection:
             groups=["test"],
             extras=["fast", "speedups"],
             locked=True,
-            exclude_newer="2026-10-01",
         )
 
-        assert plan.command_args[0][:12] == [
+        assert plan.command_args[0][:11] == [
             "uv",
             "run",
             "--isolated",
@@ -1541,9 +1609,7 @@ class TestDependencySelection:
             "fast",
             "--extra",
             "speedups",
-            "--exclude-newer",
         ]
-        assert plan.command_args[0][12] == "2026-10-01"
 
     def test_frozen(self, tmp_path):
         plan = RunPlan(versions=["3.12"], working_dir=tmp_path, frozen=True)
@@ -1560,10 +1626,6 @@ class TestDependencySelection:
         with pytest.raises(CommandValidationError, match="group"):
             RunPlan(versions=["3.12"], working_dir=tmp_path, groups=[name])
 
-    def test_exclude_newer_cannot_look_like_an_option(self, tmp_path):
-        with pytest.raises(CommandValidationError, match="exclude-newer"):
-            RunPlan(versions=["3.12"], working_dir=tmp_path, exclude_newer="--help")
-
     def test_options_add_to_the_configuration(self, tmp_path):
         config = TestudosConfig(test_groups=["test"], test_extras=["fast"], locked=True)
 
@@ -1577,15 +1639,6 @@ class TestDependencySelection:
         assert plan.groups == ["test", "lint"]
         assert plan.extras == ["fast"]
         assert plan.locked is False  # --no-locked refuses a configured true
-
-    def test_exclude_newer_option_wins(self, tmp_path):
-        config = TestudosConfig(exclude_newer="2026-01-01")
-
-        plan = RunPlan.from_options(
-            ["3.12"], tmp_path, config, RunOptions(exclude_newer="2026-10-01")
-        )
-
-        assert plan.exclude_newer == "2026-10-01"
 
 
 class TestUnpinnedDependencies:
@@ -1785,17 +1838,19 @@ class TestTheInstalledPackage:
         back = RunPlan.from_options(["3.12"], tmp_path, config, RunOptions(editable=True))
         assert "--no-editable" not in back.command_args[0]
 
-    def test_coverage_measures_import_names(self, tmp_path):
+    @pytest.mark.parametrize("editable", [True, False])
+    async def test_coverage_measures_import_names(self, tmp_path, editable):
+        from testudos.executor import _prepare_coverage_async
+
         (tmp_path / "src" / "pkg").mkdir(parents=True)
         (tmp_path / "src" / "pkg" / "__init__.py").write_text("")
+        plan = RunPlan(working_dir=tmp_path, versions=["3.12"], coverage=True, editable=editable)
 
-        argv = RunPlan(
-            working_dir=tmp_path, versions=["3.12"], coverage=True, editable=False
-        ).command_args[0]
-        editable = RunPlan(working_dir=tmp_path, versions=["3.12"], coverage=True).command_args[0]
+        await _prepare_coverage_async(plan)
 
-        assert "--source=pkg" in argv
-        assert any(a.startswith("--source=src") for a in editable), "a path when editable"
+        text = run_config_path(tmp_path).read_text()
+        assert "source = \n\tsrc\n" in text
+        assert ("source_pkgs = \n\tpkg\n" in text) is not editable, "by name when installed"
 
 
 class TestUvVersion:
@@ -1804,9 +1859,9 @@ class TestUvVersion:
     @pytest.mark.parametrize(
         ("printed", "expected"),
         [
-            ("uv 0.11.32 (x86_64-unknown-linux-gnu)", None),
-            ("uv 0.4.27", None),
-            ("uv 0.4.26 (abc123 2024-10-30)", True),
+            ("uv 0.13.4 (x86_64-unknown-linux-gnu)", None),
+            ("uv 0.13.0", None),
+            ("uv 0.12.4 (abc123 2026-10-01)", True),
             (None, True),
             ("not a version", False),
         ],
@@ -1827,7 +1882,262 @@ class TestUvVersion:
 
         with patch("testudos.executor.tools.uv_version_output", return_value="uv 0.4.0"):
             message, _ = uv_version_problem() or ("", False)
-        assert "0.4.0" in message and "0.4.27" in message and "uv self update" in message
+        assert "0.4.0" in message and "0.13.0" in message and "uv self update" in message
+
+    def test_ci_runs_the_smoke_project_at_the_floor(self):
+        """Every other workflow runs the newest uv; this leg is all that tests the floor."""
+        from testudos.executor import MIN_UV_VERSION
+
+        workflow = Path(__file__).parent.parent / ".github" / "workflows" / "install-check.yml"
+        pinned = re.findall(r'^\s*version:\s*"([^"]+)"', workflow.read_text(), re.MULTILINE)
+
+        assert pinned == [str(MIN_UV_VERSION)]
+
+
+def _listing(*entries):
+    """`uv python list --output-format json` output, one entry per (implementation,
+    version, variant, installed)."""
+    return json.dumps(
+        [
+            {
+                "key": f"{impl}-{version}-linux-x86_64-gnu",
+                "version": version,
+                "path": f"/usr/bin/python{version}" if installed else None,
+                "variant": variant,
+                "implementation": impl,
+            }
+            for impl, version, variant, installed in entries
+        ]
+    )
+
+
+# What uv 0.13.0 lists, trimmed: its newest downloads, and an installed 3.12.
+UV_0_13_0_PYTHONS = _listing(
+    ("cpython", "3.15.0", "default", False),
+    ("cpython", "3.15.0", "freethreaded", False),
+    ("cpython", "3.14.8", "default", False),
+    ("cpython", "3.13.16", "freethreaded", False),
+    ("cpython", "3.12.15", "default", False),
+    ("cpython", "3.12.3", "default", True),
+    ("cpython", "3.8.20", "default", False),
+    ("cpython", "3.15.0", "debug", False),
+    ("pypy", "3.12.14", "default", False),
+    ("graalpy", "3.13.0", "default", False),
+)
+
+
+class TestUvOutdated:
+    """A Python released after the uv in use is uv's to fix, not the project's."""
+
+    # What uv 0.13.0 and 0.13.4 print alike when the request is not among the
+    # downloads they embed: `uv run --isolated --python 3.99 python -c 1`.
+    HINT = (
+        "hint: uv embeds available Python downloads and may require an update to install "
+        "new versions. Consider retrying on a newer version of uv."
+    )
+    ERROR = (
+        "error: No interpreter found for Python {} in virtual environments, managed "
+        "installations, or search path"
+    )
+
+    @classmethod
+    def _failing_setup(cls, version, stderr=None):
+        """A `_run_process_async` whose setup of ``version`` fails as uv's does,
+        and whose `uv python list` prints what uv 0.13.0 does."""
+        if stderr is None:
+            stderr = f"{cls.ERROR.format(version)}\n\n{cls.HINT}\n"
+
+        async def run(cmd, cwd, timeout, **_kwargs):
+            if cmd == testudos_executor._PYTHON_LIST_COMMAND:
+                return _Outcome(0, UV_0_13_0_PYTHONS, "", 0.01)
+            if any(arg.startswith(f"--python={version}") for arg in cmd):
+                return _Outcome(2, None, stderr, 0.1)
+            return _Outcome(0, "3.12.1\n", "", 0.1)
+
+        return patch("testudos.executor._run_process_async", new=AsyncMock(side_effect=run))
+
+    def _setup(self, tmp_path, version, stderr=None, **plan):
+        plan = RunPlan(versions=[version], working_dir=tmp_path, setup=True, **plan)
+        with self._failing_setup(version, stderr):
+            return run_tests_sequential(plan)[version]
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            # UV_PYTHON_PREFERENCE=only-managed
+            "No interpreter found for Python 3.16 in virtual environments or managed installations",
+            # uv's default preference
+            "No interpreter found for Python 3.16 in virtual environments, managed "
+            "installations, or search path",
+            # A cycle requires-python narrows
+            "No interpreter found for Python ==3.16.*, >=3.16.1 in virtual environments, "
+            "managed installations, or search path",
+        ],
+    )
+    def test_both_wordings_are_recognised(self, tmp_path, error):
+        result = self._setup(tmp_path, "3.16", f"error: {error}\n\n{self.HINT}\n")
+
+        assert result.uv_outdated and result.setup_failed and result.failed
+        first = (result.error or "").splitlines()[0]
+        assert "uv 0.13.4" in first and "Python 3.16" in first and "uv self update" in first
+        assert "the newest it can download is 3.15.0" in first
+        assert self.HINT in (result.error or ""), "what uv said is kept"
+
+    @pytest.mark.parametrize(
+        ("version", "newest"),
+        [("3.16t", "3.15.0t"), ("pypy3.13", "pypy3.12.14"), ("3.16rc1", "3.15.0")],
+    )
+    def test_a_build_is_measured_against_its_own_downloads(self, tmp_path, version, newest):
+        result = self._setup(tmp_path, version)
+
+        assert result.uv_outdated
+        assert f"the newest it can download is {newest}." in (result.error or "")
+
+    def test_a_patch_release_past_them_is_not_said_to_exist(self, tmp_path):
+        first = (self._setup(tmp_path, "3.16.1").error or "").splitlines()[0]
+
+        assert first.startswith(
+            "Setup failed: uv 0.13.4 has no download for Python 3.16.1; "
+            "the newest it can download is 3.15.0."
+        )
+        assert "3.16.1 was" not in first and "3.16.1 is" not in first
+
+    def test_a_hint_wrapped_across_lines_still_matches(self, tmp_path):
+        wrapped = self.HINT.replace(" may require", "\n  may require")
+
+        result = self._setup(tmp_path, "3.16", f"error: No interpreter found\n{wrapped}\n")
+
+        assert result.uv_outdated
+
+    @pytest.mark.parametrize(
+        "version",
+        [
+            # Older than every download: a newer uv has fewer, not more.
+            "3.7",
+            "pypy3.7",
+            # A patch of a cycle uv has: whether it exists cannot be told.
+            "3.12.99",
+            "3.15.99",
+            # A free-threaded build of a cycle that has none.
+            "3.12t",
+        ],
+    )
+    def test_uv_says_the_same_of_pythons_no_newer_uv_has(self, tmp_path, version):
+        result = self._setup(tmp_path, version)
+
+        assert result.setup_failed and not result.uv_outdated
+        assert (result.error or "").startswith("Setup failed: uv could not provide")
+
+    @pytest.mark.parametrize(
+        "listing",
+        [
+            # Downloads off, or only-system: uv lists none.
+            _listing(("cpython", "3.12.3", "default", True)),
+            # An interpreter of that cycle is installed.
+            _listing(
+                ("cpython", "3.15.0", "default", False), ("cpython", "3.16.2", "default", True)
+            ),
+            # Something other than the listing expected.
+            "not json",
+            '{"version": "3.15.0"}',
+        ],
+        ids=["no-downloads", "installed", "unreadable", "not-a-list"],
+    )
+    def test_only_a_listing_that_agrees_marks_it(self, tmp_path, listing):
+        async def run(cmd, cwd, timeout, **_kwargs):
+            if cmd == testudos_executor._PYTHON_LIST_COMMAND:
+                return _Outcome(0, listing, "", 0.01)
+            return _Outcome(2, None, f"{self.ERROR.format('3.16')}\n\n{self.HINT}\n", 0.1)
+
+        plan = RunPlan(versions=["3.16"], working_dir=tmp_path, setup=True)
+        with patch("testudos.executor._run_process_async", new=AsyncMock(side_effect=run)):
+            result = run_tests_sequential(plan)["3.16"]
+
+        assert result.setup_failed and not result.uv_outdated
+
+    def test_a_listing_that_fails_marks_nothing(self, tmp_path):
+        async def run(cmd, cwd, timeout, **_kwargs):
+            if cmd == testudos_executor._PYTHON_LIST_COMMAND:
+                return _Outcome(2, UV_0_13_0_PYTHONS, "error: unexpected argument", 0.01)
+            return _Outcome(2, None, f"{self.ERROR.format('3.16')}\n\n{self.HINT}\n", 0.1)
+
+        plan = RunPlan(versions=["3.16"], working_dir=tmp_path, setup=True)
+        with patch("testudos.executor._run_process_async", new=AsyncMock(side_effect=run)):
+            assert not run_tests_sequential(plan)["3.16"].uv_outdated
+
+    @pytest.mark.parametrize(
+        "stderr",
+        [
+            # Downloads disabled (UV_PYTHON_DOWNLOADS=never), --offline, or
+            # only-system: the same error, no hint, and no newer uv would help.
+            "error: No interpreter found for Python 3.16 in virtual environments, managed "
+            "installations, or search path\n",
+            "error: No interpreter found for Python 3.16 in virtual environments or search path\n",
+            # A hint uv rewords is an ordinary setup failure.
+            "error: No interpreter found for Python 3.16\n\n"
+            "hint: uv ships its Python downloads; a newer uv may have this one.\n",
+            # Resolution failures, the exclude-newer hint included.
+            "error: No solution found when resolving `--with` dependencies\n"
+            "hint: `coverage` was filtered by `exclude-newer` to only include packages "
+            "uploaded before 2026-06-01T00:00:00Z.\n",
+            "error: The lockfile at `uv.lock` needs to be updated, but `--locked` was "
+            "provided.\n\nhint: To update the lockfile, run `uv lock`.\n",
+        ],
+    )
+    def test_other_setup_failures_are_not(self, tmp_path, stderr):
+        result = self._setup(tmp_path, "3.16", stderr)
+
+        assert result.setup_failed and not result.uv_outdated
+        assert result.error is not None and result.error.startswith("Setup failed: uv could not")
+
+    def test_a_suite_that_prints_the_hint_is_a_test_failure(self, tmp_path):
+        """Only setup is read: what a suite prints is its own."""
+        plan = RunPlan(versions=["3.16"], working_dir=tmp_path)
+
+        with self._failing_setup("3.16", self.HINT):
+            result = run_tests_sequential(plan)["3.16"]
+
+        assert not result.uv_outdated and not result.setup_failed
+
+    async def test_the_list_is_read_once_and_not_on_the_event_loop(self, tmp_path):
+        """Two versions failing at once wait for one read, a later one reuses
+        it, and `uv --version` is asked off the loop: its cache may be cold."""
+        threads = []
+
+        def uv_version():
+            threads.append(threading.current_thread())
+            return "0.13.4"
+
+        plan = RunPlan(versions=["3.16", "3.16t"], working_dir=tmp_path, setup=True)
+        with (
+            self._failing_setup("3.16") as run,
+            patch("testudos.tools.uv_version", side_effect=uv_version),
+        ):
+            results = await run_tests_parallel_async(plan)
+            later = await run_single_test_async(plan, "3.16")
+
+        assert all(r.uv_outdated for r in [*results.values(), later])
+        listed = [c for c in run.await_args_list if c.args[0][:3] == ["uv", "python", "list"]]
+        assert len(listed) == 1
+        assert threads and threading.main_thread() not in threads
+
+    def test_fail_fast_does_not_stop_at_it(self, tmp_path):
+        """The version after it still runs: a real failure there is the answer."""
+        plan = RunPlan(versions=["3.16", "3.11"], working_dir=tmp_path, setup=True, fail_fast=True)
+
+        with self._failing_setup("3.16"):
+            results = run_tests_sequential(plan)
+
+        assert results["3.16"].uv_outdated
+        assert not results["3.11"].skipped
+
+    def test_a_real_failure_still_stops_fail_fast(self, tmp_path):
+        plan = RunPlan(versions=["3.12", "3.11"], working_dir=tmp_path, setup=True, fail_fast=True)
+
+        with self._failing_setup("3.12", "error: No solution found\n"):
+            results = run_tests_sequential(plan)
+
+        assert results["3.11"].skipped
 
 
 class TestDefaultTimeout:
@@ -1836,7 +2146,7 @@ class TestDefaultTimeout:
     def test_nothing_said_is_the_default(self, tmp_path):
         plan = RunPlan.from_options(["3.12"], tmp_path, TestudosConfig(), RunOptions())
 
-        assert plan.timeout == testudos_executor.DEFAULT_TIMEOUT == 1800
+        assert plan.timeout == DEFAULT_TIMEOUT == 1800
 
     def test_zero_in_config_disables_it(self, tmp_path):
         plan = RunPlan.from_options(["3.12"], tmp_path, TestudosConfig(timeout=0), RunOptions())
@@ -1863,7 +2173,7 @@ class TestSetupPlanning:
         plan = RunPlan.from_options(["3.12"], tmp_path, TestudosConfig(), RunOptions())
 
         assert plan.setup is True
-        assert plan.setup_timeout == testudos_executor.DEFAULT_SETUP_TIMEOUT
+        assert plan.setup_timeout == DEFAULT_SETUP_TIMEOUT
         assert len(plan.setup_commands) == 1
 
     def test_config_and_option_turn_it_off(self, tmp_path):
@@ -1893,7 +2203,7 @@ class TestSetupPlanning:
         test.remove("--offline")
         directory = test.index("--directory")
         assert setup[: directory + 2] == test[: directory + 2]
-        assert setup[directory + 2 :] == ["python", "-c", testudos_executor.SETUP_PROBE]
+        assert setup[directory + 2 :] == ["python", "-c", SETUP_PROBE]
 
     def test_without_a_setup_the_tests_go_online(self, tmp_path):
         plan = RunPlan(versions=["3.12"], working_dir=tmp_path, setup=False)
@@ -1920,19 +2230,49 @@ class TestCredentialsStayOutOfTheSuite:
     }
 
     def test_only_credential_variables_are_dropped(self):
-        env = testudos_executor.without_uv_credentials({**self.CREDENTIALS, **self.KEPT})
+        env = without_uv_credentials({**self.CREDENTIALS, **self.KEPT})
         assert env == self.KEPT
+
+    @pytest.mark.parametrize(
+        ("name", "value", "expected"),
+        [
+            (
+                "UV_DEFAULT_INDEX",
+                "internal=https://user:s3cr3t@pypi.internal.example/simple",
+                "internal=https://pypi.internal.example/simple",
+            ),
+            (
+                "UV_INDEX",
+                "a=https://s3cr3t@a.example/simple b=https://u:s3cr3t@b.example/simple",
+                "a=https://a.example/simple b=https://b.example/simple",
+            ),
+            ("UV_INDEX_URL", "https://u:s3cr3t@x.example/simple", "https://x.example/simple"),
+            ("UV_EXTRA_INDEX_URL", "https://u:s3cr3t@x.example/s", "https://x.example/s"),
+            ("UV_DEFAULT_INDEX", "https://u:s3@cr3t@x.example/simple", "https://x.example/simple"),
+        ],
+    )
+    def test_index_urls_lose_their_credentials(self, name, value, expected):
+        """uv finds what setup cached under the URL without them."""
+        assert testudos_executor.without_uv_credentials({name: value}) == {name: expected}
+
+    def test_a_find_links_url_keeps_them(self):
+        """uv caches a find-links page under the URL as written: without them, a miss."""
+        env = {"UV_FIND_LINKS": "https://u:s3cr3t@x.example/wheels/"}
+        assert testudos_executor.without_uv_credentials(env) == env
 
     def test_the_offline_test_phase_gets_none(self, monkeypatch):
         for name, value in {**self.CREDENTIALS, **self.KEPT}.items():
             monkeypatch.setenv(name, value)
+        monkeypatch.setenv("UV_DEFAULT_INDEX", "https://u:s3cr3t@pypi.internal.example/simple")
 
         offline = testudos_executor._child_environment(2, offline=True)
         online = testudos_executor._child_environment(2)
 
         assert not set(self.CREDENTIALS) & set(offline)
         assert set(self.KEPT) <= set(offline)
+        assert offline["UV_DEFAULT_INDEX"] == "https://pypi.internal.example/simple"
         assert set(self.CREDENTIALS) <= set(online), "no setup ran, so uv still needs them"
+        assert "s3cr3t" in online["UV_DEFAULT_INDEX"]
 
     @pytest.mark.parametrize("setup", [True, False])
     def test_the_executor_passes_them_only_without_a_setup(self, tmp_path, monkeypatch, setup):
@@ -1941,7 +2281,7 @@ class TestCredentialsStayOutOfTheSuite:
 
         async def fake_run(cmd, cwd, timeout, *, capture=True, env=None, deadline=None):
             seen.append(env)
-            return testudos_executor._Outcome(0, "3.12.1\n", "", 0.1)
+            return _Outcome(0, "3.12.1\n", "", 0.1)
 
         monkeypatch.setattr(testudos_executor, "_run_process_async", fake_run)
         plan = RunPlan(versions=["3.12"], working_dir=tmp_path, setup=setup)
@@ -1970,8 +2310,8 @@ class TestCredentialsStayOutOfTheSuite:
 
         async def fake_run(cmd, cwd, timeout, *, capture=True, env=None, deadline=None):
             runs.append((cmd, env))
-            is_check = "--offline" in cmd and testudos_executor.SETUP_PROBE in cmd
-            return testudos_executor._Outcome(check_code if is_check else 0, "3.12.1\n", "", 0.1)
+            is_check = "--offline" in cmd and SETUP_PROBE in cmd
+            return _Outcome(check_code if is_check else 0, "3.12.1\n", "", 0.1)
 
         monkeypatch.setattr(testudos_executor, "_run_process_async", fake_run)
         monkeypatch.setenv("UV_INDEX_INTERNAL_PASSWORD", "token")
@@ -2110,49 +2450,6 @@ class TestAPatchFloorNarrowsThePythonRequest:
         assert "--python=3.12" in plan.command_for("3.12")
 
 
-class TestIndexOptionsHaveOneBuilder:
-    """The environments and the host's coverage get the same index options."""
-
-    def test_the_plan_and_the_command_agree(self, tmp_path):
-        plan = RunPlan(
-            versions=["3.12"],
-            working_dir=tmp_path,
-            exclude_newer="2026-10-01",
-            default_index="https://pypi.internal.example/simple",
-            index=["https://extra.example/simple"],
-            find_links=["/wheels"],
-            index_strategy="first-index",
-        )
-
-        options = plan.host_uv_options
-        command = plan.command_for("3.12")
-        start = command.index(options[0])
-
-        assert options == [
-            "--exclude-newer",
-            "2026-10-01",
-            "--default-index",
-            "https://pypi.internal.example/simple",
-            "--index",
-            "https://extra.example/simple",
-            "--find-links",
-            "/wheels",
-            "--index-strategy",
-            "first-index",
-        ]
-        assert command[start : start + len(options)] == options
-
-    def test_none_without_settings(self, tmp_path):
-        assert RunPlan(versions=["3.12"], working_dir=tmp_path).host_uv_options == []
-
-    def test_from_a_configuration(self):
-        from testudos.plan import config_uv_options
-
-        config = TestudosConfig(no_index=True, find_links=["/wheels"])
-
-        assert config_uv_options(config) == ["--no-index", "--find-links", "/wheels"]
-
-
 class TestTheLockIsReadOncePerVersion:
     """Every workspace member shares the root's uv.lock, so it is parsed once
     for all of them, and again only when the file changes."""
@@ -2195,33 +2492,101 @@ class TestTheLockIsReadOncePerVersion:
         assert locked_names(tmp_path) == frozenset()
 
 
+class TestAUvWorkspaceIsWorkedOutOncePerRun:
+    """Every member's plan joins the whole workspace's requires-python. Plans
+    that share a UvWorkspaces glob and read the members once for all of them;
+    a plan on its own reads the workspace as it is now."""
+
+    @staticmethod
+    def _workspace(root, count):
+        root.joinpath("pyproject.toml").write_text(
+            '[tool.uv.workspace]\nmembers = ["packages/*"]\n'
+        )
+        members = []
+        for i in range(count):
+            member = root / "packages" / f"p{i}"
+            member.mkdir(parents=True)
+            member.joinpath("pyproject.toml").write_text(
+                f'[project]\nname = "p{i}"\nrequires-python = ">=3.{11 + i % 3}"\n'
+            )
+            members.append(member)
+        return members
+
+    @staticmethod
+    def _plan(member, uv_workspaces=None):
+        return RunPlan.from_options(
+            ["3.12"], member, TestudosConfig(), RunOptions(), uv_workspaces=uv_workspaces
+        )
+
+    def test_shared_plans_read_each_member_once(self, tmp_path):
+        from collections import Counter
+
+        members = self._workspace(tmp_path, 30)
+        shared = UvWorkspaces()
+
+        with patch("testudos.plan.read_toml", wraps=read_toml) as read:
+            plans = [self._plan(member, shared) for member in members]
+
+        # Once as its own plan looks for the workspace root, and once as the
+        # workspace is worked out: not once more per sibling's plan.
+        reads = Counter(c.args[0] for c in read.call_args_list)
+        assert {reads[m.resolve() / "pyproject.toml"] for m in members} == {2}
+        assert {plan.requires_python for plan in plans} == {">=3.11,>=3.12,>=3.13"}
+
+    def test_a_plan_on_its_own_sees_the_workspace_as_it_is(self, tmp_path):
+        """A long-lived caller plans again after a sibling changes."""
+        a, b = self._workspace(tmp_path, 2)
+        assert "--python=3.12" in self._plan(a).command_for("3.12")
+
+        b.joinpath("pyproject.toml").write_text(
+            '[project]\nname = "p1"\nrequires-python = ">=3.12.4"\n'
+        )
+        assert self._plan(a).requires_python == ">=3.11,>=3.12.4"
+
+        added = tmp_path / "packages" / "p2"
+        added.mkdir()
+        added.joinpath("pyproject.toml").write_text(
+            '[project]\nname = "p2"\nrequires-python = ">=3.12.6"\n'
+        )
+        assert self._plan(a).requires_python == ">=3.11,>=3.12.4,>=3.12.6"
+
+        tmp_path.joinpath("pyproject.toml").write_text(
+            '[tool.uv.workspace]\nmembers = ["packages/*"]\nexclude = ["packages/p1"]\n'
+        )
+        assert self._plan(a).requires_python == ">=3.11,>=3.12.6"
+
+
 class TestCredentialsAreNeverRendered:
-    """An index URL's credentials stay out of every rendering (#252)."""
+    """A URL's credentials stay out of every rendering (#252)."""
 
     SECRET = "s3cr3t-token"
 
     def _plan(self, tmp_path, **kwargs):
-        from testudos.executor import RunPlan
+        from testudos.plan import RunPlan
 
         return RunPlan(versions=["3.12"], working_dir=tmp_path, setup=True, **kwargs)
 
-    def test_the_argv_keeps_them(self, tmp_path):
-        plan = self._plan(tmp_path, default_index=f"https://__token__:{self.SECRET}@pypi.x/simple")
+    WHEEL = "https://__token__:{}@pypi.x/files/pkg-1.0-py3-none-any.whl"
 
-        assert f"https://__token__:{self.SECRET}@pypi.x/simple" in plan.command_args[0]
+    def test_the_argv_keeps_them(self, tmp_path):
+        wheel = self.WHEEL.format(self.SECRET)
+        plan = self._plan(tmp_path, test_dependencies=[wheel])
+
+        assert wheel in plan.command_args[0]
 
     def test_the_renderings_do_not(self, tmp_path):
         plan = self._plan(
             tmp_path,
-            default_index=f"https://__token__:{self.SECRET}@pypi.x/simple",
-            index=[f"https://{self.SECRET}@extra.x/simple"],
-            test_dependencies=[f"pkg @ git+https://oauth2:{self.SECRET}@git.x/r.git@main"],
+            test_dependencies=[
+                self.WHEEL.format(self.SECRET),
+                f"pkg @ git+https://oauth2:{self.SECRET}@git.x/r.git@main",
+            ],
             test_args=[f"--db=postgres://u:{self.SECRET}@db/x"],
         )
 
         rendered = " ".join([*plan.commands, *plan.setup_commands, *plan.unpinned_dependencies])
         assert self.SECRET not in rendered
-        assert "https://****@pypi.x/simple" in rendered
+        assert "https://****@pypi.x/files/" in rendered
 
     def test_the_dry_run_json_does_not(self, tmp_path):
         import json
@@ -2230,19 +2595,35 @@ class TestCredentialsAreNeverRendered:
 
         plan = self._plan(
             tmp_path,
-            default_index=f"https://__token__:{self.SECRET}@pypi.x/simple",
+            test_dependencies=[self.WHEEL.format(self.SECRET)],
             test_args=[f"--db=postgres://u:{self.SECRET}@db/x"],
         )
 
         assert self.SECRET not in json.dumps(build_dry_run_json(plan))
 
-    def test_a_validation_error_does_not(self, tmp_path):
-        from testudos.executor import CommandValidationError
+    @pytest.mark.parametrize(
+        "field",
+        [
+            {"test_dependencies": ["--extra-index-url=https://u:{}@pypi.x/simple"]},
+            {"test_command": "--index-url=https://u:{}@pypi.x/simple pytest"},
+            {"test_command": "pytest --db=postgres://u:{}@db/x '"},
+        ],
+        ids=["dependency-flag", "command-flag", "unparseable-command"],
+    )
+    def test_a_validation_error_does_not(self, tmp_path, field):
+        from testudos.plan import CommandValidationError
+
+        ((name, value),) = field.items()
+        if isinstance(value, list):
+            value = [v.format(self.SECRET) for v in value]
+        else:
+            value = value.format(self.SECRET)
 
         with pytest.raises(CommandValidationError) as raised:
-            self._plan(tmp_path, default_index=f"ftp://u:{self.SECRET}@pypi.x/simple")
+            self._plan(tmp_path, **{name: value})
 
         assert self.SECRET not in str(raised.value)
+        assert "****@" in str(raised.value)
 
     @pytest.mark.parametrize(
         ("text", "expected"),
@@ -2252,10 +2633,12 @@ class TestCredentialsAreNeverRendered:
             ("https://github.com/org/repo.git@main", "https://github.com/org/repo.git@main"),
             ("pkg @ https://h/x.whl", "pkg @ https://h/x.whl"),
             ("a https://u:p@h b http://v@k", "a https://****@h b http://****@k"),
+            ("https://u:p@ss@h/x", "https://****@h/x"),
+            ("https://h/x?next=a@b", "https://h/x?next=a@b"),
         ],
     )
     def test_redaction(self, text, expected):
-        from testudos.executor import redact_credentials
+        from testudos.plan import redact_credentials
 
         assert redact_credentials(text) == expected
 
@@ -2264,7 +2647,7 @@ class TestXdistIsSizedToTheConcurrency:
     """`-n auto` shares the CPUs among the suites running at once (#256)."""
 
     def test_the_cpus_are_shared_out(self):
-        from testudos.executor import xdist_workers
+        from testudos.cpus import xdist_workers
 
         with patch("testudos.cpus._usable_cpus", return_value=8):
             assert xdist_workers(1) == 8
@@ -2272,7 +2655,8 @@ class TestXdistIsSizedToTheConcurrency:
             assert xdist_workers(16) == 1
 
     def test_a_value_the_user_set_is_kept(self, monkeypatch):
-        from testudos.executor import XDIST_WORKERS_ENV, _child_environment
+        from testudos.cpus import XDIST_WORKERS_ENV
+        from testudos.executor import _child_environment
 
         monkeypatch.setenv(XDIST_WORKERS_ENV, "3")
 
@@ -2303,7 +2687,8 @@ class TestXdistIsSizedToTheConcurrency:
         )
 
     async def test_the_child_gets_the_variable(self, tmp_path):
-        from testudos.executor import XDIST_WORKERS_ENV, run_tests_parallel_async
+        from testudos.cpus import XDIST_WORKERS_ENV
+        from testudos.executor import run_tests_parallel_async
 
         plan = RunPlan(
             versions=["3.11", "3.12"], working_dir=tmp_path, parallel=True, max_concurrency=8
@@ -2312,7 +2697,7 @@ class TestXdistIsSizedToTheConcurrency:
 
         async def fake_process(cmd, cwd, timeout, *, capture=True, env=None, deadline=None):
             seen.append((env or {}).get(XDIST_WORKERS_ENV, ""))
-            from testudos.executor import _Outcome
+            from testudos.process import _Outcome
 
             return _Outcome(0, None, None, 0.1)
 
@@ -2348,7 +2733,7 @@ class TestAllowedFailures:
     """Versions that may fail report without gating the run (#266)."""
 
     def test_matching(self):
-        from testudos.executor import allowed_failures
+        from testudos.plan import allowed_failures
 
         versions = ["3.12", "3.13", "3.13t", "3.14", "3.15", "3.15.0b1"]
         assert allowed_failures(versions, ["3.15"]) == ["3.15", "3.15.0b1"]
@@ -2362,7 +2747,7 @@ class TestAllowedFailures:
 
     def test_an_unreleased_cycle_matches_by_cycle(self):
         """Its free-threaded build too, and not a PyPy of the same number (#294)."""
-        from testudos.executor import allowed_failures
+        from testudos.plan import allowed_failures
 
         versions = ["3.15", "3.16", "3.16t", "pypy3.16"]
         assert allowed_failures(versions, ["prerelease"], frozenset({"3.16"})) == [
@@ -2420,7 +2805,7 @@ class TestAllowedFailures:
         assert plan.allow_failure == []
 
     def test_a_bad_entry_is_rejected(self):
-        from testudos.executor import CommandValidationError, allowed_failures
+        from testudos.plan import CommandValidationError, allowed_failures
 
         with pytest.raises(CommandValidationError, match="allow-failure"):
             allowed_failures(["3.12"], ["nightly"])
@@ -2470,13 +2855,13 @@ class TestDeadlines:
         [("90", 90), ("90s", 90), ("50m", 3000), ("1h", 3600), ("1h30m", 5400), ("2m5s", 125)],
     )
     def test_durations(self, text, seconds):
-        from testudos.executor import parse_duration
+        from testudos.plan import parse_duration
 
         assert parse_duration(text) == seconds
 
     @pytest.mark.parametrize("text", ["", "0", "0m", "soon", "5x", "-5"])
     def test_bad_durations(self, text):
-        from testudos.executor import parse_duration
+        from testudos.plan import parse_duration
 
         with pytest.raises(ValueError):
             parse_duration(text)
@@ -2503,6 +2888,154 @@ class TestDeadlines:
 
         never.assert_not_called()
         assert result.skipped and "deadline" in (result.error or "")
+        assert result.deadline_reached
+
+    def test_the_versions_after_the_deadline_are_marked(self, tmp_path):
+        """What the sequential executor records once the deadline passes mid-run."""
+        import time
+
+        plan = RunPlan(
+            versions=["3.11", "3.12", "3.13"],
+            working_dir=tmp_path,
+            deadline_at=time.monotonic() + 3600,
+        )
+
+        async def first_runs_past_it(_plan, version, **_kwargs):
+            plan.deadline_at = time.monotonic() - 1
+            return TestResult(version=version, success=True, return_code=0)
+
+        with patch("testudos.executor.run_single_test_async", side_effect=first_runs_past_it):
+            results = run_tests_sequential(plan)
+
+        assert not results["3.11"].deadline_reached
+        for version in ("3.12", "3.13"):
+            assert results[version].skipped and results[version].deadline_reached
+            # Due to run in the run's time, and did not: a failure, not a skip.
+            assert results[version].failed and not results[version].no_verdict
+
+    def test_an_allowed_version_the_deadline_kept_from_starting(self, tmp_path):
+        """allow-failure covers it as it covers a version the deadline stopped."""
+        import time
+
+        plan = RunPlan(
+            versions=["3.13", "3.14", "3.15"],
+            working_dir=tmp_path,
+            deadline_at=time.monotonic() + 3600,
+            allow_failure=["3.15"],
+        )
+
+        async def second_runs_past_it(_plan, version, **_kwargs):
+            if version == "3.14":
+                plan.deadline_at = time.monotonic() - 1
+            return TestResult(version=version, success=True, return_code=0)
+
+        with patch("testudos.executor.run_single_test_async", side_effect=second_runs_past_it):
+            results = run_tests_sequential(plan)
+
+        assert results["3.15"].skipped and results["3.15"].deadline_reached
+        assert results["3.15"].allowed_failure and not results["3.15"].failed
+
+    def test_a_version_the_deadline_kept_from_starting_is_not_announced(self, tmp_path):
+        """Checked before RUNNING: no "started" line, Running row or log group
+        for a version that never ran."""
+        import time
+
+        plan = RunPlan(
+            versions=["3.11", "3.12"], working_dir=tmp_path, deadline_at=time.monotonic() + 3600
+        )
+        statuses: list[tuple[str, TestStatus]] = []
+
+        async def first_runs_past_it(_plan, version, **_kwargs):
+            plan.deadline_at = time.monotonic() - 1
+            return TestResult(version=version, success=True, return_code=0)
+
+        with patch("testudos.executor.run_single_test_async", side_effect=first_runs_past_it):
+            run_tests_sequential(plan, lambda v, status, _r: statuses.append((v, status)))
+
+        assert statuses == [
+            ("3.11", TestStatus.RUNNING),
+            ("3.11", TestStatus.PASSED),
+            ("3.12", TestStatus.FAILED),
+        ]
+
+    async def test_a_queued_version_past_the_deadline_is_not_announced(self, tmp_path):
+        """In parallel, a version waiting for a slot when the deadline passes
+        is recorded as not started, without being announced as running."""
+        import time
+
+        plan = RunPlan(
+            versions=["3.11", "3.12"],
+            working_dir=tmp_path,
+            parallel=True,
+            max_jobs=1,
+            deadline_at=time.monotonic() + 3600,
+            allow_failure=["3.12"],
+        )
+        statuses: list[tuple[str, TestStatus]] = []
+
+        async def first_runs_past_it(_plan, version, **_kwargs):
+            plan.deadline_at = time.monotonic() - 1
+            return TestResult(version=version, success=True, return_code=0)
+
+        with patch("testudos.executor.run_single_test_async", side_effect=first_runs_past_it):
+            results = await run_tests_parallel_async(
+                plan, lambda v, status, _r: statuses.append((v, status))
+            )
+
+        assert ("3.12", TestStatus.RUNNING) not in statuses
+        assert results["3.12"].skipped and results["3.12"].deadline_reached
+        assert results["3.12"].allowed_failure
+
+    def test_a_fail_fast_skip_is_not_marked(self, tmp_path):
+        plan = RunPlan(versions=["3.11", "3.12"], working_dir=tmp_path, fail_fast=True)
+
+        with patch(
+            "testudos.executor._run_process_async",
+            new=AsyncMock(return_value=_Outcome(1, None, None, 0.1)),
+        ):
+            results = run_tests_sequential(plan)
+
+        assert results["3.12"].skipped and not results["3.12"].deadline_reached
+
+    @pytest.mark.parametrize("setup", [True, False])
+    def test_a_stop_at_the_deadline_is_marked(self, tmp_path, setup):
+        """In setup or in the tests, a phase the deadline cut short is a failure."""
+        import time
+
+        plan = RunPlan(
+            versions=["3.12"], working_dir=tmp_path, setup=setup, deadline_at=time.monotonic() + 5
+        )
+        stopped = _Outcome(-1, None, None, 5.0, timed_out=True)
+
+        with patch("testudos.executor._run_process_async", new=AsyncMock(return_value=stopped)):
+            result = run_tests_sequential(plan)["3.12"]
+
+        assert result.deadline_reached and result.failed and not result.skipped
+        assert not result.timed_out
+        assert result.setup_failed is setup
+        assert "Stopped at the run's deadline" in (result.error or "")
+
+    @pytest.mark.parametrize("setup", [True, False])
+    def test_a_timeout_is_not_marked(self, tmp_path, setup):
+        """A version's own timeout, well inside the deadline, is not the deadline's."""
+        import time
+
+        plan = RunPlan(
+            versions=["3.12"],
+            working_dir=tmp_path,
+            setup=setup,
+            timeout=5,
+            setup_timeout=5,
+            deadline_at=time.monotonic() + 3600,
+        )
+        stopped = _Outcome(-1, None, None, 5.0, timed_out=True)
+
+        with patch("testudos.executor._run_process_async", new=AsyncMock(return_value=stopped)):
+            result = run_tests_sequential(plan)["3.12"]
+
+        assert not result.deadline_reached
+        assert result.timed_out and result.setup_failed is setup
+        assert "timed out" in (result.error or "")
 
     def test_the_cli_rejects_a_bad_deadline(self, tmp_path):
         from typer.testing import CliRunner

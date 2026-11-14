@@ -33,7 +33,10 @@ a breaking change, and every option, variable and key is one more thing each
 release must keep working. So a new one needs:
 
 - a need an existing option, variable or key cannot meet, alone or combined --
-  a value for an existing option, or a JSON field, before a new flag;
+  a value for an existing option, or a JSON field, before a new flag -- and
+  that uv's own configuration does not already meet: every uv testudos starts
+  reads `[tool.uv]`, `uv.toml` and `UV_*` for itself, so a setting that only
+  passes a value through to uv does not belong here;
 - one spelling in each place that takes it: an option, its `TESTUDOS_*`
   variable and its `[tool.testudos]` key mean the same thing and merge the
   same way (option over variable over key);

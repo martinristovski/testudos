@@ -54,14 +54,15 @@ src/testudos/
 ├── cli.py            # Typer CLI entry point
 ├── multi_cli.py      # The run path for one package or many (run_workspace, display)
 ├── coverage_cli.py   # Coverage settings, report rendering, `coverage` subcommands
-├── runner.py         # High-level TestRunner orchestration (re-exports RunOptions/RunPlan)
+├── runner.py         # High-level TestRunner orchestration
 ├── plan.py           # RunOptions/RunPlan, validation, build_test_command()
-├── executor.py       # The execution engine (sequential/parallel); re-exports public plan/process/cpus names
+├── executor.py       # The execution engine (sequential/parallel)
 ├── process.py        # One subprocess to completion or timeout: process groups, bounded capture
 ├── cpus.py           # Usable CPUs, the default concurrency ceiling, xdist sizing
 ├── versions.py       # Version resolution with API caching
 ├── config.py         # Configuration loading from pyproject.toml
 ├── coverage.py       # Coverage collection and aggregation
+├── _rcfile.py        # Not imported: run under coverage to write the run's rcfile
 ├── ui.py             # Rich-based UI components
 ├── python_version.py # Validated PythonVersion type
 ├── multi_runner.py   # Multi-package orchestration
@@ -102,7 +103,9 @@ than in a sweeping pass.
 2. **Type Safety:** All code uses type hints; dataclasses for data structures; enums for states
 
 3. **Error Handling:** Exit codes are `cli_common.EXIT_*` (0 ok, 1 failed --
-   setup failures included, 2 interrupted, 3 could not run, 4 usage); pass `code=` to `fail()`, and
+   setup failures and versions `--deadline` kept from starting included, 2 interrupted,
+   3 could not run -- including a setup that failed only because uv has no download
+   for that Python (`TestResult.uv_outdated`) -- 4 usage); pass `code=` to `fail()`, and
    classify a recorded exception with `exit_code_for()`. Two conventions, one
    per failure kind. Raise for
    problems that stop a run before it starts (`VersionResolutionError`,
@@ -132,16 +135,19 @@ than in a sweeping pass.
 
 8. **One plan, one builder:** `RunOptions` (user intent) is merged with config
    into a `RunPlan` (what will happen) by `RunPlan.from_options()`. Both live
-   in `plan.py`, below the executor that consumes them, and are re-exported
-   from `executor.py` and `runner.py`. The executor takes only a plan. Every `uv run` command comes from
+   in `plan.py`, below the executor that consumes them. The executor takes
+   only a plan. Every `uv run` command comes from
    `plan.build_test_command()` — never construct one anywhere else, or
    dry-run and execution will drift apart.
 
 ## Testing Conventions
 
 - Test files mirror source structure: `test_executor.py` tests `executor.py`
-  (and, from before the split, `plan`, `process` and `cpus`: patch a name in the
-  module whose code uses it, e.g. `testudos.cpus._usable_cpus`)
+  (and, from before the split, `plan`, `process` and `cpus`)
+- Import a name from the module that defines it: only `__init__.py` gathers
+  names from other modules, for the public API, and `tests/test_import_graph.py`
+  checks src/ and tests/. Patch a name in the module whose code uses it, e.g.
+  `testudos.cpus._usable_cpus`
 - The default suite is hermetic. `tests/conftest.py` stubs the endoflife.date
   API and redirects the version cache per test; the stub raises on any other
   host. A test that reaches the network belongs in the opt-in `network` suite
@@ -188,7 +194,6 @@ include-variants = ["freethreaded"]          # Add X.Yt builds to auto-detection
 allow-failure = ["prerelease"]               # Report, but never fail the run on, these
 offline = false                              # Never call endoflife.date
 strict-versions = false                      # Fail rather than use the fallback list
-python-preference = "only-managed"           # uv-managed interpreters only
 test-command = "pytest"
 test-args = ["-v", "--tb=short"]
 test-dependencies = ["pytest-asyncio"]       # Extra packages per isolated env
@@ -200,7 +205,6 @@ untested-floor = "warn"                      # requires-python admitting EOL cyc
 resolution = "locked"                        # or highest / lowest-direct
 no-sources = false                           # ignore [tool.uv.sources]
 editable = true                              # false: test the built wheel
-exclude-newer = "2026-10-01"                 # Ignore newer releases
 parallel = true
 max-jobs = 4
 coverage = true
@@ -213,6 +217,13 @@ setup-timeout = 900
 group (uv's default). Anything else the suite needs comes from `test-groups` /
 `test-extras` (installed from `uv.lock`, pinned) or `test-dependencies` /
 `--with` (resolved fresh, unpinned). This project uses `test-extras = ["dev"]`.
+
+Indexes, `exclude-newer` and `python-preference` are uv's own settings
+(`[tool.uv]`, `[[tool.uv.index]]`, `uv.toml`, `UV_*`): every uv testudos starts
+inherits the environment and runs in the package's directory, so uv reads them
+itself. Do not add a testudos option that only passes a value through to uv.
+A `[tool.testudos]` key or `TESTUDOS_*` variable named for one of them is
+refused with exit 4 (`config.REMOVED_UV_SETTINGS`).
 
 ## CI/CD
 
@@ -240,7 +251,9 @@ group (uv's default). Anything else the suite needs comes from `test-groups` /
   check, which builds the distributions that are published
 - **Install check:** `install-check.yml` installs the built wheel with its
   dependency ranges resolved at their highest and lowest -- not from
-  `uv.lock` -- and runs it against `.github/smoke-project`; weekly too.
+  `uv.lock` -- and runs it against `.github/smoke-project`; weekly too. A
+  last leg runs it with uv pinned to `executor.MIN_UV_VERSION`; raise both
+  together (`tests/test_executor.py` fails otherwise).
   Never import a package testudos does not declare (click comes through typer)
 - **Fallback list:** a yearly workflow (31 October) opens a PR updating
   `FALLBACK_VERSIONS`, and dispatches CI on it
@@ -265,9 +278,13 @@ and a refreshed record; `tests/test_stability.py` fails otherwise.
   its own `.gitignore` (`coverage.ensure_state_dir()`) and `--changed-since`
   never counts it as a change
 - Coverage runs through uv on the host too (`coverage.coverage_command()`,
-  `coverage_python()`), at one pinned version (`DEFAULT_COVERAGE_VERSION`,
-  `TESTUDOS_COVERAGE_VERSION`); `tests/conftest.py` points both at the dev
-  environment's coverage so the default suite stays hermetic
+  `coverage_python()`, on testudos' own interpreter; reports, a run's and
+  `testudos coverage report`'s, on the newest version that wrote data,
+  `coverage.reporting_python()`), at one pinned version
+  (`DEFAULT_COVERAGE_VERSION`, `TESTUDOS_COVERAGE_VERSION`); every command
+  that installs it takes `coverage.coverage_requirement()`, which exempts the
+  pin from uv's `exclude-newer`. `tests/conftest.py` points both host
+  commands at the dev environment's coverage so the default suite stays hermetic
 - Fallback versions `["3.11", "3.12", "3.13", "3.14", "3.15"]` used when API/cache unavailable
 - `.github/workflows/update-fallback-versions.yml` refreshes that list every
   31 October through `scripts/update_fallback_versions.py`, which rewrites the
