@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.72.0] - 2026-11-14
+
 ### Breaking
 - The options that only passed a value through to uv are removed. uv reads its
   own configuration -- the environment, `[tool.uv]`, `[[tool.uv.index]]`,
