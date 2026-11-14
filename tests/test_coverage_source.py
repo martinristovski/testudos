@@ -38,8 +38,7 @@ class TestConfigValidation:
     def test_validate_config_coverage_source_valid(self):
         """Test validation of a valid coverage-source list."""
         config = {"coverage-source": ["mypackage", "src/other"]}
-        warnings = validate_config(config)
-        assert warnings == []
+        validate_config(config)
 
     def test_validate_config_coverage_source_not_strings(self):
         """Test validation of coverage-source with non-strings."""

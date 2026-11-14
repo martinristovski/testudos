@@ -17,7 +17,7 @@ from typing import NoReturn
 import typer
 
 from testudos import ui
-from testudos.config import ConfigValidationError, TestudosConfig
+from testudos.config import ConfigValidationError
 from testudos.output import OutputWriteError, build_error_json, write_json_output
 from testudos.plan import CommandValidationError
 from testudos.runner import TestRunner
@@ -186,15 +186,3 @@ def warn_about_untested_floor(runner: TestRunner | None, package: str | None = N
     warning = runner.untested_floor_warning if runner is not None else None
     if warning:
         print_warning(f"{package}: {warning}" if package else warning)
-
-
-def warn_about_config(config: TestudosConfig) -> None:
-    """Print what loading a package's configuration noticed but let through.
-
-    To stderr, so ``--format json`` keeps stdout one document.
-
-    Args:
-        config: A loaded configuration
-    """
-    for warning in config.warnings:
-        print_warning(warning)

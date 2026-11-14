@@ -2,7 +2,6 @@
 
 import os
 import tomllib
-import warnings
 from unittest.mock import patch
 
 import pytest
@@ -222,35 +221,54 @@ class TestTheSectionMustBeATable:
         assert TestudosConfig.from_pyproject(pyproject) == TestudosConfig()
 
 
-class TestUnknownKeysAreRecorded:
-    """An unknown key is a warning the CLI prints, naming the file.
+class TestUnknownKeysAreRefused:
+    """An unknown key stops the load: ignored, a mistyped gate is a gate left off (#369)."""
 
-    Regression: it went through `warnings.warn`, which named runner.py
-    rather than the pyproject.toml with the typo, printed once however many
-    packages shared it, and was silenced by PYTHONWARNINGS=ignore.
-    """
-
-    def test_the_warning_names_the_file_and_the_key(self, tmp_path):
+    @staticmethod
+    def _error(tmp_path, body: str) -> str:
         pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text("[project]\nname = 'x'\n\n[tool.testudos]\nparralel = true\n")
-
-        config = TestudosConfig.from_pyproject(pyproject)
-
-        assert config.warnings == [f"{pyproject}: Unknown configuration key: 'parralel'"]
-
-    def test_no_python_warning_is_emitted(self, tmp_path):
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text("[project]\nname = 'x'\n\n[tool.testudos]\nparralel = true\n")
-
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
+        pyproject.write_text(f"[project]\nname = 'x'\n\n[tool.testudos]\n{body}\n")
+        with pytest.raises(ConfigValidationError) as exc_info:
             TestudosConfig.from_pyproject(pyproject)
+        return str(exc_info.value)
 
-    def test_warnings_do_not_affect_equality(self, tmp_path):
+    def test_an_underscore_for_a_hyphen_names_the_key_meant(self, tmp_path):
+        error = self._error(tmp_path, "strict_versions = true")
+
+        assert error == (
+            "Unknown configuration key: 'strict_versions' (did you mean 'strict-versions'?)"
+        )
+
+    def test_a_misspelling_names_the_nearest_key(self, tmp_path):
+        assert "'parralel' (did you mean 'parallel'?)" in self._error(tmp_path, "parralel = true")
+
+    def test_a_key_like_nothing_gets_no_suggestion(self, tmp_path):
+        assert self._error(tmp_path, "zzz = 1") == "Unknown configuration key: 'zzz'"
+
+    def test_every_unknown_key_is_named_at_once(self, tmp_path):
+        error = self._error(tmp_path, "strict_versions = true\nrequire_pinned = true")
+
+        assert "'strict_versions'" in error and "'require_pinned'" in error
+
+    def test_a_workspace_root_that_is_not_a_package_is_checked_too(self, tmp_path):
+        """Members inherit the root's settings, so its typo is each member's error."""
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.uv.workspace]\nmembers = ["a"]\n\n[tool.testudos]\nstrict_versions = true\n'
+        )
+        member = tmp_path / "a" / "pyproject.toml"
+        member.parent.mkdir()
+        member.write_text("[project]\nname = 'a'\n")
+
+        with pytest.raises(ConfigValidationError) as exc_info:
+            TestudosConfig.from_pyproject(member)
+
+        assert str(exc_info.value).startswith(f"{tmp_path / 'pyproject.toml'}: Unknown")
+
+    def test_validation_can_be_skipped(self, tmp_path):
         pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text("[project]\nname = 'x'\n\n[tool.testudos]\nparralel = true\n")
+        pyproject.write_text("[tool.testudos]\nparralel = true\n")
 
-        assert TestudosConfig.from_pyproject(pyproject) == TestudosConfig()
+        assert TestudosConfig.from_pyproject(pyproject, validate=False) == TestudosConfig()
 
 
 class TestDependencySelectionKeys:
@@ -271,7 +289,6 @@ class TestDependencySelectionKeys:
         assert config.test_extras == ["fast"]
         assert config.locked is True
         assert config.frozen is False
-        assert config.warnings == []
 
     @pytest.mark.parametrize("key", ["test-groups", "test-extras"])
     @pytest.mark.parametrize("value", ['["-x"]', '["has space"]', "[1]", '"test"'])
@@ -399,11 +416,11 @@ class TestTimeoutZeroDisables:
 class TestChangedSinceRules:
     """[tool.testudos.changed-since] is a known table with a checked shape (#258)."""
 
-    def test_a_valid_table_loads_without_warnings(self, tmp_path):
+    def test_a_valid_table_loads(self, tmp_path):
         path = tmp_path / "pyproject.toml"
         path.write_text('[tool.testudos.changed-since]\nignore = ["*.md"]\nglobal = ["uv.lock"]\n')
 
-        assert TestudosConfig.from_pyproject(path).warnings == []
+        assert TestudosConfig.from_pyproject(path) == TestudosConfig()
 
     def test_an_unknown_rule_is_an_error(self, tmp_path):
         path = tmp_path / "pyproject.toml"

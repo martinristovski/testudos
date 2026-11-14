@@ -70,7 +70,7 @@ src/testudos/
 ├── output.py         # --format json payload
 ├── github.py         # GitHub Actions groups, annotations, job summary
 ├── junit.py          # JUnit XML for versions pytest wrote none for
-├── cli_common.py     # Shared CLI exit paths: error message, JSON error document, JSON writer, config warnings
+├── cli_common.py     # Shared CLI exit paths: error message, JSON error document, JSON writer
 └── tools.py          # Pre-flight checks for uv/coverage, and process-tree termination
 
 tests/                # mirrors src/, plus conftest.py and test_timeout.py
