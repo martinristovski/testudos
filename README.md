@@ -918,7 +918,9 @@ A package is tested when a file inside it changed since the branch left
 that did -- through `[project].dependencies`, optional dependencies, dependency
 groups, `[tool.uv.sources]`, Poetry's dependency tables and groups, or the
 requirement files setuptools reads for `dynamic` dependencies (`-r` and `-e
-<path>` included) -- directly or through other packages. A package whose
+<path>` included), or a local path in testudos' own `test-dependencies` or
+`--with` -- directly or through other packages, those the run leaves out
+(`--exclude`, a `--package` subset) included. A package whose
 dependencies are `dynamic` with nothing readable behind them (a `setup.py`
 computing them) is assumed to depend on every package. A change
 outside every package (CI configuration, say) tests all of them, and so does a

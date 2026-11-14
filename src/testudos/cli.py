@@ -10,7 +10,7 @@ import os
 import re
 import shlex
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Annotated, ParamSpec
 
@@ -284,6 +284,7 @@ def _select_packages(
     json_mode: bool,
     output: Path | None,
     exclude: list[str] | None = None,
+    requirements: Sequence[str] = (),
 ) -> tuple[list[Path], list[Path], dict[Path, str]]:
     """The packages a command works on: discovered or named, then narrowed.
 
@@ -325,7 +326,7 @@ def _select_packages(
     if not changed_since:
         return paths, [], {}
     try:
-        impact = change_impact(paths, changed_since)
+        impact = change_impact(paths, changed_since, requirements)
     except ChangeDetectionError as e:
         fail(str(e), json_mode=json_mode, output=output, code=EXIT_USAGE)
     if impact.fallback:
@@ -856,6 +857,7 @@ def run(
         json_mode=json_mode,
         output=output,
         exclude=exclude,
+        requirements=test_dependency or (),
     )
     if matrix is not None:
         _emit_matrix(

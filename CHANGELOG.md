@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `--changed-since` no longer skips a package that depends on a changed one
+  through a package the run leaves out. With `core <- mid <- app` and `mid`
+  excluded (`--exclude`, a uv workspace `exclude`, or a `--package` list that
+  does not name it), a change to `core` reported `app` as not affected and the
+  run passed without testing it. Dependencies are now followed through every
+  package in the repository (#368).
+- `--changed-since` follows a local path in `test-dependencies` (a package's
+  own or the workspace root's) and in `--with`: a change to a shared
+  test-helpers package tests the packages that install it (#368).
+
 ## [0.72.0] - 2026-11-14
 
 ### Breaking

@@ -628,6 +628,60 @@ class TestChangedPackages:
         assert {p.name for p in affected} == {"core", "web", "edge"}
         assert [p.name for p in rest] == ["api"]
 
+    def test_a_dependent_is_reached_through_a_package_left_out_of_the_run(self, mono):
+        """core <- web <- edge with web not tested: a core change still tests edge (#368)."""
+        _, pkgs = mono
+        (pkgs["core"] / "new.py").write_text("y")
+
+        impact = change_impact([pkgs["core"], pkgs["edge"], pkgs["api"]], "main")
+
+        assert {p.name for p in impact.affected} == {"core", "edge"}
+        assert impact.reasons[pkgs["edge"].resolve()] == "depends on web"
+        assert [p.name for p in impact.not_affected] == ["api"]
+
+    def test_a_change_in_a_package_left_out_still_tests_everything(self, mono):
+        _, pkgs = mono
+        (pkgs["web"] / "new.py").write_text("y")
+
+        affected, rest = changed_packages([pkgs["core"], pkgs["api"]], "main")
+
+        assert {p.name for p in affected} == {"core", "api"} and rest == []
+
+    def test_a_local_path_in_test_dependencies_is_a_dependency(self, mono):
+        _, pkgs = mono
+        with (pkgs["api"] / "pyproject.toml").open("a") as f:
+            f.write('[tool.testudos]\ntest-dependencies = ["../../libs/core", "pytest"]\n')
+        self._git(pkgs["api"], "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "x")
+        self._git(pkgs["api"], "branch", "-f", "main")
+        (pkgs["core"] / "new.py").write_text("y")
+
+        affected, _ = changed_packages([pkgs["core"], pkgs["api"]], "main")
+
+        assert {p.name for p in affected} == {"core", "api"}
+
+    def test_test_dependencies_are_inherited_from_the_workspace_root(self, mono):
+        root, pkgs = mono
+        (root / "pyproject.toml").write_text(
+            '[tool.testudos]\ntest-dependencies = ["core"]\n'
+            '[tool.testudos.workspace]\nmembers = ["libs/*", "apps/*"]\n'
+        )
+        self._git(root, "add", "-A")
+        self._git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "x")
+        self._git(root, "branch", "-f", "main")
+        (pkgs["core"] / "new.py").write_text("y")
+
+        affected, _ = changed_packages([pkgs["core"], pkgs["api"]], "main")
+
+        assert {p.name for p in affected} == {"core", "api"}
+
+    def test_a_requirement_the_run_adds_is_every_tested_packages_dependency(self, mono):
+        _, pkgs = mono
+        (pkgs["core"] / "new.py").write_text("y")
+
+        impact = change_impact([pkgs["core"], pkgs["api"]], "main", ["core"])
+
+        assert {p.name for p in impact.affected} == {"core", "api"}
+
     def test_testudos_own_output_is_not_a_change(self, mono):
         """A run's .testudos/ -- even one older releases left unignored -- tests nothing."""
         root, pkgs = mono
