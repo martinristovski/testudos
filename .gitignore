@@ -208,3 +208,6 @@ __marimo__/
 
 # Local scratch files (reviews, notes)
 /.tmp/
+
+# Claude Code worktrees
+/.claude/worktrees/
