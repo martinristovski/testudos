@@ -92,8 +92,10 @@ locked = true
 # process-tree tests wait on real clocks -- so it parallelises far past the
 # core count. Eight workers per version, with versions already running
 # concurrently, keeps every runner busy without oversubscribing the sleepers
-# into timing flakiness.
-test-args = ["-n", "8"]
+# into timing flakiness. Those tests sit together in a few files, and xdist's
+# default distribution hands a worker a run of consecutive tests, so worksteal
+# is what spreads them across the workers.
+test-args = ["-n", "8", "--dist", "worksteal"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -92,19 +92,20 @@ jobs:
       - name: Run mypy
         run: uv run mypy src
 
-      # Fewer workers *because* of coverage, not despite it: pytest-cov writes
-      # one data file per worker and combines them at the end, so 24 of them
-      # cost more to merge than they save in test time (64s at -n 24 against
-      # 49s at -n 16, measured on the runner). Over-subscribed at all because
-      # the suite is sleep-bound: the timeout and process-tree tests wait on
-      # real clocks.
+      # Over-subscribed because the suite is sleep-bound: the timeout and
+      # process-tree tests wait on real clocks. --dist worksteal because those
+      # tests sit together in a few files, and the default distribution hands
+      # a worker a run of consecutive tests, so they wait behind each other:
+      # 90s without it and 28s with it, on two CPUs. -n 8 rather than more
+      # because pytest-cov writes a data file per worker and combines them at
+      # the end; -n 16 saves two seconds.
       #
       # --cov-fail-under is the gate; term-missing is what a human reads in
       # the log. Nothing consumes an xml report. Codecov would need
       # CODECOV_TOKEN, the xml report and `fail_ci_if_error: true`, so that a
       # failing upload cannot pass as success.
       - name: Run tests with coverage
-        run: uv run pytest -n 8 --cov=src/testudos --cov-report=term-missing --cov-fail-under=80
+        run: uv run pytest -n 8 --dist worksteal --cov=src/testudos --cov-report=term-missing --cov-fail-under=80
 
       # Deselected from the default suite: these really run `uv`, which
       # resolves packages from PyPI in a subprocess, or call the live
@@ -158,8 +159,12 @@ jobs:
         # install the bundled guess.
         run: uv python install $(uv run testudos versions --format plain --strict-versions)
 
+      # --max-concurrency 3: the default is one version per CPU, two here,
+      # which suits a suite that uses its CPUs; this one mostly waits on
+      # clocks. Five versions took 111s at two, 85s at three (two CPUs), and
+      # at five a timing assertion failed one run in three.
       - name: Run testudos on itself
-        run: uv run testudos run --parallel --no-fail-fast --strict-versions --junit-xml .testudos/junit
+        run: uv run testudos run --parallel --max-concurrency 3 --no-fail-fast --strict-versions --junit-xml .testudos/junit
 
       - name: Keep the JUnit reports
         if: always()

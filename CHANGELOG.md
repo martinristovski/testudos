@@ -152,6 +152,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Internal: docs/ARCHITECTURE.md names the code as it is, its decision log
   marks the decisions later rows replaced, and a test fails when it or
   CLAUDE.md names a function a module does not define.
+- Internal: testudos' own suite runs with `--dist worksteal`, and CI's dogfood
+  run with `--max-concurrency 3`. The suite's clock-bound tests waited behind
+  each other on one worker; on two CPUs the suite takes 28 seconds, from 90,
+  and the dogfood run 85, from 220 (#381).
 
 ### Fixed
 - With `--coverage`, combining and reporting on the host now install coverage
