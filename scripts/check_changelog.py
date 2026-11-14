@@ -18,9 +18,13 @@ main moves while a branch is open.
   waiting entry under ``## [X.Y.Z]``, leaving ``## [Unreleased]`` empty, so
   nothing ships without its notes. Merging it is the release.
 
-A change to ``uv.lock`` alone needs neither: the lock is not in the wheel's
-metadata, so it changes nothing a release would install. That is Dependabot's
-weekly lock update.
+A change confined to files outside the release needs neither: nothing in it
+reaches someone using testudos, so there is nothing to tell them. That is
+``uv.lock`` (not in the wheel's metadata, so it changes nothing a release would
+install -- Dependabot's weekly lock update), the suite, the maintainer scripts,
+the design reference and the files that shape only a working copy. CI, the
+README and docs/STABILITY.md are not among them: a workflow can change what
+gets published, and the other two are what users read.
 
 Usage:
     uv run scripts/check_changelog.py
@@ -34,8 +38,17 @@ import sys
 from packaging.version import Version
 from release import entries, project_version, release_notes, unreleased
 
-# Files a change to which alone releases nothing.
-RELEASES_NOTHING = frozenset({"uv.lock"})
+# Paths a change can touch and still release nothing; one ending in "/" is a
+# directory and covers everything under it.
+RELEASES_NOTHING = (
+    "uv.lock",
+    ".gitignore",
+    "CLAUDE.md",
+    "justfile",
+    "docs/ARCHITECTURE.md",
+    "scripts/",
+    "tests/",
+)
 
 
 def _git(*args: str) -> str | None:
@@ -50,9 +63,16 @@ def changed_files() -> list[str] | None:
     return None if out is None else [name for name in out.split("\n") if name]
 
 
+def _outside_release(path: str) -> bool:
+    return any(
+        path.startswith(entry) if entry.endswith("/") else path == entry
+        for entry in RELEASES_NOTHING
+    )
+
+
 def releases_nothing(changed: list[str] | None) -> bool:
     """Whether the change touches only files that do not reach a release."""
-    return bool(changed) and set(changed or []) <= RELEASES_NOTHING
+    return bool(changed) and all(_outside_release(path) for path in changed or [])
 
 
 def problems(
@@ -117,7 +137,7 @@ def main() -> int:
         return 1
 
     if releases_nothing(changed_files()):
-        print("✓ Only uv.lock changed: nothing reaches a release, so no CHANGELOG entry is needed")
+        print("✓ Nothing changed reaches a release, so no CHANGELOG entry is needed")
         return 0
 
     with open("pyproject.toml") as f:

@@ -1,5 +1,7 @@
 # CLAUDE.md - Testudos Project Guide
 
+This codebase is yours: what it's for and how it's built are your call, and you'll keep building on it.
+
 ## Project Overview
 
 **Testudos** is a Python testing harness that runs test suites across multiple Python versions using `uv`'s isolated environments. It provides a lightweight alternative to Tox with automatic Python version detection.
@@ -227,7 +229,11 @@ refused with exit 4 (`config.REMOVED_UV_SETTINGS`).
 
 - **Changelog check:** a PR adds its entry under `## [Unreleased]` in
   CHANGELOG.md and leaves the version alone -- except one that changes only
-  `uv.lock` (Dependabot's weekly lock update), which needs nothing
+  files outside the release, which needs nothing: `uv.lock` (Dependabot's
+  weekly lock update), `tests/`, `scripts/`, `justfile`, `.gitignore`,
+  `CLAUDE.md`, `docs/ARCHITECTURE.md` (`RELEASES_NOTHING` in
+  `scripts/check_changelog.py`). CI, README and `docs/STABILITY.md` changes
+  still need an entry
 - **Releases are batched:** merging a change publishes nothing. A release is a
   PR made by `just release X.Y.Z` (version in pyproject.toml and uv.lock, and
   `[Unreleased]` filed under `[X.Y.Z]`); merging it tags and publishes, since
