@@ -39,6 +39,7 @@ from testudos.executor import (
 from testudos.multi_cli import WorkspaceRequest, run_workspace
 from testudos.multi_runner import MultiPackageRunner
 from testudos.output import (
+    build_run_result_json,
     build_versions_json,
     build_workspace_result_json,
 )
@@ -886,11 +887,18 @@ def run(
         if not paths:
             names = ", ".join(p.name for p in not_affected)
             if json_mode:
-                # A run's document with no packages in it, so a consumer
-                # reads `packages` and `summary` here as on any other run.
+                # A run's document with nothing in it, in the shape the run
+                # would have had: one named package's (`results`), else a
+                # workspace's (`packages`), so a consumer reads the same
+                # fields here as on any other run.
+                alone = len(not_affected) == 1 and not discover
                 write_json_or_exit(
                     {
-                        **build_workspace_result_json(WorkspaceResult(), wall_clock_time=0.0),
+                        **(
+                            build_run_result_json({}, wall_clock_time=0.0)
+                            if alone
+                            else build_workspace_result_json(WorkspaceResult(), wall_clock_time=0.0)
+                        ),
                         "success": True,
                         "not_affected": [str(p) for p in not_affected],
                         "affected_by": {},

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The JSON for a run of one named package in which `--changed-since` leaves
+  nothing to test is that run's document with nothing in it (`results`,
+  `versions_tested`), not a workspace's (`packages`). 0.73.0 gave it the
+  workspace's shape whatever the run was, so a consumer reading `results`
+  still failed on the pull requests that changed nothing (#407).
+
 ## [0.73.0] - 2026-11-14
 
 ### Breaking
