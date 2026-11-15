@@ -246,7 +246,8 @@ refused with exit 4 (`config.REMOVED_UV_SETTINGS`).
 - **CI spend:** Actions bills each job rounded up to a whole minute, so a few
   seconds of work goes in an existing job as a step, not a job of its own (the
   suite and the OSV scan are steps in Checks; the install check is one job).
-  Branch protection requires the jobs themselves; there is no aggregating job
+  There is no aggregating job: a ruleset on main should require the `Checks`
+  and `Self-Test (Dogfooding)` jobs themselves (it requires none yet, #402)
 - **Publishing:** Automated PyPI release on version tags, gated on the install
   check, which builds the distributions that are published
 - **Install check:** `install-check.yml` installs the built wheel with its

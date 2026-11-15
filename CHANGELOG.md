@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- The publish workflow refuses any ref but the release's own tag. It could
+  be dispatched by hand against a branch, which built and published that
+  branch with that branch's copy of the workflow; it now publishes only on
+  a tag, and only when the tag names the version that was built. Three
+  repository settings close the rest and are the owner's to make (#402).
 - The suite no longer sees `UV_GITHUB_TOKEN`, `UV_API_KEY`, `UV_AUTH_TOKEN`,
   `PYX_API_KEY` or `PYX_AUTH_TOKEN`, nor a credential written into
   `UV_PYTHON_INSTALL_MIRROR`, `UV_PYPY_INSTALL_MIRROR` (and uv's other
