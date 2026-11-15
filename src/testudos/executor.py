@@ -39,7 +39,12 @@ from testudos.coverage import (
     write_run_config_async,
 )
 from testudos.cpus import XDIST_WORKERS_ENV, xdist_workers
-from testudos.plan import RunPlan, junit_path, without_uv_credentials
+from testudos.plan import (
+    RunPlan,
+    imports_the_working_directory,
+    junit_path,
+    without_uv_credentials,
+)
 from testudos.process import ELISION_PREFIX, _Outcome, _run_process_async
 from testudos.python_version import InvalidPythonVersionError, PythonVersion
 from testudos.tools import tool_available
@@ -85,7 +90,7 @@ def make_limiter(limit: int, slots: int | None = None) -> Limiter:
 
 
 def _child_environment(
-    slots: int, *, offline: bool = False, editable: bool = True
+    slots: int, *, offline: bool = False, safe_path: bool = False
 ) -> dict[str, str]:
     """The environment a test process runs in: this one, with xdist sized.
 
@@ -94,14 +99,16 @@ def _child_environment(
     uv reads index credentials from: uv needs none, and the suite is the
     pull request's code.
 
-    Without ``editable`` the suite is there to test the built wheel, so
-    ``PYTHONSAFEPATH`` keeps the working directory off ``sys.path``:
-    ``python -m pytest`` and ``coverage run -m pytest`` put it first, and a
-    package at the project root would be imported from the source tree.
+    ``safe_path`` sets ``PYTHONSAFEPATH``, which keeps the working directory
+    off ``sys.path``: for a suite there to test the built wheel whose command
+    would put it first (``plan.imports_the_working_directory()``), where a
+    package at the project root is its source tree. Only then, because every
+    process the suite starts inherits it: a ``python tools/script.py`` loses
+    the script's own directory the same way.
     """
     env = without_uv_credentials(dict(os.environ)) if offline else dict(os.environ)
     env.setdefault(XDIST_WORKERS_ENV, str(xdist_workers(slots)))
-    if not editable:
+    if safe_path:
         env.setdefault("PYTHONSAFEPATH", "1")
     return env
 
@@ -760,7 +767,11 @@ async def run_single_test_async(
         plan.working_dir,
         limit,
         capture=capture_output,
-        env=_child_environment(slots, offline=offline, editable=plan.editable),
+        env=_child_environment(
+            slots,
+            offline=offline,
+            safe_path=not plan.editable and imports_the_working_directory(plan),
+        ),
         deadline=plan.deadline_at,
     )
     result = _test_result(
