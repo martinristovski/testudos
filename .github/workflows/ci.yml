@@ -92,13 +92,13 @@ jobs:
       - name: Run mypy
         run: uv run mypy src
 
-      # Over-subscribed because the suite is sleep-bound: the timeout and
-      # process-tree tests wait on real clocks. --dist worksteal because those
-      # tests sit together in a few files, and the default distribution hands
-      # a worker a run of consecutive tests, so they wait behind each other:
-      # 90s without it and 28s with it, on two CPUs. -n 8 rather than more
-      # because pytest-cov writes a data file per worker and combines them at
-      # the end; -n 16 saves two seconds.
+      # More workers than CPUs because part of the suite waits on real
+      # clocks (the timeout and process-tree tests), and --dist worksteal
+      # because those tests sit together in a few files and the default
+      # distribution hands a worker a run of consecutive tests. On this
+      # runner the rest of the suite is bound by its two CPUs: the step takes
+      # 55-85s (median 69s over 18 runs), against 28s on a developer's
+      # machine, so do not expect a local timing to carry over.
       #
       # --cov-fail-under is the gate; term-missing is what a human reads in
       # the log. Nothing consumes an xml report. Codecov would need
@@ -159,15 +159,15 @@ jobs:
         # install the bundled guess.
         run: uv python install $(uv run testudos versions --format plain --strict-versions)
 
-      # --max-concurrency 3: the default is one version per CPU, two here,
-      # which suits a suite that uses its CPUs; this one mostly waits on
-      # clocks. Five versions took 111s at two, 85s at three (two CPUs), and
-      # at five a timing assertion failed one run in three.
+      # Five versions, two at a time: the default, one per CPU. A version
+      # takes about 52s of this runner's time however many run at once
+      # (three at once: 146-162s each), so a higher --max-concurrency buys
+      # nothing here. 162-259s in all, median 216s over 16 runs.
       - name: Run testudos on itself
         # exec: the runner signals this step's shell when a job is cancelled,
         # and bash passes nothing on, so testudos has to be that process to
         # stop its suites and write what finished.
-        run: exec uv run testudos run --parallel --max-concurrency 3 --no-fail-fast --strict-versions --junit-xml .testudos/junit
+        run: exec uv run testudos run --parallel --no-fail-fast --strict-versions --junit-xml .testudos/junit
 
       - name: Keep the JUnit reports
         if: always()

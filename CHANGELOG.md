@@ -21,6 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mirror behind a token is a common organisation setup (#409).
 
 ### Changed
+- Internal: the timings quoted for testudos' own CI are the runner's. 0.73.0's
+  entry gave 28 seconds for the suite and 85 for the dogfood run, measured
+  on a developer's machine held to two CPUs; on GitHub's runner the suite
+  takes 55-85 seconds and the dogfood run 162-259, about what they took
+  before, because there the suite is bound by its CPUs and not by its
+  sleeping tests. `--dist worksteal` stays; `--max-concurrency 3` on the
+  dogfood step, which bought nothing there, is removed (#412).
 - Docs: the CI examples start testudos with `exec`. GitHub's runner signals
   a cancelled step's shell and nothing else, and bash does not pass the
   signal on, so a cancelled job wrote no summary, JUnit or JSON and left its
