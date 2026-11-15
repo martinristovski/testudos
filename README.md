@@ -613,11 +613,15 @@ userinfo is written `****`.
 
 The suite never sees those variables. After setup, the tests run with `uv run
 --offline` from what setup put in uv's cache, so uv needs no credentials, and
-testudos leaves `UV_INDEX_<NAME>_USERNAME`, `UV_INDEX_<NAME>_PASSWORD` and
-`UV_PUBLISH_*` out of the test process's environment, and takes the
-credentials out of the URLs in `UV_DEFAULT_INDEX`, `UV_INDEX`, `UV_INDEX_URL`
-and `UV_EXTRA_INDEX_URL`. A suite that needs a credential itself gets it under
-a name of its own (`TEST_INDEX_TOKEN`).
+testudos leaves `UV_INDEX_<NAME>_USERNAME`, `UV_INDEX_<NAME>_PASSWORD`,
+`UV_PUBLISH_*`, `UV_GITHUB_TOKEN` and uv's API tokens (`UV_API_KEY`,
+`UV_AUTH_TOKEN`, `PYX_*`) out of the test process's environment, and takes the
+credentials out of the URLs in `UV_DEFAULT_INDEX`, `UV_INDEX`, `UV_INDEX_URL`,
+`UV_EXTRA_INDEX_URL`, the interpreter mirrors (`UV_PYTHON_INSTALL_MIRROR`,
+`UV_PYPY_INSTALL_MIRROR`) and `UV_PUBLISH_URL`. These are uv's own: another
+tool's variables (`PIP_INDEX_URL`, `POETRY_HTTP_BASIC_*`, `TWINE_*`) reach
+the suite as the job set them. A suite that needs a credential itself gets it
+under a name of its own (`TEST_INDEX_TOKEN`).
 
 The tests run online, with the credentials, when uv's cache cannot rebuild
 the environment offline -- no cache to keep (`UV_NO_CACHE`, or `no-cache` in

@@ -690,13 +690,16 @@ go through `_run_process_async()`, so they stop the same way.
 After a setup, the test command carries `--offline` (`_environment_command(...,
 offline=plan.setup)`, so the dry run shows it) and its environment leaves out
 the variables uv reads credentials from (`plan.without_uv_credentials()`:
-`UV_INDEX_<NAME>_USERNAME` / `_PASSWORD`, `UV_PUBLISH_*`). uv builds the
+`UV_INDEX_<NAME>_USERNAME` / `_PASSWORD`, `UV_PUBLISH_*`, `UV_GITHUB_TOKEN`,
+uv's and pyx's API tokens). uv builds the
 environment from the cache setup filled and needs neither the network nor a
 credential, and the suite -- a pull request's code, and every plugin it loads
 -- cannot read an index token from `os.environ`. The URLs in
 `UV_DEFAULT_INDEX`, `UV_INDEX`, `UV_INDEX_URL` and `UV_EXTRA_INDEX_URL` stay,
 since uv looks up what setup cached by index, but lose their userinfo: uv keys
-that cache on the URL without it. `UV_FIND_LINKS` keeps its, since uv caches a
+that cache on the URL without it; so do the interpreter mirrors'
+(`UV_*_INSTALL_MIRROR`) and `UV_PUBLISH_URL`'s, which the offline phase never
+uses. `UV_FIND_LINKS` keeps its, since uv caches a
 find-links page under the URL as written. The setup phase inherits the
 environment unchanged, and so does a test phase with no setup before it.
 

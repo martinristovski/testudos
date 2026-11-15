@@ -2313,6 +2313,11 @@ class TestCredentialsStayOutOfTheSuite:
         "UV_PUBLISH_TOKEN": "pypi-token",
         "UV_PUBLISH_USERNAME": "user",
         "UV_PUBLISH_PASSWORD": "token",
+        "UV_GITHUB_TOKEN": "ghs_token",
+        "UV_API_KEY": "key",
+        "UV_AUTH_TOKEN": "token",
+        "PYX_API_KEY": "key",
+        "PYX_AUTH_TOKEN": "token",
     }
     KEPT = {
         "UV_INDEX": "internal=https://pypi.internal.example/simple",
@@ -2342,6 +2347,14 @@ class TestCredentialsStayOutOfTheSuite:
             ("UV_INDEX_URL", "https://u:s3cr3t@x.example/simple", "https://x.example/simple"),
             ("UV_EXTRA_INDEX_URL", "https://u:s3cr3t@x.example/s", "https://x.example/s"),
             ("UV_DEFAULT_INDEX", "https://u:s3@cr3t@x.example/simple", "https://x.example/simple"),
+            ("UV_PYTHON_INSTALL_MIRROR", "https://u:s3cr3t@m.example/py", "https://m.example/py"),
+            ("UV_PYPY_INSTALL_MIRROR", "https://u:s3cr3t@m.example/pypy", "https://m.example/pypy"),
+            ("UV_PUBLISH_URL", "https://u:s3cr3t@up.example/legacy/", "https://up.example/legacy/"),
+            (
+                "UV_PUBLISH_CHECK_URL",
+                "https://s3cr3t@up.example/simple",
+                "https://up.example/simple",
+            ),
         ],
     )
     def test_index_urls_lose_their_credentials(self, name, value, expected):

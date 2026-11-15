@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- The suite no longer sees `UV_GITHUB_TOKEN`, `UV_API_KEY`, `UV_AUTH_TOKEN`,
+  `PYX_API_KEY` or `PYX_AUTH_TOKEN`, nor a credential written into
+  `UV_PYTHON_INSTALL_MIRROR`, `UV_PYPY_INSTALL_MIRROR` (and uv's other
+  `*_INSTALL_MIRROR` variables) or `UV_PUBLISH_URL`. The test phase already
+  dropped uv's index and publish credentials; these are uv's too, and a
+  mirror behind a token is a common organisation setup (#409).
+
 ### Fixed
 - `--no-editable` sets `PYTHONSAFEPATH` only for a command that would import
   the project root: `python -m ...`, or any console script under
