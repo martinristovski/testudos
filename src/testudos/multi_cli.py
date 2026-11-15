@@ -40,6 +40,7 @@ from testudos.coverage_cli import (
     CoverageJob,
     CoverageSettings,
     check_coverage_source,
+    checked_threshold,
     report_coverage,
     resolve_coverage_settings,
 )
@@ -832,7 +833,9 @@ def _write_json(report: _Report) -> None:
             report.results,
             wall_clock_time=report.wall_clock_time,
             coverage=report.coverage.get(only.display_name),
-            coverage_fail_under=run.package_coverage[only.display_name].fail_under,
+            coverage_fail_under=checked_threshold(
+                run.package_coverage[only.display_name].fail_under, only.path
+            ),
             version_source=runner.version_source,
             unpinned_dependencies=run.unpinned.get(only.display_name),
         )
@@ -843,7 +846,9 @@ def _write_json(report: _Report) -> None:
             version_source=run.multi_runner.version_source,
             package_coverage=report.coverage,
             package_fail_under={
-                name: settings.fail_under for name, settings in run.package_coverage.items()
+                name: checked_threshold(run.package_coverage[name].fail_under, result.package.path)
+                for name, result in report.workspace_result.package_results.items()
+                if name in run.package_coverage
             },
             package_unpinned=run.unpinned,
         )

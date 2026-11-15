@@ -631,12 +631,31 @@ def run_config_plugins(working_dir: Path) -> list[str]:
     host's coverage. So when there are any, the host's commands run in a
     version's environment (``plan.host_coverage_command()``).
     """
+    return _ini_list(_run_config(working_dir).get("run", "plugins", fallback=""))
+
+
+def run_config_fail_under(working_dir: Path) -> float | None:
+    """The project's own ``[report] fail_under``, as the run's rcfile carries it.
+
+    The threshold a run applies when testudos is given none of its own.
+    coverage itself is always told ``--fail-under=0`` (:data:`NO_FAIL_UNDER`),
+    so without this a project that gates on its coverage configuration would
+    stop being gated. None when it sets none, or zero.
+    """
+    try:
+        return _run_config(working_dir).getfloat("report", "fail_under", fallback=None) or None
+    except ValueError:
+        return None
+
+
+def _run_config(working_dir: Path) -> configparser.RawConfigParser:
+    """The run's rcfile, parsed; empty when there is none or it does not read."""
     parser = configparser.RawConfigParser()
     try:
         parser.read_string(run_config_path(working_dir).read_text())
     except (OSError, configparser.Error):
-        return []
-    return _ini_list(parser.get("run", "plugins", fallback=""))
+        return configparser.RawConfigParser()
+    return parser
 
 
 def _ini_list(value: str) -> list[str]:

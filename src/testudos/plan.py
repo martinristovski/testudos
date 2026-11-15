@@ -1320,7 +1320,10 @@ def build_test_command(plan: RunPlan, version: str, *, offline: bool | None = No
         # since only coverage's reader, run when the file is written, knows
         # whether the project's config chooses (coverage._measuring).
         cmd.append(f"--rcfile={run_config_path(plan.working_dir or Path('.'))}")
-        cmd.extend([f"--data-file={coverage_data_file}", "--branch"])
+        # No --branch: whether branches are measured is the project's
+        # [run] branch, which the rcfile carries, so the percentage is the
+        # one its own `coverage run` reports.
+        cmd.append(f"--data-file={coverage_data_file}")
         cmd.extend(_coverage_target(command_parts))
     else:
         cmd.extend(command_parts)

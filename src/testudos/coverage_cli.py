@@ -40,6 +40,7 @@ from testudos.coverage import (
     list_coverage_data_files,
     missing_coverage_sources,
     reporting_python,
+    run_config_fail_under,
     run_config_plugins,
     run_coverage_combine,
 )
@@ -208,6 +209,16 @@ class Output:
             print_one()
 
 
+def checked_threshold(fail_under: float | None, working_dir: Path) -> float | None:
+    """The threshold a package's coverage is held to.
+
+    testudos' own when one was given; else the project's coverage
+    configuration's ``fail_under``, which coverage itself is run with
+    switched off (see :func:`testudos.coverage.run_config_fail_under`).
+    """
+    return fail_under if fail_under is not None else run_config_fail_under(working_dir)
+
+
 def _plugin_command(
     working_dir: Path, plan: RunPlan | None, versions: list[str]
 ) -> list[str] | None:
@@ -373,6 +384,8 @@ async def handle_coverage_reporting_async(
 
     if data_file is None:
         return _failed("No coverage data file available", output, quiet)
+
+    fail_under = checked_threshold(fail_under, working_dir)
 
     # Generate reports
     if not quiet:
@@ -717,6 +730,7 @@ def coverage_report_cmd(
         except ConfigValidationError as e:
             print_error(str(e))
             raise typer.Exit(EXIT_USAGE) from None
+    fail_under = checked_threshold(fail_under, path)
 
     # Try to find coverage data
     combined_path = get_combined_coverage_path(path)

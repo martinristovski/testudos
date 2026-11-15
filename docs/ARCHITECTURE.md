@@ -375,7 +375,7 @@ too, so `RunPlan.unbounded_requirements` names those with no floor anywhere the
 environment installs, and the run warns.
 
 With `--coverage`, the command becomes
-`coverage run --rcfile=… --data-file=… --branch -m pytest`, and
+`coverage run --rcfile=… --data-file=… -m pytest`, and
 `coverage==V` is added to the environment. The host combines and reports with
 the same `V`, run by uv (`coverage.coverage_command()`: `uv run --no-project
 --python <interpreter> --with coverage==V coverage`), so there is no
@@ -391,7 +391,12 @@ checked against what was left. Every report runs with `--fail-under=0`
 (`coverage.NO_FAIL_UNDER`): below the project's own `fail_under`, coverage
 writes the report and exits 2, the code uv exits with when it cannot run
 coverage at all, so any non-zero exit is a failure; `--coverage-fail-under` is
-judged by testudos, from the JSON totals.
+judged by testudos, from the JSON totals. With no threshold of testudos' own,
+that is the project's `[report] fail_under` (`coverage_cli.checked_threshold()`,
+read from the run's rcfile by `coverage.run_config_fail_under()`), which
+switching coverage's off would otherwise have dropped without a word. The
+command carries no `--branch` either: `[run] branch` is the project's, in the
+rcfile, so the percentage is the one its own `coverage run` reports.
 
 `coverage run` measures its own process and nothing it starts, so a suite whose
 tests run in pytest-xdist workers would report 0% from a passing run. coverage
@@ -1141,6 +1146,7 @@ shipping.
 | 2026-11 | Auto-detection stays inside the uv workspace's requires-python | The matrix came from the member's own `requires-python` while uv enforces every member's, so a library at `>=3.12` beside a service at `>=3.13` failed its 3.12 setup on every run, with uv's hint to upgrade uv. The joined specifier, already used for `--python=`, also filters the cycles; what it drops is reported through `untested-floor`, since it is the same disagreement between what a package declares and what is tested (#375). |
 | 2026-11 | `--no-editable` rebuilds the wheel and keeps the working directory off `sys.path` | uv's build cache for a local project is keyed on `pyproject.toml` and `setup.py`, not the sources, so a source-only change was tested as the previous wheel; and under `--coverage` the `-m` form imported a root-level package from the source tree, which is the mistake the option exists to catch. `--refresh-package` on the commands that may build, and `PYTHONSAFEPATH` for the suite (#370). |
 | 2026-11 | A project with coverage plugins is reported from its own environment | `[run] plugins` (covdefaults, django_coverage_plugin) is imported by combine and report, and the host's `--no-project` coverage has only coverage in it: every `--coverage` run of such a project failed with `ModuleNotFoundError` after the whole suite had passed. The host's commands run in a version's environment when the rcfile names plugins, and as before otherwise, so a project without plugins builds nothing extra. Installing the plugins beside the host's coverage would need their distribution names, which the config does not give (#372). |
+| 2026-11 | Branch coverage and the default threshold are the project's | `--branch` was always passed and every report runs with `--fail-under=0`, so a project measuring lines got a lower, branch percentage, and one gating on `[report] fail_under` was not gated at all: a threshold calibrated in its own CI carried over in neither direction, against "What coverage measures follows the project's coverage config". The command leaves `branch` to the rcfile, and testudos applies the project's `fail_under` when given none of its own (#374). |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. Its version bump is superseded by "Releases are batched". |
 
 ---
