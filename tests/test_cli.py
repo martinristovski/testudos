@@ -2869,10 +2869,23 @@ class TestChangedSince:
         payload = json.loads(result.stdout)
         assert payload["success"] is True
         assert payload["not_affected"] == [str(temp_project)]
-        # The shape of any other run's document, with nothing in it (#380).
-        assert payload["packages"] == {} and payload["affected_by"] == {}
-        assert payload["summary"]["total_packages"] == 0
+        # The shape of any other run of one named package, with nothing in it (#407).
+        assert payload["results"] == {} and payload["versions_tested"] == []
+        assert payload["affected_by"] == {} and "packages" not in payload
         assert payload["schema"] == SCHEMA_VERSION and "generated_by" in payload
+
+    def test_nothing_affected_in_a_workspace_is_a_workspace_document(self, temp_project):
+        with patch("testudos.cli.change_impact", return_value=ChangeImpact([], [temp_project])):
+            result = runner.invoke(
+                app,
+                ["run", str(temp_project), "--discover", "--changed-since", "main"]
+                + ["--format", "json"],
+            )
+
+        payload = json.loads(result.stdout)
+        assert payload["success"] is True
+        assert payload["packages"] == {} and payload["summary"]["total_packages"] == 0
+        assert "results" not in payload
 
 
 class TestChangedSinceReasons:
