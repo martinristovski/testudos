@@ -746,7 +746,7 @@ def display_coverage_reports(report_paths: dict[str, Path]) -> None:
 
     console.print("\n[bold]Coverage Reports:[/bold]")
     for fmt, path in sorted(report_paths.items()):
-        console.print(Text(f"  {fmt}: {path}"))
+        console.print(Text(f"  {fmt}: {path}"), soft_wrap=True)
 
 
 def display_multi_package_results(

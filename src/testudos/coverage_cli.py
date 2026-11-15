@@ -420,7 +420,7 @@ def _show_report(result: CoverageResult) -> None:
     # --coverage-fail-under is checked against.
     if result.terminal_report:
         print_info("")
-        ui.console.print(Text(result.terminal_report.rstrip()))
+        ui.console.print(Text(result.terminal_report.rstrip()), soft_wrap=True)
 
     if result.summary:
         print_info("")
