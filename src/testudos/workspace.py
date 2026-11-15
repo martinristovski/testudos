@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -20,6 +20,7 @@ from packaging.utils import canonicalize_name
 from testudos.config import (
     ConfigValidationError,
     change_rules,
+    find_workspace_root,
     load_toml,
     read_toml,
     workspace_table,
@@ -745,6 +746,19 @@ def _dependencies(package: Path, pyproject: Mapping[str, object]) -> _Dependenci
         if isinstance(local, str):
             deps.paths.add((package / local).resolve())
 
+    # testudos' own: a local path in test-dependencies is installed into the
+    # package's environments like any other dependency. The package's key
+    # replaces the workspace root's, as it does in a run.
+    own = _dict(tool.get("testudos"))
+    if "test-dependencies" not in own:
+        workspace_root = find_workspace_root(package)
+        if workspace_root is not None:
+            inherited = read_toml(workspace_root / "pyproject.toml").get("tool")
+            own = _dict(_dict(inherited).get("testudos"))
+    for requirement in _list(own.get("test-dependencies")):
+        if isinstance(requirement, str):
+            _add_requirement(deps, requirement, package)
+
     poetry = _dict(tool.get("poetry"))
     has_poetry = _poetry_dependencies(deps, package, poetry)
 
@@ -776,7 +790,7 @@ class ChangeImpact:
     fallback: str | None = None
 
 
-def change_impact(paths: list[Path], ref: str) -> ChangeImpact:
+def change_impact(paths: list[Path], ref: str, requirements: Sequence[str] = ()) -> ChangeImpact:
     """Split packages into those a change since ``ref`` affects, and the rest.
 
     A changed file affects the deepest package containing it, and every
@@ -785,7 +799,10 @@ def change_impact(paths: list[Path], ref: str) -> ChangeImpact:
     -- can reach anything beneath it. A change outside every package (CI
     itself, shared configuration) affects all of them. Then every package
     that depends on an affected one, directly or through others, is affected
-    too: a change to a shared library tests its consumers.
+    too: a change to a shared library tests its consumers. Dependencies are
+    followed through every package in the repository, the ones this run does
+    not test included: with ``core <- mid <- app`` and ``mid`` left out, a
+    change to ``core`` still reaches ``app``.
 
     ``[tool.testudos.changed-since]`` in the repository root's pyproject.toml
     refines that: files matching an ``ignore`` glob affect nothing, and files
@@ -800,6 +817,7 @@ def change_impact(paths: list[Path], ref: str) -> ChangeImpact:
     Args:
         paths: The packages, as resolved directories
         ref: The git ref the change is measured from, e.g. ``origin/main``
+        requirements: Requirements the run adds to every package (``--with``)
 
     Returns:
         The affected packages, the unaffected ones, and the reasons
@@ -843,9 +861,14 @@ def change_impact(paths: list[Path], ref: str) -> ChangeImpact:
                     nested, f"{relative} changed in {label(owner) or '.'}, which contains it"
                 )
 
-    # Package name -> path, and what each package depends on, for the
-    # packages being tested; a dependency on anything else is not followed.
-    data = {p: read_toml(p / "pyproject.toml") for p in packages}
+    # Package name -> path, and what each package depends on, over every
+    # package in the repository: an edge through a package this run leaves
+    # out (--exclude, a --package subset) still joins the ones on either side.
+    # Which package a changed file belongs to is decided among the tested
+    # ones alone, above, so a change inside one left out tests everything.
+    known = dict.fromkeys(packages)
+    known.update(dict.fromkeys(_git_package_dirs(root) or []))
+    data = {p: read_toml(p / "pyproject.toml") for p in known}
     by_name: dict[str, Path] = {}
     names: dict[Path, str] = {}
     for path, pyproject in data.items():
@@ -853,18 +876,22 @@ def change_impact(paths: list[Path], ref: str) -> ChangeImpact:
             _dict(pyproject.get("tool")).get("poetry")
         ).get("name")
         if isinstance(name, str):
-            by_name[canonicalize_name(name)] = path
+            by_name.setdefault(canonicalize_name(name), path)
             names[path] = name
+    tested = set(packages)
     depends_on: dict[Path, set[Path]] = {}
     unknown: set[Path] = set()
     for path, pyproject in data.items():
         deps = _dependencies(path, pyproject)
         if deps is None:
             unknown.add(path)
-            depends_on[path] = set(packages) - {path}
+            depends_on[path] = set(known) - {path}
             continue
+        if path in tested:
+            for requirement in requirements:
+                _add_requirement(deps, requirement, path)
         depends_on[path] = {by_name[n] for n in deps.names if n in by_name} | (
-            deps.paths & set(packages)
+            deps.paths & known.keys()
         ) - {path}
 
     grew = True
