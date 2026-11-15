@@ -40,7 +40,6 @@
         "--frozen",
         "--group",
         "--include-prerelease",
-        "--jobs",
         "--junit-xml",
         "--locked",
         "--matrix",
@@ -57,7 +56,6 @@
         "--no-setup",
         "--no-sources",
         "--no-strict-versions",
-        "--no-timeout",
         "--offline",
         "--output",
         "--package",
@@ -80,7 +78,6 @@
         "-c",
         "-d",
         "-f",
-        "-j",
         "-k",
         "-n",
         "-o",
@@ -107,7 +104,6 @@
     "allow-failure",
     "changed-since",
     "coverage",
-    "coverage-combine",
     "coverage-fail-under",
     "coverage-report",
     "coverage-source",
@@ -118,7 +114,6 @@
     "junit-xml",
     "locked",
     "max-concurrency",
-    "max-jobs",
     "no-sources",
     "offline",
     "parallel",
@@ -181,5 +176,5 @@
     "EXIT_OK": 0,
     "EXIT_USAGE": 4
   },
-  "json_schema": 2
+  "json_schema": 3
 }

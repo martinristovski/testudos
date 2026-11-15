@@ -301,10 +301,10 @@ rather than one per layer.
 
 `from_options()` is the *only* place that merge happens, because only it can
 tell an option that was deliberately turned off from one that was never given.
-That is why `RunOptions` carries `no_timeout` alongside `timeout`: collapsed to
-`None` any earlier, `--no-timeout` would read as "unset" and the configured
-timeout would win. An absence and a refusal are different pieces of intent, and
-only the merge point may collapse them.
+That is why `RunOptions.timeout` keeps `0` apart from `None`: `--timeout 0`
+refuses a configured timeout, and collapsed to `None` any earlier it would read
+as "unset" and the configured one would win. An absence and a refusal are
+different pieces of intent, and only the merge point may collapse them.
 
 The boolean settings say the same thing with a tri-state instead of a second
 field: `parallel`, `coverage`, `locked` and the rest are `bool | None`,
@@ -757,7 +757,7 @@ run at once or in turn, and one limiter bounds the whole:
            ┌───────────────┼───────────────┐
            ▼               ▼               ▼
       TestRunner      TestRunner      TestRunner
-           │               │               │        --parallel / --jobs
+           │               │               │        --parallel
        ┌───┼───┐       ┌───┼───┐       ┌───┼───┐
        ▼   ▼   ▼       ▼   ▼   ▼       ▼   ▼   ▼
      3.11 3.12 3.13  3.11 3.12 3.13  3.11 3.12 3.13
@@ -767,18 +767,17 @@ run at once or in turn, and one limiter bounds the whole:
 
 | Flag | Scope |
 |---|---|
-| `--parallel` (`-P`), `--jobs` (`-j`) | Python versions within a package |
+| `--parallel` (`-P`) | Python versions within a package |
 | `--max-concurrency` (`-C`) | `uv` processes anywhere in the run |
 
 Packages and versions multiply, so twenty packages across four versions would
 ask for eighty simultaneous environment builds. `MultiPackageRunner.run_all_async()`
 creates one `asyncio.Semaphore` and hands it to every package's `TestRunner`,
 which passes it to whichever executor path it uses; both async paths take it,
-since sequential-within-a-package is still one process per package. `--jobs`
-stays as a semaphore nested inside it, so it can lower a package's share but
-never raise the total. The packages themselves have no level of their own:
-`--parallel-packages` and `--package-jobs` only lowered a share under this
-same ceiling, and `-C` already says "fewer at once".
+since sequential-within-a-package is still one process per package. Neither
+the packages nor a package's versions have a level of their own:
+`--parallel-packages`, `--package-jobs` and `--jobs` only lowered a share under
+this same ceiling, and `-C` already says "fewer at once".
 
 The default is one process per *usable* CPU, which is not what
 `os.cpu_count()` reports: that is the host's logical CPU count, blind to both
@@ -800,7 +799,7 @@ Each package keeps its own configuration, its own results and its own
 `.testudos/coverage/`, and a `coverage-source` that does not exist stops the
 run exactly as it would on its own (`check_coverage_source()` is shared, so the
 two paths cannot drift apart again). That includes the coverage settings: report formats,
-`coverage-fail-under` and `coverage-combine` are read from the package being
+and `coverage-fail-under` are read from the package being
 reported on (`MultiPackageRunner.get_package_config()`), with CLI options
 overriding, exactly as in single-package mode. Output is captured per package
 and only shown after the run, so nothing interleaves; coverage reporting, which
@@ -1162,6 +1161,7 @@ shipping.
 | 2026-11 | A project with coverage plugins is reported from its own environment | `[run] plugins` (covdefaults, django_coverage_plugin) is imported by combine and report, and the host's `--no-project` coverage has only coverage in it: every `--coverage` run of such a project failed with `ModuleNotFoundError` after the whole suite had passed. The host's commands run in a version's environment when the rcfile names plugins, and as before otherwise, so a project without plugins builds nothing extra. Installing the plugins beside the host's coverage would need their distribution names, which the config does not give (#372). |
 | 2026-11 | A run of the whole matrix clears other versions' files | Only the planned versions' coverage data and JUnit reports were removed before a run, so where `.testudos/` is kept between runs (Jenkins, GitLab, a developer's machine) a version dropped from the matrix left files that `testudos coverage combine` folded in -- a threshold passing on an old run's numbers -- and that a report viewer showed as run. `RunPlan.whole_matrix` (auto-detected or the project's own `python-versions`) clears them; a run of versions the caller picked (`--python`) does not, since a fan-out leg and runs made one version at a time are meant to be combined (#410). |
 | 2026-11 | CI timings are taken on the runner | The suite and dogfood changes of #382 were sized on a developer's machine held to two CPUs with `taskset`, which predicted 65 s for Checks and 100 s for dogfood; the runner gives 114 s and 232 s at the median, about what they were. Two cores of a fast machine are not a shared two-vCPU runner: there the suite is bound by CPU. A CI change is judged by `gh run view` on its own pull request, and the comments beside the commands quote those numbers (#412). |
+| 2026-11 | `--jobs`, `coverage-combine` and `--no-timeout` are removed | The surface, not dead code, is what grew: 44 `run` options, 35 variables and 32 keys, about 20 settings spelled three ways. `--jobs` only lowered a package's share under `--max-concurrency`, at the cost of a second semaphore and a warning for when it did nothing; `coverage-combine` off reported one version as the run's; `--no-timeout` was a second spelling of `timeout = 0`. Removed keys and variables are refused, naming what to use (#413). |
 | 2026-11 | Branch coverage and the default threshold are the project's | `--branch` was always passed and every report runs with `--fail-under=0`, so a project measuring lines got a lower, branch percentage, and one gating on `[report] fail_under` was not gated at all: a threshold calibrated in its own CI carried over in neither direction, against "What coverage measures follows the project's coverage config". The command leaves `branch` to the rcfile, and testudos applies the project's `fail_under` when given none of its own (#374). |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. Its version bump is superseded by "Releases are batched". |
 

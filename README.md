@@ -325,11 +325,11 @@ configuration decides. `--offline` / `--no-offline` win over both.
 
 ```bash
 testudos run --parallel                     # concurrent across versions (-P)
-testudos run --parallel --jobs 4            # cap concurrency (-j; needs --parallel)
+testudos run --parallel --max-concurrency 2 # at most two at once (-C)
 testudos run --no-parallel                  # override a configured parallel
 testudos run --no-fail-fast                 # keep going after a failure (-F)
 testudos run --timeout 300                  # seconds per version (-t; default 1800)
-testudos run --no-timeout                   # no timeout at all
+testudos run --timeout 0                    # no timeout at all
 testudos run --no-setup                     # skip the setup phase (below)
 testudos run --deadline 50m                 # the whole run's time limit
 testudos run --setup-timeout 1200           # seconds per version's setup (default 900)
@@ -395,7 +395,7 @@ exited, rather than waited for, and the run warns naming the version
 exit code.
 
 Every version runs under a timeout, 30 minutes unless you say otherwise
-(`timeout = 0` in config, or `--no-timeout`, turns it off), so a hung suite
+(`timeout = 0` in config, or `--timeout 0`, turns it off), so a hung suite
 stops well inside a CI job's limit rather than at it.
 
 Before its tests, each version has a **setup** phase: the same `uv run`, with a
@@ -454,8 +454,8 @@ reaches in. `--dry-run` names the inherited settings.
 only when you name it (`testudos run . --package ./other`), so the first
 example above tests exactly the two packages it lists.
 
-Packages run alongside each other, and `--parallel` / `--jobs` run each
-package's versions alongside each other too. Each package keeps its own
+Packages run alongside each other, and `--parallel` runs each package's
+versions alongside each other too. Each package keeps its own
 configuration, results and coverage data.
 
 Those multiply, so a run is bounded by one number that does not:
@@ -466,8 +466,7 @@ testudos run ./monorepo --discover --parallel --max-concurrency 4   # (-C)
 
 **At most `--max-concurrency` `uv` processes run at any moment, however many
 packages and versions there are.** It defaults to one per CPU; `-C 1` tests
-one version of one package at a time. `--jobs` remains a per-package cap
-within it: it can lower a package's share, never raise the total. Without it,
+one version of one package at a time. Without it,
 twenty packages across four Python versions would ask for eighty simultaneous
 environment builds, which on a laptop or a 2-core runner shows up as timeouts
 and OOM kills that look like flaky tests.
@@ -1141,12 +1140,10 @@ editable = true                               # false: test the built wheel
 # How to run it
 junit-xml = ".testudos/junit"                 # a JUnit XML report per version
 parallel = false
-max-jobs = 4
 max-concurrency = 8                           # uv processes at once (default: CPUs)
 
 # Coverage
 coverage = false
-coverage-combine = true
 coverage-report = ["term"]
 coverage-fail-under = 80
 coverage-source = ["src"]

@@ -31,7 +31,7 @@ def generated_by() -> dict[str, str | None]:
 
 # Bumped whenever a key is removed or an existing key's meaning changes.
 # Additive fields (a new key) do not require a bump.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def _versions_tested(results: dict[str, TestResult]) -> list[str]:
@@ -323,7 +323,6 @@ def build_dry_run_json(
         "test_args": [redact_credentials(arg) for arg in plan.test_args],
         "working_dir": str(plan.working_dir),
         "parallel": plan.parallel,
-        "max_jobs": plan.max_jobs,
         # Kept in place rather than appended, so the single-package payload's
         # key order is unchanged by the workspace case.
         **({"max_concurrency": plan.max_concurrency} if include_max_concurrency else {}),

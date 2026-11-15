@@ -958,7 +958,7 @@ class TestTheRunsDeadline:
             working_dir=tmp_path,
             timeout=60,
             parallel=True,
-            max_jobs=1,
+            max_concurrency=1,
             deadline_at=time.monotonic() + 1.0,
         )
 

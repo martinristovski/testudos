@@ -271,24 +271,22 @@ class TestMultiPackageRouting:
                     "--package",
                     str(packages[1]),
                     "--parallel",
-                    "--jobs",
-                    "2",
                     "--max-concurrency",
                     "4",
-                    "--no-timeout",
+                    "--timeout",
+                    "0",
                     "--quiet",
                 ],
             )
 
         request = mock_run.call_args.args[0]
         assert request.options.parallel is True
-        assert request.options.max_jobs == 2
         assert request.options.max_concurrency == 4
-        assert request.options.no_timeout is True
+        assert request.options.timeout == 0
         assert request.quiet is True
 
     def test_no_timeout_survives_the_trip_to_the_workspace(self, packages):
-        """Regression: --no-timeout was collapsed to timeout=None en route.
+        """`--timeout 0` must not arrive as "said nothing".
 
         A package configuring its own timeout then had that timeout applied,
         because nothing downstream could tell "disabled" from "unset".
@@ -298,10 +296,10 @@ class TestMultiPackageRouting:
             patch("testudos.cli.run_workspace") as mock_run,
         ):
             runner.invoke(
-                app, ["run", str(packages[0]), "--package", str(packages[1]), "--no-timeout"]
+                app, ["run", str(packages[0]), "--package", str(packages[1]), "--timeout", "0"]
             )
 
-        assert mock_run.call_args.args[0].options.no_timeout is True
+        assert mock_run.call_args.args[0].options.timeout == 0
 
 
 class TestWorkspaceDryRun:
@@ -310,15 +308,13 @@ class TestWorkspaceDryRun:
     def test_lists_packages_and_settings(self, packages):
         request = WorkspaceRequest(
             paths=packages,
-            options=RunOptions(parallel=True, max_jobs=2, max_concurrency=3, dry_run=True),
+            options=RunOptions(parallel=True, max_concurrency=3, dry_run=True),
         )
 
         run_workspace(request)  # does not raise
 
     def test_reports_the_timeout_the_cli_asked_for(self, packages, capsys):
-        request = WorkspaceRequest(
-            paths=packages, options=RunOptions(dry_run=True, no_timeout=True)
-        )
+        request = WorkspaceRequest(paths=packages, options=RunOptions(dry_run=True, timeout=0))
 
         run_workspace(request)
 
@@ -617,50 +613,6 @@ class TestUnplannablePackage:
         assert payload["packages"]["badpkg"]["success"] is False
         assert "requires-python" in payload["packages"]["badpkg"]["error"]
         assert payload["summary"]["errored_packages"] == 1
-
-
-class TestWorkspaceJobsWithoutParallel:
-    """The same warning, on the workspace path."""
-
-    def _dry_run(self, paths, capsys, **options):
-        request = WorkspaceRequest(paths=paths, options=RunOptions(dry_run=True, **options))
-        run_workspace(request)
-        captured = capsys.readouterr()
-        # Both streams: the plan goes to stdout, warnings to stderr.
-        return strip_ansi(captured.out + captured.err).replace("\n", " ")
-
-    def test_jobs_alone_warns(self, packages, capsys):
-        assert "--jobs has no effect" in self._dry_run(packages, capsys, max_jobs=4)
-
-    def test_jobs_with_parallel_does_not_warn(self, packages, capsys):
-        output = self._dry_run(packages, capsys, max_jobs=4, parallel=True)
-
-        assert "--jobs has no effect" not in output
-
-    def test_one_package_configuring_parallelism_is_enough(self, packages, capsys):
-        """It is meaningful for that package, so the flag is not useless."""
-        pyproject = packages[0] / "pyproject.toml"
-        pyproject.write_text(pyproject.read_text() + "parallel = true\n")
-
-        assert "--jobs has no effect" not in self._dry_run(packages, capsys, max_jobs=4)
-
-    def test_no_jobs_does_not_warn(self, packages, capsys):
-        assert "--jobs has no effect" not in self._dry_run(packages, capsys)
-
-    def test_no_parallel_outvotes_a_configured_parallel(self, packages, capsys):
-        """--no-parallel makes every package sequential, so --jobs does nothing.
-
-        Regression: the flag and the configuration were combined with `or`,
-        so a configured `parallel = true` silenced the warning for a run
-        that was sequential throughout.
-        """
-        for pkg in packages:
-            pyproject = pkg / "pyproject.toml"
-            pyproject.write_text(pyproject.read_text() + "parallel = true\n")
-
-        output = self._dry_run(packages, capsys, max_jobs=4, parallel=False)
-
-        assert "--jobs has no effect" in output
 
 
 class TestWorkspaceCoverageSourceWarning:
@@ -1170,7 +1122,7 @@ class TestWorkspaceAnnouncesWhatItResolved:
             self._package(tmp_path, "b"),
         ]
 
-        assert "Timeout: disabled" in self._run(paths, capsys, no_timeout=True)
+        assert "Timeout: disabled" in self._run(paths, capsys, timeout=0)
 
     def test_configured_parallel_versions_are_reported(self, tmp_path, capsys):
         """Regression: read from the flag, this said "sequential"."""
@@ -1531,11 +1483,11 @@ class TestBothBranchesGetTheSameOptions:
     def test_an_option_reaches_the_workspace_without_being_re_listed(self, packages):
         """The point of the change: one field, not six forwarding sites."""
         options = self._workspace_options(
-            packages, "--resolution", "highest", "--jobs", "3", "--dry-run"
+            packages, "--resolution", "highest", "--max-concurrency", "3", "--dry-run"
         )
 
         assert options.resolution == "highest"
-        assert options.max_jobs == 3
+        assert options.max_concurrency == 3
 
 
 class TestAWorkspaceDryRunPlansOnce:

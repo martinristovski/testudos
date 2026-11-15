@@ -603,7 +603,7 @@ class TestRunTestsParallelAsync:
                     versions=["3.11", "3.12", "3.13", "3.14"],
                     test_command="pytest",
                     test_args=[],
-                    max_jobs=2,
+                    max_concurrency=2,
                 )
             )
 
@@ -810,13 +810,12 @@ class TestConcurrencyCeiling:
         with patch("testudos.cpus._usable_cpus", return_value=6):
             assert resolve_max_concurrency(None, None) == 6
 
-    async def test_ceiling_bounds_versions_below_max_jobs(self):
-        """The limiter bites even when max_jobs would allow more."""
+    async def test_ceiling_bounds_a_plans_versions(self):
+        """The limiter bites however many versions the plan has."""
         plan = RunPlan(
             versions=["3.11", "3.12", "3.13", "3.14"],
             test_command="pytest",
             test_args=[],
-            max_jobs=4,
             max_concurrency=2,
         )
 
@@ -845,7 +844,6 @@ class TestConcurrencyCeiling:
                 versions=["3.11", "3.12", "3.13"],
                 test_command="pytest",
                 test_args=[],
-                max_jobs=3,
                 max_concurrency=99,
             )
             for _ in range(3)
@@ -925,7 +923,7 @@ class TestSingleCommandBuilder:
             test_args=["-v", "--tb=short"],
             working_dir=tmp_path,
             parallel=True,
-            max_jobs=2,
+            max_concurrency=2,
             groups=["test"],
         )
 
@@ -949,7 +947,6 @@ class TestSingleCommandBuilder:
             test_args=["-k", "slow tests"],
             working_dir=tmp_path,
             parallel=False,
-            max_jobs=None,
         )
         # A bare join would print `-k slow tests`, which is two arguments.
         assert "'slow tests'" in plan.commands[0]
@@ -964,7 +961,6 @@ class TestSingleCommandBuilder:
                 test_args=[],
                 working_dir=tmp_path,
                 parallel=False,
-                max_jobs=None,
             )
 
 
@@ -2256,8 +2252,7 @@ class TestDefaultTimeout:
             RunPlan.from_options(["3.12"], tmp_path, config, RunOptions(timeout=20)).timeout == 20
         )
         assert (
-            RunPlan.from_options(["3.12"], tmp_path, config, RunOptions(no_timeout=True)).timeout
-            is None
+            RunPlan.from_options(["3.12"], tmp_path, config, RunOptions(timeout=0)).timeout is None
         )
 
 
@@ -2787,8 +2782,7 @@ class TestXdistIsSizedToTheConcurrency:
                     versions=versions,
                     working_dir=tmp_path,
                     parallel=True,
-                    max_jobs=2,
-                    max_concurrency=8,
+                    max_concurrency=2,
                 )
             )
             == 2
@@ -3075,7 +3069,7 @@ class TestDeadlines:
             versions=["3.11", "3.12"],
             working_dir=tmp_path,
             parallel=True,
-            max_jobs=1,
+            max_concurrency=1,
             deadline_at=time.monotonic() + 3600,
             allow_failure=["3.12"],
         )

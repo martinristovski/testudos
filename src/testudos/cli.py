@@ -444,17 +444,6 @@ def run(
             show_default=False,
         ),
     ] = None,
-    jobs: Annotated[
-        int | None,
-        typer.Option(
-            "--jobs",
-            "-j",
-            envvar="TESTUDOS_JOBS",
-            help="Maximum number of parallel jobs; requires --parallel "
-            "(default: number of versions)",
-            min=1,
-        ),
-    ] = None,
     max_concurrency: Annotated[
         int | None,
         typer.Option(
@@ -645,8 +634,8 @@ def run(
             "--timeout",
             "-t",
             envvar="TESTUDOS_TIMEOUT",
-            help="Timeout in seconds per Python version test run",
-            min=0.1,
+            help="Timeout in seconds per Python version test run (default: 1800); 0 for none",
+            min=0,
         ),
     ] = None,
     setup: Annotated[
@@ -669,14 +658,6 @@ def run(
             min=0.1,
         ),
     ] = None,
-    no_timeout: Annotated[
-        bool,
-        typer.Option(
-            "--no-timeout",
-            envvar="TESTUDOS_NO_TIMEOUT",
-            help="Disable timeout (overrides config file setting)",
-        ),
-    ] = False,
     changed_since: Annotated[
         str | None,
         typer.Option(
@@ -834,13 +815,11 @@ def run(
     # field, and nothing else.
     options = RunOptions(
         parallel=parallel,
-        max_jobs=jobs,
         max_concurrency=max_concurrency,
         fail_fast=fail_fast,
         verbose=verbose,
         dry_run=dry_run,
         timeout=timeout,
-        no_timeout=no_timeout,
         coverage=coverage,
         coverage_source=coverage_source,
         test_dependencies=test_dependency,

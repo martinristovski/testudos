@@ -261,7 +261,6 @@ def report_coverage_of(
     formats: list[str] | None = None,
     *,
     fail_under: float | None = None,
-    combine: bool = True,
     limit: int = 8,
     deadline_at: float | None = None,
     heading: Callable[[str], None] = lambda _name: None,
@@ -279,7 +278,6 @@ def report_coverage_of(
         enabled=True,
         report_formats=formats or ["term"],
         fail_under=fail_under,
-        combine=combine,
         source=None,
     )
     reported = {} if reported is None else reported

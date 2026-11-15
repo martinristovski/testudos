@@ -483,7 +483,7 @@ class TestCoverageMeasuresSubprocesses:
 
         report = asyncio.run(
             handle_coverage_reporting_async(
-                project, [version], ["json"], None, True, quiet=True, output=Output()
+                project, [version], ["json"], None, quiet=True, output=Output()
             )
         )
 
@@ -538,7 +538,7 @@ class TestAProjectWithACoveragePlugin:
         def report(**kwargs):
             return asyncio.run(
                 handle_coverage_reporting_async(
-                    project, [version], ["json"], None, True, quiet=True, output=Output(), **kwargs
+                    project, [version], ["json"], None, quiet=True, output=Output(), **kwargs
                 )
             )
 
@@ -603,7 +603,7 @@ class TestWhatTheProjectChoosesIsMeasured:
 
         report = asyncio.run(
             handle_coverage_reporting_async(
-                project, [version], ["json"], None, True, quiet=True, output=Output()
+                project, [version], ["json"], None, quiet=True, output=Output()
             )
         )
 

@@ -175,7 +175,7 @@ testudos coverage report      # Generate coverage reports
 testudos coverage clean       # Clean coverage files
 ```
 
-Common flags: `--parallel`, `--jobs`, `--max-concurrency`, `--timeout`,
+Common flags: `--parallel`, `--max-concurrency`, `--timeout`,
 `--coverage`, `--dry-run`, `--verbose`, `--offline`, `--include-prerelease`,
 `--with`, `--format json`, `--package`, `--discover`, `--resolution`, `--no-sources`, `--no-editable`.
 
@@ -206,7 +206,7 @@ resolution = "locked"                        # or highest / lowest-direct
 no-sources = false                           # ignore [tool.uv.sources]
 editable = true                              # false: test the built wheel
 parallel = true
-max-jobs = 4
+max-concurrency = 4
 coverage = true
 timeout = 300                                # default 1800; 0 disables it
 setup = true                                 # install each environment before its tests

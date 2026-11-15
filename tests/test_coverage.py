@@ -263,7 +263,7 @@ class TestParallelModeFragments:
         assert coverage_data_files(tmp_path, "3.11")
 
         result = await handle_coverage_reporting_async(
-            tmp_path, ["3.11"], ["term"], None, combine=False, output=Output()
+            tmp_path, ["3.11"], ["term"], None, output=Output()
         )
 
         assert result.success is True
@@ -771,7 +771,7 @@ class TestUvFailingIsAFailure:
         get_coverage_data_path(tmp_path, "3.12").write_text("")
 
         result = await handle_coverage_reporting_async(
-            tmp_path, ["3.12"], ["xml"], None, combine=True, quiet=True, output=Output()
+            tmp_path, ["3.12"], ["xml"], None, quiet=True, output=Output()
         )
 
         assert result.success is False
@@ -895,7 +895,6 @@ class TestCoverageConfig:
         config = TestudosConfig()
 
         assert config.coverage is False
-        assert config.coverage_combine is True
         assert config.coverage_report == ["term"]
         assert config.coverage_fail_under is None
 
@@ -905,7 +904,6 @@ class TestCoverageConfig:
 
         config_content = """
 coverage = true
-coverage-combine = true
 coverage-report = ["html", "xml"]
 coverage-fail-under = 80
 """
@@ -913,7 +911,6 @@ coverage-fail-under = 80
         config = TestudosConfig.from_pyproject(pyproject)
 
         assert config.coverage is True
-        assert config.coverage_combine is True
         assert config.coverage_report == ["html", "xml"]
         assert config.coverage_fail_under == 80
 
@@ -1224,7 +1221,6 @@ class TestReportsRunOnTheNewestMeasuredPython:
             ["3.11", "3.13", "3.14"],
             ["term", "xml"],
             None,
-            combine=True,
             quiet=True,
             output=Output(),
         )
@@ -1671,7 +1667,7 @@ class TestTheProjectsOwnThreshold:
         if rcfile is not None:
             run_config_path(tmp_path).write_text(rcfile)
         return await handle_coverage_reporting_async(
-            tmp_path, ["3.13"], ["term"], fail_under, combine=True, quiet=True, output=Output()
+            tmp_path, ["3.13"], ["term"], fail_under, quiet=True, output=Output()
         )
 
     @pytest.mark.parametrize(

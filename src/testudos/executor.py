@@ -117,9 +117,7 @@ def plan_slots(plan: RunPlan) -> int:
     """How many of a plan's versions run at once when it runs on its own."""
     if not plan.parallel or not plan.versions:
         return 1
-    return max(
-        1, min(plan.max_concurrency, plan.max_jobs or len(plan.versions), len(plan.versions))
-    )
+    return max(1, min(plan.max_concurrency, len(plan.versions)))
 
 
 class TestStatus(Enum):
@@ -963,12 +961,9 @@ async def run_tests_parallel_async(
     Uses asyncio for concurrent subprocess execution with lower overhead
     than threading. Progress can be tracked via the callback.
 
-    Two semaphores are held, in this order for every version everywhere:
-    ``max_jobs``, which caps versions within this package, and the run's
-    ``limiter``, which caps uv processes across the whole run. The per-level
-    cap alone does not bound a workspace: package-level and version-level
-    concurrency multiply, so twenty packages of four versions would be eighty
-    environment builds at once.
+    Every version waits on the run's ``limiter``, which caps uv processes
+    across the whole run: packages and versions multiply, so twenty packages
+    of four versions would otherwise be eighty environment builds at once.
 
     Fail-fast does not apply here: every version is already in flight by the
     time the first failure is known.
@@ -996,13 +991,11 @@ async def run_tests_parallel_async(
     for version in plan.versions:
         _notify(on_status_change, version, TestStatus.PENDING)
 
-    # Semaphore to limit concurrency within this package
-    semaphore = asyncio.Semaphore(plan.max_jobs or len(plan.versions))
     limiter = limiter or make_limiter(plan.max_concurrency)
     slots = getattr(limiter, "slots", None) or plan_slots(plan)
 
     async def run_with_semaphore(version: str) -> tuple[str, TestResult]:
-        async with semaphore, limiter:
+        async with limiter:
             # Checked once a slot is free, before the version is announced:
             # the deadline can pass while the version waits for one.
             if _past_deadline(plan):

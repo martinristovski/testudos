@@ -122,7 +122,6 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
         "directory for a JUnit XML report per Python version (relative to the package)",
     ),
     "parallel": (bool, False, "whether to run tests in parallel"),
-    "max-jobs": ((int, type(None)), False, "maximum number of parallel jobs"),
     "max-concurrency": (
         (int, type(None)),
         False,
@@ -130,7 +129,6 @@ CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
     ),
     # Coverage options
     "coverage": (bool, False, "whether to collect coverage data"),
-    "coverage-combine": (bool, False, "whether to combine coverage from all versions"),
     "coverage-report": (list, False, "list of report formats to generate (e.g., ['html', 'xml'])"),
     "coverage-fail-under": (
         (int, float, type(None)),
@@ -187,6 +185,19 @@ _WHERE_UV_READS = (
 )
 
 
+# Settings that went with nothing of uv's to point at: what each key, and
+# each variable, is said with now. Refused like the ones above, since a
+# setting that silently stopped applying is a run that changed unannounced.
+REMOVED_KEYS: dict[str, str] = {
+    "max-jobs": "max-concurrency is the one ceiling on what runs at once",
+    "coverage-combine": "coverage from several versions is always combined; drop the key",
+}
+REMOVED_VARIABLES: dict[str, str] = {
+    "TESTUDOS_JOBS": "TESTUDOS_MAX_CONCURRENCY is the one ceiling on what runs at once",
+    "TESTUDOS_NO_TIMEOUT": "TESTUDOS_TIMEOUT=0 is how to run without a timeout",
+}
+
+
 def _removed(name: str, key: str) -> str:
     return (
         f"{name} was removed: uv reads its own configuration for every command "
@@ -205,7 +216,14 @@ def removed_variables(environ: Mapping[str, str]) -> list[str]:
     Empty counts as unset, as it does for every option's variable.
     """
     names = {f"TESTUDOS_{key.upper().replace('-', '_')}": key for key in _REMOVED_WITH_VARIABLE}
-    return [_removed(name, key) for name, key in names.items() if environ.get(name, "").strip()]
+    return [
+        *(_removed(name, key) for name, key in names.items() if environ.get(name, "").strip()),
+        *(
+            f"{name} was removed: {instead}"
+            for name, instead in REMOVED_VARIABLES.items()
+            if environ.get(name, "").strip()
+        ),
+    ]
 
 
 def _type_names(expected_type: type | tuple[type, ...]) -> str:
@@ -264,6 +282,12 @@ def validate_config(config: dict[str, Any]) -> None:
     removed = [_removed(f"Configuration '{k}'", k) for k in REMOVED_UV_SETTINGS if k in config]
     if removed:
         raise ConfigValidationError(f"{'; '.join(removed)}. {_WHERE_UV_READS}")
+
+    gone = [
+        f"Configuration '{k}' was removed: {REMOVED_KEYS[k]}" for k in REMOVED_KEYS if k in config
+    ]
+    if gone:
+        raise ConfigValidationError("; ".join(gone))
 
     unknown = [_unknown(key) for key in config if key not in VALID_KEYS]
     if unknown:
@@ -343,12 +367,6 @@ def validate_config(config: dict[str, Any]) -> None:
                         f"Invalid name in '{key}': '{name}'. Expected a group or extra "
                         "name like 'test'"
                     )
-
-        if key == "max-jobs" and value is not None:
-            if value < 1:
-                raise ConfigValidationError(
-                    f"Configuration 'max-jobs' must be at least 1, got {value}"
-                )
 
         if key == "max-concurrency" and value is not None:
             if value < 1:
@@ -636,12 +654,10 @@ class TestudosConfig:
     no-sources = false                           # ignore [tool.uv.sources] (uv --no-sources)
     editable = true                              # false: test the built wheel (uv --no-editable)
     parallel = false                             # Run tests in parallel (default: false)
-    max-jobs = 4                                 # Max parallel jobs (default: number of versions)
     max-concurrency = 8                          # Ceiling on uv processes at once (default: CPUs)
     timeout = 300                                # Timeout per version in seconds (default: 1800;
                                                  # 0 disables it)
     coverage = false                             # Enable coverage collection (default: false)
-    coverage-combine = true                      # Combine coverage from all versions
     coverage-report = ["term"]                   # Report formats to generate
     coverage-fail-under = 0                      # Minimum coverage percentage (0 = disabled)
     coverage-source = ["src"]                     # Source directories for coverage measurement
@@ -676,12 +692,10 @@ class TestudosConfig:
     setup_timeout: float | None = None
     junit_xml: str | None = None
     parallel: bool = False
-    max_jobs: int | None = None
     max_concurrency: int | None = None
     timeout: float | None = None
     # Coverage options
     coverage: bool = False
-    coverage_combine: bool = True
     coverage_report: list[str] = field(default_factory=lambda: ["term"])
     coverage_fail_under: float | None = None
     coverage_source: list[str] = field(default_factory=list)
@@ -772,12 +786,10 @@ class TestudosConfig:
             setup_timeout=tool_config.get("setup-timeout"),
             junit_xml=tool_config.get("junit-xml"),
             parallel=tool_config.get("parallel", False),
-            max_jobs=tool_config.get("max-jobs"),
             max_concurrency=tool_config.get("max-concurrency"),
             timeout=tool_config.get("timeout"),
             # Coverage options
             coverage=tool_config.get("coverage", False),
-            coverage_combine=tool_config.get("coverage-combine", True),
             coverage_report=tool_config.get("coverage-report", ["term"]),
             coverage_fail_under=tool_config.get("coverage-fail-under"),
             coverage_source=tool_config.get("coverage-source", []),

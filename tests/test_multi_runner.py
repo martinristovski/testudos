@@ -230,7 +230,7 @@ class TestOnePackageDoesNotAbortTheWorkspace:
         broken.mkdir()
         (broken / "pyproject.toml").write_text(
             '[project]\nname = "brokenpkg"\nversion = "0.1.0"\n'
-            '\n[tool.testudos]\nmax-jobs = "many"\n'
+            '\n[tool.testudos]\nmax-concurrency = "many"\n'
         )
         return WorkspaceConfig.from_paths([good, bad, broken])
 
@@ -270,7 +270,7 @@ class TestOnePackageDoesNotAbortTheWorkspace:
 
         broken = result.package_results["brokenpkg"]
         assert broken.errored is True
-        assert "max-jobs" in broken.error
+        assert "max-concurrency" in broken.error
 
     @pytest.mark.asyncio
     async def test_workspace_summary_counts_unplanned_packages(
@@ -319,7 +319,7 @@ class TestOnePackageDoesNotAbortTheWorkspace:
 
         assert runner.get_package_error("goodpkg") is None
         assert "requires-python" in runner.get_package_error("badpkg")
-        assert "max-jobs" in runner.get_package_error("brokenpkg")
+        assert "max-concurrency" in runner.get_package_error("brokenpkg")
 
     def test_unplannable_package_has_no_versions(self, mixed_workspace: WorkspaceConfig) -> None:
         """Callers that only want versions get an empty list, not an exception."""

@@ -177,7 +177,7 @@ def _timeout_label(multi_runner: MultiPackageRunner, options: RunOptions) -> str
     Returns:
         The label, or None when there is no timeout to report
     """
-    if options.no_timeout:
+    if options.timeout == 0:
         return "disabled"
     if options.timeout:
         return f"{format_seconds(options.timeout)}s per version"
@@ -444,17 +444,6 @@ def _plan_run(request: WorkspaceRequest) -> _Run:
         single_run = (only, runner, plan)
         version_modes = {plan.parallel}
 
-    # --jobs caps concurrency within the parallel executor and does nothing on
-    # a sequential run. Any package whose own [tool.testudos] turns
-    # parallelism on makes it meaningful, so the warning asks every package.
-    if options.max_jobs is not None and not stdout_json and True not in version_modes:
-        print_warning(
-            "--jobs has no effect without --parallel; the run is sequential"
-            if single
-            else "--jobs has no effect without --parallel; every package runs its "
-            "versions sequentially"
-        )
-
     # Built once: the workspace dry run renders these same plans.
     workspace_plans = None if single_run is not None else _package_plans(multi_runner, options)
 
@@ -541,9 +530,7 @@ def _announce(run: _Run) -> None:
         _, runner, plan = run.single_run
         _announce_single(plan, run.any_coverage, request.verbose, runner.config)
     else:
-        _announce_workspace(
-            run.multi_runner, run.options, request, run.version_modes, run.any_coverage
-        )
+        _announce_workspace(run.multi_runner, run.options, run.version_modes, run.any_coverage)
 
 
 @dataclass
@@ -1017,8 +1004,6 @@ def _announce_single(plan: RunPlan, coverage: bool, verbose: bool, config: Testu
         )
         print_info(f"[dim]Test command:[/dim] {command_line}")
         print_info(f"[dim]Working directory:[/dim] {escape(str(plan.working_dir))}")
-        if plan.parallel and plan.max_jobs:
-            print_info(f"[dim]Max parallel jobs:[/dim] {plan.max_jobs}")
         if plan.parallel:
             print_info(f"[dim]Max concurrent uv processes:[/dim] {plan.max_concurrency}")
     print_info("")
@@ -1027,7 +1012,6 @@ def _announce_single(plan: RunPlan, coverage: bool, verbose: bool, config: Testu
 def _announce_workspace(
     multi_runner: MultiPackageRunner,
     options: RunOptions,
-    request: WorkspaceRequest,
     version_modes: set[bool],
     coverage: bool,
 ) -> None:
@@ -1041,9 +1025,6 @@ def _announce_workspace(
     if timeout_label:
         print_info(f"[bold]Timeout:[/bold] {timeout_label}")
     print_info(f"[bold]Max concurrent uv processes:[/bold] {multi_runner.max_concurrency(options)}")
-    if request.verbose:
-        if options.max_jobs and True in version_modes:
-            print_info(f"[dim]Max parallel versions per package:[/dim] {options.max_jobs}")
     print_info("")
 
 
@@ -1193,8 +1174,6 @@ def _display_multi_package_dry_run(
     packages = multi_runner.packages
     ui.console.print(f"[bold]Packages to test:[/bold] {len(packages)}")
     ui.console.print(f"[bold]Version parallelism:[/bold] {_version_mode_label(version_modes)}")
-    if options.max_jobs:
-        ui.console.print(f"[bold]Max parallel versions:[/bold] {options.max_jobs}")
     ui.console.print(
         f"[bold]Max concurrent uv processes:[/bold] {multi_runner.max_concurrency(options)}"
     )
@@ -1349,8 +1328,6 @@ def _display_dry_run(plan: RunPlan) -> None:
             f"{', without [tool.uv.sources]' if plan.no_sources else ''}), outside uv.lock",
         )
     table.add_row("Execution mode", "parallel" if plan.parallel else "sequential")
-    if plan.parallel and plan.max_jobs:
-        table.add_row("Max parallel jobs", str(plan.max_jobs))
     if plan.parallel:
         table.add_row("Max concurrent uv processes", str(plan.max_concurrency))
     table.add_row(
