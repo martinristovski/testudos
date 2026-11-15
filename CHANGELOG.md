@@ -38,6 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the percentage was wrong (#377).
 
 ### Fixed
+- `require-pinned` accepts a test runner pinned in `test-dependencies`.
+  `test-dependencies = ["pytest==8.4.2"]` was refused -- "pytest would be
+  resolved outside the lockfile" -- and warned about on every run, because
+  the test command adds a bare `pytest` beside it; the pin decides the
+  version, so nothing is unpinned (#379).
 - `--discover` reads a workspace's `exclude` as uv does, as globs from the
   root. It was read as a gitignore pattern, where a bare name matches at any
   depth, so `exclude = ["seeds"]` dropped `packages/seeds`, which uv keeps a

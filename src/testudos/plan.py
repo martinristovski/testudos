@@ -889,7 +889,9 @@ class RunPlan:
         release reaches every pipeline at once. The test command itself is
         included when it is installed this way. A package ``uv.lock`` pins is
         left out: the environment already has it at its locked version, so
-        uv adds nothing for it.
+        uv adds nothing for it. So is one another requirement here pins:
+        ``pytest==8.4.2`` in ``test-dependencies`` decides the bare ``pytest``
+        the test command adds.
         """
         requirements = list(self.test_dependencies)
         program = validate_test_command(self.test_command)[0]
@@ -898,10 +900,11 @@ class RunPlan:
         # The lock pins only what a locked resolution installs from it.
         fresh = self.resolution != "locked" or self.no_sources
         locked = frozenset() if fresh else locked_names(self.working_dir)
+        pinned = {_requirement_name(r) for r in requirements if not _is_unpinned(r)}
         return [
             redact_credentials(r)
             for r in requirements
-            if _is_unpinned(r) and _requirement_name(r) not in locked
+            if _is_unpinned(r) and _requirement_name(r) not in locked | pinned
         ]
 
     @property
