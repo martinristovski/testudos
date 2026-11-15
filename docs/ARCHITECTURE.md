@@ -519,6 +519,16 @@ coverage's reader knows whether the project chooses, and it runs when the
 rcfile is written, so the dry run shows the `--rcfile` the command names rather
 than a value that could differ from what is measured.
 
+`--no-editable` has two more parts, both about testing the wheel and not
+something else. uv keeps the wheel it built for a local project until its
+`pyproject.toml` or `setup.py` changes, so every command that may build passes
+`--refresh-package` for `RunPlan.local_packages` -- the project and its uv
+workspace's members (`UvWorkspaces.describe()`) -- and the `--offline` commands
+after a setup reuse that build. And `executor._child_environment()` sets
+`PYTHONSAFEPATH`, since `coverage run -m pytest` and `python -m pytest` put the
+working directory first on `sys.path`, where a package at the project root is
+its source tree.
+
 With `--no-editable` (`RunPlan.editable` off) the project is installed as a
 built wheel into the temporary environment, and the code under test runs from
 its site-packages, which is gone before any report is made. A directory or an
@@ -1108,6 +1118,7 @@ shipping.
 | 2026-11 | `--changed-since` follows dependencies through packages the run leaves out | The graph was built from the packages being tested, so with `core <- mid <- app` and `mid` excluded, a change to `core` left `app` untested and reported as not affected: a green run on a breaking change. Edges come from every package git lists; file ownership stays with the tested ones, which keeps a change inside an excluded package testing everything (#368). |
 | 2026-11 | An unknown `[tool.testudos]` key is an error | A warning let a mistyped gate (`strict_versions`, `coverage-fail_under`) pass as a gate left off, and a workspace root that is not a package -- where shared settings go -- was never loaded as itself, so its typos were not even warned about. `validate_config()` raises, naming the nearest key, as it does for `REMOVED_UV_SETTINGS`; `TestudosConfig.warnings` and `cli_common.warn_about_config()` had nothing else to carry and are gone (#369). |
 | 2026-11 | Auto-detection stays inside the uv workspace's requires-python | The matrix came from the member's own `requires-python` while uv enforces every member's, so a library at `>=3.12` beside a service at `>=3.13` failed its 3.12 setup on every run, with uv's hint to upgrade uv. The joined specifier, already used for `--python=`, also filters the cycles; what it drops is reported through `untested-floor`, since it is the same disagreement between what a package declares and what is tested (#375). |
+| 2026-11 | `--no-editable` rebuilds the wheel and keeps the working directory off `sys.path` | uv's build cache for a local project is keyed on `pyproject.toml` and `setup.py`, not the sources, so a source-only change was tested as the previous wheel; and under `--coverage` the `-m` form imported a root-level package from the source tree, which is the mistake the option exists to catch. `--refresh-package` on the commands that may build, and `PYTHONSAFEPATH` for the suite (#370). |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. Its version bump is superseded by "Releases are batched". |
 
 ---

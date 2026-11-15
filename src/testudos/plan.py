@@ -215,13 +215,24 @@ def _glob_dirs(root: Path, patterns: object) -> set[Path]:
     return found
 
 
-def _joined_requires_python(directories: list[Path]) -> str | None:
-    """The projects' ``requires-python``, joined with commas, which intersects them.
+def _described(directories: list[Path]) -> tuple[str | None, list[str]]:
+    """What some projects' pyproject.toml files say of them, each read once.
 
-    A missing or malformed one is left out.
+    Their ``requires-python``, joined with commas, which intersects them (a
+    missing or malformed one is left out), and their ``[project]`` names.
     """
-    found = (_requires_python(read_toml(d / "pyproject.toml")) for d in directories)
-    return ",".join(dict.fromkeys(spec for spec in found if spec)) or None
+    specifiers: dict[str, None] = {}
+    names = set()
+    for directory in directories:
+        pyproject = read_toml(directory / "pyproject.toml")
+        specifier = _requires_python(pyproject)
+        if specifier:
+            specifiers[specifier] = None
+        project = pyproject.get("project")
+        name = project.get("name") if isinstance(project, dict) else None
+        if isinstance(name, str) and name:
+            names.add(name)
+    return ",".join(specifiers) or None, sorted(names)
 
 
 class UvWorkspaces:
@@ -236,11 +247,15 @@ class UvWorkspaces:
 
     def __init__(self) -> None:
         # Each uv workspace's root, with its members' directories (the root's
-        # included) and the requires-python they join to.
-        self._found: dict[Path, tuple[frozenset[Path], str | None]] = {}
+        # included), the requires-python they join to and their names.
+        self._found: dict[Path, tuple[frozenset[Path], str | None, list[str]]] = {}
 
-    def requires_python(self, working_dir: Path) -> str | None:
-        """See :func:`project_requires_python`.
+    def describe(self, working_dir: Path) -> tuple[str | None, list[str]]:
+        """The requires-python uv holds a project to, and the packages it builds from source.
+
+        The project's own and, in a uv workspace, every member's: the
+        specifiers joined (see :func:`project_requires_python`), and the
+        ``[project]`` names.
 
         The project's uv workspace is the nearest directory at or above it
         whose pyproject.toml has ``[tool.uv.workspace]``, when the project is
@@ -258,15 +273,16 @@ class UvWorkspaces:
                     if (d / "pyproject.toml").is_file()
                 }
                 members = (members - _glob_dirs(root, workspace.get("exclude"))) | {root}
-                self._found[root] = (
-                    frozenset(members),
-                    _joined_requires_python(sorted(members)),
-                )
-            members_of_root, joined = self._found[root]
+                self._found[root] = (frozenset(members), *_described(sorted(members)))
+            members_of_root, joined, names = self._found[root]
             if working_dir in members_of_root:
-                return joined
+                return joined, names
             break
-        return _joined_requires_python([working_dir])
+        return _described([working_dir])
+
+    def requires_python(self, working_dir: Path) -> str | None:
+        """See :func:`project_requires_python`."""
+        return self.describe(working_dir)[0]
 
 
 def project_requires_python(
@@ -781,6 +797,10 @@ class RunPlan:
         editable: Whether the project is installed editable (imported from
             the source tree) or as a built wheel, so packaging mistakes --
             a module the wheel leaves out, missing data files -- fail the run
+        local_packages: The project's name and its uv workspace members',
+            which uv builds from source: rebuilt when ``editable`` is off,
+            since uv keeps a local project's wheel until its pyproject.toml
+            changes
         requires_python: The project's ``requires-python``, which narrows
             what ``--python`` asks uv for (see :func:`python_request`)
         command_args: The argv list that will be executed, per version
@@ -814,6 +834,7 @@ class RunPlan:
     resolution: str = "locked"
     no_sources: bool = False
     editable: bool = True
+    local_packages: list[str] = field(default_factory=list)
     requires_python: str | None = None
     command_args: list[list[str]] = field(init=False, default_factory=list)
     commands: list[str] = field(init=False, default_factory=list)
@@ -985,6 +1006,9 @@ class RunPlan:
                     f"{' or '.join(asked)}"
                 )
             locked = frozen = False
+        # What uv holds the interpreter to, and the packages it builds from
+        # source: the project's and, in a uv workspace, every member's.
+        requires_python, local_packages = (uv_workspaces or UvWorkspaces()).describe(working_dir)
         plan = cls(
             versions=list(versions),
             test_command=config.test_command,
@@ -1019,7 +1043,8 @@ class RunPlan:
                 prerelease_cycles,
             ),
             deadline_at=options.deadline_at,
-            requires_python=project_requires_python(working_dir, uv_workspaces=uv_workspaces),
+            requires_python=requires_python,
+            local_packages=local_packages,
         )
         if resolve_flag(options.require_pinned, config.require_pinned):
             unpinned = plan.unpinned_dependencies
@@ -1171,6 +1196,13 @@ def _environment_command(
         cmd.append("--no-sources")
     if not plan.editable:
         cmd.append("--no-editable")
+        # uv keeps the wheel it built for a local project until pyproject.toml
+        # or setup.py changes, so a change to the sources alone would be
+        # tested as the previous build. Rebuilt wherever uv may build --
+        # setup, or the tests when there is none -- and reused offline.
+        if not offline:
+            for name in plan.local_packages:
+                cmd.extend(["--refresh-package", name])
     for group in plan.groups:
         cmd.extend(["--group", validate_dependency_name(group, "group")])
     for extra in plan.extras:

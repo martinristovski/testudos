@@ -19,6 +19,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returns nothing; an unknown key raises `ConfigValidationError`.
 
 ### Fixed
+- `--no-editable` tests the sources as they are. uv keeps the wheel it built
+  for a local project until `pyproject.toml` or `setup.py` changes, so after
+  a change to source files alone the suite ran against the previous build --
+  on a developer's machine, and on a CI runner that keeps its workspace
+  between jobs. The project, and its uv workspace's members, are rebuilt in
+  each version's setup (`--refresh-package`) (#370).
+- `--no-editable --coverage` tests the wheel for a package at the project
+  root too. `coverage run -m pytest` puts the working directory first on
+  `sys.path`, so a flat-layout package was imported from the source tree and
+  a module the wheel left out still passed. The suite now runs with
+  `PYTHONSAFEPATH=1` under `--no-editable`, on Python 3.11 and later, which
+  read it; set it yourself to choose otherwise. A suite that imports helpers
+  from the project root by relying on the working directory needs them on
+  `pythonpath` (pytest's setting) under `--no-editable` (#370).
 - In a uv workspace whose members have different `requires-python` floors, a
   member is no longer planned on the cycles another member rules out. uv
   holds every member's interpreter to all of them, so with `core` at `>=3.12`
