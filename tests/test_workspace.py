@@ -323,9 +323,36 @@ class TestWorkspaceConfig:
         pkg2.mkdir()
         (pkg1 / "pyproject.toml").write_text('[project]\nname = "pkg1"\n')
         (pkg2 / "pyproject.toml").write_text('[build-system]\nrequires = ["setuptools"]\n')
+        (pkg2 / "setup.py").write_text("from setuptools import setup\nsetup(name='pkg2')\n")
 
         config = WorkspaceConfig.auto_discover(tmp_path)
         assert len(config.packages) == 2
+
+    def test_a_workspace_root_with_only_a_build_system_is_not_a_package(self, tmp_path: Path):
+        """It declares no project; pytest there would collect every member's tests (#411)."""
+        (tmp_path / "pyproject.toml").write_text(
+            '[build-system]\nrequires = ["hatchling"]\n[tool.uv.workspace]\nmembers = ["libs/*"]\n'
+        )
+        _package(tmp_path / "libs" / "a", "a")
+
+        names = [p.display_name for p in WorkspaceConfig.auto_discover(tmp_path).packages]
+
+        assert names == ["a"]
+
+    def test_the_root_can_be_excluded(self, tmp_path: Path) -> None:
+        """A root that is a project only to hold the workspace has no suite of its own."""
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "ws"\n[tool.uv]\npackage = false\n'
+            '[tool.uv.workspace]\nmembers = ["libs/*"]\n'
+        )
+        _package(tmp_path / "libs" / "a", "a")
+
+        def discovered(**kwargs):
+            found = WorkspaceConfig.auto_discover(tmp_path, **kwargs)
+            return [p.display_name for p in found.packages]
+
+        assert discovered() == ["ws", "a"]
+        assert discovered(exclude_patterns=["."]) == ["a"]
 
     def test_a_pyproject_holding_only_tool_settings_is_not_a_package(self, tmp_path: Path) -> None:
         """`docs/pyproject.toml` with `[tool.ruff]` has no suite to run (#378)."""
@@ -650,6 +677,21 @@ class TestChangedPackages:
         assert {p.name for p in impact.affected} == {"core", "edge"}
         assert impact.reasons[pkgs["edge"].resolve()] == "depends on web"
         assert [p.name for p in impact.not_affected] == ["api"]
+
+    def test_a_name_declared_twice_is_followed_to_both(self, mono):
+        """An example named after a real package must not hide the real one (#411)."""
+        root, pkgs = mono
+        example = root / "examples" / "web"
+        example.mkdir(parents=True)
+        (example / "pyproject.toml").write_text('[project]\nname = "web"\nversion = "0"\n')
+        self._git(root, "add", "-A")
+        self._git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "x")
+        self._git(root, "branch", "-f", "main")
+        (pkgs["core"] / "new.py").write_text("y")
+
+        affected, _ = changed_packages([pkgs["core"], pkgs["edge"], pkgs["api"]], "main")
+
+        assert {p.name for p in affected} == {"core", "edge"}
 
     def test_a_change_in_a_package_left_out_still_tests_everything(self, mono):
         _, pkgs = mono

@@ -16,6 +16,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mirror behind a token is a common organisation setup (#409).
 
 ### Fixed
+- `--changed-since` follows a package name declared twice to every package
+  that declares it. With an example or fixture named after a real package,
+  only the first was followed, and a dependent reached through the real one
+  could be reported as not affected (#411).
+- `--discover` no longer tests a workspace root that has `[build-system]`
+  and no `[project]`. 0.73.0 counted any `[build-system]` as a package; it
+  now counts beside a `setup.py` or `setup.cfg`, where the metadata is
+  (#411).
+- `--exclude .` leaves the root out of `--discover`, for a root that is a
+  project only to hold the workspace (#411).
 - A run of the project's whole matrix deletes the coverage data and JUnit
   reports an earlier run left for versions it no longer tests. Where
   `.testudos/` is kept between runs -- Jenkins, GitLab, `actions/checkout`

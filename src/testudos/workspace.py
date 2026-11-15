@@ -40,8 +40,10 @@ def _declares_a_package(pyproject_path: Path) -> bool:
     configuration -- ruff, pytest, testudos itself -- with the real packages
     underneath. A ``[project]`` or ``[tool.poetry]`` table is what makes it a
     package in its own right and therefore something to test, and so is a
-    ``[build-system]``: a project whose metadata is in ``setup.py`` or
-    ``setup.cfg`` has nothing else in the file.
+    ``[build-system]`` beside a ``setup.py`` or ``setup.cfg``: a project
+    whose metadata is in one of those has nothing else in the file. A
+    ``[build-system]`` on its own is not: a workspace root can have one and
+    declare no package.
 
     Args:
         pyproject_path: The file to read
@@ -53,7 +55,10 @@ def _declares_a_package(pyproject_path: Path) -> bool:
     data = read_toml(pyproject_path)
     tool = data.get("tool")
     poetry = tool.get("poetry") if isinstance(tool, dict) else None
-    return bool(data.get("project")) or bool(poetry) or bool(data.get("build-system"))
+    legacy = bool(data.get("build-system")) and any(
+        (pyproject_path.parent / name).is_file() for name in ("setup.py", "setup.cfg")
+    )
+    return bool(data.get("project")) or bool(poetry) or legacy
 
 
 @dataclass
@@ -511,7 +516,9 @@ class WorkspaceConfig:
                 # The root counts when it is itself a package: a single-package
                 # repository has nothing else to find, and a monorepo whose
                 # root is also distributable would otherwise leave it untested.
-                if _declares_a_package(root / "pyproject.toml"):
+                # `--exclude .` leaves it out: a root that is a project only
+                # to hold the workspace's settings has no suite of its own.
+                if _declares_a_package(root / "pyproject.toml") and not _matches(rules, "."):
                     packages.append(PackageSpec(path=root))
                 continue
             if left_out(directory):
@@ -897,14 +904,17 @@ def change_impact(paths: list[Path], ref: str, requirements: Sequence[str] = ())
     known = dict.fromkeys(packages)
     known.update(dict.fromkeys(_git_package_dirs(root) or []))
     data = {p: read_toml(p / "pyproject.toml") for p in known}
-    by_name: dict[str, Path] = {}
+    # A name can be declared twice (an example or a fixture named after the
+    # real package), and which one a requirement means is not knowable here:
+    # depending on the name is depending on each.
+    by_name: dict[str, set[Path]] = {}
     names: dict[Path, str] = {}
     for path, pyproject in data.items():
         name = _dict(pyproject.get("project")).get("name") or _dict(
             _dict(pyproject.get("tool")).get("poetry")
         ).get("name")
         if isinstance(name, str):
-            by_name.setdefault(canonicalize_name(name), path)
+            by_name.setdefault(canonicalize_name(name), set()).add(path)
             names[path] = name
     tested = set(packages)
     depends_on: dict[Path, set[Path]] = {}
@@ -918,9 +928,8 @@ def change_impact(paths: list[Path], ref: str, requirements: Sequence[str] = ())
         if path in tested:
             for requirement in requirements:
                 _add_requirement(deps, requirement, path)
-        depends_on[path] = {by_name[n] for n in deps.names if n in by_name} | (
-            deps.paths & known.keys()
-        ) - {path}
+        named = {p for n in deps.names for p in by_name.get(n, ())}
+        depends_on[path] = (named | (deps.paths & known.keys())) - {path}
 
     grew = True
     while grew:
