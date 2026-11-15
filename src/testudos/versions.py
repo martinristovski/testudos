@@ -916,6 +916,7 @@ def resolve_test_versions(
     offline: bool = False,
     supported: list[SupportedVersion] | None = None,
     variants: list[str] | None = None,
+    workspace_requires_python: str | None = None,
 ) -> list[str]:
     """Determine which Python versions to test against.
 
@@ -940,6 +941,11 @@ def resolve_test_versions(
             caller resolving several packages can fetch it once and pass it
             to each call, turning the rest of this function into a pure,
             in-memory specifier match.
+        workspace_requires_python: What uv holds the project's interpreter to
+            beyond its own ``requires-python`` -- every member's of its uv
+            workspace, joined (``plan.project_requires_python()``). A cycle
+            the project admits and this does not is one uv refuses, so it is
+            not tested.
 
     Returns:
         List of Python version strings to test (e.g., ["3.11", "3.12", "3.13"])
@@ -963,6 +969,9 @@ def resolve_test_versions(
 
     # Parse requires-python specifier
     specifier = parse_requires_python(pyproject_path)
+    own = specifier
+    if workspace_requires_python:
+        specifier &= SpecifierSet(workspace_requires_python)
 
     # Filter by requires-python compatibility, and by release status unless
     # pre-releases were asked for. endoflife.date lists a cycle from the
@@ -986,9 +995,14 @@ def resolve_test_versions(
             if excluded and not include_prerelease
             else ""
         )
+        which = (
+            f"requires-python = '{own}'"
+            if specifier == own
+            else f"requires-python = '{own}' and its uv workspace's ('{workspace_requires_python}')"
+        )
         raise VersionResolutionError(
             f"No Python versions found that are both supported and compatible with "
-            f"requires-python = '{specifier}'. "
+            f"{which}. "
             f"Supported versions: {', '.join(v.cycle for v in supported)}.{hint}"
         )
 

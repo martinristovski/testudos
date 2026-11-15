@@ -19,7 +19,13 @@ from testudos.executor import (
     run_tests_sequential,
     run_tests_sequential_async,
 )
-from testudos.plan import RunOptions, RunPlan, UvWorkspaces, resolve_flag
+from testudos.plan import (
+    RunOptions,
+    RunPlan,
+    UvWorkspaces,
+    project_requires_python,
+    resolve_flag,
+)
 from testudos.versions import (
     PYTHON_VERSIONS_ENV,
     UNTESTED_FLOOR_ENV,
@@ -114,6 +120,8 @@ class TestRunner:
 
         self._resolved_versions: list[str] | None = None
         self._untested: list[str] = []
+        self._workspace_excluded: list[str] = []
+        self._workspace_requires_python: str | None = None
         # The supported list, fetched only to classify named versions.
         self._named_supported: list[SupportedVersion] | None = None
 
@@ -225,20 +233,34 @@ class TestRunner:
                     f"access to endoflife.date, set {PYTHON_VERSIONS_ENV}, or pin "
                     "python-versions."
                 )
-            resolved = resolve_test_versions(
-                pyproject_path=self.pyproject_path,
-                explicit_versions=self._named_versions,
-                include_prerelease=self.include_prerelease,
-                variants=self._config.include_variants,
-                offline=self.offline,
-                supported=self._supported_versions,
-            )
+
+            def resolve(workspace: str | None) -> list[str]:
+                return resolve_test_versions(
+                    pyproject_path=self.pyproject_path,
+                    explicit_versions=self._named_versions,
+                    include_prerelease=self.include_prerelease,
+                    variants=self._config.include_variants,
+                    offline=self.offline,
+                    supported=self._supported_versions,
+                    workspace_requires_python=workspace,
+                )
+
             if self.auto_detects_versions:
+                # uv holds a workspace member's interpreter to every member's
+                # requires-python, so a cycle a sibling's floor rules out is
+                # one whose setup uv refuses: not planned, and reported.
+                self._workspace_requires_python = project_requires_python(
+                    self.project_path, uv_workspaces=self._uv_workspaces
+                )
+                resolved = resolve(self._workspace_requires_python)
+                self._workspace_excluded = [v for v in resolve(None) if v not in resolved]
                 self._untested = untested_admitted(
                     parse_requires_python(self.pyproject_path), self._supported_versions or []
                 )
-                if self._untested and self.untested_floor == "error":
+                if self.untested_admitted and self.untested_floor == "error":
                     raise VersionResolutionError(self._untested_message())
+            else:
+                resolved = resolve(None)
             self._resolved_versions = resolved
         return self._resolved_versions
 
@@ -265,27 +287,39 @@ class TestRunner:
     def untested_admitted(self) -> list[str]:
         """The cycles ``requires-python`` admits that auto-detection will not test.
 
-        Past end of life, older than every supported cycle, and so never run,
-        while the package tells installers it works there. Empty for named
+        Past end of life and older than every supported cycle, or ruled out
+        by another member of its uv workspace, and so never run, while the
+        package tells installers it works there. Empty for named
         versions, which were chosen deliberately, and before ``versions`` is
         resolved.
         """
-        return list(self._untested)
+        return [*self._untested, *self._workspace_excluded]
 
     @property
     def untested_floor_warning(self) -> str | None:
         """The warning to show for an untested floor, when the policy is ``warn``."""
-        if not self._untested or self.untested_floor != "warn":
+        if not self.untested_admitted or self.untested_floor != "warn":
             return None
         return self._untested_message()
 
     def _untested_message(self) -> str:
         specifier = parse_requires_python(self.pyproject_path)
-        return (
-            f"requires-python '{specifier}' admits {describe_cycles(self._untested)}, past end "
-            "of life, which auto-detection does not test. Raise the floor, or name them in "
-            'python-versions to test them; untested-floor = "ignore" silences this'
-        )
+        messages = []
+        if self._untested:
+            messages.append(
+                f"requires-python '{specifier}' admits {describe_cycles(self._untested)}, past "
+                "end of life, which auto-detection does not test. Raise the floor, or name them "
+                "in python-versions to test them"
+            )
+        if self._workspace_excluded:
+            messages.append(
+                f"requires-python '{specifier}' admits "
+                f"{describe_cycles(self._workspace_excluded)}, which its uv workspace's "
+                f"requires-python ('{self._workspace_requires_python}') does not: uv holds "
+                "every member to all of them, so they are not tested. Raise this floor to the "
+                "workspace's, or lower the member's that sets it"
+            )
+        return f'{". ".join(messages)}; untested-floor = "ignore" silences this'
 
     def plan(self, options: RunOptions | None = None) -> RunPlan:
         """Create a plan for the test run.
