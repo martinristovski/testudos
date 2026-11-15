@@ -28,7 +28,6 @@ from testudos.cli_common import (
     EXIT_USAGE,
     exit_code_for,
     fail,
-    warn_about_config,
     warn_about_untested_floor,
     write_json_or_exit,
 )
@@ -368,8 +367,6 @@ def _plan_run(request: WorkspaceRequest) -> _Run:
             offline=request.offline,
             strict_versions=request.strict_versions,
         )
-        for pkg in workspace_config.packages:
-            warn_about_config(multi_runner.get_package_config(pkg.display_name))
     except Exception as e:
         _stop(request, f"Initializing multi-package runner: {e}")
     version_modes = _version_modes(multi_runner, options)

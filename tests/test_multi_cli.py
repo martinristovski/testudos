@@ -1572,19 +1572,19 @@ class TestAWorkspaceDryRunPlansOnce:
         assert self._dry_run(packages, capsys, format="json") == 1
 
 
-class TestWorkspaceConfigWarnings:
-    """Each package's unknown keys are reported, naming its own file."""
+class TestWorkspaceUnknownConfigKeys:
+    """A package with an unknown key is that package's error; the run exits 4 (#369)."""
 
-    def test_a_typo_shared_by_two_packages_is_reported_twice(self, packages, capsys):
-        for pkg in packages:
-            pyproject = pkg / "pyproject.toml"
-            pyproject.write_text(pyproject.read_text() + "parralel = true\n")
+    def test_the_package_with_the_typo_stops_the_run_as_a_usage_error(self, packages, capsys):
+        pyproject = packages[0] / "pyproject.toml"
+        pyproject.write_text(pyproject.read_text() + "strict_versions = true\n")
 
-        run_workspace(WorkspaceRequest(paths=packages, options=RunOptions(dry_run=True)))
+        with pytest.raises(typer.Exit) as exc_info:
+            run_workspace(WorkspaceRequest(paths=packages, options=RunOptions(dry_run=True)))
 
-        err = strip_ansi(capsys.readouterr().err).replace("\n", "")
-        for pkg in packages:
-            assert f"{pkg / 'pyproject.toml'}: Unknown configuration key: 'parralel'" in err
+        assert exc_info.value.exit_code == 4
+        out = capsys.readouterr()
+        assert "did you mean 'strict-versions'?" in strip_ansi(out.out + out.err).replace("\n", "")
 
 
 class TestPinnedWorkspaceDoesNotResolveTheMatrix:

@@ -5,6 +5,7 @@ Configuration can be specified in [tool.testudos] section.
 """
 
 import copy
+import difflib
 import re
 import tomllib
 from collections.abc import Mapping
@@ -238,29 +239,35 @@ def _has_type(value: object, expected: type | tuple[type, ...]) -> bool:
     return isinstance(value, expected)
 
 
-def validate_config(config: dict[str, Any]) -> list[str]:
+def _unknown(key: str) -> str:
+    """The message for a key [tool.testudos] does not have, naming the nearest that it does."""
+    near = difflib.get_close_matches(key.replace("_", "-"), sorted(VALID_KEYS), n=1)
+    hint = f" (did you mean '{near[0]}'?)" if near else ""
+    return f"Unknown configuration key: '{key}'{hint}"
+
+
+def validate_config(config: dict[str, Any]) -> None:
     """Validate a testudos configuration dictionary.
+
+    An unknown key is an error, not a warning: the keys a typo is likeliest
+    in (``strict_versions``, ``coverage-fail_under``) are the ones that exist
+    to fail a run, and ignored, the run passes without the check.
 
     Args:
         config: The [tool.testudos] section from pyproject.toml
 
-    Returns:
-        List of warning messages for unknown keys (validation still passes)
-
     Raises:
-        ConfigValidationError: If a configuration value has the wrong type, or
-            a key from ``REMOVED_UV_SETTINGS`` is set
+        ConfigValidationError: If a key is unknown, a value has the wrong
+            type, or a key from ``REMOVED_UV_SETTINGS`` is set
     """
-    warnings: list[str] = []
 
     removed = [_removed(f"Configuration '{k}'", k) for k in REMOVED_UV_SETTINGS if k in config]
     if removed:
         raise ConfigValidationError(f"{'; '.join(removed)}. {_WHERE_UV_READS}")
 
-    # Check for unknown keys
-    for key in config:
-        if key not in VALID_KEYS:
-            warnings.append(f"Unknown configuration key: '{key}'")
+    unknown = [_unknown(key) for key in config if key not in VALID_KEYS]
+    if unknown:
+        raise ConfigValidationError("; ".join(unknown))
 
     # Validate known keys
     for key, (expected_type, is_required, description) in CONFIG_SCHEMA.items():
@@ -427,8 +434,6 @@ def validate_config(config: dict[str, Any]) -> list[str]:
             "Configuration 'locked' and 'frozen' cannot both be true: 'locked' checks "
             "uv.lock is up to date, 'frozen' uses it without checking"
         )
-
-    return warnings
 
 
 # What [tool.testudos.changed-since] may hold: path globs, relative to the
@@ -680,12 +685,6 @@ class TestudosConfig:
     coverage_report: list[str] = field(default_factory=lambda: ["term"])
     coverage_fail_under: float | None = None
     coverage_source: list[str] = field(default_factory=list)
-    # What loading noticed but did not fail on (an unknown key), each naming
-    # the file it is about. Printed by the CLI through print_warning() rather
-    # than `warnings.warn`, which would say neither which file nor which
-    # package, appear once however many packages shared a typo, and vanish
-    # under PYTHONWARNINGS=ignore.
-    warnings: list[str] = field(default_factory=list, compare=False)
     # Where inherited settings came from, and which: the workspace root's
     # [tool.testudos] keys this package does not set itself.
     inherited_from: Path | None = field(default=None, compare=False)
@@ -711,10 +710,7 @@ class TestudosConfig:
 
         Note:
             If pyproject.toml doesn't exist or doesn't have [tool.testudos],
-            returns a config with default values. Unknown keys do not fail
-            the load; they are recorded in ``warnings``, and this method does
-            not report them; a library caller that wants to know about a typo
-            reads ``warnings``, the way the CLI does before printing them.
+            returns a config with default values.
         """
         path = Path(path)
         tool_config: dict[str, Any] = {}
@@ -722,13 +718,11 @@ class TestudosConfig:
             tool_config = _testudos_table(load_toml(path), path)
 
         # Validate configuration if enabled
-        config_warnings: list[str] = []
         if validate and tool_config:
-            config_warnings = [f"{path}: {w}" for w in validate_config(tool_config)]
+            validate_config(tool_config)
 
         # A workspace root's settings are its members' defaults; a key the
-        # member sets replaces the root's outright, lists included. The
-        # root's own warnings are reported when it is loaded as itself.
+        # member sets replaces the root's outright, lists included.
         inherited_from: Path | None = None
         inherited_keys: list[str] = []
         root = find_workspace_root(path.parent)
@@ -787,7 +781,6 @@ class TestudosConfig:
             coverage_report=tool_config.get("coverage-report", ["term"]),
             coverage_fail_under=tool_config.get("coverage-fail-under"),
             coverage_source=tool_config.get("coverage-source", []),
-            warnings=config_warnings,
             inherited_from=inherited_from,
             inherited_keys=inherited_keys,
         )

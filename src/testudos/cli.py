@@ -24,7 +24,6 @@ from testudos.cli_common import (
     expect_json,
     fail,
     report_crash,
-    warn_about_config,
     warn_about_untested_floor,
     write_json_or_exit,
 )
@@ -973,7 +972,6 @@ def _emit_matrix(
             strict_versions=strict_versions,
         )
         for pkg in workspace.packages:
-            warn_about_config(multi_runner.get_package_config(pkg.display_name))
             error = multi_runner.get_package_error(pkg.display_name)
             runner = multi_runner.get_package_runner(pkg.display_name)
             if error is not None or runner is None:
@@ -1122,7 +1120,6 @@ def versions(
         )
     except Exception as e:
         fail(f"Loading config: {e}", json_mode=json_mode, code=exit_code_for(e))
-    warn_about_config(runner.config)
 
     requested_offline = runner.offline
     if requested_offline and format == "text":

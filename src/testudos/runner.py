@@ -44,13 +44,8 @@ class TestRunner:
     handling version resolution, configuration loading, and execution
     strategy selection.
 
-    Loading the configuration reports nothing: an unknown ``[tool.testudos]``
-    key is recorded in ``runner.config.warnings``, for the caller to show.
-
     Example:
         runner = TestRunner(project_path=Path("."))
-        for warning in runner.config.warnings:
-            print(warning)
         results = runner.run(RunOptions(parallel=True))
     """
 

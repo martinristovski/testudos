@@ -879,7 +879,7 @@ writes what GitHub reads from a job:
   for (a setup failure, a uv too old to download that Python, a timeout, a
   stop at `--deadline`, a suite that is not pytest), one naming every version
   `--deadline` kept from starting, one for a missed coverage threshold, and a
-  `::warning` for each warning (a fallback matrix, an unknown config key).
+  `::warning` for each warning (a fallback matrix, an untested floor).
   These show on the run's summary page and the pull request's checks. GitHub
   shows at most ten error
   annotations per step, so the tests failing on the most versions come first
@@ -1007,7 +1007,9 @@ own settings for the package index (`UV_NATIVE_TLS` / `UV_SYSTEM_CERTS`).
 
 ## Configuration
 
-Everything above can be set in `[tool.testudos]`:
+Everything above can be set in `[tool.testudos]`. A key it does not have is an
+error (exit 4) naming the nearest one that it does, so a mistyped
+`strict_versions` cannot leave the check off:
 
 ```toml
 [project]

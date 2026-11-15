@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+- An unknown `[tool.testudos]` key is an error (exit 4), not a warning. A
+  mistyped `strict_versions`, `require_pinned` or `coverage-fail_under` left
+  the check off and the run green; in a workspace root that is not itself a
+  package, where shared settings go, it was not even warned about. The error
+  names the nearest key: `Unknown configuration key: 'strict_versions' (did
+  you mean 'strict-versions'?)`. A configuration that only warned before now
+  stops the run until the key is fixed or removed (#369).
+- Python API: `TestudosConfig.warnings` is removed, and `validate_config()`
+  returns nothing; an unknown key raises `ConfigValidationError`.
+
 ### Fixed
 - `--changed-since` no longer skips a package that depends on a changed one
   through a package the run leaves out. With `core <- mid <- app` and `mid`
