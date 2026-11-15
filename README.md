@@ -710,11 +710,17 @@ plan:
     - uses: astral-sh/setup-uv@<sha>
       with: { version: "<uv-version>" }
     - id: p
+      # Only what the pull request reaches. Empty on a push or a schedule,
+      # which is no filter: the default branch is tested in full. Written
+      # into the command, `--changed-since origin/main` would compare main
+      # with itself, plan nothing, and pass without running a test.
+      env:
+        TESTUDOS_CHANGED_SINCE: "${{ github.base_ref && format('origin/{0}', github.base_ref) }}"
       # Assigned first: a command substituted into echo's argument loses its
       # exit code, so a failure would pass the step and skip the test job --
       # which required checks count as passing.
       run: |
-        matrix=$(uvx --exclude-newer <upload-time> testudos@<version> run --matrix package-version --discover --strict-versions --changed-since origin/main)
+        matrix=$(uvx --exclude-newer <upload-time> testudos@<version> run --matrix package-version --discover --strict-versions)
         echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 test:
   needs: plan
@@ -749,7 +755,21 @@ test:
         name: junit-${{ matrix.id }}
         path: ${{ matrix.path }}/.testudos/junit/
         include-hidden-files: true
+tests-pass:                          # the one check to require
+  needs: [plan, test]
+  if: always()
+  runs-on: ubuntu-latest
+  steps:
+    - env: { PLAN: "${{ needs.plan.result }}", TEST: "${{ needs.test.result }}" }
+      run: '[ "$PLAN" = success ] && { [ "$TEST" = success ] || [ "$TEST" = skipped ]; }'
 ```
+
+The test jobs' names follow the matrix, so none of them can be a required
+check, and a `test` that was skipped -- nothing to test, or a `plan` that
+failed -- counts as passing. `tests-pass` is the stable name to require: it
+runs whatever happened, and passes when the plan succeeded and the tests
+passed or had nothing to run. It is a job of its own, so a minute of runner
+time on each run.
 
 A test suite is code, and on a pull request it is the pull request's code: run
 it with `permissions: { contents: read }` and `persist-credentials: false`, so
@@ -795,13 +815,20 @@ combines needs what a test job needs: the project's index, and its lockfile.
 
 With one job per version, each job's coverage covers one version, so code
 gated on the version reads as uncovered in every job. Run those jobs without a
-threshold, keep each one's `.testudos/coverage/` as an artifact (the
-`.coverage.*` files, and the `coveragerc` that maps an installed package back
-to its source under `--no-editable`; `upload-artifact` needs
-`include-hidden-files: true` for them), and check the threshold once, in a job
-that downloads them all into place: `testudos coverage combine`, then
-`testudos coverage report`, which applies the package's own
-`coverage-fail-under` when `--fail-under` is not given. The report is rendered
+threshold -- `--coverage --coverage-fail-under 0`, since without the `0` a
+project's own threshold (`coverage-fail-under`, pytest-cov's, or coverage's
+`fail_under`) is applied to each job's one version and fails it. Keep each
+one's `.testudos/coverage/` as an artifact named for the job
+(`coverage-${{ matrix.id }}`; the `.coverage.*` files, and the `coveragerc`
+that maps an installed package back to its source under `--no-editable`;
+`upload-artifact` needs `include-hidden-files: true` for them), and check the
+threshold once, in a job that downloads them into place. Into place is each
+package's own directory, `<matrix.path>/.testudos/coverage/`: every package's
+files have the same names, so downloaded into one directory they overwrite
+each other and one package's coverage is reported as the result. Then, for
+each package, `testudos coverage combine <path>` and `testudos coverage
+report <path>`, which applies the package's own threshold when `--fail-under`
+is not given. The report is rendered
 on the newest Python whose data it finds, as a run's are, since it parses your
 source and testudos' own Python may be older than its syntax: uv uses that
 Python if the job has it and downloads it otherwise.
