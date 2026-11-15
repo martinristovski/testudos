@@ -39,8 +39,8 @@ from testudos.executor import (
 from testudos.multi_cli import WorkspaceRequest, run_workspace
 from testudos.multi_runner import MultiPackageRunner
 from testudos.output import (
-    SCHEMA_VERSION,
     build_versions_json,
+    build_workspace_result_json,
 )
 from testudos.plan import CommandValidationError, RunOptions, parse_duration
 from testudos.runner import TestRunner
@@ -59,7 +59,12 @@ from testudos.versions import (
     compatibility_check,
     get_supported_versions_with_source,
 )
-from testudos.workspace import ChangeDetectionError, WorkspaceConfig, change_impact
+from testudos.workspace import (
+    ChangeDetectionError,
+    WorkspaceConfig,
+    WorkspaceResult,
+    change_impact,
+)
 
 
 def _click_exception(name: str) -> type[Exception]:
@@ -881,11 +886,14 @@ def run(
         if not paths:
             names = ", ".join(p.name for p in not_affected)
             if json_mode:
+                # A run's document with no packages in it, so a consumer
+                # reads `packages` and `summary` here as on any other run.
                 write_json_or_exit(
                     {
-                        "schema": SCHEMA_VERSION,
+                        **build_workspace_result_json(WorkspaceResult(), wall_clock_time=0.0),
                         "success": True,
                         "not_affected": [str(p) for p in not_affected],
+                        "affected_by": {},
                     },
                     output,
                 )

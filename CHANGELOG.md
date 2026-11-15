@@ -38,6 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the percentage was wrong (#377).
 
 ### Fixed
+- The JSON for a run in which `--changed-since` leaves nothing to test has
+  the fields every other run's has: an empty `packages`, a zero `summary`,
+  `generated_by` and an empty `affected_by`, beside `not_affected`. It had
+  only `schema`, `success` and `not_affected`, so a consumer reading
+  `packages` failed on exactly the pull requests that changed nothing (#380).
 - `require-pinned` accepts a test runner pinned in `test-dependencies`.
   `test-dependencies = ["pytest==8.4.2"]` was refused -- "pytest would be
   resolved outside the lockfile" -- and warned about on every run, because

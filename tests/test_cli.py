@@ -2869,6 +2869,10 @@ class TestChangedSince:
         payload = json.loads(result.stdout)
         assert payload["success"] is True
         assert payload["not_affected"] == [str(temp_project)]
+        # The shape of any other run's document, with nothing in it (#380).
+        assert payload["packages"] == {} and payload["affected_by"] == {}
+        assert payload["summary"]["total_packages"] == 0
+        assert payload["schema"] == SCHEMA_VERSION and "generated_by" in payload
 
 
 class TestChangedSinceReasons:
