@@ -875,7 +875,10 @@ the JSON's `affected_by`. The packages left out travel in
 `WorkspaceRequest.not_affected` to the header and the JSON.
 
 `--discover` asks the workspace first: `[tool.uv.workspace]` members and
-excludes, else `[tool.testudos.workspace]`'s. Without a definition it lists
+excludes, else `[tool.testudos.workspace]`'s, both globbed from the root as uv
+globs them (`exclude = ["seeds"]` is not `packages/seeds`). The projects git
+lists that the definition names neither way are `WorkspaceConfig.outside`,
+which the CLI warns about: they are tested by no run of the workspace. Without a definition it lists
 `pyproject.toml` files through `git ls-files --cached --others
 --exclude-standard`, so ignored trees are skipped, and outside a repository it
 walks with `os.walk`, pruning the noise directories out of `dirnames` in place

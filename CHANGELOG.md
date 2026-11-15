@@ -38,6 +38,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the percentage was wrong (#377).
 
 ### Fixed
+- `--discover` reads a workspace's `exclude` as uv does, as globs from the
+  root. It was read as a gitignore pattern, where a bare name matches at any
+  depth, so `exclude = ["seeds"]` dropped `packages/seeds`, which uv keeps a
+  member, and the package went untested (#378).
+- `--discover` warns about a project in the repository that the workspace's
+  `members` and `exclude` do not mention: it was skipped with nothing saying
+  so (#378).
+- `--discover` without a workspace definition no longer takes a
+  `pyproject.toml` holding only a tool's settings (`docs/pyproject.toml` with
+  `[tool.ruff]`) for a package to test. A package is a file with `[project]`,
+  `[tool.poetry]` or `[build-system]` (#378).
 - Where stdout is not a terminal -- every CI log -- a failing version's
   output, and coverage's own report, are printed as they were written. They
   were hard-wrapped at 80 columns, which split paths, assertion lines and

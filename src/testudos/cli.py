@@ -314,6 +314,14 @@ def _select_packages(
         paths = _unique_paths(
             [pkg.path for pkg in discovered_config.packages] + list(package or [])
         )
+        outside = [p for p in discovered_config.outside if p not in paths]
+        if outside:
+            names = ", ".join(p.relative_to(path.resolve()).as_posix() for p in outside)
+            print_warning(
+                f"Not in the workspace's members, so not tested: {names}. Add them to "
+                "members, name them with --package, or leave them out with the "
+                "workspace's exclude or --exclude"
+            )
     elif package:
         paths = _unique_paths([path, *package] if path_given else list(package))
     else:

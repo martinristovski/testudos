@@ -419,9 +419,15 @@ testudos run ./monorepo --discover -x 'examples/**'   # leave some out (--exclud
 `--discover` takes the workspace's own word for what its packages are:
 `[tool.uv.workspace]`'s `members` and `exclude`, or, for a monorepo uv does not
 manage, the same two globs under `[tool.testudos.workspace]`. Without either,
-every directory holding a `pyproject.toml` is a package except what git ignores
-(build output, vendored trees). `--exclude` adds globs, relative to the root,
-for what is not a package -- test fixtures, examples, project templates.
+every directory whose `pyproject.toml` declares a package (`[project]`,
+`[tool.poetry]` or `[build-system]`, so not one holding a tool's settings
+alone) is a package, except what git ignores (build output, vendored trees).
+`--exclude` adds globs, relative to the root, for what is not a package -- test
+fixtures, examples, project templates. A workspace's own `exclude` is read as
+uv reads it, as globs from the root like `members`; `--exclude` is
+gitignore's, where a bare name matches at any depth. A project in the
+repository that the workspace's definition does not mention is not tested, and
+a warning names it.
 
 A workspace root's `[tool.testudos]` is its members' defaults: a member
 inherits every setting it does not set itself, and a setting it does set

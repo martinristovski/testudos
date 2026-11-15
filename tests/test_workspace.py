@@ -321,11 +321,23 @@ class TestWorkspaceConfig:
         pkg2 = tmp_path / "pkg2"
         pkg1.mkdir()
         pkg2.mkdir()
-        (pkg1 / "pyproject.toml").touch()
-        (pkg2 / "pyproject.toml").touch()
+        (pkg1 / "pyproject.toml").write_text('[project]\nname = "pkg1"\n')
+        (pkg2 / "pyproject.toml").write_text('[build-system]\nrequires = ["setuptools"]\n')
 
         config = WorkspaceConfig.auto_discover(tmp_path)
         assert len(config.packages) == 2
+
+    def test_a_pyproject_holding_only_tool_settings_is_not_a_package(self, tmp_path: Path) -> None:
+        """`docs/pyproject.toml` with `[tool.ruff]` has no suite to run (#378)."""
+        (tmp_path / "docs").mkdir()
+        (tmp_path / "docs" / "pyproject.toml").write_text("[tool.ruff]\nline-length = 100\n")
+        (tmp_path / "lib").mkdir()
+        (tmp_path / "lib" / "pyproject.toml").write_text('[project]\nname = "lib"\n')
+
+        config = WorkspaceConfig.auto_discover(tmp_path)
+
+        assert [p.path.name for p in config.packages] == ["lib"]
+        assert config.outside == []
 
     def test_auto_discover_excludes_hidden(self, tmp_path: Path) -> None:
         """Test auto_discover excludes hidden directories."""
@@ -1053,6 +1065,47 @@ class TestDiscoveryFollowsTheWorkspace:
         names = [p.display_name for p in WorkspaceConfig.auto_discover(tmp_path).packages]
 
         assert names == ["a"]
+
+    def test_exclude_is_a_glob_from_the_root_as_uv_reads_it(self, tmp_path):
+        """`exclude = ["seeds"]` is the root's seeds; uv keeps packages/seeds a member (#378)."""
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.uv.workspace]\nmembers = ["packages/*"]\nexclude = ["seeds", "packages/old*"]\n'
+        )
+        _package(tmp_path / "packages" / "seeds", "seeds")
+        _package(tmp_path / "packages" / "older", "older")
+        _package(tmp_path / "packages" / "a", "a")
+
+        names = [p.display_name for p in WorkspaceConfig.auto_discover(tmp_path).packages]
+
+        assert names == ["a", "seeds"]
+
+    def test_the_command_lines_exclude_still_matches_at_any_depth(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text('[tool.uv.workspace]\nmembers = ["packages/*"]\n')
+        _package(tmp_path / "packages" / "seeds", "seeds")
+        _package(tmp_path / "packages" / "a", "a")
+
+        found = WorkspaceConfig.auto_discover(tmp_path, exclude_patterns=["seeds"])
+
+        assert [p.display_name for p in found.packages] == ["a"]
+
+    def test_projects_the_definition_does_not_mention_are_reported(self, tmp_path):
+        """A project outside `members` went untested with nothing saying so (#378)."""
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.uv.workspace]\nmembers = ["packages/*"]\nexclude = ["packages/legacy"]\n'
+        )
+        _package(tmp_path / "packages" / "a", "a")
+        _package(tmp_path / "packages" / "legacy", "legacy")
+        _package(tmp_path / "tools" / "standalone", "standalone")
+        _package(tmp_path / "tests" / "fixtures" / "sample", "sample")
+        (tmp_path / "docs").mkdir()
+        (tmp_path / "docs" / "pyproject.toml").write_text("[tool.ruff]\n")
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+
+        found = WorkspaceConfig.auto_discover(tmp_path, exclude_patterns=["tests/fixtures/**"])
+
+        assert [p.display_name for p in found.packages] == ["a"]
+        # Not the excluded member, the fixture --exclude names, or the settings file.
+        assert found.outside == [tmp_path / "tools" / "standalone"]
 
     def test_testudos_workspace_for_a_non_uv_monorepo(self, tmp_path):
         (tmp_path / "pyproject.toml").write_text(
