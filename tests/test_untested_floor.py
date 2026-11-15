@@ -140,3 +140,66 @@ class TestTheCommandLine:
         monkeypatch.setenv("TESTUDOS_UNTESTED_FLOOR", "error")
         result = self.runner.invoke(app, ["run", str(_project(tmp_path, ">=3.5")), "--dry-run"])
         assert result.exit_code == 4
+
+
+class TestAUvWorkspaceWithMixedFloors:
+    """uv holds a member to every member's requires-python (#375).
+
+    A cycle the member admits and a sibling's floor rules out failed its
+    setup on every run, with uv's "no interpreter found" for an error.
+    """
+
+    @staticmethod
+    def _workspace(tmp_path: Path, core: str = ">=3.12", app: str = ">=3.13") -> Path:
+        (tmp_path / "pyproject.toml").write_text('[tool.uv.workspace]\nmembers = ["packages/*"]\n')
+        for name, requires in (("core", core), ("app", app)):
+            member = tmp_path / "packages" / name
+            member.mkdir(parents=True)
+            (member / "pyproject.toml").write_text(
+                f'[project]\nname = "{name}"\nversion = "0"\nrequires-python = "{requires}"\n'
+            )
+        return tmp_path / "packages" / "core"
+
+    def test_a_cycle_a_sibling_rules_out_is_not_planned_and_is_reported(self, tmp_path):
+        runner = _runner(self._workspace(tmp_path))
+
+        assert runner.versions == ["3.13", "3.14"]
+        assert runner.untested_admitted == ["3.12"]
+        warning = runner.untested_floor_warning
+        assert warning is not None
+        assert "admits 3.12, which its uv workspace's requires-python" in warning
+        assert ">=3.13" in warning
+
+    def test_the_member_that_sets_the_floor_has_nothing_to_report(self, tmp_path):
+        core = self._workspace(tmp_path)
+        runner = _runner(core.parent / "app")
+
+        assert runner.versions == ["3.13", "3.14"]
+        assert runner.untested_floor_warning is None
+
+    def test_error_makes_it_fatal(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("TESTUDOS_UNTESTED_FLOOR", "error")
+
+        with pytest.raises(VersionResolutionError, match="uv workspace"):
+            _ = _runner(self._workspace(tmp_path)).versions
+
+    def test_named_versions_are_used_as_given(self, tmp_path):
+        runner = _runner(self._workspace(tmp_path), explicit_versions=["3.12"])
+
+        assert runner.versions == ["3.12"]
+        assert runner.untested_admitted == []
+
+    def test_a_workspace_that_leaves_no_version_says_so(self, tmp_path):
+        runner = _runner(self._workspace(tmp_path, core=">=3.11,<3.13", app=">=3.13"))
+
+        with pytest.raises(VersionResolutionError, match="its uv workspace's"):
+            _ = runner.versions
+
+    def test_both_kinds_of_untested_cycle_are_one_warning(self, tmp_path):
+        runner = _runner(self._workspace(tmp_path, core=">=3.9"))
+
+        assert runner.versions == ["3.13", "3.14"]
+        assert runner.untested_admitted == ["3.9", "3.10", "3.11", "3.12"]
+        warning = runner.untested_floor_warning
+        assert warning is not None
+        assert "past end of life" in warning and "uv workspace" in warning

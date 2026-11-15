@@ -276,6 +276,12 @@ default, `ignore`, or `error`, which stops the run with exit 4.
 versions (`--python`, `python-versions`) are a deliberate choice and are not
 checked.
 
+A member of a uv workspace is tested on the cycles every member's
+`requires-python` admits, since uv holds each member's interpreter to all of
+them: with a library at `>=3.12` beside a service at `>=3.13`, the library is
+not tested on 3.12, and the same warning (or error) says so, naming the
+workspace's `requires-python`.
+
 #### Refusing a guessed matrix
 
 When neither endoflife.date nor the cache answers, testudos warns and tests its

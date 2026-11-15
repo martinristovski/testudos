@@ -19,6 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returns nothing; an unknown key raises `ConfigValidationError`.
 
 ### Fixed
+- In a uv workspace whose members have different `requires-python` floors, a
+  member is no longer planned on the cycles another member rules out. uv
+  holds every member's interpreter to all of them, so with `core` at `>=3.12`
+  beside `app` at `>=3.13`, `core`'s 3.12 failed its setup on every run ("No
+  interpreter found for Python ==3.12.*, >=3.12, >=3.13", with a hint to
+  upgrade uv). Those cycles are left out and reported like an untested floor:
+  a warning naming the workspace's `requires-python`, in `untested_admitted`
+  in the JSON, and an error under `untested-floor = "error"` (#375).
 - With `TESTUDOS_PYTHON_VERSIONS`, or the bundled list when endoflife.date
   cannot be reached, a patch-level bound in `requires-python` no longer drops
   the cycle it is about. `>=3.11.4` tested 3.12 and 3.13 from a matrix of

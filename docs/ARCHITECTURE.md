@@ -188,12 +188,15 @@ edge fails the test, so widening the set is a decision rather than a drift.
    downloads one of those. In a uv workspace `RunPlan.requires_python` joins
    every member's, because uv refuses a member's interpreter over a sibling's
    floor (`plan.project_requires_python()`). Ubuntu 24.04's 3.12.3 failed every 3.12 setup under
-   `>=3.12.4` before.
+   `>=3.12.4` before. Auto-detection intersects with that joined specifier
+   too (`resolve_test_versions(workspace_requires_python=)`), so a cycle a
+   sibling's floor rules out is not planned: uv would refuse its setup on
+   every run. Those cycles are reported with the untested floor's, below.
 
 The cycles `requires-python` admits below the oldest supported one are
 recorded too (`versions.untested_admitted()`, any release of each counting, so
 `>=3.10.4` admits 3.10): the package claims them and nothing tests them.
-`untested-floor` -- the project's, else `TESTUDOS_UNTESTED_FLOOR`, else `warn`
+So are the cycles its uv workspace's other members rule out. `untested-floor` -- the project's, else `TESTUDOS_UNTESTED_FLOOR`, else `warn`
 -- warns, ignores them, or raises in `TestRunner.versions`, where a workspace
 records it as that package's error. Named versions are not checked.
 
@@ -1104,6 +1107,7 @@ shipping.
 | 2026-11 | Changes outside the release need no CHANGELOG entry | Batched, the CHANGELOG is what a pinned user reads before a bump, and an entry says what a change does for them; a test, a maintainer script or a `.gitignore` line does nothing for them, so the check demanded entries with nothing to say. A change confined to `uv.lock`, `tests/`, `scripts/`, `justfile`, `.gitignore`, `CLAUDE.md` and this document passes without one -- an allowlist, so a path nobody classified still needs an entry. `.github/`, the README and `docs/STABILITY.md` are left out of it: a workflow can change what is published, and the other two are what users read. This document describes the code; a change users would notice shows in `src/` or the README too. |
 | 2026-11 | `--changed-since` follows dependencies through packages the run leaves out | The graph was built from the packages being tested, so with `core <- mid <- app` and `mid` excluded, a change to `core` left `app` untested and reported as not affected: a green run on a breaking change. Edges come from every package git lists; file ownership stays with the tested ones, which keeps a change inside an excluded package testing everything (#368). |
 | 2026-11 | An unknown `[tool.testudos]` key is an error | A warning let a mistyped gate (`strict_versions`, `coverage-fail_under`) pass as a gate left off, and a workspace root that is not a package -- where shared settings go -- was never loaded as itself, so its typos were not even warned about. `validate_config()` raises, naming the nearest key, as it does for `REMOVED_UV_SETTINGS`; `TestudosConfig.warnings` and `cli_common.warn_about_config()` had nothing else to carry and are gone (#369). |
+| 2026-11 | Auto-detection stays inside the uv workspace's requires-python | The matrix came from the member's own `requires-python` while uv enforces every member's, so a library at `>=3.12` beside a service at `>=3.13` failed its 3.12 setup on every run, with uv's hint to upgrade uv. The joined specifier, already used for `--python=`, also filters the cycles; what it drops is reported through `untested-floor`, since it is the same disagreement between what a package declares and what is tested (#375). |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. Its version bump is superseded by "Releases are batched". |
 
 ---
