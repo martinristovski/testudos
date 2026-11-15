@@ -38,6 +38,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the percentage was wrong (#377).
 
 ### Fixed
+- A project that sets its coverage threshold in pytest's options
+  (`addopts = "--cov=pkg --cov-fail-under=80"`) keeps it under `--coverage`.
+  `--no-cov` switches pytest-cov off, its `--cov-fail-under` included, so
+  with no threshold of testudos' own the run now applies that number itself,
+  ahead of the coverage configuration's `fail_under`; `testudos coverage
+  report` and the JSON's `fail_under` do the same.
 - The JSON for a run in which `--changed-since` leaves nothing to test has
   the fields every other run's has: an empty `packages`, a zero `summary`,
   `generated_by` and an empty `affected_by`, beside `not_affected`. It had

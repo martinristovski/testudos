@@ -392,9 +392,13 @@ checked against what was left. Every report runs with `--fail-under=0`
 writes the report and exits 2, the code uv exits with when it cannot run
 coverage at all, so any non-zero exit is a failure; `--coverage-fail-under` is
 judged by testudos, from the JSON totals. With no threshold of testudos' own,
-that is the project's `[report] fail_under` (`coverage_cli.checked_threshold()`,
-read from the run's rcfile by `coverage.run_config_fail_under()`), which
-switching coverage's off would otherwise have dropped without a word. The
+that is the project's (`coverage_cli.checked_threshold()`): the
+`--cov-fail-under` in its pytest options (`plan.pytest_cov_fail_under()`),
+which `--no-cov` switches off with the rest of pytest-cov, else its
+`[report] fail_under` (read from the run's rcfile by
+`coverage.run_config_fail_under()`), which switching coverage's off would
+otherwise have dropped without a word. pytest-cov's comes first because it
+is the one the project's own `pytest --cov` enforces over coverage's. The
 command carries no `--branch` either: `[run] branch` is the project's, in the
 rcfile, so the percentage is the one its own `coverage run` reports.
 

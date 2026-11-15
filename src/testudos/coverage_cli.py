@@ -50,6 +50,7 @@ from testudos.plan import (
     RunOptions,
     RunPlan,
     host_coverage_command,
+    pytest_cov_fail_under,
 )
 from testudos.python_version import version_sort_key
 from testudos.ui import (
@@ -212,11 +213,16 @@ class Output:
 def checked_threshold(fail_under: float | None, working_dir: Path) -> float | None:
     """The threshold a package's coverage is held to.
 
-    testudos' own when one was given; else the project's coverage
+    testudos' own when one was given. Else the project's: the
+    ``--cov-fail-under`` in its pytest options, which is the one its own
+    ``pytest --cov`` enforces and which ``--no-cov`` switches off (see
+    :func:`testudos.plan.pytest_cov_fail_under`), else its coverage
     configuration's ``fail_under``, which coverage itself is run with
     switched off (see :func:`testudos.coverage.run_config_fail_under`).
     """
-    return fail_under if fail_under is not None else run_config_fail_under(working_dir)
+    if fail_under is not None:
+        return fail_under
+    return pytest_cov_fail_under(working_dir) or run_config_fail_under(working_dir)
 
 
 def _plugin_command(

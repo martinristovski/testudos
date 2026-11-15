@@ -38,7 +38,7 @@ from testudos.coverage_cli import (
     handle_coverage_reporting_async,
     resolve_coverage_settings,
 )
-from testudos.plan import RunOptions, RunPlan
+from testudos.plan import RunOptions, RunPlan, pytest_cov_fail_under
 from testudos.ui import print_info, print_warning
 
 runner = CliRunner()
@@ -918,3 +918,44 @@ class TestAProjectsCoveragePlugins:
         self._project(tmp_path, "[run]\nplugins = covdefaults\n")
 
         assert coverage_cli._plugin_command(tmp_path, None, []) is None
+
+
+class TestPytestCovsOwnThreshold:
+    """`--no-cov` switches pytest-cov's `--cov-fail-under` off, so the run applies it.
+
+    A project gated only through pytest's options would otherwise pass at
+    any percentage under `--coverage`.
+    """
+
+    @pytest.mark.parametrize(
+        ("addopts", "expected"),
+        [
+            ("--cov=pkg --cov-fail-under=80", 80.0),
+            ("--cov=pkg --cov-fail-under 72.5", 72.5),
+            ("--cov-fail-under=60 --cov-fail-under=90", 90.0),
+            ("--cov=pkg --cov-fail-under=0", None),
+            ("--cov=pkg --cov-fail-under=lots", None),
+            ("--cov=pkg", None),
+        ],
+    )
+    def test_it_is_read_from_the_pytest_options(self, tmp_path, addopts, expected):
+        (tmp_path / "pytest.ini").write_text(f"[pytest]\naddopts = {addopts}\n")
+
+        assert pytest_cov_fail_under(tmp_path) == expected
+
+    def test_the_environment_wins_over_the_file(self, tmp_path, monkeypatch):
+        (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --cov-fail-under=60\n")
+        monkeypatch.setenv("PYTEST_ADDOPTS", "--cov-fail-under=85")
+
+        assert pytest_cov_fail_under(tmp_path) == 85.0
+
+    def test_the_order_of_thresholds(self, tmp_path):
+        """testudos' own, then pytest-cov's, then coverage's own."""
+        ensure_coverage_dir(tmp_path)
+        run_config_path(tmp_path).write_text("[report]\nfail_under = 70\n")
+
+        assert coverage_cli.checked_threshold(None, tmp_path) == 70.0
+
+        (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --cov-fail-under=80\n")
+        assert coverage_cli.checked_threshold(None, tmp_path) == 80.0
+        assert coverage_cli.checked_threshold(50.0, tmp_path) == 50.0
