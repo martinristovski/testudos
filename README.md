@@ -759,6 +759,10 @@ plan: `--strict-versions` above, and `--include-prerelease` if the plan had it.
 which may fail and what `--changed-since` left out, run the same command with
 `--dry-run --format json` in place of `--matrix`.
 
+A project whose coverage configuration names `plugins` is combined and
+reported from its own environment, where they are installed, so the job that
+combines needs what a test job needs: the project's index, and its lockfile.
+
 With one job per version, each job's coverage covers one version, so code
 gated on the version reads as uncovered in every job. Run those jobs without a
 threshold, keep each one's `.testudos/coverage/` as an artifact (the

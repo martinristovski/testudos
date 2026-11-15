@@ -811,7 +811,7 @@ class TestUvFailingIsAFailure:
 
         monkeypatch.setattr(coverage, "_run_coverage", AsyncMock(return_value=(0, stdout, b"")))
 
-        assert await _get_coverage_summary(tmp_path, tmp_path / ".coverage", None) is None
+        assert await _get_coverage_summary(tmp_path, tmp_path / ".coverage", ["coverage"]) is None
 
 
 class TestCoverageSummary:
@@ -1228,8 +1228,8 @@ class TestReportsRunOnTheNewestMeasuredPython:
         )
 
         assert result.success, result.error
-        # combine, then term, xml and the totals.
-        assert asked == [None, "3.13", "3.13", "3.13"]
+        # combine, then the one command term, xml and the totals share.
+        assert asked == [None, "3.13"]
 
 
 class TestTheRcfileScript:

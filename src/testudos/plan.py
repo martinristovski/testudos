@@ -1234,6 +1234,22 @@ def _environment_command(
     return cmd, command_parts
 
 
+def host_coverage_command(plan: RunPlan, version: str) -> list[str]:
+    """coverage on the host, run inside one version's environment.
+
+    For a project whose coverage configuration names plugins
+    (``coverage.run_config_plugins()``): coverage imports them to combine and
+    to report, and they are installed where the tests ran, not beside the
+    host's own coverage (``coverage.coverage_command()``). The environment is
+    the test command's, built the same way -- from uv's cache after a setup
+    -- and it holds the pinned coverage, since the plan measures with it.
+
+    Raises:
+        CommandValidationError: As :func:`build_test_command` does
+    """
+    return [*_environment_command(plan, version, offline=plan.setup)[0], "coverage"]
+
+
 # What the setup phase runs in the environment: it reports the exact
 # interpreter uv picked, which no other step can see.
 SETUP_PROBE = "import platform; print(platform.python_version())"
