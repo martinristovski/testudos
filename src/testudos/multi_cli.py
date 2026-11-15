@@ -824,6 +824,14 @@ def _report_to_github(report: _Report) -> None:
     )
 
 
+def _checked_threshold(run: _Run, name: str, path: Path) -> float | None:
+    """The threshold a package's coverage was held to, as its reporting worked it out."""
+    plan = run.planned.get(name)
+    return checked_threshold(
+        run.package_coverage[name].fail_under, path, plan.test_args if plan else ()
+    )
+
+
 def _write_json(report: _Report) -> None:
     """The run's JSON document, to stdout or --output."""
     run = report.run
@@ -833,9 +841,7 @@ def _write_json(report: _Report) -> None:
             report.results,
             wall_clock_time=report.wall_clock_time,
             coverage=report.coverage.get(only.display_name),
-            coverage_fail_under=checked_threshold(
-                run.package_coverage[only.display_name].fail_under, only.path
-            ),
+            coverage_fail_under=_checked_threshold(run, only.display_name, only.path),
             version_source=runner.version_source,
             unpinned_dependencies=run.unpinned.get(only.display_name),
         )
@@ -846,7 +852,7 @@ def _write_json(report: _Report) -> None:
             version_source=run.multi_runner.version_source,
             package_coverage=report.coverage,
             package_fail_under={
-                name: checked_threshold(run.package_coverage[name].fail_under, result.package.path)
+                name: _checked_threshold(run, name, result.package.path)
                 for name, result in report.workspace_result.package_results.items()
                 if name in run.package_coverage
             },

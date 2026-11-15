@@ -20,7 +20,7 @@ import os
 import re
 import shlex
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -1360,14 +1360,13 @@ def _is_cov_option(word: str) -> bool:
     return word == "--cov" or word.startswith(("--cov=", "--cov-"))
 
 
-def _pytest_addopts(working_dir: Path) -> list[str]:
-    """The ``addopts`` of the configuration file pytest reads for a project.
+def _addopts_in(directory: Path) -> list[str] | None:
+    """The ``addopts`` of the pytest configuration in one directory, or None without one.
 
     The first of pytest's own candidates, in its order, that holds pytest
     settings: ``pytest.ini`` and ``.pytest.ini`` always, ``pyproject.toml``
     with a ``[tool.pytest.ini_options]`` or ``[tool.pytest]`` table,
-    ``tox.ini`` with ``[pytest]``, ``setup.cfg`` with ``[tool:pytest]``. A
-    file pytest does not read says nothing about what is installed.
+    ``tox.ini`` with ``[pytest]``, ``setup.cfg`` with ``[tool:pytest]``.
     """
     for name, section in (
         ("pytest.ini", "pytest"),
@@ -1376,7 +1375,7 @@ def _pytest_addopts(working_dir: Path) -> list[str]:
         ("tox.ini", "pytest"),
         ("setup.cfg", "tool:pytest"),
     ):
-        path = working_dir / name
+        path = directory / name
         if not path.is_file():
             continue
         addopts: object
@@ -1404,6 +1403,22 @@ def _pytest_addopts(working_dir: Path) -> list[str]:
             return shlex.split(addopts) if isinstance(addopts, str) else []
         except ValueError:
             return []
+    return None
+
+
+def _pytest_addopts(working_dir: Path) -> list[str]:
+    """The ``addopts`` of the configuration file pytest reads for a project.
+
+    pytest runs in the project's directory and takes the first directory,
+    from there upward, that holds pytest settings (:func:`_addopts_in`): a
+    monorepo's are often the repository root's, shared by every package. A
+    file pytest does not read says nothing about what is installed.
+    """
+    working_dir = working_dir.resolve()
+    for directory in (working_dir, *working_dir.parents):
+        addopts = _addopts_in(directory)
+        if addopts is not None:
+            return addopts
     return []
 
 
@@ -1426,15 +1441,18 @@ def _asks_for_pytest_cov(plan: RunPlan) -> bool:
     return any(_is_cov_option(word) for word in words)
 
 
-def pytest_cov_fail_under(working_dir: Path) -> float | None:
-    """The ``--cov-fail-under`` a project's own pytest options set, if any.
+def pytest_cov_fail_under(working_dir: Path, test_args: Sequence[str] = ()) -> float | None:
+    """The ``--cov-fail-under`` a suite's pytest options set, if any.
+
+    Its own (:func:`_pytest_options`), then the run's test arguments, which
+    pytest reads last.
 
     ``--no-cov`` (see :func:`build_test_command`) switches pytest-cov off,
     its threshold with it, so the run applies the number itself when it is
     given none of its own: a project gated there stays gated. None when it
     sets none, or zero.
     """
-    words = _pytest_options(working_dir)
+    words = [*_pytest_options(working_dir), *test_args]
     value: str | None = None
     for word, following in zip(words, [*words[1:], ""], strict=False):
         if word == "--cov-fail-under":
