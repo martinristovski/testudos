@@ -29,6 +29,8 @@ from testudos.coverage import (
     get_combined_coverage_path,
     get_coverage_data_path,
     list_coverage_data_files,
+    run_config_fail_under,
+    run_config_path,
     run_coverage_combine,
 )
 from testudos.coverage_cli import Output, handle_coverage_reporting_async
@@ -1653,3 +1655,60 @@ class TestTheStateDirectoryIgnoresItself:
             check=True,
         )
         assert status.stdout == ""
+
+
+class TestTheProjectsOwnThreshold:
+    """With no threshold of testudos' own, the project's `[report] fail_under` applies (#374).
+
+    coverage is always run with `--fail-under=0`, so a project gating on its
+    coverage configuration passed at any percentage.
+    """
+
+    @staticmethod
+    async def _report(tmp_path, rcfile: str | None, fail_under: float | None = None):
+        measured = TestTerminalReportsProduceOutput._measured_project(tmp_path)
+        shutil.copy(measured, get_coverage_data_path(tmp_path, "3.13"))
+        if rcfile is not None:
+            run_config_path(tmp_path).write_text(rcfile)
+        return await handle_coverage_reporting_async(
+            tmp_path, ["3.13"], ["term"], fail_under, combine=True, quiet=True, output=Output()
+        )
+
+    @pytest.mark.parametrize(
+        ("rcfile", "expected"),
+        [
+            ("[report]\nfail_under = 95\n", 95.0),
+            ("[report]\nfail_under = 87.5\n", 87.5),
+            ("[report]\nfail_under = 0\n", None),
+            ("[report]\nfail_under = high\n", None),
+            ("[run]\nbranch = True\n", None),
+            (None, None),
+        ],
+    )
+    def test_it_is_read_from_the_runs_rcfile(self, tmp_path, rcfile, expected):
+        ensure_coverage_dir(tmp_path)
+        if rcfile is not None:
+            run_config_path(tmp_path).write_text(rcfile)
+
+        assert run_config_fail_under(tmp_path) == expected
+
+    async def test_a_run_below_it_fails(self, tmp_path):
+        result = await self._report(tmp_path, "[report]\nfail_under = 99\n")
+
+        assert not result.success
+        assert result.error is not None and "below threshold 99.0%" in result.error
+
+    async def test_a_run_above_it_passes(self, tmp_path):
+        result = await self._report(tmp_path, "[report]\nfail_under = 10\n")
+
+        assert result.success, result.error
+
+    async def test_testudos_own_threshold_wins(self, tmp_path):
+        result = await self._report(tmp_path, "[report]\nfail_under = 99\n", fail_under=10)
+
+        assert result.success, result.error
+
+    async def test_without_either_there_is_no_gate(self, tmp_path):
+        result = await self._report(tmp_path, None)
+
+        assert result.success, result.error

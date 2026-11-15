@@ -496,9 +496,14 @@ replaces your configuration's choice entirely, `source_pkgs`, `source_dirs` and
 `include` included; one of its entries that does not exist stops the run before
 any test starts (exit 4), since coverage would measure nothing there. An entry
 in your own configuration that does not exist is coverage's to warn about, as
-in your own runs. The `--coverage-fail-under` threshold is checked against
-exact totals, so it gives the same verdict whichever report formats you asked
-for.
+in your own runs. Whether branches are measured is your configuration's
+`[run] branch` as well: testudos does not turn it on.
+
+The `--coverage-fail-under` threshold is checked against exact totals, so it
+gives the same verdict whichever report formats you asked for. Without one
+(the option, `TESTUDOS_COVERAGE_FAIL_UNDER`, or `coverage-fail-under` in
+`[tool.testudos]`), your coverage configuration's own `[report] fail_under`
+is the threshold, so a project that gates on it stays gated.
 
 Tests that run in subprocesses -- pytest-xdist workers, `multiprocessing` --
 are measured too: the run is given your project's coverage configuration plus

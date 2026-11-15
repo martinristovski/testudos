@@ -1125,7 +1125,7 @@ class TestAProgramNamedByPathIsNotInstalled:
         )
 
         assert cmd[-2:] == ["./run-tests", "--fast"]
-        assert cmd[-3] == "--branch"
+        assert cmd[-3].startswith("--data-file=")
 
 
 class TestTestDependencies:
@@ -3168,3 +3168,15 @@ class TestPytestCovInTheProjectsOwnOptions:
         assert "--no-cov" not in self._command(tmp_path, coverage=False)
         assert "--no-cov" not in self._command(tmp_path, test_command="python -m unittest")
         assert "--no-cov" in self._command(tmp_path, test_command="python -m pytest")
+
+
+class TestBranchCoverageIsTheProjectsChoice:
+    """`--branch` was forced, so the percentage differed from the project's own (#374)."""
+
+    def test_the_command_does_not_ask_for_it(self, tmp_path):
+        command = RunPlan(versions=["3.12"], working_dir=tmp_path, coverage=True).command_for(
+            "3.12"
+        )
+
+        assert "--branch" not in command
+        assert any(arg.startswith("--rcfile=") for arg in command)

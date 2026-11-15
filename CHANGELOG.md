@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Breaking
+- With `--coverage`, branch coverage is your coverage configuration's choice.
+  testudos always passed `--branch`, so a project that measures lines got a
+  different, lower percentage than its own `coverage run` (100% of lines read
+  as 80% with three one-sided `if`s). Set `[tool.coverage.run] branch = true`
+  to keep measuring branches; a `--coverage-fail-under` calibrated on the old
+  number may need raising (#374).
+- With `--coverage` and no threshold of testudos' own, your coverage
+  configuration's `[report] fail_under` is applied, by a run and by `testudos
+  coverage report`. It was switched off without a word, so a project gating
+  on it passed at any percentage; such a run now fails below it, exit 1, and
+  the JSON's `fail_under` names it. `--coverage-fail-under`,
+  `TESTUDOS_COVERAGE_FAIL_UNDER` and `coverage-fail-under` still win (#374).
 - An unknown `[tool.testudos]` key is an error (exit 4), not a warning. A
   mistyped `strict_versions`, `require_pinned` or `coverage-fail_under` left
   the check off and the run green; in a workspace root that is not itself a
