@@ -20,8 +20,9 @@ on:
   # v0.25.3 on exactly that basis (issue #93).
   #
   # Also used for manual publishes and for backfilling a missed version.
-  # Dispatch against the release tag (--ref v1.2.3), not against main, or the
-  # build takes whatever version main currently holds.
+  # Dispatch against the release tag (--ref v1.2.3): the publish job refuses
+  # any other ref, since a branch would publish whatever it holds -- its own
+  # copy of this workflow included.
   workflow_dispatch:
 
 permissions:
@@ -62,6 +63,23 @@ jobs:
         with:
           name: release-dists
           path: dist/
+
+      # Before the upload, and after the build, whose version it checks: a
+      # dispatch against a branch, or a tag that names another version than
+      # the one built, publishes nothing.
+      - name: Refuse anything but the release's own tag
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$REF_TYPE" != tag ]; then
+            echo "::error::Publishing runs on a release tag (--ref vX.Y.Z), not on $REF_TYPE '$REF_NAME'"
+            exit 1
+          fi
+          if [ ! -f "dist/testudos-${REF_NAME#v}-py3-none-any.whl" ]; then
+            echo "::error::Tag '$REF_NAME' does not match the version built: $(ls dist/)"
+            exit 1
+          fi
 
       - name: Publish release distributions to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
