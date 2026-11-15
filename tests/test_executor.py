@@ -46,6 +46,7 @@ from testudos.plan import (
     RunPlan,
     UvWorkspaces,
     build_test_command,
+    imports_the_working_directory,
     python_request,
     validate_test_command,
     validate_test_dependency,
@@ -1903,13 +1904,32 @@ class TestTheInstalledPackage:
         """`coverage run -m pytest` would import a root-level package's source (#370)."""
         monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
 
-        assert testudos_executor._child_environment(1, editable=False)["PYTHONSAFEPATH"] == "1"
+        assert testudos_executor._child_environment(1, safe_path=True)["PYTHONSAFEPATH"] == "1"
         assert "PYTHONSAFEPATH" not in testudos_executor._child_environment(1)
 
     def test_a_safe_path_the_user_set_is_left_alone(self, monkeypatch):
         monkeypatch.setenv("PYTHONSAFEPATH", "")
 
-        assert testudos_executor._child_environment(1, editable=False)["PYTHONSAFEPATH"] == ""
+        assert testudos_executor._child_environment(1, safe_path=True)["PYTHONSAFEPATH"] == ""
+
+    @pytest.mark.parametrize(
+        ("test_command", "coverage", "expected"),
+        [
+            ("pytest", False, False),
+            ("pytest", True, True),
+            ("python -m pytest", False, True),
+            ("python -m unittest", True, True),
+            ("python run_tests.py", True, False),
+            ("./run-tests", True, False),
+        ],
+    )
+    def test_only_a_command_that_imports_the_working_directory_needs_it(
+        self, tmp_path, test_command, coverage, expected
+    ):
+        """The variable reaches every process the suite starts, scripts included (#408)."""
+        plan = RunPlan(working_dir=tmp_path, test_command=test_command, coverage=coverage)
+
+        assert imports_the_working_directory(plan) is expected
 
     @pytest.mark.parametrize("editable", [True, False])
     async def test_coverage_measures_import_names(self, tmp_path, editable):

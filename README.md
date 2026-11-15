@@ -188,9 +188,13 @@ maps `*/site-packages/` back to the source tree when the data is combined --
 always, a single version included.
 
 The wheel is rebuilt in each version's setup (uv would otherwise keep the one
-it built until `pyproject.toml` changes), and the suite runs with
-`PYTHONSAFEPATH=1`, so `python -m pytest` and `coverage run -m pytest` do not
-put the project root first on `sys.path`. A `src/` layout makes this airtight;
+it built until `pyproject.toml` changes). A command that would put the project
+root first on `sys.path` -- `python -m pytest`, and any console script under
+`--coverage`, which runs it as `coverage run -m pytest` -- runs with
+`PYTHONSAFEPATH=1`, so it does not. Every process the suite starts inherits
+that: a test that runs `python tools/script.py` finds the script's own
+directory off the path too. Set `PYTHONSAFEPATH=` (empty) in the job to keep
+Python's usual path, at the cost of the source tree shadowing the wheel. A `src/` layout makes this airtight;
 with the package at the project root, a `conftest.py` there can still put the
 root on `sys.path` and import the source tree after all, and so can a Python
 older than 3.11, which does not read `PYTHONSAFEPATH`.

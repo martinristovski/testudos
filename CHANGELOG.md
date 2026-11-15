@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `--no-editable` sets `PYTHONSAFEPATH` only for a command that would import
+  the project root: `python -m ...`, or any console script under
+  `--coverage`. 0.73.0 set it for every suite, and every process a suite
+  starts inherits it, so a test running `python tools/script.py` failed to
+  import the modules beside the script. A plain `pytest` run is no longer
+  affected; under `--coverage`, `PYTHONSAFEPATH=` (empty) in the job restores
+  Python's usual path, and the README says what that costs (#408).
 - With coverage plugins, a version whose tests had to run online (uv keeps
   no cache, or a requirement does not resolve offline) is combined and
   reported online too. 0.73.0 built the reporting environment offline

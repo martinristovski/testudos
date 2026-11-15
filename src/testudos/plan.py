@@ -692,6 +692,19 @@ def runs_pytest(command_parts: list[str]) -> bool:
     return program == "pytest" or (program in PYTHON_COMMANDS and rest[:2] == ["-m", "pytest"])
 
 
+def imports_the_working_directory(plan: RunPlan) -> bool:
+    """Whether the suite's interpreter puts the project's directory first on ``sys.path``.
+
+    ``python -m <module>`` does, and so does ``coverage run -m <module>``,
+    which is what a console script becomes under coverage. A console script
+    run directly (``pytest``) and a script named by path do not.
+    """
+    command_parts = validate_test_command(plan.test_command)
+    if plan.coverage:
+        return _coverage_target(command_parts)[:1] == ["-m"]
+    return command_parts[0] in PYTHON_COMMANDS and command_parts[1:2] == ["-m"]
+
+
 def _merged(configured: list[str], requested: list[str] | None) -> list[str]:
     """Configured names plus requested ones, each once, in that order."""
     return list(dict.fromkeys([*configured, *(requested or [])]))
