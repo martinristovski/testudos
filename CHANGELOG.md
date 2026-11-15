@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- With `--coverage`, pytest-cov is recognised in pytest configuration above
+  the package. pytest reads the first directory from the package upward that
+  holds its settings, and testudos read the package's own only, so in a
+  monorepo with `--cov` in the repository root's `addopts` a package still
+  reported 0%, and the root's `--cov-fail-under` was not applied (#403).
+- A `--cov-fail-under` in the run's test arguments (`test-args`, or after
+  `--`) is applied as the threshold. 0.73.0 switched it off with `--no-cov`
+  and did not carry it over, so a suite that failed below it under 0.72
+  passed (#403).
 - The JSON for a run of one named package in which `--changed-since` leaves
   nothing to test is that run's document with nothing in it (`results`,
   `versions_tested`), not a workspace's (`packages`). 0.73.0 gave it the

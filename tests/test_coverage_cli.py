@@ -959,3 +959,35 @@ class TestPytestCovsOwnThreshold:
         (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --cov-fail-under=80\n")
         assert coverage_cli.checked_threshold(None, tmp_path) == 80.0
         assert coverage_cli.checked_threshold(50.0, tmp_path) == 50.0
+
+
+class TestPytestOptionsAboveThePackageAndInTestArgs:
+    """pytest reads the first configuration upward from the package, then its arguments (#403)."""
+
+    def test_a_monorepo_roots_addopts_reach_a_package(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.pytest.ini_options]\naddopts = "--cov=pa --cov-fail-under=50"\n'
+        )
+        package = tmp_path / "packages" / "a"
+        package.mkdir(parents=True)
+        (package / "pyproject.toml").write_text('[project]\nname = "a"\nversion = "0"\n')
+
+        assert pytest_cov_fail_under(package) == 50.0
+        plan = RunPlan(versions=["3.12"], working_dir=package, coverage=True)
+        assert plan.command_for("3.12")[-1] == "--no-cov"
+
+    def test_the_nearest_configuration_wins(self, tmp_path):
+        (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --cov --cov-fail-under=50\n")
+        package = tmp_path / "a"
+        package.mkdir()
+        (package / "pytest.ini").write_text("[pytest]\naddopts = -q\n")
+
+        assert pytest_cov_fail_under(package) is None
+        plan = RunPlan(versions=["3.12"], working_dir=package, coverage=True)
+        assert "--no-cov" not in plan.command_for("3.12")
+
+    def test_a_threshold_in_the_runs_test_arguments_carries_over(self, tmp_path):
+        (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --cov-fail-under=60\n")
+
+        assert pytest_cov_fail_under(tmp_path, ["--cov=pc", "--cov-fail-under=90"]) == 90.0
+        assert coverage_cli.checked_threshold(None, tmp_path, ["--cov-fail-under", "85"]) == 85.0
