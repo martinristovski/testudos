@@ -16,6 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mirror behind a token is a common organisation setup (#409).
 
 ### Fixed
+- A run of the project's whole matrix deletes the coverage data and JUnit
+  reports an earlier run left for versions it no longer tests. Where
+  `.testudos/` is kept between runs -- Jenkins, GitLab, `actions/checkout`
+  with `clean: false`, a developer's machine -- `testudos coverage combine`
+  folded a dropped version's data in, so `coverage report --fail-under`
+  could pass on an old run's numbers, and a report viewer showed results
+  for a version that had not run. A run given its versions with `--python`
+  leaves other versions' files alone, so legs run one at a time still
+  combine (#410).
 - `--no-editable` sets `PYTHONSAFEPATH` only for a command that would import
   the project root: `python -m ...`, or any console script under
   `--coverage`. 0.73.0 set it for every suite, and every process a suite

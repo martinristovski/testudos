@@ -781,6 +781,28 @@ async def run_single_test_async(
     return _allowing(plan, version, result)
 
 
+def _clear_stale_junit(plan: RunPlan) -> None:
+    """Delete the JUnit reports of versions this run does not test.
+
+    Each planned version's report is removed as it starts
+    (:func:`run_single_test_async`). One left by an earlier run for a version
+    since dropped from the matrix, where the directory is kept between runs,
+    would be read by a report viewer as this run's. Only when the run is
+    the project's whole matrix (``RunPlan.whole_matrix``): a caller that
+    picked its versions may be collecting them a run at a time.
+    """
+    if plan.junit_dir is None or not plan.whole_matrix:
+        return
+    directory = junit_path(plan.working_dir, plan.junit_dir, "0", plan.package).parent
+    for report in directory.glob("*.xml"):
+        try:
+            PythonVersion.request(report.stem)
+        except InvalidPythonVersionError:
+            continue
+        if report.stem not in plan.versions:
+            report.unlink(missing_ok=True)
+
+
 async def _prepare_coverage_async(plan: RunPlan) -> None:
     """Make the coverage directory this run's, before any version runs.
 
@@ -794,7 +816,7 @@ async def _prepare_coverage_async(plan: RunPlan) -> None:
     if not plan.coverage:
         return
     ensure_coverage_dir(plan.working_dir)
-    clear_coverage_data(plan.working_dir, plan.versions)
+    clear_coverage_data(plan.working_dir, plan.versions, others=plan.whole_matrix)
     # Once per run, so it reflects the project's coverage settings as they
     # are now, and concurrent versions do not each rewrite it.
     limit, _ = _capped(RCFILE_TIMEOUT, plan)
@@ -900,6 +922,7 @@ async def run_tests_sequential_async(
     limiter = limiter or make_limiter(plan.max_concurrency)
     # One at a time within this package, but a workspace overlaps packages.
     slots = getattr(limiter, "slots", None) or 1
+    _clear_stale_junit(plan)
     await _prepare_coverage_async(plan)
 
     for index, version in enumerate(plan.versions):
@@ -966,6 +989,7 @@ async def run_tests_parallel_async(
     if not plan.versions:
         return results
 
+    _clear_stale_junit(plan)
     await _prepare_coverage_async(plan)
 
     # Initialize all versions as pending
