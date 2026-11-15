@@ -21,6 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mirror behind a token is a common organisation setup (#409).
 
 ### Changed
+- Docs: the CI examples start testudos with `exec`. GitHub's runner signals
+  a cancelled step's shell and nothing else, and bash does not pass the
+  signal on, so a cancelled job wrote no summary, JUnit or JSON and left its
+  suites running; with `exec` testudos is the process signalled, stops them
+  and reports what finished. Checked by signalling a step's shell locally,
+  not yet on a runner (#405).
 - Docs: the fan-out recipe no longer passes main untested. It had
   `--changed-since origin/main` in the plan step, which on a push to main
   compares main with itself, plans an empty matrix and skips the tests; it

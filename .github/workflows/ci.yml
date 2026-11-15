@@ -164,7 +164,10 @@ jobs:
       # clocks. Five versions took 111s at two, 85s at three (two CPUs), and
       # at five a timing assertion failed one run in three.
       - name: Run testudos on itself
-        run: uv run testudos run --parallel --max-concurrency 3 --no-fail-fast --strict-versions --junit-xml .testudos/junit
+        # exec: the runner signals this step's shell when a job is cancelled,
+        # and bash passes nothing on, so testudos has to be that process to
+        # stop its suites and write what finished.
+        run: exec uv run testudos run --parallel --max-concurrency 3 --no-fail-fast --strict-versions --junit-xml .testudos/junit
 
       - name: Keep the JUnit reports
         if: always()
