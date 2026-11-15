@@ -39,7 +39,9 @@ def _declares_a_package(pyproject_path: Path) -> bool:
     A repository root often carries a pyproject.toml holding only tool
     configuration -- ruff, pytest, testudos itself -- with the real packages
     underneath. A ``[project]`` or ``[tool.poetry]`` table is what makes it a
-    package in its own right and therefore something to test.
+    package in its own right and therefore something to test, and so is a
+    ``[build-system]``: a project whose metadata is in ``setup.py`` or
+    ``setup.cfg`` has nothing else in the file.
 
     Args:
         pyproject_path: The file to read
@@ -51,7 +53,7 @@ def _declares_a_package(pyproject_path: Path) -> bool:
     data = read_toml(pyproject_path)
     tool = data.get("tool")
     poetry = tool.get("poetry") if isinstance(tool, dict) else None
-    return bool(data.get("project")) or bool(poetry)
+    return bool(data.get("project")) or bool(poetry) or bool(data.get("build-system"))
 
 
 @dataclass
@@ -399,9 +401,13 @@ class WorkspaceConfig:
 
     Attributes:
         packages: List of package specifications to test
+        outside: Projects in the repository that discovery left out because
+            the workspace's definition does not name them -- neither a member
+            nor excluded -- for the caller to say so
     """
 
     packages: list[PackageSpec] = field(default_factory=list)
+    outside: list[Path] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         """Make every package's display name unique."""
@@ -455,9 +461,17 @@ class WorkspaceConfig:
         ``[tool.testudos.workspace]``'s. Otherwise every directory holding a
         pyproject.toml is a package, except what git ignores (build output,
         vendored trees) -- found through ``git ls-files`` inside a repository
-        and by walking the tree outside one. The root counts when it is
+        and by walking the tree outside one, and only when the file declares
+        a package: one holding a tool's settings alone (``docs/pyproject.toml``
+        with ``[tool.ruff]``) has no suite to run. The root counts when it is
         itself a package. ``exclude_patterns`` are path globs, relative to
         the root, that apply whichever way the packages were found.
+
+        The definition's ``exclude`` is matched as uv matches it, as globs
+        from the root like ``members``: ``exclude = ["seeds"]`` is the
+        root's ``seeds``, not ``packages/seeds``, which uv keeps a member.
+        ``exclude_patterns`` are gitignore's, where a bare name matches at
+        any depth.
 
         Args:
             root: Root directory to search
@@ -468,13 +482,28 @@ class WorkspaceConfig:
         """
         root = root.resolve()
         members, excluded = _workspace_globs(root)
-        excluded = [*excluded, *(exclude_patterns or [])]
-        directories = (
-            _members(root, members)
-            if members
-            else _git_package_dirs(root) or _walked_package_dirs(root)
-        )
-        rules = [glob_regex(pattern) for pattern in excluded]
+        not_members = {d.resolve() for pattern in excluded for d in root.glob(pattern)}
+        tracked = _git_package_dirs(root)
+        if members:
+            directories = [d for d in _members(root, members) if d not in not_members]
+        else:
+            directories = [
+                d
+                for d in tracked or _walked_package_dirs(root)
+                if d == root or _declares_a_package(d / "pyproject.toml")
+            ]
+        rules = [glob_regex(pattern) for pattern in exclude_patterns or []]
+
+        def left_out(directory: Path) -> bool:
+            return _matches(rules, directory.relative_to(root).as_posix())
+
+        # A project the definition does not mention is one uv does not manage
+        # with the rest, and nothing else would say it went untested.
+        outside = [
+            d
+            for d in sorted(set(tracked or []) - set(directories) - not_members - {root})
+            if members and _declares_a_package(d / "pyproject.toml") and not left_out(d)
+        ]
 
         packages: list[PackageSpec] = []
         for directory in sorted(set(directories)):
@@ -485,12 +514,11 @@ class WorkspaceConfig:
                 if _declares_a_package(root / "pyproject.toml"):
                     packages.append(PackageSpec(path=root))
                 continue
-            relative = directory.relative_to(root).as_posix()
-            if _matches(rules, relative):
+            if left_out(directory):
                 continue
             packages.append(PackageSpec(path=directory))
 
-        return cls(packages=packages)
+        return cls(packages=packages, outside=outside)
 
     def validate(self) -> list[str]:
         """Validate the workspace configuration.
