@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returns nothing; an unknown key raises `ConfigValidationError`.
 
 ### Fixed
+- With `TESTUDOS_PYTHON_VERSIONS`, or the bundled list when endoflife.date
+  cannot be reached, a patch-level bound in `requires-python` no longer drops
+  the cycle it is about. `>=3.11.4` tested 3.12 and 3.13 from a matrix of
+  `3.11 3.12 3.13`, with no warning, and `!=3.12.0` dropped 3.12: a cycle
+  with no known newest release was matched as its `.0`. It is now tested
+  when the specifier admits any release of it, and uv is asked for one that
+  it does (`--python=>=3.11.4,==3.11.*`) (#371).
 - `--changed-since` no longer skips a package that depends on a changed one
   through a package the run leaves out. With `core <- mid <- app` and `mid`
   excluded (`--exclude`, a uv workspace `exclude`, or a `--package` list that

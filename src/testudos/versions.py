@@ -26,6 +26,7 @@ from packaging.version import InvalidVersion, Version
 
 from testudos.config import load_toml
 from testudos.python_version import (
+    PATCH_RELEASES,
     InvalidPythonVersionError,
     PythonVersion,
     version_sort_key,
@@ -743,29 +744,32 @@ def _bad_specifier_message(requires_python: str) -> str:
     return f'{base} It must be a PEP 440 specifier, e.g. ">=3.11".'
 
 
-def _resolvable_release(version: SupportedVersion) -> str | None:
-    """The release ``uv run --python=X.Y`` will actually install, as a string.
+def _resolvable_releases(version: SupportedVersion) -> list[str]:
+    """The releases ``uv run --python`` could install for a cycle, as strings.
 
-    uv installs the *newest* release in a cycle, so that release, not the
-    cycle's ``.0``, is what ``requires-python`` is matched against. The two
-    disagree for every patch-level bound, in both directions: ``>=3.12.4``
-    admits 3.12 because uv installs 3.12.11, and ``<3.12.5`` excludes it.
+    With endoflife.date's ``latest`` that is one release, the cycle's newest:
+    uv installs it, so it, not the cycle's ``.0``, is what ``requires-python``
+    is matched against. The two disagree for every patch-level bound, in both
+    directions: ``>=3.12.4`` admits 3.12 because uv installs 3.12.11, and
+    ``<3.12.5`` excludes it.
 
-    endoflife.date's ``latest`` is that newest release. ``X.Y.0`` remains the
-    fallback for a cycle whose ``latest`` is unknown (a cache written before
-    this was recorded, or the bundled fallback list) or unparseable.
+    A cycle whose ``latest`` is unknown -- one named in
+    ``TESTUDOS_PYTHON_VERSIONS``, the bundled fallback list, a cache written
+    before it was recorded -- or unparseable could be at any release, so it
+    is every release the cycle might have: ``plan.python_request()`` asks uv
+    for one the specifier allows (``--python=>=3.12.4,==3.12.*``).
 
     Args:
         version: The supported cycle to place
 
     Returns:
-        A version string to match the specifier against, or None if the
+        The version strings to match the specifier against; none when the
         cycle itself is not a version at all
     """
     try:
         parsed = PythonVersion.parse(version.cycle)
     except InvalidPythonVersionError:
-        return None
+        return []
 
     if version.latest:
         try:
@@ -773,9 +777,9 @@ def _resolvable_release(version: SupportedVersion) -> str | None:
         except InvalidVersion:
             pass
         else:
-            return version.latest
+            return [version.latest]
 
-    return parsed.with_patch()
+    return [parsed.with_patch(patch) for patch in range(PATCH_RELEASES)]
 
 
 def admits(specifier: SpecifierSet, version: SupportedVersion, *, prereleases: bool) -> bool:
@@ -792,10 +796,12 @@ def admits(specifier: SpecifierSet, version: SupportedVersion, *, prereleases: b
         prereleases: Whether a pre-release candidate may match
 
     Returns:
-        True when the specifier admits the cycle's resolvable release
+        True when the specifier admits a release uv could install for the cycle
     """
-    candidate = _resolvable_release(version)
-    return candidate is not None and specifier.contains(candidate, prereleases=prereleases)
+    return any(
+        specifier.contains(candidate, prereleases=prereleases)
+        for candidate in _resolvable_releases(version)
+    )
 
 
 def compatibility_check(

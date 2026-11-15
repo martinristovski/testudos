@@ -172,8 +172,11 @@ edge fails the test, so widening the set is a decision rather than a drift.
    warning to say so.
 2. **Cycles `requires-python` admits.** Each cycle is matched against the
    `SpecifierSet` as the release `uv run --python=X.Y` would install — the
-   cycle's `latest` from endoflife.date (`3.12` → `3.12.11`), falling back to
-   `X.Y.0` when the source did not record one. Expanding to `X.Y.0`
+   cycle's `latest` from endoflife.date (`3.12` → `3.12.11`). A cycle with no
+   `latest` -- one from `TESTUDOS_PYTHON_VERSIONS`, the bundled list or an old
+   cache -- is admitted when the specifier admits any release of it
+   (`versions._resolvable_releases()`, over `PATCH_RELEASES`), since the
+   command below then asks uv for one of those. Expanding to `X.Y.0`
    unconditionally answered a different question from the one that matters,
    and got patch-level bounds wrong in both directions.
 
