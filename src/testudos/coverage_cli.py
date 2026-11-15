@@ -80,7 +80,6 @@ class CoverageSettings:
         enabled: Whether coverage is collected
         report_formats: Report formats to generate
         fail_under: Minimum coverage percentage (None = no threshold)
-        combine: Whether per-version data is combined before reporting
         source: testudos' own coverage source, which replaces the project's
             choice of what to measure; None leaves that to the project's
             coverage config, then the layout, when the run's rcfile is
@@ -91,7 +90,6 @@ class CoverageSettings:
     enabled: bool
     report_formats: list[str]
     fail_under: float | None
-    combine: bool
     source: list[str] | None
     source_option: str | None = None
 
@@ -134,7 +132,6 @@ def resolve_coverage_settings(
         fail_under=(
             coverage_fail_under if coverage_fail_under is not None else config.coverage_fail_under
         ),
-        combine=config.coverage_combine,
         source=source,
         source_option=option,
     )
@@ -310,7 +307,6 @@ async def handle_coverage_reporting_async(
     versions: list[str],
     report_formats: list[str],
     fail_under: float | None,
-    combine: bool,
     quiet: bool = False,
     *,
     output: Output,
@@ -333,7 +329,6 @@ async def handle_coverage_reporting_async(
         versions: Python versions that were tested
         report_formats: Report formats to generate
         fail_under: Minimum coverage percentage
-        combine: Whether to combine coverage data
         quiet: Suppress Rich console output (``--format json``, where stdout
             must stay pure JSON; the caller still gets the full result)
         output: Where what reporting prints goes, in order
@@ -370,11 +365,12 @@ async def handle_coverage_reporting_async(
                 )
             )
 
-    # Combine coverage if multiple versions or if explicitly requested -- and
-    # always for an installed package (--no-editable), whose data points into
-    # a site-packages that no longer exists until combining maps it back.
+    # Combined when several versions measured -- a report on one of them
+    # would read as the run's -- and always for an installed package
+    # (--no-editable), whose data points into a site-packages that no longer
+    # exists until combining maps it back.
     installed = installed_paths_rcfile(working_dir)
-    if installed is not None or (combine and len(existing_files) > 1):
+    if installed is not None or len(existing_files) > 1:
         if not quiet:
             output.append(partial(print_info, "[bold]Combining coverage data...[/bold]"))
         combine_result = await run_coverage_combine(
@@ -384,19 +380,7 @@ async def handle_coverage_reporting_async(
             return _failed(f"Failed to combine coverage: {combine_result.error}", output, quiet)
         data_file = combine_result.data_file
     else:
-        # Use the first (or only) coverage file
         data_file = existing_files[0]
-        if len(covered) > 1 and not quiet:
-            # Reporting on one version out of several, without saying so,
-            # reads as a report -- and a fail-under verdict -- on the whole
-            # run. `testudos coverage report` says so too.
-            output.append(
-                partial(
-                    print_warning,
-                    f"coverage-combine is off: reporting on Python {covered[0]} only; "
-                    f"data for {', '.join(covered[1:])} is also present",
-                )
-            )
 
     if data_file is None:
         return _failed("No coverage data file available", output, quiet)
@@ -595,7 +579,6 @@ async def _report_package(
                     job.versions,
                     job.settings.report_formats,
                     job.settings.fail_under,
-                    job.settings.combine,
                     quiet=quiet,
                     output=output,
                     plan=job.plan,

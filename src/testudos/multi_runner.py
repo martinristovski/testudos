@@ -422,8 +422,7 @@ class MultiPackageRunner:
                 continue
             count = len(ctx.versions)
             parallel = resolve_flag(options.parallel, ctx.config.parallel)
-            jobs = options.max_jobs if options.max_jobs is not None else ctx.config.max_jobs
-            per_package.append(min(count, jobs or count) if parallel else 1)
+            per_package.append(count if parallel else 1)
         return sum(per_package) or 1
 
     async def run_all_async(

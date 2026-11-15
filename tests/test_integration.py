@@ -313,7 +313,7 @@ class TestExecutorIntegration:
                 test_command="pytest",
                 test_args=["-v"],
                 working_dir=sample_package,
-                max_jobs=2,
+                max_concurrency=2,
             )
         )
 

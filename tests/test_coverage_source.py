@@ -815,7 +815,6 @@ test-command = "pytest"
             test_args=[],
             working_dir=Path("."),
             parallel=False,
-            max_jobs=None,
         )
         mock.run.return_value = {
             "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),

@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+- `--jobs` / `-j`, `TESTUDOS_JOBS` and `max-jobs` are removed. `--parallel`
+  runs a package's versions at once and `--max-concurrency` (`-C`,
+  `TESTUDOS_MAX_CONCURRENCY`, `max-concurrency`) is the one ceiling on what
+  runs at once: `--jobs` could only lower a package's share under it. Use
+  `--max-concurrency` where you used `--jobs`. The key and the variable stop
+  the run, exit 4, naming it (#413).
+- `coverage-combine` is removed. Coverage from several versions is always
+  combined; with it off, a run reported its first version alone. The key
+  stops the run, exit 4; delete it (#413).
+- `--no-timeout` and `TESTUDOS_NO_TIMEOUT` are removed. `--timeout 0` (or
+  `TESTUDOS_TIMEOUT=0`) runs without a timeout, as `timeout = 0` in
+  `[tool.testudos]` always has. The variable stops the run, exit 4 (#413).
+- JSON: the dry-run document no longer has `max_jobs`, and `schema` is 3.
+- Python API: `RunOptions.max_jobs`, `RunOptions.no_timeout`,
+  `RunPlan.max_jobs`, `TestudosConfig.max_jobs` and
+  `TestudosConfig.coverage_combine` are removed.
+
 ### Security
 - The publish workflow refuses any ref but the release's own tag. It could
   be dispatched by hand against a branch, which built and published that

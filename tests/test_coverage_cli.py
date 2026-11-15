@@ -420,9 +420,7 @@ class TestTerminalReportReachesTheTerminal:
             new_callable=AsyncMock,
             return_value=CoverageResult(success=True, terminal_report=table),
         ):
-            result = report_coverage_of(
-                {"pkg": tmp_path}, ["3.11"], ["term-missing"], combine=False
-            )["pkg"]
+            result = report_coverage_of({"pkg": tmp_path}, ["3.11"], ["term-missing"])["pkg"]
 
         assert result.terminal_report == table
 
@@ -489,7 +487,6 @@ class TestResolveCoverageSettings:
             coverage=True,
             coverage_report=["html"],
             coverage_fail_under=90,
-            coverage_combine=False,
             coverage_source=["mypkg"],
         )
 
@@ -498,7 +495,6 @@ class TestResolveCoverageSettings:
         assert settings.enabled is True
         assert settings.report_formats == ["html"]
         assert settings.fail_under == 90
-        assert settings.combine is False
         assert settings.source == ["mypkg"]
 
     def test_no_coverage_turns_off_a_configured_true(self):
@@ -531,35 +527,29 @@ class TestResolveCoverageSettings:
         assert resolve_coverage_settings(config, True, None, 0, None).fail_under == 0
 
 
-class TestAnUncombinedReportSaysWhatItCovers:
-    """Regression: coverage-combine = false reported the first version alone,
-    silently, while presenting the result as the run's coverage."""
+class TestSeveralVersionsAreAlwaysCombined:
+    """A report on one of several versions would read as the run's (#413)."""
 
-    def test_reporting_on_one_of_several_versions_warns(self, tmp_path, capsys):
+    def test_two_versions_are_combined_before_reporting(self, tmp_path):
         make_data_files(tmp_path, "3.11", "3.12")
+        combined = CoverageResult(success=True, data_file=tmp_path / ".coverage.combined")
 
-        with patch(
-            "testudos.coverage_cli.generate_coverage_report",
-            new_callable=AsyncMock,
-            return_value=CoverageResult(success=True),
-        ) as mock_report:
-            report_coverage_of({"pkg": tmp_path}, ["3.11", "3.12"], ["term"], combine=False)
-
-        assert mock_report.call_args.args[1].name == ".coverage.3.11"
-        err = strip_ansi(capsys.readouterr().err).replace("\n", "")
-        assert "reporting on Python 3.11 only; data for 3.12 is also present" in err
-
-    def test_one_version_does_not_warn(self, tmp_path, capsys):
-        make_data_files(tmp_path, "3.11")
-
-        with patch(
-            "testudos.coverage_cli.generate_coverage_report",
-            new_callable=AsyncMock,
-            return_value=CoverageResult(success=True),
+        with (
+            patch(
+                "testudos.coverage_cli.run_coverage_combine",
+                new_callable=AsyncMock,
+                return_value=combined,
+            ) as combine,
+            patch(
+                "testudos.coverage_cli.generate_coverage_report",
+                new_callable=AsyncMock,
+                return_value=CoverageResult(success=True),
+            ) as report,
         ):
-            report_coverage_of({"pkg": tmp_path}, ["3.11"], ["term"], combine=False)
+            report_coverage_of({"pkg": tmp_path}, ["3.11", "3.12"], ["term"])
 
-        assert "reporting on Python" not in capsys.readouterr().err
+        assert len(combine.call_args.args[1]) == 2
+        assert report.call_args.args[1].name == ".coverage.combined"
 
 
 class TestAnInstalledPackagesDataIsMappedBack:
@@ -588,7 +578,7 @@ class TestAnInstalledPackagesDataIsMappedBack:
                 return_value=CoverageResult(success=True),
             ) as report,
         ):
-            report_coverage_of({"pkg": tmp_path}, ["3.12"], ["term"], combine=combine)
+            report_coverage_of({"pkg": tmp_path}, ["3.12"], ["term"])
 
         assert combine_mock.call_args.kwargs["rcfile"] == tmp_path / COVERAGE_DIR / "coveragerc"
         assert report.call_args.args[1] == combined
@@ -605,7 +595,7 @@ class TestAnInstalledPackagesDataIsMappedBack:
                 return_value=CoverageResult(success=True),
             ),
         ):
-            report_coverage_of({"pkg": tmp_path}, ["3.12"], ["term"], combine=True)
+            report_coverage_of({"pkg": tmp_path}, ["3.12"], ["term"])
 
         combine.assert_not_called()
 
@@ -735,7 +725,7 @@ class TestAWorkspaceReportsConcurrently:
             ),
         ):
             await handle_coverage_reporting_async(
-                tmp_path, ["3.11", "3.12"], ["term"], 80, combine=True, output=output
+                tmp_path, ["3.11", "3.12"], ["term"], 80, output=output
             )
 
         assert capsys.readouterr() == ("", "")

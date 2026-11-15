@@ -12,6 +12,7 @@ from testudos.config import (
     find_workspace_root,
     load_toml,
     read_toml,
+    removed_variables,
 )
 
 
@@ -41,7 +42,6 @@ class TestTestudosConfig:
         assert config.test_command == "pytest"
         assert config.test_args == []
         assert config.parallel is False
-        assert config.max_jobs is None
 
     def test_load_from_nonexistent_file(self):
         """Test loading from nonexistent file returns defaults."""
@@ -119,12 +119,29 @@ class TestTestudosConfig:
 
         assert config.parallel is True
 
-    def test_load_max_jobs(self, temp_pyproject):
-        """Test loading max-jobs from config."""
-        pyproject = temp_pyproject("max-jobs = 4")
-        config = TestudosConfig.from_pyproject(pyproject)
+    @pytest.mark.parametrize(
+        ("setting", "instead"),
+        [("max-jobs = 4", "max-concurrency"), ("coverage-combine = false", "always combined")],
+    )
+    def test_a_removed_key_says_what_replaced_it(self, temp_pyproject, setting, instead):
+        """Ignored, a setting that stopped applying is a run that changed unannounced (#413)."""
+        with pytest.raises(ConfigValidationError, match="was removed") as exc_info:
+            TestudosConfig.from_pyproject(temp_pyproject(setting))
 
-        assert config.max_jobs == 4
+        assert instead in str(exc_info.value)
+
+    @pytest.mark.parametrize(
+        ("name", "instead"),
+        [
+            ("TESTUDOS_JOBS", "TESTUDOS_MAX_CONCURRENCY"),
+            ("TESTUDOS_NO_TIMEOUT", "TESTUDOS_TIMEOUT=0"),
+        ],
+    )
+    def test_a_removed_variable_says_what_replaced_it(self, name, instead):
+        (message,) = removed_variables({name: "1"})
+
+        assert message.startswith(f"{name} was removed") and instead in message
+        assert removed_variables({name: ""}) == []
 
     def test_load_max_concurrency(self, temp_pyproject):
         """Test loading max-concurrency from config."""
@@ -147,7 +164,6 @@ python-versions = ["3.11", "3.12", "3.13"]
 test-command = "pytest"
 test-args = ["-v", "--cov=mypackage"]
 parallel = true
-max-jobs = 3
 """
         pyproject = temp_pyproject(config_content)
         config = TestudosConfig.from_pyproject(pyproject)
@@ -156,21 +172,20 @@ max-jobs = 3
         assert config.test_command == "pytest"
         assert config.test_args == ["-v", "--cov=mypackage"]
         assert config.parallel is True
-        assert config.max_jobs == 3
 
 
 class TestBooleansAreNotIntegers:
     """bool subclasses int, so every numeric setting used to accept one.
 
     The range checks did not catch it either -- True < 1 is False -- so
-    `max-jobs = true` validated and became 1, and `timeout = true` became a
+    `max-concurrency = true` validated and became 1, and `timeout = true` became a
     one-second timeout that fails a real suite for reasons that look nothing
     like a config typo.
     """
 
     @pytest.mark.parametrize(
         "setting",
-        ["max-jobs", "max-concurrency", "timeout", "coverage-fail-under"],
+        ["max-concurrency", "timeout", "coverage-fail-under"],
     )
     @pytest.mark.parametrize("literal", ["true", "false"])
     def test_a_boolean_is_rejected_for_a_numeric_setting(self, temp_pyproject, setting, literal):
@@ -195,11 +210,11 @@ class TestBooleansAreNotIntegers:
         assert TestudosConfig.from_pyproject(pyproject) is not None
 
     def test_numbers_still_work(self, temp_pyproject):
-        pyproject = temp_pyproject("max-jobs = 4\ntimeout = 30.5\n")
+        pyproject = temp_pyproject("max-concurrency = 4\ntimeout = 30.5\n")
 
         config = TestudosConfig.from_pyproject(pyproject)
 
-        assert config.max_jobs == 4
+        assert config.max_concurrency == 4
         assert config.timeout == 30.5
 
 

@@ -229,8 +229,7 @@ class TestRunCommand:
             mock_run.assert_called_once()
 
     def test_run_parallel_with_jobs(self, temp_project, mock_runner):
-        """Test parallel run with custom job count."""
-        mock_runner.config.max_jobs = None
+        """Test parallel run with its own ceiling."""
 
         with (
             patch("testudos.cli.check_uv_available", return_value=True),
@@ -242,7 +241,7 @@ class TestRunCommand:
                 "3.12": TestResult(version="3.12", success=True, return_code=0, duration=1.0),
             }
 
-            result = runner.invoke(app, ["run", str(temp_project), "-P", "-j", "2"])
+            result = runner.invoke(app, ["run", str(temp_project), "-P", "-C", "2"])
 
             assert result.exit_code == 0
 
@@ -389,7 +388,6 @@ class TestRunCommand:
             test_args=[],
             working_dir=Path("."),
             parallel=False,
-            max_jobs=None,
         )
         mock_runner.run.return_value = {
             "3.12": TestResult(version="3.12", success=True, return_code=0, duration=1.0),
@@ -507,7 +505,6 @@ class TestRunCommand:
             test_args=[],
             working_dir=Path("."),
             parallel=False,
-            max_jobs=None,
         )
         mock_runner.run.return_value = {
             "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
@@ -879,80 +876,6 @@ python-versions = ["3.11"]
             assert "Commands that would be executed" in result.stdout
 
 
-class TestJobsWithoutParallel:
-    """--jobs is read only on the parallel path, so alone it does nothing.
-
-    Its help text promised "maximum number of parallel jobs" without saying
-    it needs parallel mode, and a sequential run accepted it in silence.
-    """
-
-    def _dry_run(self, project, *args):
-        result = runner.invoke(app, ["run", str(project), "--offline", "--dry-run", *args])
-        assert result.exit_code == 0, result.stdout
-        # Both streams: the plan goes to stdout, warnings to stderr.
-        return strip_ansi(result.stdout + result.stderr).replace("\n", " ")
-
-    def test_jobs_alone_warns(self, temp_project):
-        assert "--jobs has no effect" in self._dry_run(temp_project, "--jobs", "4")
-
-    def test_jobs_with_parallel_does_not_warn(self, temp_project):
-        assert "--jobs has no effect" not in self._dry_run(
-            temp_project, "--jobs", "4", "--parallel"
-        )
-
-    def test_no_jobs_does_not_warn(self, temp_project):
-        assert "--jobs has no effect" not in self._dry_run(temp_project)
-
-    def test_configured_parallelism_counts(self, tmp_path):
-        """The plan decides, not the flag: config can turn parallelism on."""
-        (tmp_path / "pyproject.toml").write_text(
-            """[project]
-name = "probe"
-requires-python = ">=3.11"
-version = "0.1.0"
-
-[tool.testudos]
-python-versions = ["3.11"]
-parallel = true
-"""
-        )
-
-        assert "--jobs has no effect" not in self._dry_run(tmp_path, "--jobs", "4")
-
-    def test_no_parallel_over_configured_parallelism_warns(self, tmp_path):
-        (tmp_path / "pyproject.toml").write_text(
-            """[project]
-name = "probe"
-requires-python = ">=3.11"
-version = "0.1.0"
-
-[tool.testudos]
-python-versions = ["3.11"]
-parallel = true
-"""
-        )
-
-        assert "--jobs has no effect" in self._dry_run(tmp_path, "--jobs", "4", "--no-parallel")
-
-    def test_json_mode_stays_pure_json(self, temp_project):
-        result = runner.invoke(
-            app,
-            [
-                "run",
-                str(temp_project),
-                "--offline",
-                "--dry-run",
-                "--jobs",
-                "4",
-                "--format",
-                "json",
-            ],
-        )
-
-        assert result.exit_code == 0
-        assert json.loads(result.stdout)["dry_run"] is True
-
-
 class TestDryRunCommandsAreCopyable:
     """`--dry-run` exists to show the command that will actually run.
 
@@ -1235,7 +1158,7 @@ python-versions = ["3.11"]
         return line
 
     def test_no_timeout_beats_a_configured_timeout(self, tmp_path):
-        assert "disabled" in self._timeout_row(tmp_path, "--no-timeout")
+        assert "disabled" in self._timeout_row(tmp_path, "--timeout", "0")
 
     def test_config_applies_when_nothing_is_asked_for(self, tmp_path):
         assert "300" in self._timeout_row(tmp_path)
@@ -1249,11 +1172,10 @@ python-versions = ["3.11"]
             patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
-            runner.invoke(app, ["run", str(temp_project), "--no-timeout", "--dry-run"])
+            runner.invoke(app, ["run", str(temp_project), "--timeout", "0", "--dry-run"])
 
         options = mock_runner.plan.call_args.args[0]
-        assert options.no_timeout is True
-        assert options.timeout is None
+        assert options.timeout == 0
 
 
 class TestOfflineAndPrereleaseCanBeRefused:
@@ -1608,23 +1530,6 @@ class TestParallelismFromConfigReachesTheDisplay:
         assert "Failed test output:" in output
         assert "assert 1 == 2" in output
 
-    def test_config_max_jobs_reaches_the_verbose_line(self, temp_project, parallel_config_runner):
-        parallel_config_runner.config.max_jobs = 3
-
-        with (
-            patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.multi_runner.TestRunner", return_value=parallel_config_runner),
-            patch("testudos.multi_cli._run_parallel_with_display") as mock_parallel,
-        ):
-            mock_parallel.return_value = {
-                "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
-            }
-
-            result = runner.invoke(app, ["run", str(temp_project), "--verbose"])
-
-        assert "Max parallel jobs:" in strip_ansi(result.stdout)
-        assert "3" in strip_ansi(result.stdout)
-
 
 class TestCoverageReportedAfterFailures:
     """Coverage is reported whatever the test verdict was.
@@ -1715,7 +1620,7 @@ class TestCoverageReportedAfterFailures:
             with patch("testudos.coverage_cli.print_warning") as mock_warning:
                 output = Output()
                 result = await handle_coverage_reporting_async(
-                    tmp_path, ["3.11", "3.12"], ["term"], None, combine=True, output=output
+                    tmp_path, ["3.11", "3.12"], ["term"], None, output=output
                 )
                 output.go_live()
 
@@ -1768,11 +1673,11 @@ python-versions = ["3.11"]
         )
 
     def test_per_package_report_settings_are_used(self, tmp_path):
-        """Report formats, threshold and combine come from each package."""
+        """Report formats and threshold come from each package."""
         pkg_a = self._make_package(
             tmp_path,
             "pkg-a",
-            'coverage-report = ["html", "xml"]\ncoverage-fail-under = 90\ncoverage-combine = false',
+            'coverage-report = ["html", "xml"]\ncoverage-fail-under = 90',
         )
         pkg_b = self._make_package(tmp_path, "pkg-b", 'coverage-report = ["json"]')
 
@@ -1796,10 +1701,8 @@ python-versions = ["3.11"]
         calls = {call.args[0].name: call.args for call in mock_report.call_args_list}
         assert calls["pkg-a"][2] == ["html", "xml"]
         assert calls["pkg-a"][3] == 90
-        assert calls["pkg-a"][4] is False
         assert calls["pkg-b"][2] == ["json"]
         assert calls["pkg-b"][3] is None
-        assert calls["pkg-b"][4] is True
 
     def test_a_packages_skipped_versions_are_not_reported_on(self, tmp_path):
         """Each package reports on the versions it ran, not the ones it planned."""
@@ -2082,7 +1985,7 @@ name = "probe"
 version = "0.1.0"
 
 [tool.testudos]
-max-jobs = "many"
+max-concurrency = "many"
 """
         )
         result = runner.invoke(app, ["versions", str(tmp_path)])

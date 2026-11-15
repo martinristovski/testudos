@@ -577,18 +577,15 @@ class RunOptions:
             refusal are different pieces of intent: None means "the user said
             nothing" and defers to config, False means "--no-parallel" and
             overrides it.
-        max_jobs: Maximum number of parallel jobs (None = number of versions)
         max_concurrency: Ceiling on uv processes in flight at once across the
             whole run, packages included (None = one per CPU)
         fail_fast: Stop on first failure (sequential mode only)
         verbose: Show verbose output
         dry_run: Only show what would be executed, don't run tests
-        timeout: Timeout in seconds per Python version, or None to take
-            whatever the configuration says
-        no_timeout: Run without any timeout, overriding a configured one.
-            This is why ``timeout=None`` cannot mean "disabled": the merge
-            has to tell "the user asked for no timeout" apart from "the user
-            said nothing", and only the second may fall back to config.
+        timeout: Timeout in seconds per Python version; 0 for none, which
+            refuses a configured timeout, or None to take whatever the
+            configuration says. An absence and a refusal are different
+            intent, and only the merge may collapse them
         coverage: Whether to collect coverage data, or None to take whatever
             the configuration says
         coverage_source: What coverage measures (``--coverage-source``),
@@ -629,13 +626,11 @@ class RunOptions:
     """
 
     parallel: bool | None = None
-    max_jobs: int | None = None
     max_concurrency: int | None = None
     fail_fast: bool = True
     verbose: bool = False
     dry_run: bool = False
     timeout: float | None = None
-    no_timeout: bool = False
     coverage: bool | None = None
     coverage_source: list[str] | None = None
     test_dependencies: list[str] | None = None
@@ -754,18 +749,15 @@ DEFAULT_TIMEOUT = 1800.0
 def resolve_timeout(options: RunOptions, config: TestudosConfig) -> float | None:
     """Decide the per-version timeout from the options and the config.
 
-    ``--no-timeout`` has to win over a configured timeout, and it arrives as
-    the absence of a value, so it needs its own flag to be distinguishable
-    from a user who simply did not ask for one. This is the only place the
-    merge happens, since only here are both pieces of intent still visible.
+    0 is how either says "no timeout" -- TOML has no null, and ``--timeout 0``
+    has to win over a configured one, so it cannot be the absence of a value.
+    This is the only place the merge happens, since only here are both
+    pieces of intent still visible.
     """
-    if options.no_timeout:
-        return None
     if options.timeout is not None:
-        return options.timeout
+        return options.timeout or None
     if config.timeout is None:
         return DEFAULT_TIMEOUT
-    # `timeout = 0` is how a configuration says "no timeout": TOML has no null.
     return config.timeout or None
 
 
@@ -794,11 +786,10 @@ class RunPlan:
         frozen: Use uv.lock without checking it
         working_dir: Working directory for test execution
         parallel: Whether tests will run in parallel
-        max_jobs: Maximum parallel jobs (None = one per version)
-        max_concurrency: Ceiling on uv processes in flight at once. Unlike
-            ``max_jobs`` this is a property of the run rather than of this
-            package: in a workspace one limiter is shared by every package,
-            so the guarantee holds however many packages there are.
+        max_concurrency: Ceiling on uv processes in flight at once: a
+            property of the run rather than of this package. In a workspace
+            one limiter is shared by every package, so the guarantee holds
+            however many packages there are.
         timeout: Timeout in seconds per Python version (None = no timeout)
         fail_fast: Stop after the first failing version (sequential modes only)
         coverage: Whether coverage collection is enabled
@@ -855,7 +846,6 @@ class RunPlan:
     frozen: bool = False
     working_dir: Path = Path(".")
     parallel: bool = False
-    max_jobs: int | None = None
     max_concurrency: int = field(default_factory=default_max_concurrency)
     timeout: float | None = None
     fail_fast: bool = True
@@ -1066,7 +1056,6 @@ class RunPlan:
             editable=resolve_flag(options.editable, config.editable),
             working_dir=working_dir,
             parallel=resolve_flag(options.parallel, config.parallel),
-            max_jobs=options.max_jobs if options.max_jobs is not None else config.max_jobs,
             max_concurrency=resolve_max_concurrency(
                 options.max_concurrency, config.max_concurrency
             ),
