@@ -1407,18 +1407,44 @@ def _pytest_addopts(working_dir: Path) -> list[str]:
     return []
 
 
-def _asks_for_pytest_cov(plan: RunPlan) -> bool:
-    """Whether the suite's own pytest options turn pytest-cov on.
+def _pytest_options(working_dir: Path) -> list[str]:
+    """The options a project's pytest runs with before any on its command line.
 
-    In the run's test arguments, ``PYTEST_ADDOPTS``, or the ``addopts`` of the
-    project's pytest configuration (:func:`_pytest_addopts`).
+    The ``addopts`` of its pytest configuration (:func:`_pytest_addopts`),
+    then ``PYTEST_ADDOPTS``, in the order pytest reads them: a later one wins.
     """
     try:
         from_environment = shlex.split(os.environ.get("PYTEST_ADDOPTS", ""))
     except ValueError:
         from_environment = []
-    words = [*plan.test_args, *from_environment, *_pytest_addopts(plan.working_dir or Path("."))]
+    return [*_pytest_addopts(working_dir), *from_environment]
+
+
+def _asks_for_pytest_cov(plan: RunPlan) -> bool:
+    """Whether the suite's own pytest options, or the run's test arguments, turn pytest-cov on."""
+    words = [*_pytest_options(plan.working_dir or Path(".")), *plan.test_args]
     return any(_is_cov_option(word) for word in words)
+
+
+def pytest_cov_fail_under(working_dir: Path) -> float | None:
+    """The ``--cov-fail-under`` a project's own pytest options set, if any.
+
+    ``--no-cov`` (see :func:`build_test_command`) switches pytest-cov off,
+    its threshold with it, so the run applies the number itself when it is
+    given none of its own: a project gated there stays gated. None when it
+    sets none, or zero.
+    """
+    words = _pytest_options(working_dir)
+    value: str | None = None
+    for word, following in zip(words, [*words[1:], ""], strict=False):
+        if word == "--cov-fail-under":
+            value = following
+        elif word.startswith("--cov-fail-under="):
+            value = word.partition("=")[2]
+    try:
+        return float(value) or None if value is not None else None
+    except ValueError:
+        return None
 
 
 def _coverage_target(command_parts: list[str]) -> list[str]:

@@ -508,8 +508,10 @@ in your own runs. Whether branches are measured is your configuration's
 The `--coverage-fail-under` threshold is checked against exact totals, so it
 gives the same verdict whichever report formats you asked for. Without one
 (the option, `TESTUDOS_COVERAGE_FAIL_UNDER`, or `coverage-fail-under` in
-`[tool.testudos]`), your coverage configuration's own `[report] fail_under`
-is the threshold, so a project that gates on it stays gated.
+`[tool.testudos]`), the threshold is your project's own: the
+`--cov-fail-under` in its pytest options, which `--no-cov` would otherwise
+switch off with the rest of pytest-cov, else your coverage configuration's
+`[report] fail_under`. A project that gates on either stays gated.
 
 Tests that run in subprocesses -- pytest-xdist workers, `multiprocessing` --
 are measured too: the run is given your project's coverage configuration plus
