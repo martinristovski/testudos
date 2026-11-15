@@ -19,6 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returns nothing; an unknown key raises `ConfigValidationError`.
 
 ### Fixed
+- `--coverage` works for a project whose coverage configuration names
+  plugins (`[tool.coverage.run] plugins = ["covdefaults"]`, or
+  `django_coverage_plugin`, `Cython.Coverage`). Combining and reporting on the
+  host ran a coverage with nothing else installed, so after every version had
+  passed the run ended with `ModuleNotFoundError: No module named
+  'covdefaults'` and "No coverage data files found". Those commands now run
+  in the project's own environment when it has plugins, and so do `testudos
+  coverage combine` and `testudos coverage report` (#372).
 - `--no-editable` tests the sources as they are. uv keeps the wheel it built
   for a local project until `pyproject.toml` or `setup.py` changes, so after
   a change to source files alone the suite ran against the previous build --

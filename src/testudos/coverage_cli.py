@@ -40,9 +40,16 @@ from testudos.coverage import (
     list_coverage_data_files,
     missing_coverage_sources,
     reporting_python,
+    run_config_plugins,
     run_coverage_combine,
 )
 from testudos.executor import uv_version_problem
+from testudos.plan import (
+    CommandValidationError,
+    RunOptions,
+    RunPlan,
+    host_coverage_command,
+)
 from testudos.python_version import version_sort_key
 from testudos.ui import (
     display_coverage_reports,
@@ -201,8 +208,45 @@ class Output:
             print_one()
 
 
+def _plugin_command(
+    working_dir: Path, plan: RunPlan | None, versions: list[str]
+) -> list[str] | None:
+    """The coverage to combine and report with, when the project's config names plugins.
+
+    coverage imports a project's ``[run] plugins`` for every command, and
+    they are installed in its environments, not beside the host's coverage.
+    So the commands run in the environment of the newest version that wrote
+    data (see :func:`testudos.coverage.reporting_python`), which uv's cache
+    holds. None otherwise: the host's own coverage, in no project.
+
+    Args:
+        working_dir: Project working directory
+        plan: The plan the versions ran from; one is built from the
+            project's configuration when None (a ``coverage`` subcommand)
+        versions: The versions with coverage data
+
+    Raises:
+        ConfigValidationError, CommandValidationError: The project's
+            configuration, read to build a plan, is invalid
+    """
+    version = reporting_python(versions)
+    if version is None or not run_config_plugins(working_dir):
+        return None
+    if plan is None:
+        config = TestudosConfig.from_pyproject(working_dir / "pyproject.toml")
+        plan = RunPlan.from_options(
+            [version], working_dir, config, RunOptions(coverage=True, setup=False)
+        )
+    return host_coverage_command(plan, version)
+
+
 async def _consolidate_fragments(
-    working_dir: Path, versions: list[str], output: Output, *, quiet: bool
+    working_dir: Path,
+    versions: list[str],
+    output: Output,
+    *,
+    quiet: bool,
+    command: list[str] | None = None,
 ) -> None:
     """Fold each version's parallel-mode fragments into its own data file.
 
@@ -217,13 +261,16 @@ async def _consolidate_fragments(
         versions: The versions to look for fragments of
         output: Where a failure to combine is printed
         quiet: Suppress Rich console output
+        command: The coverage to run (see :func:`_plugin_command`)
     """
     for version in versions:
         base = get_coverage_data_path(working_dir, version)
         files = coverage_data_files(working_dir, version)
         if not files or files == [base]:
             continue
-        result = await run_coverage_combine(working_dir, files, target=base, keep=False)
+        result = await run_coverage_combine(
+            working_dir, files, target=base, keep=False, command=command
+        )
         if not result.success and not quiet:
             output.append(
                 partial(
@@ -242,6 +289,7 @@ async def handle_coverage_reporting_async(
     quiet: bool = False,
     *,
     output: Output,
+    plan: RunPlan | None = None,
 ) -> CoverageResult:
     """Handle coverage combining and reporting after tests complete.
 
@@ -263,6 +311,8 @@ async def handle_coverage_reporting_async(
         quiet: Suppress Rich console output (``--format json``, where stdout
             must stay pure JSON; the caller still gets the full result)
         output: Where what reporting prints goes, in order
+        plan: The plan the versions ran from, for a project whose coverage
+            config names plugins (see :func:`_plugin_command`)
 
     Returns:
         The CoverageResult of the final reporting step, ``success`` set to
@@ -272,7 +322,10 @@ async def handle_coverage_reporting_async(
     # fragments gets them folded back into its own data file first, so
     # everything below sees one file per version whatever the project's
     # [tool.coverage.run] settings are.
-    await _consolidate_fragments(working_dir, versions, output, quiet=quiet)
+    command = _plugin_command(
+        working_dir, plan, [v for v in versions if coverage_data_files(working_dir, v)]
+    )
+    await _consolidate_fragments(working_dir, versions, output, quiet=quiet, command=command)
     covered = [v for v in versions if get_coverage_data_path(working_dir, v).exists()]
     existing_files = [get_coverage_data_path(working_dir, v) for v in covered]
 
@@ -297,7 +350,9 @@ async def handle_coverage_reporting_async(
     if installed is not None or (combine and len(existing_files) > 1):
         if not quiet:
             output.append(partial(print_info, "[bold]Combining coverage data...[/bold]"))
-        combine_result = await run_coverage_combine(working_dir, existing_files, rcfile=installed)
+        combine_result = await run_coverage_combine(
+            working_dir, existing_files, rcfile=installed, command=command
+        )
         if not combine_result.success:
             return _failed(f"Failed to combine coverage: {combine_result.error}", output, quiet)
         data_file = combine_result.data_file
@@ -323,7 +378,12 @@ async def handle_coverage_reporting_async(
     if not quiet:
         output.append(partial(print_info, "[bold]Generating coverage report...[/bold]"))
     report_result = await generate_coverage_report(
-        working_dir, data_file, report_formats, fail_under, python=reporting_python(covered)
+        working_dir,
+        data_file,
+        report_formats,
+        fail_under,
+        python=reporting_python(covered),
+        command=command,
     )
     output.append(partial(_warn_if_nothing_was_measured, report_result.summary))
     if not quiet:
@@ -396,6 +456,7 @@ class CoverageJob(NamedTuple):
     path: Path
     versions: list[str]
     settings: CoverageSettings
+    plan: RunPlan | None = None
 
 
 def report_coverage(
@@ -507,6 +568,7 @@ async def _report_package(
                     job.settings.combine,
                     quiet=quiet,
                     output=output,
+                    plan=job.plan,
                 )
         except Exception as e:
             return _failed(
@@ -522,6 +584,15 @@ async def _report_package(
         with contextlib.suppress(TimeoutError):
             return await asyncio.wait_for(reporting(), remaining)
     return _failed(COVERAGE_DEADLINE_MESSAGE, output, quiet)
+
+
+def _subcommand_plugin_command(path: Path, versions: list[str]) -> list[str] | None:
+    """:func:`_plugin_command` for a ``coverage`` subcommand, which has no plan of a run."""
+    try:
+        return _plugin_command(path, None, versions)
+    except (ConfigValidationError, CommandValidationError) as e:
+        print_error(str(e))
+        raise typer.Exit(EXIT_USAGE) from None
 
 
 def _require_uv() -> None:
@@ -578,8 +649,12 @@ def coverage_combine(
     for f in data_files:
         print_info(f"  {escape(f.name)}")
 
+    command = _subcommand_plugin_command(path, [coverage_data_version(f) for f in data_files])
+
     async def do_combine() -> CoverageResult:
-        return await run_coverage_combine(path, data_files, rcfile=installed_paths_rcfile(path))
+        return await run_coverage_combine(
+            path, data_files, rcfile=installed_paths_rcfile(path), command=command
+        )
 
     result = asyncio.run(do_combine())
 
@@ -676,11 +751,13 @@ def coverage_report_cmd(
                 "Run `testudos coverage combine` first to cover all of them."
             )
 
+    command = _subcommand_plugin_command(path, measured)
+
     async def do_report() -> CoverageResult:
         # Rendering parses the source: on the newest Python that measured it,
         # as a run's reports are, since testudos' own may be older.
         return await generate_coverage_report(
-            path, data_file, format, fail_under, python=reporting_python(measured)
+            path, data_file, format, fail_under, python=reporting_python(measured), command=command
         )
 
     result = asyncio.run(do_report())

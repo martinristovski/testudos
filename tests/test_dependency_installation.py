@@ -491,6 +491,62 @@ class TestCoverageMeasuresSubprocesses:
         assert report.summary.percent_covered == 100.0
 
 
+class TestAProjectWithACoveragePlugin:
+    """Combine and report import the project's coverage plugins (#372).
+
+    They are installed in the project's environments, so the host's commands
+    run in one: beside a coverage of its own, combine failed with
+    ModuleNotFoundError after every version had passed.
+    """
+
+    def test_the_host_reports_inside_the_projects_environment(self, tmp_path):
+        from testudos.coverage_cli import Output, handle_coverage_reporting_async
+        from testudos.executor import run_tests_sequential
+
+        project = tmp_path / "plugged"
+        (project / "src" / "plugged").mkdir(parents=True)
+        (project / "tests").mkdir()
+        (project / "pyproject.toml").write_text(
+            "[build-system]\n"
+            'requires = ["hatchling"]\n'
+            'build-backend = "hatchling.build"\n'
+            "[project]\n"
+            'name = "plugged"\n'
+            'version = "0.1.0"\n'
+            'requires-python = ">=3.11"\n'
+            "[tool.coverage.run]\n"
+            'plugins = ["covdefaults"]\n'
+            "[tool.coverage.report]\n"
+            "fail_under = 0\n"
+        )
+        (project / "src" / "plugged" / "__init__.py").write_text("def one():\n    return 1\n")
+        (project / "tests" / "test_one.py").write_text(
+            "from plugged import one\n\ndef test_one():\n    assert one() == 1\n"
+        )
+        version = f"3.{sys.version_info.minor}"
+        plan = RunPlan(
+            versions=[version],
+            working_dir=project,
+            test_dependencies=["covdefaults"],
+            coverage=True,
+            timeout=NETWORK_TIMEOUT,
+        )
+
+        results = run_tests_sequential(plan, capture_output=True)
+        assert results[version].success, results[version].error
+
+        def report(**kwargs):
+            return asyncio.run(
+                handle_coverage_reporting_async(
+                    project, [version], ["json"], None, True, quiet=True, output=Output(), **kwargs
+                )
+            )
+
+        inside = report(plan=plan)
+        assert inside.summary is not None, inside.error
+        assert inside.summary.percent_covered == 100.0
+
+
 class TestWhatTheProjectChoosesIsMeasured:
     """The project's own coverage config chooses what is measured, installed or not."""
 

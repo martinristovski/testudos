@@ -23,13 +23,22 @@ from typer.testing import CliRunner
 from testudos import coverage_cli, tools, ui
 from testudos.cli import app
 from testudos.config import TestudosConfig
-from testudos.coverage import COVERAGE_DIR, CoverageResult, CoverageSummary, ensure_coverage_dir
+from testudos.coverage import (
+    COVERAGE_DIR,
+    CoverageResult,
+    CoverageSummary,
+    coverage_version,
+    ensure_coverage_dir,
+    run_config_path,
+    run_config_plugins,
+)
 from testudos.coverage_cli import (
     COVERAGE_DEADLINE_MESSAGE,
     Output,
     handle_coverage_reporting_async,
     resolve_coverage_settings,
 )
+from testudos.plan import RunOptions, RunPlan
 from testudos.ui import print_info, print_warning
 
 runner = CliRunner()
@@ -850,3 +859,62 @@ class TestAWorkspaceReportsConcurrently:
             "b",
             "b reported",
         ]
+
+
+class TestAProjectsCoveragePlugins:
+    """With `[run] plugins`, the host's coverage runs in the project's environment (#372)."""
+
+    @staticmethod
+    def _project(tmp_path: Path, rcfile: str | None, tool: str = "") -> Path:
+        (tmp_path / "pyproject.toml").write_text(f'[project]\nname = "p"\nversion = "0"\n{tool}')
+        if rcfile is not None:
+            ensure_coverage_dir(tmp_path)
+            run_config_path(tmp_path).write_text(rcfile)
+        return tmp_path
+
+    def test_the_rcfile_names_them(self, tmp_path):
+        self._project(tmp_path, "[run]\nplugins =\n    covdefaults\n    other.plugin\n")
+
+        assert run_config_plugins(tmp_path) == ["covdefaults", "other.plugin"]
+
+    @pytest.mark.parametrize("rcfile", [None, "[run]\nbranch = true\n", "not an ini file ["])
+    def test_none_without_the_setting_or_a_readable_rcfile(self, tmp_path, rcfile):
+        self._project(tmp_path, rcfile)
+
+        assert run_config_plugins(tmp_path) == []
+        assert coverage_cli._plugin_command(tmp_path, None, ["3.12"]) is None
+
+    def test_the_command_is_the_runs_environment_for_the_newest_measured_version(self, tmp_path):
+        self._project(tmp_path, "[run]\nplugins = covdefaults\n")
+        plan = RunPlan.from_options(
+            ["3.12", "3.13"],
+            tmp_path,
+            TestudosConfig(test_groups=["cov"]),
+            RunOptions(coverage=True, setup=True),
+        )
+
+        command = coverage_cli._plugin_command(tmp_path, plan, ["3.12", "3.13"])
+
+        assert command is not None
+        assert command[:4] == ["uv", "run", "--isolated", "--offline"]
+        assert "--python=3.13" in command and command[-1] == "coverage"
+        assert command[command.index("--group") + 1] == "cov"
+        assert f"coverage=={coverage_version()}" in command
+
+    def test_a_subcommand_builds_the_environment_from_the_projects_configuration(self, tmp_path):
+        self._project(
+            tmp_path,
+            "[run]\nplugins = covdefaults\n",
+            '[tool.testudos]\ntest-dependencies = ["covdefaults"]\n',
+        )
+
+        command = coverage_cli._plugin_command(tmp_path, None, ["3.12"])
+
+        assert command is not None
+        assert "--offline" not in command and "--python=3.12" in command
+        assert command[command.index("covdefaults") - 1] == "--with"
+
+    def test_no_measured_version_is_no_command(self, tmp_path):
+        self._project(tmp_path, "[run]\nplugins = covdefaults\n")
+
+        assert coverage_cli._plugin_command(tmp_path, None, []) is None

@@ -735,7 +735,9 @@ def _report_coverage(report: _Report) -> None:
             # Nor does one whose every version needed a newer uv.
             if not versions and any(r.uv_outdated for r in pkg_result.results.values()):
                 continue
-            jobs[name] = CoverageJob(pkg_result.package.path, versions, settings)
+            jobs[name] = CoverageJob(
+                pkg_result.package.path, versions, settings, run.planned.get(name)
+            )
 
     def heading(pkg_name: str) -> None:
         if not run.single and not run.stdout_json:

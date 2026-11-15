@@ -623,6 +623,22 @@ def run_config_problem(working_dir: Path) -> str | None:
     return None
 
 
+def run_config_plugins(working_dir: Path) -> list[str]:
+    """The coverage plugins the run's rcfile names: the project's own ``[run] plugins``.
+
+    coverage imports them for every command, combine and report included,
+    and they are installed in the project's environments, not beside the
+    host's coverage. So when there are any, the host's commands run in a
+    version's environment (``plan.host_coverage_command()``).
+    """
+    parser = configparser.RawConfigParser()
+    try:
+        parser.read_string(run_config_path(working_dir).read_text())
+    except (OSError, configparser.Error):
+        return []
+    return _ini_list(parser.get("run", "plugins", fallback=""))
+
+
 def _ini_list(value: str) -> list[str]:
     """A list setting's entries, as coverage reads them from an rcfile.
 
@@ -958,6 +974,7 @@ async def run_coverage_combine(
     target: Path | None = None,
     keep: bool = True,
     rcfile: Path | None = None,
+    command: list[str] | None = None,
 ) -> CoverageResult:
     """Combine multiple coverage data files into one.
 
@@ -978,6 +995,9 @@ async def run_coverage_combine(
             accumulate in the coverage directory run after run.
         rcfile: A config to combine with, for its ``[paths]`` remapping (see
             :func:`installed_paths_rcfile`); the project's own otherwise
+        command: The coverage to run, when it has to be the project's
+            environment's (see :func:`run_config_plugins`);
+            :func:`coverage_command` otherwise
 
     Returns:
         CoverageResult with the combined data file path
@@ -1007,7 +1027,7 @@ async def run_coverage_combine(
     try:
         returncode, stdout, stderr = await _run_coverage(
             [
-                *coverage_command(),
+                *(command or coverage_command()),
                 "combine",
                 *(["--keep"] if keep else []),
                 *([f"--rcfile={rcfile}"] if rcfile is not None else []),
@@ -1061,6 +1081,7 @@ async def generate_coverage_report(
     fail_under: float | None = None,
     *,
     python: str | None = None,
+    command: list[str] | None = None,
 ) -> CoverageResult:
     """Generate coverage reports in specified formats.
 
@@ -1071,6 +1092,8 @@ async def generate_coverage_report(
         fail_under: Minimum coverage percentage (optional)
         python: The interpreter to render on, which has to parse the measured
             source (see :func:`reporting_python`); testudos' own when None
+        command: The coverage to run instead, when it has to be the project's
+            environment's (see :func:`run_config_plugins`)
 
     Returns:
         CoverageResult with report paths and summary
@@ -1085,11 +1108,12 @@ async def generate_coverage_report(
             error=f"Coverage data file not found: {data_file}",
         )
 
+    command = command or coverage_command(python)
     report_paths: dict[str, Path] = {}
 
     terminal_reports: list[str] = []
     for fmt in formats:
-        result = await _generate_single_report(working_dir, data_file, fmt, python)
+        result = await _generate_single_report(working_dir, data_file, fmt, command)
         if not result.success:
             return result
         if result.report_paths:
@@ -1107,7 +1131,7 @@ async def generate_coverage_report(
     summary = (
         _read_summary(json_report)
         if json_report is not None
-        else await _get_coverage_summary(working_dir, data_file, python)
+        else await _get_coverage_summary(working_dir, data_file, command)
     )
 
     # Check fail-under threshold
@@ -1146,7 +1170,7 @@ async def _generate_single_report(
     working_dir: Path,
     data_file: Path,
     fmt: str,
-    python: str | None,
+    command: list[str],
 ) -> CoverageResult:
     """Generate a single coverage report.
 
@@ -1158,7 +1182,7 @@ async def _generate_single_report(
         working_dir: Project working directory
         data_file: Path to coverage data file
         fmt: Report format
-        python: The interpreter to render on; testudos' own when None
+        command: The coverage to run (see :func:`coverage_command`)
 
     Returns:
         CoverageResult with report path
@@ -1166,7 +1190,7 @@ async def _generate_single_report(
     coverage_dir = ensure_coverage_dir(working_dir)
     report_paths: dict[str, Path] = {}
 
-    cmd = coverage_command(python)
+    cmd = list(command)
 
     if fmt in ("term", "term-missing"):
         cmd.append("report")
@@ -1228,14 +1252,14 @@ async def _generate_single_report(
 
 
 async def _get_coverage_summary(
-    working_dir: Path, data_file: Path, python: str | None
+    working_dir: Path, data_file: Path, command: list[str]
 ) -> CoverageSummary | None:
     """Get coverage summary from a data file.
 
     Args:
         working_dir: Project working directory
         data_file: Path to coverage data file
-        python: The interpreter to render on; testudos' own when None
+        command: The coverage to run (see :func:`coverage_command`)
 
     Returns:
         CoverageSummary or None if failed
@@ -1243,7 +1267,7 @@ async def _get_coverage_summary(
     try:
         returncode, stdout, _ = await _run_coverage(
             [
-                *coverage_command(python),
+                *command,
                 "json",
                 f"--data-file={data_file}",
                 "-o",
