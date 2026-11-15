@@ -1665,6 +1665,19 @@ class TestUnpinnedDependencies:
         )
         assert RunPlan(working_dir=tmp_path, test_command="./run-tests").unpinned_dependencies == []
 
+    def test_a_runner_pinned_in_test_dependencies_is_pinned(self, tmp_path):
+        """The test command adds a bare `pytest`; `pytest==8.4.2` beside it decides (#379)."""
+        plan = RunPlan(working_dir=tmp_path, test_dependencies=["pytest==8.4.2", "plain"])
+
+        assert plan.unpinned_dependencies == ["plain"]
+
+    def test_require_pinned_accepts_a_runner_pinned_in_test_dependencies(self, tmp_path):
+        config = TestudosConfig(test_dependencies=["pytest==8.4.2"], require_pinned=True)
+
+        plan = RunPlan.from_options(["3.12"], tmp_path, config, RunOptions())
+
+        assert plan.unpinned_dependencies == []
+
     LOCK = '[[package]]\nname = "PyTest"\nversion = "8.3.0"\n\n[[package]]\nname = "x"\n'
 
     def test_what_the_lockfile_pins_is_not_unpinned(self, tmp_path):
