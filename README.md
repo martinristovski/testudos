@@ -356,6 +356,14 @@ pipeline does not leave suites running behind it, and does not throw away the
 hour of results that came before it. While those are written, a further
 `SIGTERM` or `SIGHUP` is held off; a second Ctrl-C still stops at once.
 
+That holds when the signal reaches testudos. A CI system that runs a step
+through a shell may signal the shell alone -- GitHub's runner signals the
+`bash` that runs a `run:` script, and bash passes nothing on to the command it
+is waiting for -- so the job ends with no report and the suites still running.
+Start testudos with `exec`, as the last command of the step, so that it
+replaces the shell and is the process that is signalled; the examples below
+do.
+
 Progress is a live table when stdout is a terminal. Anywhere else -- a CI
 log, a pipe, a file -- testudos prints one line as each version starts and
 finishes, and a "still running" line every minute while nothing finishes, so a
@@ -680,8 +688,8 @@ test:
       with: { persist-credentials: false }   # keep the token out of .git/config
     - uses: astral-sh/setup-uv@<sha>
       with: { version: "<uv-version>", enable-cache: true }
-    - run: >-
-        uvx --exclude-newer <upload-time> testudos@<version>
+    - run: >-                             # exec: a cancelled job's signal reaches testudos
+        exec uvx --exclude-newer <upload-time> testudos@<version>
         run --parallel --no-fail-fast --strict-versions
         --junit-xml .testudos/junit --coverage --coverage-fail-under 80
     - uses: actions/upload-artifact@<sha>
@@ -747,7 +755,7 @@ test:
       run: |
         set -- --python "$MATRIX_PYTHON"
         if [ "$MATRIX_PYTHON" = all ]; then set --; fi
-        uvx --exclude-newer <upload-time> testudos@<version> run "$MATRIX_PATH" "$@" \
+        exec uvx --exclude-newer <upload-time> testudos@<version> run "$MATRIX_PATH" "$@" \
           --locked --strict-versions --junit-xml .testudos/junit
     - uses: actions/upload-artifact@<sha>
       if: always()
