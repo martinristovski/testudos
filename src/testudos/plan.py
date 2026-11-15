@@ -1239,7 +1239,7 @@ def _environment_command(
     return cmd, command_parts
 
 
-def host_coverage_command(plan: RunPlan, version: str) -> list[str]:
+def host_coverage_command(plan: RunPlan, version: str, *, online: bool = False) -> list[str]:
     """coverage on the host, run inside one version's environment.
 
     For a project whose coverage configuration names plugins
@@ -1248,11 +1248,15 @@ def host_coverage_command(plan: RunPlan, version: str) -> list[str]:
     host's own coverage (``coverage.coverage_command()``). The environment is
     the test command's, built the same way -- from uv's cache after a setup
     -- and it holds the pinned coverage, since the plan measures with it.
+    ``online`` is for a version whose tests had to run online (setup's
+    offline check failed, ``TestResult.ran_online``): the cache cannot build
+    its environment, so reporting does not try to.
 
     Raises:
         CommandValidationError: As :func:`build_test_command` does
     """
-    return [*_environment_command(plan, version, offline=plan.setup)[0], "coverage"]
+    offline = plan.setup and not online
+    return [*_environment_command(plan, version, offline=offline)[0], "coverage"]
 
 
 # What the setup phase runs in the environment: it reports the exact

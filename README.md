@@ -513,7 +513,9 @@ gives the same verdict whichever report formats you asked for. Without one
 which in a monorepo is often the repository root's, `PYTEST_ADDOPTS`, or the
 run's own test arguments -- which `--no-cov` would otherwise switch off with
 the rest of pytest-cov, else your coverage configuration's
-`[report] fail_under`. A project that gates on either stays gated.
+`[report] fail_under`. A project that gates on either stays gated. A
+threshold a coverage plugin sets when it loads (covdefaults' 100) is in neither
+place, so give testudos that one yourself: `coverage-fail-under`.
 
 Tests that run in subprocesses -- pytest-xdist workers, `multiprocessing` --
 are measured too: the run is given your project's coverage configuration plus

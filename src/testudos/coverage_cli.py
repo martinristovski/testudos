@@ -12,7 +12,7 @@ treated the same whether it was tested on its own or as one of a workspace.
 import asyncio
 import contextlib
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -229,7 +229,10 @@ def checked_threshold(
 
 
 def _plugin_command(
-    working_dir: Path, plan: RunPlan | None, versions: list[str]
+    working_dir: Path,
+    plan: RunPlan | None,
+    versions: list[str],
+    online: Collection[str] = (),
 ) -> list[str] | None:
     """The coverage to combine and report with, when the project's config names plugins.
 
@@ -244,6 +247,8 @@ def _plugin_command(
         plan: The plan the versions ran from; one is built from the
             project's configuration when None (a ``coverage`` subcommand)
         versions: The versions with coverage data
+        online: The versions whose tests had to run online, whose
+            environment uv's cache cannot build
 
     Raises:
         ConfigValidationError, CommandValidationError: The project's
@@ -257,7 +262,7 @@ def _plugin_command(
         plan = RunPlan.from_options(
             [version], working_dir, config, RunOptions(coverage=True, setup=False)
         )
-    return host_coverage_command(plan, version)
+    return host_coverage_command(plan, version, online=version in online)
 
 
 async def _consolidate_fragments(
@@ -310,6 +315,7 @@ async def handle_coverage_reporting_async(
     *,
     output: Output,
     plan: RunPlan | None = None,
+    online: Collection[str] = (),
 ) -> CoverageResult:
     """Handle coverage combining and reporting after tests complete.
 
@@ -333,6 +339,7 @@ async def handle_coverage_reporting_async(
         output: Where what reporting prints goes, in order
         plan: The plan the versions ran from, for a project whose coverage
             config names plugins (see :func:`_plugin_command`)
+        online: The versions whose tests had to run online
 
     Returns:
         The CoverageResult of the final reporting step, ``success`` set to
@@ -343,7 +350,7 @@ async def handle_coverage_reporting_async(
     # everything below sees one file per version whatever the project's
     # [tool.coverage.run] settings are.
     command = _plugin_command(
-        working_dir, plan, [v for v in versions if coverage_data_files(working_dir, v)]
+        working_dir, plan, [v for v in versions if coverage_data_files(working_dir, v)], online
     )
     await _consolidate_fragments(working_dir, versions, output, quiet=quiet, command=command)
     covered = [v for v in versions if get_coverage_data_path(working_dir, v).exists()]
@@ -479,6 +486,7 @@ class CoverageJob(NamedTuple):
     versions: list[str]
     settings: CoverageSettings
     plan: RunPlan | None = None
+    online: frozenset[str] = frozenset()
 
 
 def report_coverage(
@@ -591,6 +599,7 @@ async def _report_package(
                     quiet=quiet,
                     output=output,
                     plan=job.plan,
+                    online=job.online,
                 )
         except Exception as e:
             return _failed(
@@ -615,6 +624,23 @@ def _subcommand_plugin_command(path: Path, versions: list[str]) -> list[str] | N
     except (ConfigValidationError, CommandValidationError) as e:
         print_error(str(e))
         raise typer.Exit(EXIT_USAGE) from None
+
+
+def _explain_plugin_environment(path: Path, command: list[str] | None) -> None:
+    """Say where a ``coverage`` subcommand's environment comes from, after it failed in one.
+
+    The command ran in an environment built from ``[tool.testudos]`` alone
+    (:func:`_plugin_command`): what a run was given on its command line --
+    ``--group``, ``--extra``, ``--with`` -- is not known here, so a plugin
+    installed that way is missing, and coverage's own error does not say why.
+    """
+    if command is not None:
+        print_error(
+            f"The project's coverage plugins ({', '.join(run_config_plugins(path))}) are "
+            "imported from an environment built from [tool.testudos]. If the run installed "
+            "them with --group, --extra or --with, name those in test-groups, test-extras "
+            "or test-dependencies"
+        )
 
 
 def _require_uv() -> None:
@@ -684,6 +710,7 @@ def coverage_combine(
         print_info(f"\n[green]Combined coverage data:[/green] {escape(str(result.data_file))}")
     else:
         print_error(result.error or "Failed to combine coverage data")
+        _explain_plugin_environment(path, command)
         raise typer.Exit(1) from None
 
 
@@ -786,6 +813,7 @@ def coverage_report_cmd(
     result = asyncio.run(do_report())
     _show_report(result)
     if not result.success:
+        _explain_plugin_environment(path, command)
         raise typer.Exit(1) from None
 
 
