@@ -339,6 +339,7 @@ class TestRunner:
             package=self.package_name,
             prerelease_cycles=self._prerelease_cycles(options),
             uv_workspaces=self._uv_workspaces,
+            whole_matrix=not self._explicit_versions,
         )
 
     def _prerelease_cycles(self, options: RunOptions) -> frozenset[str]:

@@ -1342,7 +1342,9 @@ def _summary_from_json(text: str) -> CoverageSummary | None:
     )
 
 
-def clear_coverage_data(working_dir: Path, versions: Iterable[str]) -> None:
+def clear_coverage_data(
+    working_dir: Path, versions: Iterable[str], *, others: bool = False
+) -> None:
     """Delete the data files a coverage run is about to write.
 
     ``coverage run --data-file=X`` only truncates ``X`` for a version that
@@ -1357,11 +1359,22 @@ def clear_coverage_data(working_dir: Path, versions: Iterable[str]) -> None:
     much as the per-version files are, and a stale one would otherwise be
     picked up by ``testudos coverage report``.
 
+    With ``others``, so does the data of every version this run does not
+    test: when the run is the project's whole matrix, that is a version
+    dropped from it since, where the directory is kept between runs, which
+    ``testudos coverage combine`` would fold into this run's numbers. Not
+    when the caller picked the versions, since runs made one version at a
+    time are meant to be combined.
+
     Args:
         working_dir: Project working directory
         versions: The Python versions this run intends to measure
+        others: Whether to delete other versions' data as well
     """
-    for version in versions:
+    left_behind = (
+        [coverage_data_version(f) for f in list_coverage_data_files(working_dir)] if others else []
+    )
+    for version in {*versions, *left_behind}:
         # Fragments too: under the project's own parallel mode the run writes
         # suffixed files and never the base name, so deleting only the base
         # would leave the previous run's numbers behind.

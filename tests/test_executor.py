@@ -12,6 +12,7 @@ import pytest
 from testudos import executor as testudos_executor
 from testudos.config import TestudosConfig, read_toml
 from testudos.coverage import (
+    clear_coverage_data,
     ensure_coverage_dir,
     get_combined_coverage_path,
     get_coverage_data_path,
@@ -53,6 +54,7 @@ from testudos.plan import (
     without_uv_credentials,
 )
 from testudos.process import CAPTURE_HEAD_BYTES, CAPTURE_TAIL_BYTES, CappedBuffer, _Outcome
+from testudos.runner import TestRunner
 
 
 class fake_stream:  # noqa: N801 - reads as the factory it replaced
@@ -3226,3 +3228,56 @@ class TestBranchCoverageIsTheProjectsChoice:
 
         assert "--branch" not in command
         assert any(arg.startswith("--rcfile=") for arg in command)
+
+
+class TestFilesLeftByAVersionNoLongerTested:
+    """Kept between runs, a dropped version's files are not this run's (#410)."""
+
+    @staticmethod
+    def _leftovers(tmp_path):
+        coverage_dir = ensure_coverage_dir(tmp_path)
+        for name in (".coverage.3.11", ".coverage.3.13", ".coverage.3.13.host.1.abc"):
+            (coverage_dir / name).write_text("old")
+        junit = tmp_path / ".testudos" / "junit"
+        junit.mkdir(parents=True)
+        for name in ("3.11.xml", "3.13.xml", "notes.xml"):
+            (junit / name).write_text("<old/>")
+        return coverage_dir, junit
+
+    def test_the_whole_matrix_clears_them(self, tmp_path):
+        coverage_dir, junit = self._leftovers(tmp_path)
+        plan = RunPlan(
+            versions=["3.11", "3.12"],
+            working_dir=tmp_path,
+            junit_dir=Path(".testudos/junit"),
+            whole_matrix=True,
+        )
+
+        clear_coverage_data(tmp_path, plan.versions, others=plan.whole_matrix)
+        testudos_executor._clear_stale_junit(plan)
+
+        assert [p.name for p in coverage_dir.iterdir() if p.name.startswith(".coverage")] == []
+        # 3.11's report goes as that version starts; a file that is no version's stays.
+        assert sorted(p.name for p in junit.iterdir()) == ["3.11.xml", "notes.xml"]
+
+    def test_versions_a_caller_picked_leave_the_others(self, tmp_path):
+        """A fan-out leg, or runs made a version at a time and then combined."""
+        coverage_dir, junit = self._leftovers(tmp_path)
+        plan = RunPlan(versions=["3.12"], working_dir=tmp_path, junit_dir=Path(".testudos/junit"))
+
+        clear_coverage_data(tmp_path, plan.versions, others=plan.whole_matrix)
+        testudos_executor._clear_stale_junit(plan)
+
+        assert (coverage_dir / ".coverage.3.13").exists() and (
+            coverage_dir / ".coverage.3.11"
+        ).exists()
+        assert sorted(p.name for p in junit.iterdir()) == ["3.11.xml", "3.13.xml", "notes.xml"]
+
+    def test_a_runner_knows_which_it_is(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.12"\n'
+            '[tool.testudos]\npython-versions = ["3.12"]\n'
+        )
+
+        assert TestRunner(tmp_path).plan().whole_matrix is True
+        assert TestRunner(tmp_path, explicit_versions=["3.13"]).plan().whole_matrix is False

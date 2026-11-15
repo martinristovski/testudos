@@ -828,6 +828,11 @@ class RunPlan:
         editable: Whether the project is installed editable (imported from
             the source tree) or as a built wheel, so packaging mistakes --
             a module the wheel leaves out, missing data files -- fail the run
+        whole_matrix: Whether ``versions`` is every version the project is
+            tested on -- auto-detected, or its own ``python-versions`` --
+            rather than ones a caller picked (``--python``: one leg of a
+            fan-out, or runs made one at a time and combined). Only then is
+            a file left by another version an earlier run's leftover
         local_packages: The project's name and its uv workspace members',
             which uv builds from source: rebuilt when ``editable`` is off,
             since uv keeps a local project's wheel until its pyproject.toml
@@ -866,6 +871,7 @@ class RunPlan:
     no_sources: bool = False
     editable: bool = True
     local_packages: list[str] = field(default_factory=list)
+    whole_matrix: bool = False
     requires_python: str | None = None
     command_args: list[list[str]] = field(init=False, default_factory=list)
     commands: list[str] = field(init=False, default_factory=list)
@@ -1009,6 +1015,7 @@ class RunPlan:
         prerelease_cycles: frozenset[str] = frozenset(),
         *,
         uv_workspaces: UvWorkspaces | None = None,
+        whole_matrix: bool = False,
     ) -> RunPlan:
         """Resolve CLI options against project configuration into a plan.
 
@@ -1079,6 +1086,7 @@ class RunPlan:
             deadline_at=options.deadline_at,
             requires_python=requires_python,
             local_packages=local_packages,
+            whole_matrix=whole_matrix,
         )
         if resolve_flag(options.require_pinned, config.require_pinned):
             unpinned = plan.unpinned_dependencies
