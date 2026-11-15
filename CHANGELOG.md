@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.73.0] - 2026-11-14
+
 ### Breaking
 - With `--coverage`, branch coverage is your coverage configuration's choice.
   testudos always passed `--branch`, so a project that measures lines got a
