@@ -40,7 +40,7 @@ from testudos.coverage import (
     run_config_path,
 )
 from testudos.cpus import default_max_concurrency, resolve_max_concurrency
-from testudos.python_version import InvalidPythonVersionError, PythonVersion
+from testudos.python_version import PATCH_RELEASES, InvalidPythonVersionError, PythonVersion
 
 
 class CommandValidationError(ValueError):
@@ -146,9 +146,6 @@ def validate_version(version: str) -> str:
 # or "pypy3.10".
 _CYCLE_REQUEST = re.compile(r"(\d+)\.(\d+)")
 
-# More patch releases than any cycle has had, to ask requires-python about.
-_PATCH_RELEASES = 40
-
 
 def python_request(version: str, requires_python: str | None) -> str:
     """What ``--python`` asks uv for when testing ``version``.
@@ -184,7 +181,7 @@ def _python_request(version: str, requires_python: str | None) -> str:
     except InvalidSpecifier:
         return version
     major, minor = match.groups()
-    releases = (f"{major}.{minor}.{patch}" for patch in range(_PATCH_RELEASES))
+    releases = (f"{major}.{minor}.{patch}" for patch in range(PATCH_RELEASES))
     if all(specifier.contains(release) for release in releases):
         return version
     return f"{specifier},=={major}.{minor}.*"

@@ -33,6 +33,11 @@ _PRERELEASE_ORDER = {"a": 0, "b": 1, "rc": 2}
 SortKey = tuple[int, int, int, int, int, int, int]
 
 
+# More patch releases than any cycle has had: the range to ask requires-python
+# about when the question is whether it admits any release of a cycle.
+PATCH_RELEASES = 40
+
+
 class InvalidPythonVersionError(ValueError):
     """Raised when a Python version string is invalid."""
 

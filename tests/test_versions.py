@@ -567,19 +567,30 @@ class TestPatchLevelRequiresPython:
             "3.13",
         ]
 
-    def test_a_cycle_without_a_known_latest_falls_back_to_zero(self, temp_pyproject):
-        """An old cache, or the bundled fallback, records no `latest`."""
-        supported = [SupportedVersion("3.11"), SupportedVersion("3.12")]
+    def test_a_cycle_without_a_known_latest_is_any_of_its_releases(self, temp_pyproject):
+        """TESTUDOS_PYTHON_VERSIONS and the bundled fallback record no `latest` (#371).
 
-        with pytest.raises(VersionResolutionError):
-            self._resolve(temp_pyproject, ">=3.12.4", supported)
-        assert self._resolve(temp_pyproject, ">=3.11", supported) == ["3.11", "3.12"]
+        Matched as X.Y.0, a patch-level floor dropped its own cycle -- the
+        floor, with nothing saying so -- and one excluded release dropped
+        the whole cycle. uv is asked for a release the specifier allows.
+        """
+        supported = [SupportedVersion("3.11"), SupportedVersion("3.12"), SupportedVersion("3.13")]
 
-    def test_an_unparseable_latest_falls_back_to_zero(self, temp_pyproject):
+        assert self._resolve(temp_pyproject, ">=3.11.4", supported) == ["3.11", "3.12", "3.13"]
+        assert self._resolve(temp_pyproject, ">=3.11,!=3.12.0", supported) == [
+            "3.11",
+            "3.12",
+            "3.13",
+        ]
+        assert self._resolve(temp_pyproject, ">=3.12", supported) == ["3.12", "3.13"]
+        assert self._resolve(temp_pyproject, "<3.12", supported) == ["3.11"]
+        assert self._resolve(temp_pyproject, "<3.12.5", supported) == ["3.11", "3.12"]
+
+    def test_an_unparseable_latest_is_any_of_the_cycles_releases(self, temp_pyproject):
         supported = [SupportedVersion("3.12", latest="not-a-version")]
 
         assert self._resolve(temp_pyproject, ">=3.12") == ["3.12", "3.13"]
-        assert self._resolve(temp_pyproject, ">=3.12", supported) == ["3.12"]
+        assert self._resolve(temp_pyproject, ">=3.12.4", supported) == ["3.12"]
 
     def test_a_cycle_that_is_not_a_version_is_skipped(self, temp_pyproject):
         supported = [SupportedVersion("nightly", latest="4.0.0"), SupportedVersion("3.12")]
