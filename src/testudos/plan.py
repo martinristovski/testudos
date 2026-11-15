@@ -93,11 +93,13 @@ def redact_credentials(text: str) -> str:
     return _URL_USERINFO.sub(r"\g<scheme>****@", text)
 
 
-# The variables uv reads an index's or a publish's credentials from, and
-# nothing else from. A test phase run --offline needs none of them, and the
-# suite is code from the pull request, so they are kept out of its reach.
+# The variables uv reads a credential from, and nothing else from: an
+# index's, a publish's, GitHub's (for Python downloads) and pyx's. A test
+# phase run --offline needs none of them, and the suite is code from the
+# pull request, so they are kept out of its reach.
 _UV_CREDENTIAL_VARIABLE = re.compile(
-    r"^UV_(?:INDEX_[A-Z0-9_]+_(?:USERNAME|PASSWORD)|PUBLISH_(?:USERNAME|PASSWORD|TOKEN))$"
+    r"^(?:UV_(?:INDEX_[A-Z0-9_]+_(?:USERNAME|PASSWORD)|PUBLISH_(?:USERNAME|PASSWORD|TOKEN)"
+    r"|GITHUB_TOKEN|API_KEY|AUTH_TOKEN)|PYX_(?:API_KEY|AUTH_TOKEN))$"
 )
 
 # The variables uv reads index URLs from. The offline phase keeps them, since
@@ -108,6 +110,13 @@ _UV_INDEX_URL_VARIABLES = frozenset(
     {"UV_DEFAULT_INDEX", "UV_INDEX", "UV_INDEX_URL", "UV_EXTRA_INDEX_URL"}
 )
 
+# The other URLs uv is given, which an organisation's mirror or registry can
+# put a credential in: where interpreters are downloaded from, and where a
+# publish goes. The offline phase downloads and publishes nothing.
+_UV_OTHER_URL_VARIABLE = re.compile(
+    r"^UV_(?:[A-Z0-9]+_INSTALL_MIRROR|ASTRAL_MIRROR_URL|PUBLISH_URL|PUBLISH_CHECK_URL)$"
+)
+
 
 def without_uv_credentials(env: dict[str, str]) -> dict[str, str]:
     """``env`` without the credentials uv reads.
@@ -115,12 +124,19 @@ def without_uv_credentials(env: dict[str, str]) -> dict[str, str]:
     For a test phase after setup, which runs ``uv run --offline`` from the
     cache setup filled: uv needs no credential, and the suite must not be able
     to read one. ``UV_INDEX_<NAME>_USERNAME`` / ``_PASSWORD`` and
-    ``UV_PUBLISH_*`` go, and the URLs in ``UV_DEFAULT_INDEX``, ``UV_INDEX``,
-    ``UV_INDEX_URL`` and ``UV_EXTRA_INDEX_URL`` lose their userinfo;
-    everything else stays.
+    ``UV_PUBLISH_*``, ``UV_GITHUB_TOKEN`` and uv's and pyx's API tokens go,
+    and the URLs in ``UV_DEFAULT_INDEX``, ``UV_INDEX``, ``UV_INDEX_URL``,
+    ``UV_EXTRA_INDEX_URL``, the ``UV_*_INSTALL_MIRROR`` variables and
+    ``UV_PUBLISH_URL`` lose their userinfo; everything else stays, the
+    variables of other tools (pip's, Poetry's, twine's) included, which uv
+    does not read.
     """
+
+    def has_url(name: str) -> bool:
+        return name in _UV_INDEX_URL_VARIABLES or bool(_UV_OTHER_URL_VARIABLE.match(name))
+
     return {
-        name: _URL_USERINFO.sub(r"\g<scheme>", value) if name in _UV_INDEX_URL_VARIABLES else value
+        name: _URL_USERINFO.sub(r"\g<scheme>", value) if has_url(name) else value
         for name, value in env.items()
         if not _UV_CREDENTIAL_VARIABLE.match(name)
     }
