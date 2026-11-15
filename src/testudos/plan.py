@@ -14,7 +14,9 @@ Security note:
 
 from __future__ import annotations
 
+import configparser
 import functools
+import os
 import re
 import shlex
 import tomllib
@@ -1325,6 +1327,13 @@ def build_test_command(plan: RunPlan, version: str, *, offline: bool | None = No
 
     cmd.extend(plan.test_args)
 
+    # pytest-cov, asked for by the project's own options, starts a coverage of
+    # its own inside this one and takes over: the data file the run reports
+    # from then records nothing, and a passing suite reads as 0%. Asking for
+    # it means it is installed, so its switch is there to turn it off.
+    if plan.coverage and runs_pytest(command_parts) and _asks_for_pytest_cov(plan):
+        cmd.append("--no-cov")
+
     # After the user's own arguments, so this report path wins over one they
     # pass themselves. A suite that is not pytest gets a report written by
     # testudos instead, after the run (testudos.junit).
@@ -1339,6 +1348,71 @@ def build_test_command(plan: RunPlan, version: str, *, offline: bool | None = No
         )
 
     return cmd
+
+
+def _is_cov_option(word: str) -> bool:
+    return word == "--cov" or word.startswith(("--cov=", "--cov-"))
+
+
+def _pytest_addopts(working_dir: Path) -> list[str]:
+    """The ``addopts`` of the configuration file pytest reads for a project.
+
+    The first of pytest's own candidates, in its order, that holds pytest
+    settings: ``pytest.ini`` and ``.pytest.ini`` always, ``pyproject.toml``
+    with a ``[tool.pytest.ini_options]`` or ``[tool.pytest]`` table,
+    ``tox.ini`` with ``[pytest]``, ``setup.cfg`` with ``[tool:pytest]``. A
+    file pytest does not read says nothing about what is installed.
+    """
+    for name, section in (
+        ("pytest.ini", "pytest"),
+        (".pytest.ini", "pytest"),
+        ("pyproject.toml", None),
+        ("tox.ini", "pytest"),
+        ("setup.cfg", "tool:pytest"),
+    ):
+        path = working_dir / name
+        if not path.is_file():
+            continue
+        addopts: object
+        if section is None:
+            tool = read_toml(path).get("tool")
+            pytest = tool.get("pytest") if isinstance(tool, dict) else None
+            if not isinstance(pytest, dict):
+                continue
+            legacy = pytest.get("ini_options")
+            addopts = (legacy if isinstance(legacy, dict) else pytest).get("addopts", "")
+        else:
+            parser = configparser.RawConfigParser()
+            try:
+                parser.read(path, encoding="utf-8")
+            except (OSError, configparser.Error, UnicodeDecodeError):
+                continue
+            # pytest.ini is pytest's whatever it holds; the files it shares
+            # with other tools only when they have a section for it.
+            if not parser.has_section(section) and not name.endswith("pytest.ini"):
+                continue
+            addopts = parser.get(section, "addopts", fallback="")
+        if isinstance(addopts, list):
+            return [word for word in addopts if isinstance(word, str)]
+        try:
+            return shlex.split(addopts) if isinstance(addopts, str) else []
+        except ValueError:
+            return []
+    return []
+
+
+def _asks_for_pytest_cov(plan: RunPlan) -> bool:
+    """Whether the suite's own pytest options turn pytest-cov on.
+
+    In the run's test arguments, ``PYTEST_ADDOPTS``, or the ``addopts`` of the
+    project's pytest configuration (:func:`_pytest_addopts`).
+    """
+    try:
+        from_environment = shlex.split(os.environ.get("PYTEST_ADDOPTS", ""))
+    except ValueError:
+        from_environment = []
+    words = [*plan.test_args, *from_environment, *_pytest_addopts(plan.working_dir or Path("."))]
+    return any(_is_cov_option(word) for word in words)
 
 
 def _coverage_target(command_parts: list[str]) -> list[str]:

@@ -496,6 +496,16 @@ coverage shadows any the project's own dependencies resolve to. Before uv
 0.13.0, any `--exclude-newer-package` on `uv run` made uv judge every
 `uv.lock` out of date under `--locked`, which is what sets `MIN_UV_VERSION`.
 
+A suite that turns pytest-cov on in its own options -- `--cov` in the
+`addopts` of the file pytest reads (`plan._pytest_addopts()`, pytest's own
+candidates in its order), in `PYTEST_ADDOPTS` or in the run's test arguments --
+gets `--no-cov` appended (`plan._asks_for_pytest_cov()`). pytest-cov starts a
+coverage inside the one `coverage run` started, and the inner one takes over:
+the run's data file recorded nothing and a passing suite reported 0%. Asking
+for `--cov` means the plugin is installed, so `--no-cov` is an option pytest
+knows; a suite that does not ask is left alone, since pytest rejects the flag
+without the plugin.
+
 What to measure matters more than it looks: coverage collects nothing at all
 from a source that does not exist, the test run still exits 0, and every report
 format then fails with "No data to report" — naming nothing that would point at

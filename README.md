@@ -489,7 +489,9 @@ the same files in the same order as `coverage run` (`$COVERAGE_RCFILE`,
 so testudos measures the same files, and gets the same percentage, as your own
 `coverage run` or `pytest --cov`. Without such a setting, the packages your
 build backend declares are measured, else `src/`, else the importable packages
-at the project root. `--coverage-source` (or `coverage-source` in config)
+at the project root. A suite whose own pytest options turn pytest-cov on
+(`--cov` in `addopts`) runs with `--no-cov` under `--coverage`: two coverages
+in one process leave testudos' with nothing measured. `--coverage-source` (or `coverage-source` in config)
 replaces your configuration's choice entirely, `source_pkgs`, `source_dirs` and
 `include` included; one of its entries that does not exist stops the run before
 any test starts (exit 4), since coverage would measure nothing there. An entry
