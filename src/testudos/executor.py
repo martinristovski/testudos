@@ -84,16 +84,25 @@ def make_limiter(limit: int, slots: int | None = None) -> Limiter:
     return Limiter(limit, None if slots is None else max(1, min(limit, slots)))
 
 
-def _child_environment(slots: int, *, offline: bool = False) -> dict[str, str]:
+def _child_environment(
+    slots: int, *, offline: bool = False, editable: bool = True
+) -> dict[str, str]:
     """The environment a test process runs in: this one, with xdist sized.
 
     A value the user set is theirs and left alone. ``offline`` -- the test
     phase after a setup, run ``uv run --offline`` -- also drops the variables
     uv reads index credentials from: uv needs none, and the suite is the
     pull request's code.
+
+    Without ``editable`` the suite is there to test the built wheel, so
+    ``PYTHONSAFEPATH`` keeps the working directory off ``sys.path``:
+    ``python -m pytest`` and ``coverage run -m pytest`` put it first, and a
+    package at the project root would be imported from the source tree.
     """
     env = without_uv_credentials(dict(os.environ)) if offline else dict(os.environ)
     env.setdefault(XDIST_WORKERS_ENV, str(xdist_workers(slots)))
+    if not editable:
+        env.setdefault("PYTHONSAFEPATH", "1")
     return env
 
 
@@ -751,7 +760,7 @@ async def run_single_test_async(
         plan.working_dir,
         limit,
         capture=capture_output,
-        env=_child_environment(slots, offline=offline),
+        env=_child_environment(slots, offline=offline, editable=plan.editable),
         deadline=plan.deadline_at,
     )
     result = _test_result(

@@ -1838,6 +1838,66 @@ class TestTheInstalledPackage:
         back = RunPlan.from_options(["3.12"], tmp_path, config, RunOptions(editable=True))
         assert "--no-editable" not in back.command_args[0]
 
+    @staticmethod
+    def _refreshed(command: list[str]) -> list[str]:
+        return [command[i + 1] for i, arg in enumerate(command) if arg == "--refresh-package"]
+
+    def test_the_wheel_is_rebuilt_wherever_uv_may_build(self, tmp_path):
+        """uv keeps a local project's wheel until pyproject.toml changes (#370)."""
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "pkg"\nversion = "0"\n')
+
+        plan = RunPlan.from_options(
+            ["3.12"], tmp_path, TestudosConfig(), RunOptions(editable=False, setup=True)
+        )
+
+        assert self._refreshed(plan.setup_command_for("3.12")) == ["pkg"]
+        # Offline, the check and the tests reuse what setup built.
+        assert self._refreshed(plan.command_for("3.12")) == []
+        assert self._refreshed(plan.offline_check_command_for("3.12")) == []
+        assert self._refreshed(plan.online_command_for("3.12")) == ["pkg"]
+
+    def test_without_a_setup_the_test_command_rebuilds(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "pkg"\nversion = "0"\n')
+
+        plan = RunPlan.from_options(
+            ["3.12"], tmp_path, TestudosConfig(), RunOptions(editable=False, setup=False)
+        )
+
+        assert self._refreshed(plan.command_for("3.12")) == ["pkg"]
+
+    def test_every_member_of_a_uv_workspace_is_rebuilt(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text('[tool.uv.workspace]\nmembers = ["libs/*"]\n')
+        for name in ("core", "app"):
+            (tmp_path / "libs" / name).mkdir(parents=True)
+            (tmp_path / "libs" / name / "pyproject.toml").write_text(
+                f'[project]\nname = "{name}"\nversion = "0"\n'
+            )
+
+        plan = RunPlan.from_options(
+            ["3.12"], tmp_path / "libs" / "app", TestudosConfig(), RunOptions(editable=False)
+        )
+
+        assert self._refreshed(plan.setup_command_for("3.12")) == ["app", "core"]
+
+    def test_an_editable_install_is_not_rebuilt(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "pkg"\nversion = "0"\n')
+
+        plan = RunPlan.from_options(["3.12"], tmp_path, TestudosConfig(), RunOptions())
+
+        assert self._refreshed(plan.setup_command_for("3.12")) == []
+
+    def test_the_working_directory_stays_off_sys_path(self, monkeypatch):
+        """`coverage run -m pytest` would import a root-level package's source (#370)."""
+        monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
+
+        assert testudos_executor._child_environment(1, editable=False)["PYTHONSAFEPATH"] == "1"
+        assert "PYTHONSAFEPATH" not in testudos_executor._child_environment(1)
+
+    def test_a_safe_path_the_user_set_is_left_alone(self, monkeypatch):
+        monkeypatch.setenv("PYTHONSAFEPATH", "")
+
+        assert testudos_executor._child_environment(1, editable=False)["PYTHONSAFEPATH"] == ""
+
     @pytest.mark.parametrize("editable", [True, False])
     async def test_coverage_measures_import_names(self, tmp_path, editable):
         from testudos.executor import _prepare_coverage_async
