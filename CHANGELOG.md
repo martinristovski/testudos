@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- With coverage plugins, a version whose tests had to run online (uv keeps
+  no cache, or a requirement does not resolve offline) is combined and
+  reported online too. 0.73.0 built the reporting environment offline
+  regardless, so such a run passed its tests and then failed with "No
+  coverage data files found" (#406).
+- `testudos coverage combine` and `report`, when they fail in a project with
+  coverage plugins, say that their environment comes from `[tool.testudos]`
+  alone: a plugin the run installed with `--group`, `--extra` or `--with`
+  is missing there, and coverage's `ModuleNotFoundError` did not say why
+  (#406).
 - With `--coverage`, pytest-cov is recognised in pytest configuration above
   the package. pytest reads the first directory from the package upward that
   holds its settings, and testudos read the package's own only, so in a

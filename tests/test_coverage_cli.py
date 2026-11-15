@@ -914,6 +914,28 @@ class TestAProjectsCoveragePlugins:
         assert "--offline" not in command and "--python=3.12" in command
         assert command[command.index("covdefaults") - 1] == "--with"
 
+    def test_a_version_that_ran_online_is_reported_online(self, tmp_path):
+        """uv's cache could not build its environment for the tests, so it cannot here (#406)."""
+        self._project(tmp_path, "[run]\nplugins = covdefaults\n")
+        plan = RunPlan.from_options(
+            ["3.12", "3.13"], tmp_path, TestudosConfig(), RunOptions(coverage=True, setup=True)
+        )
+
+        online = coverage_cli._plugin_command(tmp_path, plan, ["3.12", "3.13"], {"3.13"})
+        other = coverage_cli._plugin_command(tmp_path, plan, ["3.12", "3.13"], {"3.12"})
+
+        assert online is not None and "--offline" not in online
+        assert other is not None and "--offline" in other
+
+    def test_a_failed_subcommand_says_where_its_environment_comes_from(self, tmp_path, capsys):
+        self._project(tmp_path, "[run]\nplugins = covdefaults\n")
+
+        coverage_cli._explain_plugin_environment(tmp_path, ["uv", "run", "coverage"])
+        coverage_cli._explain_plugin_environment(tmp_path, None)
+
+        err = strip_ansi(capsys.readouterr().err).replace("\n", " ")
+        assert err.count("covdefaults") == 1 and "test-groups" in err
+
     def test_no_measured_version_is_no_command(self, tmp_path):
         self._project(tmp_path, "[run]\nplugins = covdefaults\n")
 
