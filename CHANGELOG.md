@@ -30,6 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Python API: `TestudosConfig.warnings` is removed, and `validate_config()`
   returns nothing; an unknown key raises `ConfigValidationError`.
 
+### Changed
+- Docs: combining coverage from fanned-out jobs needs the jobs' checkout path,
+  or coverage's `[paths]` setting where the jobs do not share one
+  (self-hosted runners, GitLab, Jenkins): the README says so and gives the
+  setting. Without it, one file measured in two jobs was reported as two,
+  and the percentage was wrong (#377).
+
 ### Fixed
 - Where stdout is not a terminal -- every CI log -- a failing version's
   output, and coverage's own report, are printed as they were written. They
