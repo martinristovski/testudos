@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returns nothing; an unknown key raises `ConfigValidationError`.
 
 ### Fixed
+- `--coverage` no longer reports 0% for a suite with pytest-cov in its own
+  pytest options (`addopts = "--cov=pkg"`). pytest-cov started a second
+  coverage inside testudos' and took over, so testudos reported "Coverage
+  measured none of the lines in its source" from a passing run, and would
+  fail `--coverage-fail-under` at 0%. Such a suite now runs with `--no-cov`
+  under `--coverage`, which the dry run shows; without `--coverage` it runs
+  as before (#373).
 - `--coverage` works for a project whose coverage configuration names
   plugins (`[tool.coverage.run] plugins = ["covdefaults"]`, or
   `django_coverage_plugin`, `Cython.Coverage`). Combining and reporting on the

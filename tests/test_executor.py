@@ -3106,3 +3106,65 @@ class TestDeadlines:
         result = CliRunner().invoke(app, ["run", str(tmp_path), "-p", "3.12", "--deadline", "soon"])
 
         assert result.exit_code == 4
+
+
+class TestPytestCovInTheProjectsOwnOptions:
+    """`--cov` in addopts starts a second coverage that takes over: 0% from a passing run (#373)."""
+
+    @staticmethod
+    def _command(tmp_path, *, coverage=True, test_args=None, test_command="pytest"):
+        plan = RunPlan(
+            versions=["3.12"],
+            working_dir=tmp_path,
+            coverage=coverage,
+            test_args=test_args or [],
+            test_command=test_command,
+        )
+        return plan.command_for("3.12")
+
+    @pytest.mark.parametrize(
+        ("name", "text"),
+        [
+            (
+                "pyproject.toml",
+                '[tool.pytest.ini_options]\naddopts = "-q --cov=pkg --cov-report=xml"\n',
+            ),
+            ("pyproject.toml", '[tool.pytest.ini_options]\naddopts = ["-q", "--cov"]\n'),
+            ("pyproject.toml", '[tool.pytest]\naddopts = ["--cov=pkg"]\n'),
+            ("pytest.ini", "[pytest]\naddopts = --cov=pkg\n"),
+            ("tox.ini", "[pytest]\naddopts = --cov-report=term-missing\n"),
+            ("setup.cfg", "[tool:pytest]\naddopts =\n    -q\n    --cov=pkg\n"),
+        ],
+    )
+    def test_it_is_switched_off(self, tmp_path, name, text):
+        (tmp_path / name).write_text(text)
+
+        assert self._command(tmp_path)[-1] == "--no-cov"
+
+    def test_in_the_runs_own_arguments_or_the_environment(self, tmp_path, monkeypatch):
+        assert "--no-cov" in self._command(tmp_path, test_args=["--cov=pkg"])
+
+        monkeypatch.setenv("PYTEST_ADDOPTS", "--cov")
+        assert "--no-cov" in self._command(tmp_path)
+
+    def test_a_suite_that_does_not_ask_for_it_is_left_alone(self, tmp_path):
+        """pytest rejects --no-cov when pytest-cov is not installed."""
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.pytest.ini_options]\naddopts = "-q --covfefe"\n'
+        )
+
+        assert "--no-cov" not in self._command(tmp_path)
+
+    def test_a_file_pytest_does_not_read_says_nothing(self, tmp_path):
+        """pytest.ini wins over tox.ini, so tox.ini's --cov is never passed."""
+        (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = -q\n")
+        (tmp_path / "tox.ini").write_text("[pytest]\naddopts = --cov\n")
+
+        assert "--no-cov" not in self._command(tmp_path)
+
+    def test_only_under_coverage_and_only_for_pytest(self, tmp_path):
+        (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --cov=pkg\n")
+
+        assert "--no-cov" not in self._command(tmp_path, coverage=False)
+        assert "--no-cov" not in self._command(tmp_path, test_command="python -m unittest")
+        assert "--no-cov" in self._command(tmp_path, test_command="python -m pytest")
