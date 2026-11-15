@@ -15,6 +15,13 @@ Cycles that endoflife.date lists but that have no stable release yet (a
 Python still in alpha, beta or rc) are left out unless you ask for them with
 `--include-prerelease`.
 
+**In this document:** [how it works](#how-it-works) ·
+[choosing versions](#choosing-versions) · [execution](#execution) ·
+[multiple packages](#multiple-packages) · [coverage](#coverage) ·
+[running in CI](#running-in-ci), with the [GitHub Actions job](#github-actions)
+and [an organisation's baseline](#for-an-organisation) ·
+[exit codes](#exit-codes) · [configuration reference](#configuration)
+
 ## Quick start
 
 ```bash
@@ -1076,20 +1083,16 @@ error a 4.
 
 Most `run` options can be set from the environment, which is how shared CI
 templates are usually configured; a flag on the command line still wins.
-`testudos run --help` lists them: `TESTUDOS_TIMEOUT`, `TESTUDOS_PARALLEL`,
-`TESTUDOS_JOBS`, `TESTUDOS_MAX_CONCURRENCY`, `TESTUDOS_FAIL_FAST`,
-`TESTUDOS_COVERAGE`, `TESTUDOS_COVERAGE_REPORT`, `TESTUDOS_COVERAGE_FAIL_UNDER`,
-`TESTUDOS_WITH`, `TESTUDOS_GROUP`, `TESTUDOS_EXTRA`, `TESTUDOS_LOCKED`,
-`TESTUDOS_FROZEN`, `TESTUDOS_SETUP`, `TESTUDOS_SETUP_TIMEOUT`,
-`TESTUDOS_TEST_ARGS`, `TESTUDOS_ALLOW_FAILURE`, `TESTUDOS_COVERAGE_VERSION`, `TESTUDOS_DEADLINE`, `TESTUDOS_FORMAT`, `TESTUDOS_OUTPUT`, `TESTUDOS_REQUIRE_PINNED`,
-`TESTUDOS_RESOLUTION`, `TESTUDOS_NO_SOURCES`, `TESTUDOS_EDITABLE`.
-`TESTUDOS_UNTESTED_FLOOR` (`warn`, `ignore`, `error`) is read the same way, below a
-project's own `untested-floor`.
-Repeatable options take a space-separated list (`TESTUDOS_GROUP="test lint"`).
+`testudos run --help` names each option's variable (`TESTUDOS_PARALLEL`,
+`TESTUDOS_TIMEOUT`, `TESTUDOS_COVERAGE_FAIL_UNDER`, ...), and is the list to
+trust. Repeatable options take a space-separated list
+(`TESTUDOS_GROUP="test lint"`). `TESTUDOS_UNTESTED_FLOOR` (`warn`, `ignore`,
+`error`) is read below a project's own `untested-floor`.
 `TESTUDOS_OFFLINE`, `TESTUDOS_STRICT_VERSIONS`, `TESTUDOS_PYTHON_VERSIONS`,
-`TESTUDOS_ENDOFLIFE_URL` and `TESTUDOS_TRACEBACK` are described with their
-features above. uv's own variables (`UV_DEFAULT_INDEX`, `UV_EXCLUDE_NEWER`,
-`UV_PYTHON_PREFERENCE`, ...) reach every uv command testudos starts.
+`TESTUDOS_ENDOFLIFE_URL`, `TESTUDOS_COVERAGE_VERSION` and `TESTUDOS_TRACEBACK`
+are described with their features above. uv's own variables
+(`UV_DEFAULT_INDEX`, `UV_EXCLUDE_NEWER`, `UV_PYTHON_PREFERENCE`, ...) reach
+every uv command testudos starts.
 
 ### Proxies and certificates
 
@@ -1160,8 +1163,7 @@ global = []                                   # changes that affect every packag
 ```
 
 CLI options win over configuration. Values are validated on load: a wrong
-type or an out-of-range value is an error, and an unrecognised key is a
-warning. Indexes, `exclude-newer` and `python-preference` are uv's settings,
+type or an out-of-range value is an error, and so is an unrecognised key. Indexes, `exclude-newer` and `python-preference` are uv's settings,
 in `[tool.uv]` or `uv.toml` (see [Private indexes](#private-indexes)); the
 `[tool.testudos]` keys of those names are an error.
 

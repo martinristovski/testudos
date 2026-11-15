@@ -73,7 +73,7 @@ src/testudos/
 ├── cli_common.py     # Shared CLI exit paths: error message, JSON error document, JSON writer
 └── tools.py          # Pre-flight checks for uv/coverage, and process-tree termination
 
-tests/                # mirrors src/, plus conftest.py and test_timeout.py
+tests/                # one file per module where it has one, plus tests by subject (below)
 docs/ARCHITECTURE.md  # Single design reference, with a decision log
 ```
 
@@ -142,8 +142,15 @@ than in a sweeping pass.
 
 ## Testing Conventions
 
-- Test files mirror source structure: `test_executor.py` tests `executor.py`
-  (and, from before the split, `plan`, `process` and `cpus`)
+- A module's tests are in the file named for it where there is one
+  (`test_executor.py` for `executor.py`, and for `plan`, `process` and `cpus`,
+  which were split out of it; `test_cli.py` also covers `cli_common` and
+  `runner` through the commands). The rest are by subject: `test_timeout.py`
+  (real process trees), `test_dependency_installation.py` (the `network`
+  suite), `test_untested_floor.py`, `test_coverage_source.py`,
+  `test_integration.py`, `test_multi_package_ui.py`, and the checks on the
+  repository itself (`test_docs.py`, `test_public_api.py`,
+  `test_import_graph.py`, `test_stability.py`, the script tests)
 - Import a name from the module that defines it: only `__init__.py` gathers
   names from other modules, for the public API, and `tests/test_import_graph.py`
   checks src/ and tests/. Patch a name in the module whose code uses it, e.g.
@@ -159,7 +166,8 @@ than in a sweeping pass.
   deselects it by default, and CI runs it as its own step. Every run in it
   needs an explicit `timeout`: without one, an unreachable index hangs the
   job instead of failing it.
-- Use `strip_ansi()` helper when testing Rich output
+- Strip ANSI codes before asserting on Rich output: each test module that needs
+  it defines its own `strip_ansi()`
 - Use `CliRunner` from typer.testing for CLI tests
 - Async tests work automatically (asyncio_mode="auto")
 - Mock external dependencies (`versions._get_json`, subprocess) in tests
@@ -188,7 +196,7 @@ Testudos reads from `[tool.testudos]` in pyproject.toml:
 
 ```toml
 [tool.testudos]
-python-versions = ["3.10", "3.11", "3.12"]  # Override auto-detection
+python-versions = ["3.11", "3.12", "3.13"]  # Override auto-detection
 include-prerelease = false                   # Include unreleased cycles
 include-variants = ["freethreaded"]          # Add X.Yt builds to auto-detection
 allow-failure = ["prerelease"]               # Report, but never fail the run on, these
@@ -255,7 +263,8 @@ refused with exit 4 (`config.REMOVED_UV_SETTINGS`).
   `uv.lock` -- and runs it against `.github/smoke-project`; weekly too. A
   last leg runs it with uv pinned to `executor.MIN_UV_VERSION`; raise both
   together (`tests/test_executor.py` fails otherwise).
-  Never import a package testudos does not declare (click comes through typer)
+  Never import a package testudos does not declare: typer 0.26 and later vendor
+  click, so `import click` fails on a fresh install (`cli._click_exception()`)
 - **Fallback list:** a yearly workflow (31 October) opens a PR updating
   `FALLBACK_VERSIONS`, and dispatches CI on it
 

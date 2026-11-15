@@ -39,6 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mirror behind a token is a common organisation setup (#409).
 
 ### Changed
+- Docs: the README has a contents line under the overview, and no longer
+  says an unrecognised key is a warning (an error since 0.73.0) or lists the
+  `TESTUDOS_*` variables, a list that had fallen behind `testudos run
+  --help`, which it now points to (#414).
 - Internal: the timings quoted for testudos' own CI are the runner's. 0.73.0's
   entry gave 28 seconds for the suite and 85 for the dogfood run, measured
   on a developer's machine held to two CPUs; on GitHub's runner the suite
