@@ -1044,6 +1044,9 @@ shipping.
 
 ## Decision log
 
+A row is for a decision that constrains later work: something a future change
+must not undo without knowing why. What a fix did belongs in the CHANGELOG.
+
 | Date | Decision | Rationale |
 |---|---|---|
 | 2025-10 | File-based cache with a 24h TTL | Version data changes rarely; a file keeps startup instant and works offline. `XDG_CACHE_HOME` respected. |
