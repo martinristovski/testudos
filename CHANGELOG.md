@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.0] - 2026-11-15
+
 ### Breaking
 - `--jobs` / `-j`, `TESTUDOS_JOBS` and `max-jobs` are removed. `--parallel`
   runs a package's versions at once and `--max-concurrency` (`-C`,
