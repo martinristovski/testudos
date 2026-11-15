@@ -971,6 +971,14 @@ class TestPytestCovsOwnThreshold:
 
         assert pytest_cov_fail_under(tmp_path) == 85.0
 
+    def test_zero_switches_the_projects_threshold_off(self, tmp_path):
+        """A fan-out leg measures one version: `--coverage-fail-under 0` (#404)."""
+        ensure_coverage_dir(tmp_path)
+        run_config_path(tmp_path).write_text("[report]\nfail_under = 100\n")
+        (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --cov-fail-under=80\n")
+
+        assert coverage_cli.checked_threshold(0.0, tmp_path) == 0.0
+
     def test_the_order_of_thresholds(self, tmp_path):
         """testudos' own, then pytest-cov's, then coverage's own."""
         ensure_coverage_dir(tmp_path)

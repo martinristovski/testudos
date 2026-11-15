@@ -20,6 +20,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dropped uv's index and publish credentials; these are uv's too, and a
   mirror behind a token is a common organisation setup (#409).
 
+### Changed
+- Docs: the fan-out recipe no longer passes main untested. It had
+  `--changed-since origin/main` in the plan step, which on a push to main
+  compares main with itself, plans an empty matrix and skips the tests; it
+  now takes the base from `TESTUDOS_CHANGED_SINCE`, set only on a pull
+  request. It gains a `tests-pass` job, the one check a branch rule can
+  require, and says how the legs run without a threshold
+  (`--coverage-fail-under 0`: a project's own threshold otherwise fails
+  each single-version leg since 0.73.0) and where a monorepo's coverage
+  artifacts go (each package's own directory; in one, they overwrite each
+  other) (#404).
+
 ### Fixed
 - `--changed-since` follows a package name declared twice to every package
   that declares it. With an example or fixture named after a real package,
