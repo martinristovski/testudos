@@ -1068,9 +1068,9 @@ def _show_failed_output(
             github.start_group(f"Python {result.version} output")
             with github.verbatim():
                 if result.output:
-                    ui.console.print(Text(result.output))
+                    ui.console.print(Text(result.output), soft_wrap=True)
                 if result.error:
-                    ui.console.print(Text(result.error, style="red"))
+                    ui.console.print(Text(result.error, style="red"), soft_wrap=True)
             github.end_group()
         return
 
@@ -1082,7 +1082,7 @@ def _show_failed_output(
             ui.console.print(f"\n[bold red]Failed output for {escape(pkg_name)}:[/bold red]")
             github.start_group(f"{pkg_name} output")
             with github.verbatim():
-                ui.console.print(Text(failed_output))
+                ui.console.print(Text(failed_output), soft_wrap=True)
             github.end_group()
 
 

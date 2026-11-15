@@ -31,6 +31,7 @@ from testudos.multi_cli import (
     WorkspaceRequest,
     _package_plans,
     _run_multi_package_with_display_async,
+    _show_failed_output,
     run_workspace,
 )
 from testudos.multi_runner import MultiPackageRunner
@@ -1641,3 +1642,39 @@ class TestPinnedWorkspaceDoesNotResolveTheMatrix:
 
         assert named.auto_detects_versions is False
         assert named.version_source is None
+
+
+class TestCapturedOutputIsNotReflowed:
+    """What a suite printed is data: a log is searched and pasted from (#376).
+
+    Rich takes 80 columns when stdout is not a terminal, and a hard wrap
+    split paths and assertion lines mid-token in every CI log.
+    """
+
+    LINE = "E   assert " + "/a/long/path/segment" * 12 + " == 1"
+
+    @staticmethod
+    def _printed(workspace: WorkspaceResult, plan: RunPlan | None) -> list[str]:
+        buffer = StringIO()
+        with patch.object(ui, "console", Console(file=buffer, force_terminal=False, width=80)):
+            _show_failed_output(workspace, plan, RunOptions())
+        return buffer.getvalue().splitlines()
+
+    def _workspace(self, tmp_path: Path, **fields: str) -> WorkspaceResult:
+        result = TestResult("3.12", success=False, return_code=1, **fields)
+        return WorkspaceResult(
+            package_results={
+                "p": PackageResult(package=PackageSpec(path=tmp_path), results={"3.12": result})
+            }
+        )
+
+    def test_one_packages_failed_output_and_error(self, tmp_path):
+        workspace = self._workspace(tmp_path, output=self.LINE, error=f"uv: {self.LINE}")
+        plan = RunPlan(versions=["3.12"], working_dir=tmp_path, parallel=True)
+
+        printed = self._printed(workspace, plan)
+
+        assert self.LINE in printed and f"uv: {self.LINE}" in printed
+
+    def test_a_workspaces_failed_output(self, tmp_path):
+        assert self.LINE in self._printed(self._workspace(tmp_path, output=self.LINE), None)

@@ -31,6 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returns nothing; an unknown key raises `ConfigValidationError`.
 
 ### Fixed
+- Where stdout is not a terminal -- every CI log -- a failing version's
+  output, and coverage's own report, are printed as they were written. They
+  were hard-wrapped at 80 columns, which split paths, assertion lines and
+  uv's resolver errors mid-token, so a line no longer matched a search or
+  pasted back whole (#376).
 - `--coverage` no longer reports 0% for a suite with pytest-cov in its own
   pytest options (`addopts = "--cov=pkg"`). pytest-cov started a second
   coverage inside testudos' and took over, so testudos reported "Coverage
