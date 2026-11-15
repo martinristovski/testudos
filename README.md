@@ -783,6 +783,20 @@ on the newest Python whose data it finds, as a run's are, since it parses your
 source and testudos' own Python may be older than its syntax: uv uses that
 Python if the job has it and downloads it otherwise.
 
+Coverage data names each file by its absolute path, so the job that combines
+has to see the path the test jobs measured at. GitHub-hosted runners check
+every job out at the same one. Where they differ -- self-hosted runners with
+several work directories, GitLab's `/builds/<token>/<n>/`, Jenkins'
+`workspace@2`, Linux beside macOS -- one file from two jobs is reported as
+two, each partly covered, and the percentage is wrong. coverage's own
+`[paths]` setting maps them together, in the project's coverage
+configuration:
+
+```toml
+[tool.coverage.paths]
+source = ["src/", "*/src/"]   # the first entry is where the files are now
+```
+
 #### For an organisation
 
 A baseline for testing many repositories the same way, as environment
