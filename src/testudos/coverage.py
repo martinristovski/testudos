@@ -33,7 +33,6 @@ from testudos.tools import (
     TERMINATE_GRACE_PERIOD,
     group_of,
     signal_group,
-    tool_available,
 )
 
 # Where a run writes inside a project: coverage data, and JUnit reports by
@@ -433,15 +432,6 @@ def reporting_python(versions: Iterable[str]) -> str | None:
         return (-implementation, major, minor, final, pre, pre_num, -freethreaded)
 
     return max(versions, key=preference, default=None)
-
-
-def check_coverage_available() -> bool:
-    """Whether coverage can run: uv, which runs it, is installed.
-
-    Returns:
-        True if uv is available, False otherwise
-    """
-    return tool_available("uv")
 
 
 def ensure_coverage_dir(working_dir: Path) -> Path:

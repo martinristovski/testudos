@@ -99,7 +99,6 @@ class TestRunCommand:
         }
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project)])
@@ -116,7 +115,6 @@ class TestRunCommand:
         }
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project)])
@@ -145,7 +143,6 @@ class TestRunCommand:
         mock_runner.run.side_effect = fake_run
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project)])
@@ -176,7 +173,6 @@ class TestRunCommand:
         mock_runner.run.side_effect = fake_run
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project)])
@@ -203,7 +199,6 @@ class TestRunCommand:
         mock_runner.versions = ["3.11"]
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--quiet"])
@@ -215,7 +210,6 @@ class TestRunCommand:
     def test_run_parallel_success(self, temp_project, mock_runner):
         """Test successful parallel test run."""
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch("testudos.multi_cli._run_parallel_with_display") as mock_run,
         ):
@@ -233,7 +227,6 @@ class TestRunCommand:
         """Test parallel run with its own ceiling."""
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch("testudos.multi_cli._run_parallel_with_display") as mock_run,
         ):
@@ -254,7 +247,6 @@ class TestRunCommand:
         mock_runner.versions = ["3.11"]
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--verbose"])
@@ -269,7 +261,6 @@ class TestRunCommand:
         mock_runner.config.parallel = False
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch("testudos.multi_cli._run_parallel_with_display") as mock_run,
         ):
@@ -299,7 +290,6 @@ class TestRunCommand:
         mock_runner.versions = ["3.11"]
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch("testudos.multi_cli._run_parallel_with_display") as mock_run,
         ):
@@ -344,7 +334,6 @@ class TestRunCommand:
     ):
         """Regression: it was only read once reporting began, after the suite."""
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(
@@ -396,7 +385,6 @@ class TestRunCommand:
         }
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner) as mock_class,
         ):
             result = runner.invoke(app, ["run", str(temp_project), "-p", "3.12"])
@@ -413,7 +401,6 @@ class TestRunCommand:
         }
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner) as mock_class,
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--offline"])
@@ -430,7 +417,6 @@ class TestRunCommand:
         }
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner) as mock_class,
             patch.dict("os.environ", {"TESTUDOS_OFFLINE": "1"}),
         ):
@@ -470,7 +456,6 @@ class TestRunCommand:
         }
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner) as mock_class,
             patch.dict("os.environ", {"TESTUDOS_OFFLINE": value}),
         ):
@@ -486,7 +471,6 @@ class TestRunCommand:
         }
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner) as mock_class,
             patch.dict("os.environ", {"TESTUDOS_OFFLINE": "no"}),
         ):
@@ -515,7 +499,6 @@ class TestRunCommand:
         }
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project), "-p", "3.11", "-p", "3.12"])
@@ -524,7 +507,7 @@ class TestRunCommand:
 
     def test_run_uv_not_available(self, temp_project):
         """Test error when uv is not available."""
-        with patch("testudos.cli.check_uv_available", return_value=False):
+        with patch("testudos.tools.uv_version_output", return_value=None):
             result = runner.invoke(app, ["run", str(temp_project)])
 
             assert result.exit_code == 3
@@ -534,14 +517,14 @@ class TestRunCommand:
         """Off Linux and macOS, a timeout cannot take the test process down (#226)."""
         with (
             patch("testudos.cli.HAVE_PROCESS_GROUPS", False),
-            patch("testudos.cli.check_uv_available", return_value=False),
+            patch("testudos.tools.uv_version_output", return_value=None),
         ):
             result = runner.invoke(app, ["run", str(temp_project)])
 
         assert "testudos supports Linux and macOS" in strip_ansi(result.stderr)
 
     def test_run_does_not_warn_with_process_groups(self, temp_project):
-        with patch("testudos.cli.check_uv_available", return_value=False):
+        with patch("testudos.tools.uv_version_output", return_value=None):
             result = runner.invoke(app, ["run", str(temp_project)])
 
         assert "supports Linux and macOS" not in strip_ansi(result.stderr)
@@ -549,7 +532,6 @@ class TestRunCommand:
     def test_run_version_resolution_error(self, temp_project):
         """Test error during version resolution."""
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch(
                 "testudos.multi_runner.TestRunner",
                 side_effect=VersionResolutionError("No compatible versions"),
@@ -569,7 +551,6 @@ class TestRunCommand:
         mock_runner.config = TestudosConfig()
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project)])
@@ -585,7 +566,6 @@ class TestRunCommand:
         mock_runner.versions = ["3.11"]
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--fail-fast"])
@@ -600,7 +580,6 @@ class TestRunCommand:
         mock_runner.versions = ["3.11"]
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--no-fail-fast"])
@@ -617,7 +596,6 @@ class TestRunCommand:
         }
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--format", "json"])
@@ -651,7 +629,6 @@ class TestRunCommand:
         mock_runner.versions = ["3.11", "3.13"]
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--format", "json"])
@@ -671,7 +648,6 @@ class TestRunCommand:
         mock_runner.versions = ["3.11"]
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--format", "json"])
@@ -690,7 +666,6 @@ class TestRunCommand:
         output_file = tmp_path / "results.json"
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(
@@ -718,7 +693,6 @@ class TestRunCommand:
         output_file = tmp_path / "results.json"
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(
@@ -737,7 +711,6 @@ class TestRunCommand:
         mock_runner.versions = ["3.11"]
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--format", "json"])
@@ -747,7 +720,6 @@ class TestRunCommand:
     def test_run_invalid_format(self, temp_project, mock_runner):
         """Test an invalid --format value is rejected."""
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--format", "yaml"])
@@ -758,7 +730,6 @@ class TestRunCommand:
     def test_run_output_without_json_format_rejected(self, temp_project, mock_runner):
         """Test --output without --format json is rejected."""
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--output", "results.json"])
@@ -803,7 +774,6 @@ python-versions = ["3.11"]
         )
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch(
                 "testudos.multi_runner.MultiPackageRunner.run_all",
                 return_value=workspace_result,
@@ -833,7 +803,6 @@ python-versions = ["3.11"]
         mock_runner.versions = ["3.11"]
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch(
                 "testudos.coverage_cli.handle_coverage_reporting_async",
@@ -981,7 +950,6 @@ class TestErrorsStayOffStdout:
         )
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--format", "json"])
@@ -994,7 +962,6 @@ class TestErrorsStayOffStdout:
 
     def test_text_mode_writes_nothing_to_stdout(self, temp_project, mock_runner):
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(
@@ -1012,7 +979,6 @@ class TestErrorsStayOffStdout:
         )
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(
@@ -1034,7 +1000,6 @@ class TestOutputPathFailures:
         output = tmp_path / "reports" / "results.json"
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(
@@ -1052,7 +1017,6 @@ class TestOutputPathFailures:
         output.mkdir()
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(
@@ -1068,7 +1032,6 @@ class TestOutputPathFailures:
         output.mkdir()
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(
@@ -1173,7 +1136,6 @@ python-versions = ["3.11"]
     def test_options_carry_intent_rather_than_a_merged_value(self, temp_project, mock_runner):
         """cli.py must not pre-merge; the plan builder is the one merge point."""
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             runner.invoke(app, ["run", str(temp_project), "--timeout", "0", "--dry-run"])
@@ -1414,7 +1376,6 @@ coverage = true
     def test_options_carry_intent_rather_than_a_merged_value(self, temp_project, mock_runner):
         """cli.py must not pre-merge; the plan builder is the one merge point."""
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             runner.invoke(app, ["run", str(temp_project), "--dry-run"])
@@ -1429,7 +1390,6 @@ coverage = true
 
     def test_refusal_reaches_the_options_as_false(self, temp_project, mock_runner):
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             runner.invoke(
@@ -1452,7 +1412,6 @@ coverage = true
     ):
         mock_runner.config.coverage = True
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             runner.invoke(app, ["run", str(temp_project), "--dry-run"])
@@ -1483,7 +1442,6 @@ class TestParallelismFromConfigReachesTheDisplay:
         self, temp_project, parallel_config_runner
     ):
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=parallel_config_runner),
             patch("testudos.multi_cli._run_parallel_with_display") as mock_parallel,
             patch("testudos.multi_cli._run_sequential_with_display") as mock_sequential,
@@ -1504,7 +1462,6 @@ class TestParallelismFromConfigReachesTheDisplay:
     ):
         """Without this the output of a failing run is captured and dropped."""
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=parallel_config_runner),
             patch("testudos.multi_cli._run_parallel_with_display") as mock_parallel,
         ):
@@ -1544,7 +1501,6 @@ class TestCoverageReportedAfterFailures:
         }
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch(
                 "testudos.coverage_cli.handle_coverage_reporting_async",
@@ -1564,7 +1520,6 @@ class TestCoverageReportedAfterFailures:
         mock_runner.versions = ["3.11"]
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch(
                 "testudos.coverage_cli.handle_coverage_reporting_async",
@@ -1590,7 +1545,6 @@ class TestCoverageReportedAfterFailures:
         }
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch(
                 "testudos.coverage_cli.handle_coverage_reporting_async",
@@ -1678,7 +1632,6 @@ python-versions = ["3.11"]
         pkg_b = self._make_package(tmp_path, "pkg-b", 'coverage-report = ["json"]')
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch(
                 "testudos.multi_cli._run_multi_package_with_display",
                 return_value=self._workspace_result([pkg_a, pkg_b]),
@@ -1721,7 +1674,6 @@ python-versions = ["3.11"]
         )
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch(
                 "testudos.multi_cli._run_multi_package_with_display",
                 return_value=workspace_result,
@@ -1743,7 +1695,6 @@ python-versions = ["3.11"]
         pkg_b = self._make_package(tmp_path, "pkg-b", 'coverage-report = ["json"]')
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch(
                 "testudos.multi_cli._run_multi_package_with_display",
                 return_value=self._workspace_result([pkg_a, pkg_b]),
@@ -1779,7 +1730,6 @@ python-versions = ["3.11"]
         pkg_b = self._make_package(tmp_path, "pkg-b", "")
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch(
                 "testudos.multi_cli._run_multi_package_with_display",
                 return_value=self._workspace_result([pkg_a, pkg_b]),
@@ -2165,7 +2115,7 @@ class TestErrorMessagesAreNotMarkup:
         assert "[tool.testudos] must be a table" in strip_ansi(result.stderr)
 
     def test_the_json_error_document_carries_no_markup(self, temp_project):
-        with patch("testudos.cli.check_uv_available", return_value=False):
+        with patch("testudos.tools.uv_version_output", return_value=None):
             result = runner.invoke(app, ["run", str(temp_project), "--format", "json"])
 
         assert result.exit_code == 3
@@ -2482,7 +2432,6 @@ class TestExitCodes:
         mock_runner.run.side_effect = KeyboardInterrupt
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project), "-p", "3.11"])
@@ -2497,7 +2446,6 @@ class TestExitCodes:
         }
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project)])
@@ -2523,7 +2471,6 @@ class TestExitCodes:
         mock_runner.run.return_value = {"3.11": other, "3.16": outdated}
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project)])
@@ -2547,7 +2494,6 @@ class TestExitCodes:
         mock_runner.run.return_value = {**results, "3.16": outdated}
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch(
                 "testudos.coverage_cli.handle_coverage_reporting_async",
@@ -2572,7 +2518,6 @@ class TestExitCodes:
         }
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--deadline", "50m"])
@@ -2594,7 +2539,6 @@ class TestExitCodes:
         }
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(
@@ -2611,7 +2555,6 @@ class TestExitCodes:
         }
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--fail-fast"])
@@ -2629,7 +2572,6 @@ class TestExitCodes:
         mock_runner.run.side_effect = skip_one_then_interrupt
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--deadline", "50m"])
@@ -2643,7 +2585,6 @@ class TestExitCodes:
         }
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project)])
@@ -2680,7 +2621,6 @@ class TestCrashes:
         mock_runner.run.side_effect = RuntimeError("boom")
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             code = self._entry(monkeypatch, "run", str(temp_project), "-p", "3.11")
@@ -2694,7 +2634,6 @@ class TestCrashes:
         mock_runner.run.side_effect = RuntimeError("boom")
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             code = self._entry(
@@ -2713,7 +2652,6 @@ class TestCrashes:
         output = tmp_path / "results.json"
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             code = self._entry(
@@ -2796,7 +2734,6 @@ class TestChangedSinceReasons:
 
         with (
             patch("testudos.cli.change_impact", return_value=impact),
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(
@@ -2853,7 +2790,6 @@ class TestAnInterruptedRunReportsWhatFinished:
         mock_runner.run.side_effect = self._finish_one_then_interrupt
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--format", "json"])
@@ -2881,7 +2817,6 @@ class TestAnInterruptedRunReportsWhatFinished:
             real_report(report, held)
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch("testudos.multi_cli._report", side_effect=report),
         ):
@@ -2894,7 +2829,6 @@ class TestAnInterruptedRunReportsWhatFinished:
         mock_runner.run.side_effect = self._finish_one_then_interrupt
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project)])
@@ -2907,7 +2841,6 @@ class TestAnInterruptedRunReportsWhatFinished:
         mock_runner.run.side_effect = self._finish_one_then_interrupt
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(
@@ -2936,7 +2869,6 @@ class TestAnInterruptedRunReportsWhatFinished:
             raise KeyboardInterrupt
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.runner.TestRunner.run_async", side_effect=run_async),
         ):
             result = runner.invoke(
@@ -2972,7 +2904,7 @@ class TestRunMatrix:
 
     def _matrix(self, *args):
         with (
-            patch("testudos.cli.check_uv_available") as uv,
+            patch("testudos.cli.uv_version_problem") as uv,
             patch("testudos.cli.run_workspace") as run_workspace,
         ):
             result = runner.invoke(app, ["run", "--discover", *args])
@@ -3182,7 +3114,6 @@ class TestAllowedFailuresInTheRun:
         }
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--format", "json"])
@@ -3200,7 +3131,6 @@ class TestAllowedFailuresInTheRun:
         }
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project)])
@@ -3215,7 +3145,6 @@ class TestAllowedFailuresInTheRun:
         }
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--ci-format", "github"])
@@ -3230,7 +3159,6 @@ class TestUvVersionAndUnpinnedRequirements:
     def _run(self, temp_project, mock_runner, *args, uv_problem=None):
         mock_runner.run.return_value = {"3.11": TestResult("3.11", success=True, return_code=0)}
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.cli.uv_version_problem", return_value=uv_problem),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
@@ -3338,7 +3266,6 @@ class TestReportingAfterTheRun:
         junit = tmp_path / "junit"
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch(
                 "testudos.coverage_cli.handle_coverage_reporting_async",
@@ -3371,7 +3298,6 @@ class TestReportingAfterTheRun:
         mock_runner.versions = ["3.11"]
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch("testudos.multi_cli.report_coverage") as mock_report,
         ):
@@ -3391,7 +3317,6 @@ class TestTestsThatRanOnline:
         mock_runner.versions = ["3.11", "3.12"]
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = runner.invoke(app, ["run", str(temp_project), "--format", "json"])
@@ -3412,7 +3337,6 @@ class TestAnInterruptAnywhereInReporting:
         mock_runner.versions = ["3.11"]
         junit = tmp_path / "junit"
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
             patch("testudos.multi_cli.write_fallback_report", side_effect=KeyboardInterrupt),
         ):

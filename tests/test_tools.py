@@ -16,7 +16,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from testudos.coverage import check_coverage_available
 from testudos.executor import check_uv_available
 from testudos.tools import (
     START_NEW_SESSION,
@@ -28,7 +27,6 @@ from testudos.tools import (
 
 CHECKS = [
     pytest.param(check_uv_available, id="uv"),
-    pytest.param(check_coverage_available, id="coverage"),
 ]
 
 

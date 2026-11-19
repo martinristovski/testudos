@@ -17,7 +17,6 @@ from testudos.coverage import (
     CoverageResult,
     CoverageSummary,
     _get_coverage_summary,
-    check_coverage_available,
     clean_coverage_data,
     clear_coverage_data,
     coverage_command,
@@ -34,6 +33,7 @@ from testudos.coverage import (
     run_coverage_combine,
 )
 from testudos.coverage_cli import Output, handle_coverage_reporting_async
+from testudos.executor import check_uv_available
 
 
 class TestCoveragePaths:
@@ -163,8 +163,8 @@ class TestRunCoverageCombine:
 
     async def test_per_version_files_survive_and_combine_repeats(self, tmp_path):
         """Combining twice works, and leaves the per-version data in place."""
-        if not check_coverage_available():
-            pytest.skip("coverage is not installed")
+        if not check_uv_available():
+            pytest.skip("uv is not installed")
 
         module = tmp_path / "measured.py"
         module.write_text("a = 1\nb = 2\nc = 3\n")
@@ -326,24 +326,6 @@ class TestDataFileOrdering:
 
     def test_the_version_is_read_off_the_filename(self):
         assert coverage_data_version(Path("/x/.testudos/coverage/.coverage.3.14")) == "3.14"
-
-
-class TestCheckCoverageAvailable:
-    """Tests for coverage availability check."""
-
-    @patch("testudos.tools.subprocess.Popen")
-    def test_coverage_available(self, mock_popen):
-        """Test when coverage is available."""
-        proc = MagicMock(returncode=0)
-        proc.communicate.return_value = (b"", b"")
-        mock_popen.return_value = proc
-        assert check_coverage_available() is True
-
-    @patch("testudos.tools.subprocess.Popen")
-    def test_coverage_not_available(self, mock_popen):
-        """Test when coverage is not available."""
-        mock_popen.side_effect = FileNotFoundError()
-        assert check_coverage_available() is False
 
 
 class TestPartialCombineIsAFailure:
@@ -1173,12 +1155,6 @@ class TestCoverageRunsThroughUv:
         assert coverage_version() == "7.10.2"
         assert "coverage==7.10.2" in coverage_command()
         assert "coverage==7.10.2" in coverage_python()
-
-    def test_available_means_uv_is(self):
-        with patch("testudos.coverage.tool_available", return_value=True) as available:
-            assert check_coverage_available() is True
-
-        available.assert_called_once_with("uv")
 
 
 class TestReportsRunOnTheNewestMeasuredPython:
