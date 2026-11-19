@@ -28,7 +28,6 @@ from pathlib import Path
 from testudos.config import toml_strings, toml_table
 from testudos.process import _Outcome, _run_process_async
 from testudos.python_version import InvalidPythonVersionError, PythonVersion, version_sort_key
-from testudos.tools import tool_available
 
 # Where a run writes inside a project: coverage data, and JUnit reports by
 # convention. It ignores itself, as .pytest_cache and .mypy_cache do, so it
@@ -435,15 +434,6 @@ def reporting_python(versions: Iterable[str]) -> str | None:
         return (-implementation, major, minor, final, pre, pre_num, -freethreaded)
 
     return max(versions, key=preference, default=None)
-
-
-def check_coverage_available() -> bool:
-    """Whether coverage can run: uv, which runs it, is installed.
-
-    Returns:
-        True if uv is available, False otherwise
-    """
-    return tool_available("uv")
 
 
 def ensure_coverage_dir(working_dir: Path) -> Path:

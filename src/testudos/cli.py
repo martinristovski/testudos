@@ -34,8 +34,6 @@ from testudos.coverage_cli import (
     coverage_app,
 )
 from testudos.executor import (
-    UV_MISSING_MESSAGE,
-    check_uv_available,
     uv_version_problem,
 )
 from testudos.multi_cli import WorkspaceRequest, run_workspace
@@ -812,10 +810,9 @@ def run(
                 print_info(f"Nothing affected by changes since {changed_since} ({names}).")
             return
 
-    # Check uv is available (skip for dry-run)
+    # uv runs everything: missing, or too old for the flags testudos passes,
+    # stops the run. A dry run starts nothing, so it needs no uv.
     if not dry_run:
-        if not check_uv_available():
-            fail(UV_MISSING_MESSAGE, json_mode=json_mode, output=output)
         problem = uv_version_problem()
         if problem is not None:
             message, fatal = problem
