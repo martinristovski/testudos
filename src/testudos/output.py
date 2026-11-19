@@ -7,7 +7,7 @@ CI pipeline gets one machine-readable shape whichever mode produced it.
 """
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from testudos import tools
@@ -338,6 +338,50 @@ def build_dry_run_json(
         "setup_commands": plan.setup_commands,
         "generated_by": generated_by(),
     }
+    if version_source is not None:
+        payload["version_source"] = version_source.value
+    return payload
+
+
+def build_workspace_dry_run_json(
+    plans: Mapping[str, tuple[RunPlan | None, str | None]],
+    *,
+    max_concurrency: int,
+    version_source: VersionSource | None = None,
+) -> dict[str, object]:
+    """Build the JSON-serializable payload for a workspace dry run.
+
+    Args:
+        plans: Every package's plan, or why it has none, by package name
+        max_concurrency: The one ceiling the workspace's packages share
+        version_source: Which step of the fallback chain resolved the matrix
+
+    Returns:
+        A dict with each package's plan, shaped like the single-package
+        ``--dry-run --format json`` payload.
+    """
+    packages: dict[str, object] = {}
+    for name, (plan, error) in plans.items():
+        if plan is None:
+            # An empty version list would read as "nothing to do" rather
+            # than "this package could not be planned".
+            packages[name] = {"dry_run": True, "error": error}
+        else:
+            # Without the per-package ceiling: each plan carries what that
+            # package would get on its own, and a workspace enforces one
+            # shared limiter instead, reported once below, as the text
+            # rendering reports it.
+            packages[name] = build_dry_run_json(plan, include_max_concurrency=False)
+
+    payload: dict[str, object] = {
+        "schema": SCHEMA_VERSION,
+        "dry_run": True,
+        "max_concurrency": max_concurrency,
+        "packages": packages,
+        "generated_by": generated_by(),
+    }
+    # Workspace-wide: the supported-version list is fetched once for the
+    # whole run, so it belongs beside the packages rather than inside each.
     if version_source is not None:
         payload["version_source"] = version_source.value
     return payload

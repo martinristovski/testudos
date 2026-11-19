@@ -55,11 +55,10 @@ from testudos.executor import (
 from testudos.junit import write_fallback_report
 from testudos.multi_runner import MultiPackageRunner, PackageStatusCallback
 from testudos.output import (
-    SCHEMA_VERSION,
     build_dry_run_json,
     build_run_result_json,
+    build_workspace_dry_run_json,
     build_workspace_result_json,
-    generated_by,
 )
 from testudos.plan import (
     CommandValidationError,
@@ -488,7 +487,12 @@ def _dry_run(run: _Run) -> None:
     if run.json_mode:
         write_json_or_exit(
             _with_not_affected(
-                _build_multi_package_dry_run_json(run.multi_runner, run.options, plans), request
+                build_workspace_dry_run_json(
+                    plans,
+                    max_concurrency=run.multi_runner.max_concurrency(run.options),
+                    version_source=run.multi_runner.version_source,
+                ),
+                request,
             ),
             request.output,
         )
@@ -1116,49 +1120,6 @@ def _package_plans(
         else:
             plans[pkg.display_name] = (plan, None)
     return plans
-
-
-def _build_multi_package_dry_run_json(
-    multi_runner: MultiPackageRunner,
-    options: RunOptions,
-    plans: PackagePlans,
-) -> dict[str, object]:
-    """Build the JSON-serializable payload for a multi-package dry run.
-
-    Args:
-        multi_runner: The multi-package runner
-        options: Run options, for the workspace's resolved ceiling
-        plans: Every package's plan, built once by the caller
-
-    Returns:
-        A dict with each package's plan, shaped like the single-package
-        ``--dry-run --format json`` payload.
-    """
-    packages: dict[str, object] = {}
-    for name, (plan, error) in plans.items():
-        if plan is None:
-            # An empty version list would read as "nothing to do" rather
-            # than "this package could not be planned".
-            packages[name] = {"dry_run": True, "error": error}
-        else:
-            # Without the per-package ceiling: each plan carries what that
-            # package would get on its own, and a workspace enforces one
-            # shared limiter instead, reported once below, as the text
-            # rendering reports it.
-            packages[name] = build_dry_run_json(plan, include_max_concurrency=False)
-
-    payload: dict[str, object] = {
-        "schema": SCHEMA_VERSION,
-        "dry_run": True,
-        "max_concurrency": multi_runner.max_concurrency(options),
-        "packages": packages,
-        "generated_by": generated_by(),
-    }
-    # Workspace-wide: the supported-version list is fetched once for the
-    # whole run, so it belongs beside the packages rather than inside each.
-    if multi_runner.version_source is not None:
-        payload["version_source"] = multi_runner.version_source.value
-    return payload
 
 
 def _display_multi_package_dry_run(
