@@ -31,7 +31,7 @@ from pathlib import Path
 
 from testudos import tools
 from testudos.coverage import CoverageResult
-from testudos.executor import TestResult
+from testudos.executor import Ending, TestResult
 from testudos.python_version import version_sort_key
 
 # What --ci-format accepts.
@@ -568,15 +568,17 @@ def annotate_coverage(coverage: CoverageResult, package: str | None = None) -> N
 def _status(result: TestResult) -> str:
     """The step summary's status for a version (:attr:`TestResult.headline`)."""
     headline = result.headline
-    if headline.what == "interrupted":
+    if headline.what is Ending.INTERRUPTED:
         return "⏹️ interrupted"
-    if headline.what == "skipped":
+    if headline.what is Ending.SKIPPED:
         return f"⏭️ {headline.verdict}{headline.details()}"
-    if headline.what == "passed":
+    if headline.what is Ending.PASSED:
         return "✅ passed"
     # An ordinary failure says what the suite exited with.
     exit_code = (
-        f"exit {result.return_code}" if headline.what == "failed" and headline.why is None else None
+        f"exit {result.return_code}"
+        if headline.what is Ending.FAILED and headline.why is None
+        else None
     )
     return f"{'⚠️' if headline.allowed else '❌'} {headline.verdict}{headline.details(exit_code)}"
 
