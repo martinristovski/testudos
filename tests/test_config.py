@@ -13,7 +13,37 @@ from testudos.config import (
     load_toml,
     read_toml,
     removed_variables,
+    toml_strings,
+    toml_table,
 )
+
+
+class TestTomlWalkers:
+    """The one way every reader of a pyproject.toml walks it."""
+
+    DATA = {"tool": {"uv": {"workspace": {"members": ["a"]}}, "poetry": "not a table"}}
+
+    def test_the_table_at_the_keys(self):
+        assert toml_table(self.DATA, "tool", "uv", "workspace") == {"members": ["a"]}
+
+    @pytest.mark.parametrize(
+        "keys",
+        [("project",), ("tool", "missing", "deeper"), ("tool", "poetry"), ("tool", "poetry", "x")],
+        ids=["missing", "missing-midway", "not-a-table", "through-a-non-table"],
+    )
+    def test_anything_else_is_an_empty_table(self, keys):
+        assert toml_table(self.DATA, *keys) == {}
+
+    def test_no_keys_is_the_value_itself_if_it_is_a_table(self):
+        assert toml_table(self.DATA) is self.DATA
+        assert toml_table(["not", "a", "table"]) == {}
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [(["a", {"include-group": "g"}, 3, "b"], ["a", "b"]), ("a", []), (None, [])],
+    )
+    def test_strings_keeps_the_strings_of_an_array(self, value, expected):
+        assert toml_strings(value) == expected
 
 
 @pytest.fixture

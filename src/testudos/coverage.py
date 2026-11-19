@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from itertools import takewhile
 from pathlib import Path
 
+from testudos.config import toml_strings, toml_table
 from testudos.process import _Outcome, _run_process_async
 from testudos.python_version import InvalidPythonVersionError, PythonVersion, version_sort_key
 from testudos.tools import tool_available
@@ -168,49 +169,32 @@ class CoverageResult:
     data_file: Path | None = None
 
 
-def _str_list(value: object) -> list[str]:
-    """The strings in ``value`` if it is a list, else nothing."""
-    if not isinstance(value, list):
-        return []
-    return [v for v in value if isinstance(v, str)]
-
-
-def _table(parent: object, *keys: str) -> dict[str, object]:
-    """Walk a chain of TOML tables, returning {} the moment one is missing."""
-    current = parent
-    for key in keys:
-        if not isinstance(current, dict):
-            return {}
-        current = current.get(key, {})
-    return current if isinstance(current, dict) else {}
-
-
 def _hatch_packages(tool: dict[str, object]) -> list[str]:
     """Hatchling's declared packages, from the wheel target or the global table.
 
     ``[tool.hatch.build] packages`` applies to every target, so a project may
     set it there and nothing under ``targets.wheel``.
     """
-    declared = _str_list(_table(tool, "hatch", "build", "targets", "wheel").get("packages"))
-    return declared + _str_list(_table(tool, "hatch", "build").get("packages"))
+    declared = toml_strings(toml_table(tool, "hatch", "build", "targets", "wheel").get("packages"))
+    return declared + toml_strings(toml_table(tool, "hatch", "build").get("packages"))
 
 
 def _setuptools_packages(tool: dict[str, object]) -> list[str]:
     """Setuptools' declared packages, find-directories and single modules."""
-    setuptools = _table(tool, "setuptools")
-    found = _str_list(setuptools.get("packages"))
+    setuptools = toml_table(tool, "setuptools")
+    found = toml_strings(setuptools.get("packages"))
     if not found:
-        found += _str_list(_table(setuptools, "packages", "find").get("where"))
+        found += toml_strings(toml_table(setuptools, "packages", "find").get("where"))
     # A py-modules entry is a module name: "mymod" is the file mymod.py.
     # coverage --source takes the importable name, so it is recorded as-is
     # and _source_exists() is what knows to look for the .py.
-    return found + _str_list(setuptools.get("py-modules"))
+    return found + toml_strings(setuptools.get("py-modules"))
 
 
 def _poetry_packages(tool: dict[str, object]) -> list[str]:
     """Poetry's ``packages = [{include = "mypkg", from = "lib"}]``."""
     found: list[str] = []
-    packages = _table(tool, "poetry").get("packages")
+    packages = toml_table(tool, "poetry").get("packages")
     if not isinstance(packages, list):
         return found
     for entry in packages:
@@ -226,13 +210,15 @@ def _poetry_packages(tool: dict[str, object]) -> list[str]:
 
 def _flit_module(tool: dict[str, object]) -> list[str]:
     """Flit's ``[tool.flit.module] name``."""
-    name = _table(tool, "flit", "module").get("name")
+    name = toml_table(tool, "flit", "module").get("name")
     return [name] if isinstance(name, str) and name else []
 
 
 def _pdm_includes(tool: dict[str, object]) -> list[str]:
     """PDM's ``[tool.pdm.build] includes``, minus the glob patterns."""
-    return [p for p in _str_list(_table(tool, "pdm", "build").get("includes")) if "*" not in p]
+    return [
+        p for p in toml_strings(toml_table(tool, "pdm", "build").get("includes")) if "*" not in p
+    ]
 
 
 def _declared_packages(pyproject: dict[str, object]) -> list[str]:
@@ -249,10 +235,7 @@ def _declared_packages(pyproject: dict[str, object]) -> list[str]:
     ``tests/``, ``noxfile.py`` and anything else lying around, diluting the
     total until the threshold means nothing.
     """
-    tool = pyproject.get("tool")
-    if not isinstance(tool, dict):
-        return []
-
+    tool = toml_table(pyproject, "tool")
     found = (
         _hatch_packages(tool)
         + _setuptools_packages(tool)
