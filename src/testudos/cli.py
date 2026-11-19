@@ -17,6 +17,7 @@ from typing import Annotated, ParamSpec
 import typer
 
 from testudos import github, tools, ui
+from testudos.changes import ChangeDetectionError, change_impact
 from testudos.cli_common import (
     EXIT_INTERRUPTED,
     EXIT_USAGE,
@@ -60,12 +61,7 @@ from testudos.versions import (
     compatibility_check,
     get_supported_versions_with_source,
 )
-from testudos.workspace import (
-    ChangeDetectionError,
-    WorkspaceConfig,
-    WorkspaceResult,
-    change_impact,
-)
+from testudos.workspace import WorkspaceConfig, WorkspaceResult
 
 
 def _click_exception(name: str) -> type[Exception]:

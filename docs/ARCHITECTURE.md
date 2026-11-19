@@ -40,6 +40,7 @@ The approach is drawn from:
 | `_rcfile.py` | Not imported: run as a script under the run's coverage, it writes the project's coverage config plus subprocess measurement as an rcfile |
 | `tools.py` | Pre-flight checks for the external tools we shell out to, and process-tree termination |
 | `workspace.py` | Package discovery and multi-package result types |
+| `changes.py` | `--changed-since`: which packages a change since a git ref reaches |
 | `multi_runner.py` | Concurrent orchestration across packages |
 | `ui.py` | Rich tables, live progress displays, the stdout/stderr consoles |
 | `output.py` | The `--format json` payload |
@@ -853,14 +854,14 @@ is made in one place.
 `_workspace_request()` adds only what is workspace-scoped.
 
 `--changed-since REF` narrows the packages before the run
-(`workspace.change_impact()`): git's changes since the merge base with REF,
+(`changes.change_impact()`): git's changes since the merge base with REF,
 uncommitted and untracked files included, a rename as both of its paths
 (`--no-renames`: the package a file left has lost it), mapped to the deepest
 package containing each and to every package nested inside that one, then widened to
 every package that depends on an affected one -- read from `[project]`
 dependencies, optional dependencies, dependency groups, `[tool.uv.sources]`,
 Poetry's tables and the requirement files `[tool.setuptools.dynamic]` names
-(`workspace._dependencies()`), and testudos' own `test-dependencies` and
+(`changes._dependencies()`), and testudos' own `test-dependencies` and
 `--with`, by name or by local path -- until nothing
 changes. The graph is every package git lists in the repository, not only the
 ones being tested: a dependent reached through a package the run leaves out is

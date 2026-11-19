@@ -12,6 +12,7 @@ from rich.console import Console
 from typer.testing import CliRunner
 
 from testudos import ui
+from testudos.changes import ChangeImpact
 from testudos.cli import app
 from testudos.config import TestudosConfig
 from testudos.coverage import CoverageResult, CoverageSummary
@@ -26,7 +27,6 @@ from testudos.versions import (
     VersionResolutionError,
     VersionSource,
 )
-from testudos.workspace import ChangeImpact
 
 
 def strip_ansi(text: str) -> str:
