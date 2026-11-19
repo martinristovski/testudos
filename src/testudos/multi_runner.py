@@ -149,6 +149,9 @@ class MultiPackageRunner:
         self._strict_versions = strict_versions
         self._contexts: dict[str, PackageRunContext] = {}
         self._initialized = False
+        # What the supported-version lists fetched for the whole workspace
+        # had to fall back on, if anything.
+        self._resolution_warnings: list[str] = []
         # Every member of a uv workspace plans against all of its members'
         # requires-python, worked out once for all of them.
         self._uv_workspaces = UvWorkspaces()
@@ -217,8 +220,8 @@ class MultiPackageRunner:
         # `offline = true`.
         #
         # Only for runners that auto-detect. One whose versions were named
-        # never reads the list, so fetching it would only print a fallback
-        # warning about a matrix nothing uses.
+        # never reads the list, so fetching it would only warn about a
+        # matrix nothing uses.
         resolutions: dict[bool, VersionResolution] = {}
         for ctx in self._contexts.values():
             if ctx.runner is None or not ctx.runner.auto_detects_versions:
@@ -233,6 +236,9 @@ class MultiPackageRunner:
                     # and records it as that package's failure, as it would
                     # any other resolution error; no network is involved.
                     continue
+                warning = resolutions[offline].warning
+                if warning is not None:
+                    self._resolution_warnings.append(warning)
             ctx.runner.use_supported_versions(
                 resolutions[offline].versions, resolutions[offline].source
             )
@@ -262,6 +268,22 @@ class MultiPackageRunner:
         if not sources:
             return None
         return max(sources, key=_SOURCE_TRUST.__getitem__)
+
+    @property
+    def version_warnings(self) -> list[str]:
+        """What to tell the user about the supported-version lists, each once.
+
+        The lists fetched for the whole workspace, then any a package fetched
+        for itself -- a runner with named versions classifying pre-releases
+        does, as it plans. Empty when every list was a good answer, and
+        before ``initialize()``.
+        """
+        own = [
+            ctx.runner.version_warning
+            for ctx in self._contexts.values()
+            if ctx.runner is not None and ctx.runner.version_warning is not None
+        ]
+        return list(dict.fromkeys([*self._resolution_warnings, *own]))
 
     def get_package_versions(self, package_name: str) -> list[str]:
         """Get the Python versions that will be tested for a package.

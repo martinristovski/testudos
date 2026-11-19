@@ -123,6 +123,7 @@ class TestRunner:
         self._workspace_requires_python: str | None = None
         # The supported list, fetched only to classify named versions.
         self._named_supported: list[SupportedVersion] | None = None
+        self._version_warning: str | None = None
 
     @property
     def config(self) -> TestudosConfig:
@@ -206,6 +207,17 @@ class TestRunner:
         return self._version_source
 
     @property
+    def version_warning(self) -> str | None:
+        """What to tell the user about a supported-version list this runner fetched.
+
+        The bundled list, or a stale cache after the API failed
+        (:attr:`VersionResolution.warning`). Only a list it fetched itself:
+        one handed to it (:meth:`use_supported_versions`) is the caller's to
+        report. None when there is nothing to say.
+        """
+        return self._version_warning
+
+    @property
     def versions(self) -> list[str]:
         """Get the resolved Python versions to test.
 
@@ -222,6 +234,7 @@ class TestRunner:
                 )
                 self._supported_versions = resolution.versions
                 self._version_source = resolution.source
+                self._version_warning = resolution.warning
             if self.strict_versions and self.version_source is VersionSource.FALLBACK:
                 # Ephemeral CI runners have no cache, so a blocked or failed
                 # endoflife.date call lands here, and the run would otherwise
@@ -355,11 +368,12 @@ class TestRunner:
         if supported is None and "prerelease" in wanted:
             if self._named_supported is None:
                 try:
-                    self._named_supported = get_supported_versions_with_source(
-                        offline=self.offline
-                    ).versions
+                    resolution = get_supported_versions_with_source(offline=self.offline)
                 except VersionResolutionError:
                     self._named_supported = []
+                else:
+                    self._named_supported = resolution.versions
+                    self._version_warning = resolution.warning
             supported = self._named_supported
         return frozenset(v.cycle for v in supported or [] if v.prerelease)
 

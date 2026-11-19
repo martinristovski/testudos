@@ -103,13 +103,14 @@ class TestGetSupportedPythonVersions:
             # 3.10 through 3.13 are not EOL; 3.9 and 3.8 are (dates in the past)
             assert versions == ["3.10", "3.11", "3.12", "3.13"]
 
-    def test_fallback_on_api_failure(self, temp_cache_config, capsys):
+    def test_fallback_on_api_failure(self, temp_cache_config):
         """Test fallback to bundled versions when API fails."""
         with patch("testudos.versions._get_json", side_effect=FetchError("Network error")):
             versions = get_supported_python_versions(use_cache=False)
+            resolution = get_supported_versions_with_source(use_cache=False)
 
         assert versions == FALLBACK_VERSIONS
-        assert "bundled fallback" in capsys.readouterr().err.replace("\n", "")
+        assert "bundled fallback" in (resolution.warning or "")
 
     def test_cache_saving(self, mock_api_response, temp_cache_config):
         """Test that successful API calls save to cache."""
@@ -184,13 +185,13 @@ class TestGetSupportedPythonVersions:
             assert versions == cached_versions
             mock_get.assert_not_called()
 
-    def test_offline_falls_back_without_cache(self, temp_cache_config, capsys):
+    def test_offline_falls_back_without_cache(self, temp_cache_config):
         """Test that offline mode falls back to bundled versions with no cache."""
         with patch("testudos.versions._get_json") as mock_get:
-            versions = get_supported_python_versions(offline=True)
+            resolution = get_supported_versions_with_source(offline=True)
 
-        assert versions == FALLBACK_VERSIONS
-        assert "Offline mode" in capsys.readouterr().err.replace("\n", "")
+        assert [v.cycle for v in resolution.versions] == FALLBACK_VERSIONS
+        assert "Offline mode" in (resolution.warning or "")
         mock_get.assert_not_called()
 
 
@@ -751,14 +752,14 @@ class TestUnusableCacheFallsThrough:
 
         assert list(temp_cache_config.cache_dir.iterdir()) == []
 
-    def test_directory_at_the_cache_path_is_a_miss(self, temp_cache_config, capsys):
+    def test_directory_at_the_cache_path_is_a_miss(self, temp_cache_config):
         """A stale directory where the cache file belongs reads as no cache."""
         temp_cache_config.cache_file.mkdir(parents=True)
 
-        assert get_supported_versions(offline=True) == [
-            SupportedVersion(v) for v in FALLBACK_VERSIONS
-        ]
-        assert "no cached version data" in capsys.readouterr().err.replace("\n", "")
+        resolution = get_supported_versions_with_source(offline=True)
+
+        assert resolution.versions == [SupportedVersion(v) for v in FALLBACK_VERSIONS]
+        assert "no cached version data" in (resolution.warning or "")
 
     @pytest.mark.parametrize(
         "payload",
@@ -838,12 +839,12 @@ class TestDegenerateApiResponse:
     Supported versions: ".
     """
 
-    def test_an_empty_response_falls_back_and_warns(self, temp_cache_config, capsys):
+    def test_an_empty_response_falls_back_and_warns(self, temp_cache_config):
         with patch("testudos.versions._fetch_from_api", return_value=[]):
-            versions = get_supported_versions()
+            resolution = get_supported_versions_with_source()
 
-        assert [v.cycle for v in versions] == FALLBACK_VERSIONS
-        assert "bundled fallback versions" in capsys.readouterr().err.replace("\n", "")
+        assert [v.cycle for v in resolution.versions] == FALLBACK_VERSIONS
+        assert "bundled fallback versions" in (resolution.warning or "")
 
     def test_an_empty_response_is_not_cached(self, temp_cache_config):
         with patch("testudos.versions._fetch_from_api", return_value=[]):
@@ -851,7 +852,7 @@ class TestDegenerateApiResponse:
 
         assert not temp_cache_config.cache_file.exists()
 
-    def test_an_empty_response_prefers_a_stale_cache(self, temp_cache_config, capsys):
+    def test_an_empty_response_prefers_a_stale_cache(self, temp_cache_config):
         temp_cache_config.cache_file.write_text(
             json.dumps(
                 {
@@ -863,10 +864,10 @@ class TestDegenerateApiResponse:
         )
 
         with patch("testudos.versions._fetch_from_api", return_value=[]):
-            versions = get_supported_versions()
+            resolution = get_supported_versions_with_source()
 
-        assert [v.cycle for v in versions] == ["3.11", "3.12"]
-        assert "using cached version data" in capsys.readouterr().err.replace("\n", "")
+        assert [v.cycle for v in resolution.versions] == ["3.11", "3.12"]
+        assert "using cached version data" in (resolution.warning or "")
 
     def test_a_cache_holding_no_versions_is_not_usable(self, temp_cache_config):
         """A cache poisoned by an older testudos must not be believed."""
@@ -923,18 +924,16 @@ class TestDegenerateApiResponse:
             pytest.param([{"cycle": "3.13", "eol": False}], id="v0-array"),
         ],
     )
-    def test_a_malformed_response_falls_back_instead_of_raising(
-        self, temp_cache_config, capsys, payload
-    ):
+    def test_a_malformed_response_falls_back_instead_of_raising(self, temp_cache_config, payload):
         """Regression: a JSON object was iterated as its keys, and `str.get`
         raised an AttributeError that escaped the fallback chain."""
         response = payload
 
         with patch("testudos.versions._get_json", return_value=response):
-            versions = get_supported_versions()
+            resolution = get_supported_versions_with_source()
 
-        assert [v.cycle for v in versions] == FALLBACK_VERSIONS
-        assert "bundled fallback versions" in capsys.readouterr().err.replace("\n", "")
+        assert [v.cycle for v in resolution.versions] == FALLBACK_VERSIONS
+        assert "bundled fallback versions" in (resolution.warning or "")
         assert not temp_cache_config.cache_file.exists()
 
 
@@ -948,28 +947,67 @@ class TestDegradedResolutionIsAlwaysReported:
     of its own matrix, and report success.
     """
 
-    def test_the_warning_survives_a_warnings_filter(self, temp_cache_config, capsys):
+    @staticmethod
+    def _project(path, extra=""):
+        path.mkdir(parents=True, exist_ok=True)
+        (path / "pyproject.toml").write_text(
+            f'[project]\nname = "{path.name}"\nrequires-python = ">=3.11"\n{extra}'
+        )
+        return path
+
+    def test_the_warning_names_the_guess(self, temp_cache_config):
         with patch("testudos.versions._get_json", side_effect=FetchError("down")):
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                get_supported_versions(use_cache=False)
+            resolution = get_supported_versions_with_source(use_cache=False)
 
-        assert "bundled fallback" in capsys.readouterr().err.replace("\n", "")
+        assert ", ".join(FALLBACK_VERSIONS) in (resolution.warning or "")
 
-    def test_the_warning_goes_to_stderr(self, temp_cache_config, capsys):
+    def test_resolving_prints_nothing(self, temp_cache_config, capsys):
+        """A library call: the warning is returned, for the caller to show."""
+        with patch("testudos.versions._get_json", side_effect=FetchError("down")):
+            get_supported_versions_with_source(use_cache=False)
+
+        assert capsys.readouterr() == ("", "")
+
+    def test_the_cli_prints_it_on_stderr_whatever_the_filter(self, temp_cache_config, tmp_path):
         """stdout is reserved for --format json, which must stay parseable."""
+        from typer.testing import CliRunner
+
+        from testudos.cli import app
+
+        project = self._project(tmp_path / "p")
+        with (
+            patch("testudos.versions._get_json", side_effect=FetchError("down")),
+            warnings.catch_warnings(),
+        ):
+            warnings.simplefilter("ignore")
+            result = CliRunner().invoke(app, ["versions", str(project), "--format", "json"])
+
+        assert result.exit_code == 0, result.output
+        json.loads(result.stdout)
+        assert "bundled fallback" in " ".join(result.stderr.split())
+
+    @pytest.mark.parametrize(
+        "settings",
+        [
+            "",
+            # Named versions: each package fetches the list itself, as it
+            # plans, to tell which are pre-releases.
+            '[tool.testudos]\npython-versions = ["3.12"]\nallow-failure = ["prerelease"]\n',
+        ],
+        ids=["auto-detected", "named"],
+    )
+    def test_a_workspace_says_it_once(self, temp_cache_config, tmp_path, settings):
+        from typer.testing import CliRunner
+
+        from testudos.cli import app
+
+        for name in ("alpha", "beta"):
+            self._project(tmp_path / name, settings)
         with patch("testudos.versions._get_json", side_effect=FetchError("down")):
-            get_supported_versions(use_cache=False)
+            result = CliRunner().invoke(app, ["run", str(tmp_path), "--discover", "--dry-run"])
 
-        captured = capsys.readouterr()
-        assert captured.out == ""
-        assert "endoflife.date" in captured.err
-
-    def test_the_warning_names_the_guess(self, temp_cache_config, capsys):
-        with patch("testudos.versions._get_json", side_effect=FetchError("down")):
-            get_supported_versions(use_cache=False)
-
-        assert ", ".join(FALLBACK_VERSIONS) in capsys.readouterr().err.replace("\n", "")
+        assert result.exit_code == 0, result.output
+        assert " ".join(result.stderr.split()).count("No usable version data") == 1
 
 
 class TestVersionSourceIsReported:
@@ -1005,15 +1043,15 @@ class TestVersionSourceIsReported:
 
         assert resolution.source is VersionSource.FALLBACK
 
-    def test_offline_reads_the_cache_without_warning(self, temp_cache_config, capsys):
+    def test_offline_reads_the_cache_without_warning(self, temp_cache_config):
         get_supported_versions()  # writes the cache
 
         resolution = get_supported_versions_with_source(offline=True)
 
         assert resolution.source is VersionSource.CACHE
-        assert capsys.readouterr().err == ""
+        assert resolution.warning is None
 
-    def test_offline_with_an_expired_cache_says_it_was_stale(self, temp_cache_config, capsys):
+    def test_offline_with_an_expired_cache_says_it_was_stale(self, temp_cache_config):
         """--offline asks for this, so it is labelled but not warned about."""
         temp_cache_config.cache_file.write_text(
             json.dumps(
@@ -1028,7 +1066,7 @@ class TestVersionSourceIsReported:
         resolution = get_supported_versions_with_source(offline=True)
 
         assert resolution.source is VersionSource.STALE_CACHE
-        assert capsys.readouterr().err == ""
+        assert resolution.warning is None
 
 
 class TestEndoflifeApiV1:

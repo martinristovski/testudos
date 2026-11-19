@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- A fallback warning about the version matrix is printed once per run. A
+  workspace whose packages name their versions and allow pre-releases to
+  fail printed it once per package (#437).
+- Python API: version resolution prints nothing. The warning about a
+  degraded matrix is `VersionResolution.warning`, also
+  `TestRunner.version_warning` and `MultiPackageRunner.version_warnings`,
+  for the caller to show. `change_impact`, `ChangeImpact` and
+  `ChangeDetectionError` moved from `testudos.workspace` to the new
+  `testudos.changes` (#437).
+
 ### Fixed
 - `testudos coverage combine` and `coverage report` exit 3 when uv is
   missing, as `run` does and docs/STABILITY.md promises; they exited 1, the
