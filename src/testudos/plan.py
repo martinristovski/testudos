@@ -1523,7 +1523,10 @@ def _coverage_target(command_parts: list[str]) -> list[str]:
     return ["-m", *command_parts]
 
 
-_DURATION = re.compile(r"^(?:(?P<h>\d+)h)?(?:(?P<m>\d+)m)?(?:(?P<s>\d+)s?)?$")
+# A number alone is seconds; beside a unit, every number has its own. `1h30`
+# is refused rather than read: an hour and a half is what it looks like, and
+# guessing seconds would fail a run 29.5 minutes early.
+_DURATION = re.compile(r"^(?:(?P<bare>\d+)|(?:(?P<h>\d+)h)?(?:(?P<m>\d+)m)?(?:(?P<s>\d+)s)?)$")
 
 
 def parse_duration(text: str) -> float:
@@ -1535,7 +1538,12 @@ def parse_duration(text: str) -> float:
     match = _DURATION.match(text.strip())
     if not text.strip() or match is None:
         raise ValueError(f"'{text}' is not a duration like 90, 90s, 50m or 1h30m")
-    seconds = int(match["h"] or 0) * 3600 + int(match["m"] or 0) * 60 + int(match["s"] or 0)
+    seconds = (
+        int(match["bare"] or 0)
+        + int(match["h"] or 0) * 3600
+        + int(match["m"] or 0) * 60
+        + int(match["s"] or 0)
+    )
     if seconds <= 0:
         raise ValueError(f"A deadline must be longer than zero, got '{text}'")
     return float(seconds)

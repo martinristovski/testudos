@@ -2954,12 +2954,29 @@ class TestDeadlines:
 
     @pytest.mark.parametrize(
         ("text", "seconds"),
-        [("90", 90), ("90s", 90), ("50m", 3000), ("1h", 3600), ("1h30m", 5400), ("2m5s", 125)],
+        [
+            ("90", 90),
+            ("90s", 90),
+            ("50m", 3000),
+            ("1h", 3600),
+            ("1h30m", 5400),
+            ("2m5s", 125),
+            ("1h30s", 3630),
+            (" 25m ", 1500),
+        ],
     )
     def test_durations(self, text, seconds):
         from testudos.plan import parse_duration
 
         assert parse_duration(text) == seconds
+
+    @pytest.mark.parametrize("text", ["1h30", "5m30", "1h5m30"])
+    def test_a_number_after_a_unit_needs_its_own(self, text):
+        """`1h30` reads as an hour and a half, and used to mean 1h 30s."""
+        from testudos.plan import parse_duration
+
+        with pytest.raises(ValueError, match="not a duration like"):
+            parse_duration(text)
 
     @pytest.mark.parametrize("text", ["", "0", "0m", "soon", "5x", "-5"])
     def test_bad_durations(self, text):

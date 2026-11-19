@@ -2584,6 +2584,20 @@ class TestExitCodes:
         assert result.exit_code == 1
         assert "NOT STARTED (deadline passed)" in strip_ansi(result.stdout)
 
+    @pytest.mark.parametrize("given", ["option", "variable"])
+    def test_a_number_after_a_unit_is_a_usage_error(self, temp_project, monkeypatch, given):
+        """`1h30` reads as an hour and a half: refused, rather than read as 1h 30s."""
+        args = ["run", str(temp_project)]
+        if given == "option":
+            args += ["--deadline", "1h30"]
+        else:
+            monkeypatch.setenv("TESTUDOS_DEADLINE", "1h30")
+
+        result = runner.invoke(app, args)
+
+        assert result.exit_code == 4
+        assert "'1h30' is not a duration like" in strip_ansi(result.stderr)
+
     def test_an_allowed_version_the_deadline_kept_from_starting_is_zero(
         self, temp_project, mock_runner
     ):
