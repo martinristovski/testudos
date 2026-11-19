@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A version whose run raised in a parallel run is marked as an allowed
   failure when `allow-failure` covers it, as every other failure is.
 - `testudos run --help` no longer shows `--jobs`, which 0.74.0 removed.
+- A version whose directory does not exist -- a workspace member removed
+  during the run, or a path handed to the Python API -- says so; it was
+  reported as "uv not found", with advice to install uv (#434).
 
 ## [0.74.0] - 2026-11-15
 

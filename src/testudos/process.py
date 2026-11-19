@@ -102,9 +102,17 @@ class _Outcome:
     timed_out: bool = False
     # The program itself was not found: no uv on PATH.
     missing: bool = False
+    # The directory it was to run in does not exist -- removed during the run,
+    # or never there -- so nothing started.
+    no_directory: Path | None = None
     # Processes the run started were still running after uv exited, and were
     # stopped.
     stray: bool = False
+
+
+def missing_directory_message(directory: Path) -> str:
+    """What to report for a command that could not start in ``directory``."""
+    return f"The directory to run in does not exist: {directory}"
 
 
 # How long the pipes may stay open after uv has exited before testudos stops
@@ -366,60 +374,65 @@ async def _run_process_async(
     start_time = time.monotonic()
     pipe = asyncio.subprocess.PIPE if capture else None
     stdout_buf, stderr_buf = CappedBuffer(), CappedBuffer()
-    try:
-        # Kept as a future rather than awaited directly: asyncio forks the
-        # child well before it hands the transport back, so a cancellation in
-        # that window would leave `proc` unbound and the child unkillable.
-        # Shielding keeps the creation alive so the cancellation path can
-        # still find what it made.
-        creation = asyncio.ensure_future(
-            asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=pipe,
-                stderr=pipe,
-                cwd=cwd,
-                env=env,
-                start_new_session=START_NEW_SESSION,
-            )
+    # Kept as a future rather than awaited directly: asyncio forks the child
+    # well before it hands the transport back, so a cancellation in that
+    # window would leave `proc` unbound and the child unkillable. Shielding
+    # keeps the creation alive so the cancellation path can still find what
+    # it made.
+    creation = asyncio.ensure_future(
+        asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=pipe,
+            stderr=pipe,
+            cwd=cwd,
+            env=env,
+            start_new_session=START_NEW_SESSION,
         )
-        try:
-            proc = await asyncio.shield(creation)
-        except asyncio.CancelledError:
-            await _terminate_pending_creation(creation)
-            raise
-        try:
-            stray, ended = await _communicate_into(proc, stdout_buf, stderr_buf, timeout, deadline)
-        except TimeoutError:
-            # Take down the whole tree, not just `uv`: a surviving grandchild
-            # holds the pipes open, and waiting on the transport would then
-            # never return.
-            duration = time.monotonic() - start_time
-            await _terminate_process_group_async(proc, deadline=deadline)
-            # The buffers are ours, so cancelling the read above did not take
-            # what the suite had already printed with it: a cancelled
-            # ``read(n)`` leaves the reader's buffer intact. Now that the tree
-            # is gone the pipes are at EOF, so this picks up the last chunk it
-            # managed to write, and returns at once rather than blocking.
-            # Bounded anyway, like every wait on this path. It is usually the
-            # only clue to where the suite hung.
-            # CancelledError is not suppressed: the tree is already dead, so a
-            # Ctrl-C landing here should end the run rather than be swallowed
-            # into a timeout result.
-            with _reading(proc, stdout_buf, stderr_buf) as reads:
-                await _read_to_eof(reads, _budget(TERMINATE_GRACE_PERIOD, deadline))
-            return _Outcome(-1, stdout_buf.text(), stderr_buf.text(), duration, timed_out=True)
-        except asyncio.CancelledError:
-            # Ctrl-C, or a sibling package failing the gather. The child leads
-            # its own session, so nothing else will stop it.
-            await _terminate_process_group_async(proc, interrupted=True, deadline=deadline)
-            raise
-        except Exception:
-            # Anything else -- a pipe that failed to read -- is the caller's to
-            # report, but the tree is stopped first, as on every other way out.
-            await _terminate_process_group_async(proc, deadline=deadline)
-            raise
-    except FileNotFoundError:
-        return _Outcome(-1, None, None, time.monotonic() - start_time, missing=True)
+    )
+    try:
+        proc = await asyncio.shield(creation)
+    except asyncio.CancelledError:
+        await _terminate_pending_creation(creation)
+        raise
+    except FileNotFoundError as e:
+        # The child names what it could not find: the program when exec
+        # fails, the directory when changing into it does.
+        if e.filename == cmd[0]:
+            return _Outcome(-1, None, None, time.monotonic() - start_time, missing=True)
+        if e.filename == cwd:
+            return _Outcome(-1, None, None, time.monotonic() - start_time, no_directory=cwd)
+        raise
+    try:
+        stray, ended = await _communicate_into(proc, stdout_buf, stderr_buf, timeout, deadline)
+    except TimeoutError:
+        # Take down the whole tree, not just `uv`: a surviving grandchild
+        # holds the pipes open, and waiting on the transport would then never
+        # return.
+        duration = time.monotonic() - start_time
+        await _terminate_process_group_async(proc, deadline=deadline)
+        # The buffers are ours, so cancelling the read above did not take
+        # what the suite had already printed with it: a cancelled ``read(n)``
+        # leaves the reader's buffer intact. Now that the tree is gone the
+        # pipes are at EOF, so this picks up the last chunk it managed to
+        # write, and returns at once rather than blocking. Bounded anyway,
+        # like every wait on this path. It is usually the only clue to where
+        # the suite hung.
+        # CancelledError is not suppressed: the tree is already dead, so a
+        # Ctrl-C landing here should end the run rather than be swallowed
+        # into a timeout result.
+        with _reading(proc, stdout_buf, stderr_buf) as reads:
+            await _read_to_eof(reads, _budget(TERMINATE_GRACE_PERIOD, deadline))
+        return _Outcome(-1, stdout_buf.text(), stderr_buf.text(), duration, timed_out=True)
+    except asyncio.CancelledError:
+        # Ctrl-C, or a sibling package failing the gather. The child leads its
+        # own session, so nothing else will stop it.
+        await _terminate_process_group_async(proc, interrupted=True, deadline=deadline)
+        raise
+    except Exception:
+        # Anything else -- a pipe that failed to read -- is the caller's to
+        # report, but the tree is stopped first, as on every other way out.
+        await _terminate_process_group_async(proc, deadline=deadline)
+        raise
 
     return _Outcome(
         proc.returncode or 0,
