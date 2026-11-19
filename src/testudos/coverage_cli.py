@@ -549,7 +549,7 @@ async def _report_all(
         raise
     finally:
         # Cancelling a package stops the coverage command it is running, and
-        # that command's process group (coverage._run_coverage()).
+        # that command's process group (process._run_process_async()).
         for task in tasks.values():
             task.cancel()
         await asyncio.gather(*tasks.values(), return_exceptions=True)

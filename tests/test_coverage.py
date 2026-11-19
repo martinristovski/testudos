@@ -34,6 +34,12 @@ from testudos.coverage import (
     run_coverage_combine,
 )
 from testudos.coverage_cli import Output, handle_coverage_reporting_async
+from testudos.process import _Outcome
+
+
+def ran(stdout: str = "", stderr: str = "", returncode: int = 0) -> AsyncMock:
+    """A `_run_process_async` whose every command printed this and exited so."""
+    return AsyncMock(return_value=_Outcome(returncode, stdout or None, stderr or None, 0.0))
 
 
 class TestCoveragePaths:
@@ -151,15 +157,11 @@ class TestRunCoverageCombine:
         data_file = coverage_dir / ".coverage.3.11"
         data_file.touch()
 
-        proc = AsyncMock()
-        proc.communicate.return_value = (b"", b"")
-        proc.returncode = 0
-
-        with patch("asyncio.create_subprocess_exec", return_value=proc) as mock_exec:
+        with patch("testudos.coverage._run_process_async", ran()) as run:
             result = await run_coverage_combine(tmp_path, [data_file])
 
         assert result.success
-        assert "--keep" in mock_exec.call_args.args
+        assert "--keep" in run.call_args.args[0]
 
     async def test_per_version_files_survive_and_combine_repeats(self, tmp_path):
         """Combining twice works, and leaves the per-version data in place."""
@@ -364,16 +366,12 @@ class TestPartialCombineIsAFailure:
         good.touch()
         bad.touch()
 
-        proc = AsyncMock()
-        proc.communicate.return_value = (
-            b"Combined data file .coverage.3.11\n"
-            b"Couldn't combine data file .coverage.3.12: Couldn't use data file "
-            b"'.coverage.3.12': wrong schema: 99 instead of 7\n",
-            b"",
+        printed = ran(
+            "Combined data file .coverage.3.11\n"
+            "Couldn't combine data file .coverage.3.12: Couldn't use data file "
+            "'.coverage.3.12': wrong schema: 99 instead of 7\n"
         )
-        proc.returncode = 0
-
-        with patch("asyncio.create_subprocess_exec", return_value=proc):
+        with patch("testudos.coverage._run_process_async", printed):
             result = await run_coverage_combine(tmp_path, [good, bad])
 
         assert result.success is False
@@ -388,16 +386,13 @@ class TestPartialCombineIsAFailure:
         good.touch()
         bad.touch()
 
-        proc = AsyncMock()
-        proc.communicate.return_value = (
-            b"Combined 1 file, 1 file errored\n",
-            b"coverage/data.py:213: CoverageWarning: Couldn't use data file "
-            b"'.coverage.3.12': file is not a database: (SQLITE_NOTADB)\n"
-            b"  data._warn(str(exc))\n",
+        printed = ran(
+            "Combined 1 file, 1 file errored\n",
+            "coverage/data.py:213: CoverageWarning: Couldn't use data file "
+            "'.coverage.3.12': file is not a database: (SQLITE_NOTADB)\n"
+            "  data._warn(str(exc))\n",
         )
-        proc.returncode = 0
-
-        with patch("asyncio.create_subprocess_exec", return_value=proc):
+        with patch("testudos.coverage._run_process_async", printed):
             result = await run_coverage_combine(tmp_path, [good, bad])
 
         assert result.success is False
@@ -409,11 +404,8 @@ class TestPartialCombineIsAFailure:
         data_file = coverage_dir / ".coverage.3.11"
         data_file.touch()
 
-        proc = AsyncMock()
-        proc.communicate.return_value = (b"Combined 1 file, 2 files errored\n", b"")
-        proc.returncode = 0
-
-        with patch("asyncio.create_subprocess_exec", return_value=proc):
+        printed = ran("Combined 1 file, 2 files errored\n")
+        with patch("testudos.coverage._run_process_async", printed):
             result = await run_coverage_combine(tmp_path, [data_file])
 
         assert result.success is False
@@ -424,11 +416,8 @@ class TestPartialCombineIsAFailure:
         data_file = coverage_dir / ".coverage.3.11"
         data_file.touch()
 
-        proc = AsyncMock()
-        proc.communicate.return_value = (b"Combined 2 files, 0 files errored\n", b"")
-        proc.returncode = 0
-
-        with patch("asyncio.create_subprocess_exec", return_value=proc):
+        printed = ran("Combined 2 files, 0 files errored\n")
+        with patch("testudos.coverage._run_process_async", printed):
             result = await run_coverage_combine(tmp_path, [data_file])
 
         assert result.success is True
@@ -439,14 +428,8 @@ class TestPartialCombineIsAFailure:
         data_file = coverage_dir / ".coverage.3.11"
         data_file.touch()
 
-        proc = AsyncMock()
-        proc.communicate.return_value = (
-            b"Combined data file .coverage.3.11\nSkipping duplicate data .coverage.3.12\n",
-            b"",
-        )
-        proc.returncode = 0
-
-        with patch("asyncio.create_subprocess_exec", return_value=proc):
+        printed = ran("Combined data file .coverage.3.11\nSkipping duplicate data .coverage.3.12\n")
+        with patch("testudos.coverage._run_process_async", printed):
             result = await run_coverage_combine(tmp_path, [data_file])
 
         assert result.success is True
@@ -457,11 +440,8 @@ class TestPartialCombineIsAFailure:
         data_file = coverage_dir / ".coverage.3.11"
         data_file.touch()
 
-        proc = AsyncMock()
-        proc.communicate.return_value = (b"No usable data files\n", b"")
-        proc.returncode = 1
-
-        with patch("asyncio.create_subprocess_exec", return_value=proc):
+        printed = ran("No usable data files\n", returncode=1)
+        with patch("testudos.coverage._run_process_async", printed):
             result = await run_coverage_combine(tmp_path, [data_file])
 
         assert result.success is False
@@ -560,10 +540,12 @@ class TestTerminalReportsProduceOutput:
 
         data_file = self._measured_project(tmp_path)
 
-        with patch("testudos.coverage._run_coverage", wraps=coverage._run_coverage) as run:
+        with patch(
+            "testudos.coverage._run_process_async", wraps=coverage._run_process_async
+        ) as run:
             result = await generate_coverage_report(tmp_path, data_file, ["json"], None)
 
-        assert run.call_count == 1, "no `coverage json -o -` after the json report"
+        assert run.call_count == 1, "no second `coverage json` for the summary"
         assert result.summary is not None
         assert result.summary.percent_covered > 0
         assert result.summary.missing_lines
@@ -640,15 +622,14 @@ class TestCoverageThresholdPrecision:
         data_file = tmp_path / ".coverage"
         data_file.write_text("")
 
-        async def fake_exec(*cmd, **kwargs):
-            proc = MagicMock()
-            proc.returncode = 0
-            is_json_to_stdout = "json" in cmd and "-" in cmd
-            payload = self._totals_json(percent) if is_json_to_stdout else "TOTAL 1000 204 80%"
-            proc.communicate = AsyncMock(return_value=(payload.encode(), b""))
-            return proc
+        async def fake_run(cmd, cwd, timeout, **kwargs):
+            if "json" in cmd:
+                # The summary, which coverage writes where -o says.
+                Path(cmd[cmd.index("-o") + 1]).write_text(self._totals_json(percent))
+                return _Outcome(0, None, None, 0.0)
+            return _Outcome(0, "TOTAL 1000 204 80%", None, 0.0)
 
-        with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
+        with patch("testudos.coverage._run_process_async", side_effect=fake_run):
             return await generate_coverage_report(tmp_path, data_file, formats, fail_under=80)
 
     async def test_rounded_up_percentage_still_fails(self, tmp_path):
@@ -754,14 +735,14 @@ class TestUvFailingIsAFailure:
     the exit tolerated.
     """
 
-    UV_ERROR = b"error: Failed to fetch: `http://127.0.0.1:9/simple/coverage/`\n"
+    UV_ERROR = "error: Failed to fetch: `http://127.0.0.1:9/simple/coverage/`\n"
 
     @staticmethod
     def _uv_fails(monkeypatch):
         from testudos import coverage
 
-        run = AsyncMock(return_value=(2, b"", TestUvFailingIsAFailure.UV_ERROR))
-        monkeypatch.setattr(coverage, "_run_coverage", run)
+        run = ran(stderr=TestUvFailingIsAFailure.UV_ERROR, returncode=2)
+        monkeypatch.setattr(coverage, "_run_process_async", run)
         return run
 
     async def test_a_single_version_run_fails(self, tmp_path, monkeypatch):
@@ -792,9 +773,8 @@ class TestUvFailingIsAFailure:
     ):
         from testudos import coverage
 
-        payload = json.dumps({"totals": {"percent_covered": 50.0}}).encode()
-        run = AsyncMock(return_value=(0, payload, b""))
-        monkeypatch.setattr(coverage, "_run_coverage", run)
+        run = ran()
+        monkeypatch.setattr(coverage, "_run_process_async", run)
         monkeypatch.setattr(coverage, "_read_summary", lambda _path: None)
         data_file = tmp_path / ".coverage"
         data_file.write_text("")
@@ -805,15 +785,38 @@ class TestUvFailingIsAFailure:
         for call in run.await_args_list:
             assert NO_FAIL_UNDER in call.args[0]
 
-    @pytest.mark.parametrize("stdout", [b"not json", b"[1, 2, 3]"])
+    @pytest.mark.parametrize("payload", ["not json", "[1, 2, 3]"])
     async def test_a_payload_that_is_not_an_object_is_no_summary(
-        self, tmp_path, monkeypatch, stdout
+        self, tmp_path, monkeypatch, payload
     ):
         from testudos import coverage
 
-        monkeypatch.setattr(coverage, "_run_coverage", AsyncMock(return_value=(0, stdout, b"")))
+        async def writes(cmd, cwd, timeout, **kwargs):
+            Path(cmd[cmd.index("-o") + 1]).write_text(payload)
+            return _Outcome(0, None, None, 0.0)
+
+        monkeypatch.setattr(coverage, "_run_process_async", writes)
 
         assert await _get_coverage_summary(tmp_path, tmp_path / ".coverage", ["coverage"]) is None
+
+    async def test_a_summary_larger_than_the_capture_limit_is_read(self, tmp_path):
+        """The payload carries every file's lines: a big project's runs past the
+        captured output's head and tail, and a cut one does not parse."""
+        from testudos.process import CAPTURE_HEAD_BYTES, CAPTURE_TAIL_BYTES
+
+        writer = (
+            "import json, sys; argv = sys.argv; "
+            "payload = json.dumps({'totals': {'percent_covered': 42.5}, "
+            f"'padding': 'x' * {CAPTURE_HEAD_BYTES + CAPTURE_TAIL_BYTES}}}); "
+            "open(argv[argv.index('-o') + 1], 'w').write(payload); print(payload)"
+        )
+
+        summary = await _get_coverage_summary(
+            tmp_path, tmp_path / ".coverage", [sys.executable, "-c", writer]
+        )
+
+        assert summary is not None
+        assert summary.percent_covered == 42.5
 
 
 class TestCoverageSummary:
@@ -1433,7 +1436,7 @@ class TestAnUnreadProjectConfigIsReported:
     ):
         from testudos import coverage
 
-        with patch.object(coverage, "_run_coverage", side_effect=OSError("one\ntwo")):
+        with patch.object(coverage, "_run_process_async", side_effect=OSError("one\ntwo")):
             rcfile = await coverage.write_run_config_async(tmp_path)
 
         assert coverage.run_config_problem(tmp_path) == "one two"
@@ -1481,42 +1484,70 @@ class TestHostCoverageCommandsAreBounded:
             time.sleep(0.05)
         return False
 
-    async def test_a_timeout_stops_the_tree(self, tmp_path):
+    @staticmethod
+    def _data(tmp_path):
+        data = tmp_path / ".coverage.3.12"
+        data.write_text("")
+        return data
+
+    async def test_a_timeout_stops_the_tree(self, tmp_path, monkeypatch):
         import time
 
-        from testudos.coverage import _run_coverage
+        from testudos import coverage
 
+        monkeypatch.setattr(coverage, "COVERAGE_COMMAND_TIMEOUT", 0.5)
         argv, pid_file = self._tree(tmp_path)
         start = time.monotonic()
-        with pytest.raises(TimeoutError):
-            await _run_coverage(argv, tmp_path, timeout=0.5)
+        # sh runs the script and ignores combine's arguments, which follow it.
+        result = await coverage.run_coverage_combine(
+            tmp_path, [self._data(tmp_path)], command=[*argv, "sh"]
+        )
 
+        assert result.error == "coverage combine timed out after 0.5s and was stopped"
         assert time.monotonic() - start < 5
         assert self._dead(pid_file)
 
     async def test_a_cancellation_stops_the_tree(self, tmp_path):
-        from testudos.coverage import _run_coverage
+        from testudos import coverage
 
         argv, pid_file = self._tree(tmp_path)
+        combine = coverage.run_coverage_combine(
+            tmp_path, [self._data(tmp_path)], command=[*argv, "sh"]
+        )
         with pytest.raises(TimeoutError):
-            await asyncio.wait_for(_run_coverage(argv, tmp_path, timeout=60), timeout=0.5)
+            await asyncio.wait_for(combine, timeout=0.5)
 
         assert self._dead(pid_file)
 
-    async def test_a_combine_that_times_out_is_a_failure(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        ("outcome", "error"),
+        [
+            (_Outcome(-1, None, None, 0.0, timed_out=True), "timed out after 600s"),
+            (_Outcome(-1, None, None, 0.0, missing=True), "uv not found"),
+            (
+                _Outcome(-1, None, None, 0.0, no_directory=Path("/gone")),
+                "The directory to run in does not exist: /gone",
+            ),
+        ],
+        ids=["timed-out", "no-uv", "no-directory"],
+    )
+    async def test_every_command_says_why_it_did_not_finish(
+        self, tmp_path, monkeypatch, outcome, error
+    ):
         from testudos import coverage
 
-        async def hang(*_args, **_kwargs):
-            raise TimeoutError
+        monkeypatch.setattr(coverage, "_run_process_async", AsyncMock(return_value=outcome))
+        data = self._data(tmp_path)
 
-        monkeypatch.setattr(coverage, "_run_coverage", hang)
-        data = tmp_path / ".coverage.3.12"
-        data.write_text("")
+        combined = await coverage.run_coverage_combine(tmp_path, [data])
+        reported = await coverage.generate_coverage_report(tmp_path, data, ["xml"])
+        rcfile = await coverage.write_run_config_async(tmp_path)
 
-        result = await coverage.run_coverage_combine(tmp_path, [data])
-
-        assert not result.success
-        assert "timed out" in (result.error or "")
+        assert not combined.success and error in (combined.error or "")
+        assert not reported.success and error in (reported.error or "")
+        if not outcome.timed_out:  # the rcfile names its own, shorter, timeout
+            assert error in (coverage.run_config_problem(tmp_path) or "")
+        assert "subprocess" in rcfile.read_text()
 
     def test_reporting_stops_its_grace_past_the_deadline(self, tmp_path, monkeypatch):
         import time
