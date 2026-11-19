@@ -127,7 +127,7 @@ def xdist_workers(slots: int) -> int:
     """How many pytest-xdist workers each of ``slots`` concurrent suites gets.
 
     `-n auto` sizes the pool to every CPU, and testudos runs several suites at
-    once, so four versions on four CPUs ran sixteen busy workers: slower, and
-    timing-sensitive tests flake. The CPUs are shared out instead.
+    once, so four versions on four CPUs would run sixteen busy workers: slower,
+    and timing-sensitive tests flake. The CPUs are shared out instead.
     """
     return max(1, (_usable_cpus() or FALLBACK_MAX_CONCURRENCY) // max(1, slots))

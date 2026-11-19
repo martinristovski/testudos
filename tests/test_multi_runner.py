@@ -127,10 +127,7 @@ class TestMultiPackageRunner:
             mock_resolve.return_value = ["3.11"]
 
             with patch.object(runner, "_run_package", new_callable=AsyncMock) as mock_run:
-                mock_run.return_value = (
-                    "pkg",
-                    MagicMock(success=True, results={}),
-                )
+                mock_run.return_value = MagicMock(success=True, results={})
 
                 await runner.run_all_async(options)
 
@@ -181,10 +178,7 @@ class TestMultiPackageRunner:
             mock_resolve.return_value = ["3.11"]
 
             with patch.object(runner, "_run_package", new_callable=AsyncMock) as mock_run:
-                mock_run.return_value = (
-                    "pkg",
-                    MagicMock(success=True, results={}),
-                )
+                mock_run.return_value = MagicMock(success=True, results={})
 
                 result = runner.run_all(options)
 
@@ -299,7 +293,7 @@ class TestOnePackageDoesNotAbortTheWorkspace:
         async def explode_for_one(name, ctx, *args, **kwargs):
             if name == names[0]:
                 raise RuntimeError("kaboom")
-            return name, PackageResult(package=ctx.package, results={})
+            return PackageResult(package=ctx.package, results={})
 
         with (
             patch("testudos.runner.resolve_test_versions", return_value=["3.11"]),

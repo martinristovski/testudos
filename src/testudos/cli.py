@@ -94,8 +94,8 @@ app = typer.Typer(
 app.add_typer(coverage_app, name="coverage")
 
 
-# Values of TESTUDOS_OFFLINE that mean "no", so TESTUDOS_OFFLINE=no turns
-# offline mode off rather than on.
+# Values of a boolean TESTUDOS_* variable that mean "no", so
+# TESTUDOS_OFFLINE=no turns offline mode off rather than on.
 _FALSEY_ENV_VALUES = frozenset({"", "0", "false", "no", "off", "n", "f"})
 
 
@@ -120,22 +120,14 @@ def _interruptible(command: Callable[P, None]) -> Callable[P, None]:
     return wrapper
 
 
-def _debug_from_env() -> bool:
-    """Whether TESTUDOS_TRACEBACK asks for debug output.
-
-    Read like TESTUDOS_OFFLINE, minus the third answer: nothing defers to
-    here, so unset and "no" are the same.
-    """
-    value = os.environ.get("TESTUDOS_TRACEBACK", "")
-    return value.strip().lower() not in _FALSEY_ENV_VALUES
-
-
 def _flag_from_env(name: str) -> bool | None:
     """What a tri-state boolean environment variable says, if anything.
 
     Unset is None -- the variable said nothing, so the configuration decides.
-    Anything in the falsey set is False, including the bare ``NAME=`` CI
-    systems produce for a set-but-empty variable; anything else is True.
+    Anything in the falsey set is False, whitespace and case aside, including
+    the bare ``NAME=`` CI systems produce for a set-but-empty variable: a
+    refusal, which overrides a configured ``true`` as ``--no-offline`` does.
+    Anything else -- ``1``, ``true``, ``yes`` -- is True.
     """
     value = os.environ.get(name)
     if value is None:
@@ -143,18 +135,9 @@ def _flag_from_env(name: str) -> bool | None:
     return value.strip().lower() not in _FALSEY_ENV_VALUES
 
 
-def _offline_from_env() -> bool | None:
-    """What TESTUDOS_OFFLINE says about offline mode, if anything.
-
-    Three answers, not two. Unset is None -- the variable said nothing, so
-    the project's own ``offline`` setting decides. Anything that plainly
-    means "no" is False, whitespace and case aside, including the bare
-    ``TESTUDOS_OFFLINE=`` that CI systems produce for a set-but-empty
-    variable; that is a refusal and overrides a configured ``true``, the same
-    way ``--no-offline`` does. Anything else -- ``1``, ``true``, ``yes`` --
-    is True.
-    """
-    return _flag_from_env("TESTUDOS_OFFLINE")
+def _flag(given: bool | None, variable: str) -> bool | None:
+    """A tri-state option: the flag when it was given, else its variable."""
+    return given if given is not None else _flag_from_env(variable)
 
 
 # What `testudos run -- ARGS` becomes before click parses it: the optional
@@ -213,70 +196,6 @@ def _unique_paths(paths: list[Path]) -> list[Path]:
     directory are the same package.
     """
     return list(dict.fromkeys(p.resolve() for p in paths))
-
-
-def _workspace_request(
-    paths: list[Path],
-    options: RunOptions,
-    *,
-    python: list[str] | None,
-    include_prerelease: bool | None,
-    offline: bool | None,
-    strict_versions: bool | None,
-    coverage_report: list[str] | None,
-    coverage_fail_under: float | None,
-    verbose: bool,
-    quiet: bool,
-    format: str,
-    output: Path | None,
-    single: bool,
-    changed_since: str | None = None,
-    not_affected: list[Path] | None = None,
-    affected_by: dict[Path, str] | None = None,
-) -> WorkspaceRequest:
-    """Wrap already-built run options in the workspace-scoped ones.
-
-    ``RunOptions`` exists so that a new option is added in one place, so
-    this function takes it whole rather than re-packing its fields. What is
-    left here is what is genuinely workspace-scoped -- the packages and
-    how the run reports itself. Everything about a single package's run travels in ``options``.
-
-    Args:
-        paths: The packages to test
-        options: What the user asked for, built once by ``run()``
-        python: Explicit versions from ``--python``
-        include_prerelease: Whether to include pre-release cycles
-        offline: Whether to skip the endoflife.date call
-        strict_versions: Whether a fallback matrix fails the run
-        coverage_report: Report formats from ``--coverage-report``
-        coverage_fail_under: Threshold from ``--coverage-fail-under``
-        verbose: Whether to show verbose output
-        quiet: Whether to suppress captured output
-        format: ``text`` or ``json``
-        output: Where a JSON document is written, if not stdout
-        single: Whether the run is shown and driven as one package
-
-    Returns:
-        The request ``run_workspace()`` takes
-    """
-    return WorkspaceRequest(
-        paths=paths,
-        options=options,
-        explicit_versions=python,
-        include_prerelease=include_prerelease,
-        offline=offline,
-        strict_versions=strict_versions,
-        coverage_report=coverage_report,
-        coverage_fail_under=coverage_fail_under,
-        verbose=verbose,
-        quiet=quiet,
-        format=format,
-        output=output,
-        single=single,
-        changed_since=changed_since,
-        not_affected=not_affected or [],
-        affected_by=affected_by or {},
-    )
 
 
 def _select_packages(
@@ -722,7 +641,7 @@ def run(
         testudos run ./my-package
         testudos run --python 3.11 --python 3.12
         testudos run --python 3.14.0rc1
-        testudos run --parallel --jobs 4
+        testudos run --parallel --max-concurrency 4
 
     Multi-package examples (the current directory is tested only when named):
         testudos run --package ./pkg1 --package ./pkg2
@@ -740,11 +659,9 @@ def run(
         testudos run --format json --output results.json
         testudos run --offline
     """
-    # The positional path is optional so that "was it given?" can be
-    # distinguished from "it defaulted to the current directory". With a
-    # Path(".") default, `--package a --package b` seeded the package list
-    # with the cwd and tested three packages -- or failed on a directory the
-    # user never named, if the cwd was not a package at all.
+    # The positional path is optional so that "was it given?" can be told
+    # from "it defaulted to the current directory": `--package a --package b`
+    # tests a and b, not the current directory as well.
     path_given = path is not None
     path = path if path is not None else Path.cwd()
 
@@ -803,12 +720,8 @@ def run(
     # Tri-state, all the way down: the flag if it was given, else the
     # environment if it said anything, else the project's own setting -- which
     # only the runner knows, so the announcement waits until it exists.
-    requested_offline = offline if offline is not None else _offline_from_env()
-    requested_strict = (
-        strict_versions
-        if strict_versions is not None
-        else _flag_from_env("TESTUDOS_STRICT_VERSIONS")
-    )
+    requested_offline = _flag(offline, "TESTUDOS_OFFLINE")
+    requested_strict = _flag(strict_versions, "TESTUDOS_STRICT_VERSIONS")
 
     # One RunOptions, built once from what the user asked for and handed to
     # the run. A new flag touches the typer signature and the RunOptions
@@ -900,10 +813,10 @@ def run(
             print_warning(message)
 
     run_workspace(
-        _workspace_request(
-            paths,
-            options,
-            python=python,
+        WorkspaceRequest(
+            paths=paths,
+            options=options,
+            explicit_versions=python,
             include_prerelease=include_prerelease,
             offline=requested_offline,
             strict_versions=requested_strict,
@@ -1114,12 +1027,8 @@ def versions(
         runner = TestRunner(
             project_path=path,
             include_prerelease=include_prerelease,
-            offline=offline if offline is not None else _offline_from_env(),
-            strict_versions=(
-                strict_versions
-                if strict_versions is not None
-                else _flag_from_env("TESTUDOS_STRICT_VERSIONS")
-            ),
+            offline=_flag(offline, "TESTUDOS_OFFLINE"),
+            strict_versions=_flag(strict_versions, "TESTUDOS_STRICT_VERSIONS"),
         )
     except Exception as e:
         fail(f"Loading config: {e}", json_mode=json_mode, code=exit_code_for(e))
@@ -1128,9 +1037,8 @@ def versions(
     if requested_offline and format == "text":
         print_info("[bold]Offline mode:[/bold] using cached/bundled Python versions")
 
-    # Get supported versions. Fetching them here and handing them to the
-    # runner keeps this to a single resolution, so the API is consulted once
-    # and any fallback warning is emitted once.
+    # Fetched here and handed to the runner, so the API is consulted once and
+    # any fallback warning is emitted once.
     try:
         resolution = get_supported_versions_with_source(offline=requested_offline)
     except Exception as e:
@@ -1138,7 +1046,6 @@ def versions(
 
     runner.use_supported_versions(resolution.versions, resolution.source)
 
-    # Get versions that would be tested
     try:
         test_versions = runner.versions
     except VersionResolutionError as e:
@@ -1168,7 +1075,6 @@ def versions(
         display_versions_table(supported, test_versions, prereleases, compatible)
 
 
-# Coverage subcommand group
 def _print_version(value: bool) -> None:
     """``--version``: testudos', and the uv it would run, for a CI log to record."""
     if not value:
@@ -1215,7 +1121,7 @@ def main(
     currently supported versions and your package's requires-python setting.
     """
     configure_console(color=color)
-    ui.set_debug(debug if debug is not None else _debug_from_env())
+    ui.set_debug(bool(_flag(debug, "TESTUDOS_TRACEBACK")))
     # Held for the whole command and released when it ends, so a SIGTERM from
     # a cancelled CI job stops the test processes instead of orphaning them.
     ctx.with_resource(interrupt_on_termination_signals())

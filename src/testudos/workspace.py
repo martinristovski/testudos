@@ -1,7 +1,9 @@
-"""Workspace and multi-package support for testudos.
+"""The packages of a workspace: finding them, their results, and what a change reaches.
 
-This module provides data structures and utilities for testing multiple
-packages in a workspace or monorepo setup.
+``WorkspaceConfig`` names the packages -- given, or discovered from the
+workspace's definition or the tree -- and ``WorkspaceResult`` holds what each
+one's run produced. ``change_impact()`` decides which of them a change since
+a git ref affects, for ``--changed-since``.
 """
 
 from __future__ import annotations
@@ -425,9 +427,8 @@ class WorkspaceConfig:
     ) -> WorkspaceConfig:
         """Create configuration from explicit paths.
 
-        A directory named more than once is one package. Kept twice, the two
-        shared a name that disambiguation could not separate -- both became
-        ``pkg (.)`` -- and ``validate()`` rejected the workspace.
+        A directory named more than once is one package: two copies would
+        share a name disambiguation cannot separate (both ``pkg (.)``).
 
         Args:
             paths: List of paths to package directories
@@ -952,15 +953,3 @@ def change_impact(paths: list[Path], ref: str, requirements: Sequence[str] = ())
         [p for p in paths if p.resolve() not in reasons],
         {p.resolve(): reasons[p.resolve()] for p in paths if p.resolve() in reasons},
     )
-
-
-def changed_packages(paths: list[Path], ref: str) -> tuple[list[Path], list[Path]]:
-    """The packages a change since ``ref`` affects, and the rest.
-
-    :func:`change_impact` without the reasons.
-
-    Raises:
-        ChangeDetectionError: As :func:`change_impact` does
-    """
-    impact = change_impact(paths, ref)
-    return impact.affected, impact.not_affected

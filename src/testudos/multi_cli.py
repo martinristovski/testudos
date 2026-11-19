@@ -360,16 +360,13 @@ def _plan_run(request: WorkspaceRequest) -> _Run:
                 print_error(error)
             _stop(request, errors[-1], code=EXIT_USAGE)
 
-    try:
-        multi_runner = MultiPackageRunner(
-            config=workspace_config,
-            explicit_versions=request.explicit_versions,
-            include_prerelease=request.include_prerelease,
-            offline=request.offline,
-            strict_versions=request.strict_versions,
-        )
-    except Exception as e:
-        _stop(request, f"Initializing multi-package runner: {e}")
+    multi_runner = MultiPackageRunner(
+        config=workspace_config,
+        explicit_versions=request.explicit_versions,
+        include_prerelease=request.include_prerelease,
+        offline=request.offline,
+        strict_versions=request.strict_versions,
+    )
     version_modes = _version_modes(multi_runner, options)
 
     # Read from the packages, not from the request: offline can come from a
@@ -1132,8 +1129,8 @@ def _build_multi_package_dry_run_json(
         else:
             # Without the per-package ceiling: each plan carries what that
             # package would get on its own, and a workspace enforces one
-            # shared limiter instead. Reported once below, as the text
-            # rendering has always done.
+            # shared limiter instead, reported once below, as the text
+            # rendering reports it.
             packages[name] = build_dry_run_json(plan, include_max_concurrency=False)
 
     payload: dict[str, object] = {
@@ -1158,9 +1155,8 @@ def _display_multi_package_dry_run(
 ) -> None:
     """Display what would be executed in multi-package dry-run mode.
 
-    The timeout shown is what the CLI asked for. Each package's own
-    configuration can still supply one, which is why a workspace dry-run
-    reports the request rather than a single resolved number.
+    The timeout shown is ``--timeout`` when given, else the packages' own:
+    one number when they agree (:func:`_timeout_label`).
 
     Args:
         multi_runner: The multi-package runner
@@ -1170,7 +1166,6 @@ def _display_multi_package_dry_run(
     """
     ui.console.print("[bold]Dry run mode - no tests will be executed[/bold]\n")
 
-    # Summary
     packages = multi_runner.packages
     ui.console.print(f"[bold]Packages to test:[/bold] {len(packages)}")
     ui.console.print(f"[bold]Version parallelism:[/bold] {_version_mode_label(version_modes)}")
@@ -1225,7 +1220,6 @@ async def _run_multi_package_with_display_async(
     packages = multi_runner.packages
     progress = MultiPackageProgressDisplay(packages, show_versions=show_versions)
 
-    # Register versions for each package before starting
     for pkg in packages:
         try:
             versions = multi_runner.get_package_versions(pkg.display_name)
@@ -1305,13 +1299,12 @@ def _display_dry_run(plan: RunPlan) -> None:
     """
     ui.console.print("[bold]Dry run mode - no tests will be executed[/bold]\n")
 
-    # Summary table
     table = Table(title="Test Plan")
     table.add_column("Setting", style="cyan")
     table.add_column("Value")
 
-    # Escaped: a table cell given a str is rendered as markup, so a test
-    # argument like `test_a[param1]` lost its brackets here too.
+    # Escaped: a table cell given a str is rendered as markup, which would
+    # take the brackets of a test argument like `test_a[param1]` for a tag.
     table.add_row("Python versions", ", ".join(plan.versions))
     table.add_row("Test command", escape(redact_credentials(plan.test_command)))
     table.add_row(

@@ -91,15 +91,12 @@ def configure_console(*, color: bool | None = None) -> None:
     """
     global console, err_console
     if color is True:
-        # Force colored output
         console = Console(force_terminal=True)
         err_console = Console(stderr=True, force_terminal=True)
     elif color is False:
-        # Disable colored output
         console = Console(force_terminal=False, no_color=True)
         err_console = Console(stderr=True, force_terminal=False, no_color=True)
     else:
-        # Auto-detect (default)
         console = Console()
         err_console = Console(stderr=True)
 
@@ -109,9 +106,9 @@ def live_display_supported() -> bool:
 
     Colour and animation are separate questions. ``FORCE_COLOR`` (which CI
     setups set for coloured logs) and ``--color`` make Rich treat any stream as
-    a terminal, and a live display then wrote every redraw into the log -- ten
-    copies of the table a second, since a log viewer cannot move the cursor
-    back. Only a stream that really is a TTY can be redrawn.
+    a terminal, and a live display would then write every redraw into the log
+    -- ten copies of the table a second, since a log viewer cannot move the
+    cursor back. Only a stream that really is a TTY can be redrawn.
     """
     if not console.is_terminal or console.is_dumb_terminal:
         return False
@@ -137,9 +134,9 @@ class PlainProgress:
     """Progress as one line per state change, for output that cannot redraw.
 
     The live table renders only its final frame when stdout is not a
-    terminal, so a parallel or workspace run in CI printed nothing between
-    its header and its results -- for as long as the slowest version took.
-    This says when each version starts and finishes, as it happens.
+    terminal, so a parallel or workspace run in CI would print nothing
+    between its header and its results -- for as long as the slowest version
+    took. This says when each version starts and finishes, as it happens.
     """
 
     def __init__(self, total: int | None = None) -> None:

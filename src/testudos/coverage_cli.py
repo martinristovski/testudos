@@ -26,6 +26,7 @@ from testudos import ui
 from testudos.cli_common import EXIT_USAGE, fail
 from testudos.config import ConfigValidationError, TestudosConfig
 from testudos.coverage import (
+    COVERAGE_DIR,
     COVERAGE_MISSING_MESSAGE,
     CoverageResult,
     CoverageSummary,
@@ -340,8 +341,8 @@ async def handle_coverage_reporting_async(
         The CoverageResult of the final reporting step, ``success`` set to
         whether the coverage check passed
     """
-    # Get coverage data files. A version whose run wrote parallel-mode
-    # fragments gets them folded back into its own data file first, so
+    # A version whose run wrote parallel-mode fragments gets them folded
+    # back into its own data file first, so
     # everything below sees one file per version whatever the project's
     # [tool.coverage.run] settings are.
     command = _plugin_command(
@@ -377,7 +378,7 @@ async def handle_coverage_reporting_async(
             working_dir, existing_files, rcfile=installed, command=command
         )
         if not combine_result.success:
-            return _failed(f"Failed to combine coverage: {combine_result.error}", output, quiet)
+            return _failed(combine_result.error or "Failed to combine coverage", output, quiet)
         data_file = combine_result.data_file
     else:
         data_file = existing_files[0]
@@ -387,7 +388,6 @@ async def handle_coverage_reporting_async(
 
     fail_under = checked_threshold(fail_under, working_dir, plan.test_args if plan else ())
 
-    # Generate reports
     if not quiet:
         output.append(partial(print_info, "[bold]Generating coverage report...[/bold]"))
     report_result = await generate_coverage_report(
@@ -634,11 +634,10 @@ def _require_uv() -> None:
     the upgrade it needs.
 
     Raises:
-        typer.Exit: 1 when uv is missing; 3 when it is too old
+        typer.Exit: ``EXIT_ERROR`` when uv is missing or too old
     """
     if not check_coverage_available():
-        print_error(COVERAGE_MISSING_MESSAGE)
-        raise typer.Exit(1) from None
+        fail(COVERAGE_MISSING_MESSAGE)
     problem = uv_version_problem()
     if problem is not None:
         message, fatal = problem
@@ -751,7 +750,6 @@ def coverage_report_cmd(
             raise typer.Exit(EXIT_USAGE) from None
         fail_under = checked_threshold(config.coverage_fail_under, path, config.test_args)
 
-    # Try to find coverage data
     combined_path = get_combined_coverage_path(path)
     if combined_path.exists():
         data_file = combined_path
@@ -821,8 +819,6 @@ def coverage_clean(
         testudos coverage clean
         testudos coverage clean ./my-package
     """
-    from testudos.coverage import COVERAGE_DIR
-
     coverage_dir = path / COVERAGE_DIR
     if not coverage_dir.exists():
         print_info("No coverage data to clean")

@@ -22,6 +22,7 @@ from typer.testing import CliRunner
 
 from testudos import coverage_cli, tools, ui
 from testudos.cli import app
+from testudos.cli_common import EXIT_ERROR
 from testudos.config import TestudosConfig
 from testudos.coverage import (
     COVERAGE_DIR,
@@ -67,7 +68,7 @@ class TestCoverageCombineCommand:
         with patch("testudos.coverage_cli.check_coverage_available", return_value=False):
             result = runner.invoke(app, ["coverage", "combine", str(tmp_path)])
 
-        assert result.exit_code == 1
+        assert result.exit_code == EXIT_ERROR
         assert "uv not found" in strip_ansi(result.stderr)
 
     def test_reports_no_data_files(self, tmp_path):
@@ -173,7 +174,7 @@ class TestCoverageReportCommand:
         with patch("testudos.coverage_cli.check_coverage_available", return_value=False):
             result = runner.invoke(app, ["coverage", "report", str(tmp_path)])
 
-        assert result.exit_code == 1
+        assert result.exit_code == EXIT_ERROR
         assert "uv not found" in strip_ansi(result.stderr)
 
     def test_reports_no_data(self, tmp_path):
@@ -550,6 +551,20 @@ class TestSeveralVersionsAreAlwaysCombined:
 
         assert len(combine.call_args.args[1]) == 2
         assert report.call_args.args[1].name == ".coverage.combined"
+
+    def test_a_failed_combine_is_reported_in_its_own_words(self, tmp_path):
+        """combine's error already says what failed; it is not prefixed a second time."""
+        make_data_files(tmp_path, "3.11", "3.12")
+        error = "Failed to combine coverage: Couldn't use data file '.coverage.3.11'"
+
+        with patch(
+            "testudos.coverage_cli.run_coverage_combine",
+            new_callable=AsyncMock,
+            return_value=CoverageResult(success=False, error=error),
+        ):
+            results = report_coverage_of({"pkg": tmp_path}, ["3.11", "3.12"], ["term"])
+
+        assert results["pkg"].error == error
 
 
 class TestAnInstalledPackagesDataIsMappedBack:

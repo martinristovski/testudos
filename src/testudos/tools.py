@@ -1,13 +1,16 @@
-"""Pre-flight checks for the external tools testudos shells out to.
+"""The external tools testudos runs, and the process groups it runs them in.
 
-`uv` and `coverage` are looked up the same way and fail the same ways, so
-the check lives in one place. It is a leaf module -- stdlib only -- because
-both `executor` and `coverage` need it and one already imports the other.
+A leaf module -- stdlib only -- because ``process``, ``executor`` and
+``coverage`` all need it:
 
-Stopping a process and everything it started lives here too, for the same
-reason: the executor needs it for a test run and the pre-flight check needs
-it for a tool that hangs, and a second copy of process-group handling is the
-last thing this project needs.
+* the pre-flight check of a tool (``tool_version()``), and the uv and
+  testudos versions a result records;
+* the process-group primitives every subprocess is stopped with
+  (``signal_group()``, ``group_alive()``, ``first_signal()``), and the
+  blocking stop the pre-flight check uses (``terminate_process_group()``);
+  ``process`` builds the asynchronous one a run uses on the same primitives;
+* turning SIGTERM and SIGHUP into the Ctrl-C path
+  (``interrupt_on_termination_signals()``).
 """
 
 import contextlib
@@ -149,8 +152,9 @@ def _interrupt(signum: int, _frame: FrameType | None) -> None:
     spot, orphaning every running suite. Ctrl-C already stops a run cleanly:
     asyncio.run()'s own SIGINT handler cancels it, and the cancellation stops
     each running group. Raising SIGINT puts a termination signal on that same
-    path rather than a second one. Repeats are ignored: the cleanup is bounded, and a second signal
-    landing in it would only skip the graceful stop.
+    path rather than a second one. Repeats are ignored: the cleanup is
+    bounded, and a second signal landing in it would only skip the graceful
+    stop.
     """
     global _stopping_on
     if _stopping_on is not None:
@@ -237,10 +241,10 @@ def tool_version(
     That means all of ``OSError``, not just ``FileNotFoundError``: a tool can
     be present and unusable -- a `uv` without its execute bit raises
     ``PermissionError``, and a bad ``PATH`` component raises
-    ``NotADirectoryError``. (Note that ``execvp`` skips a ``PATH`` entry that fails with
-    EACCES and keeps searching, so this surfaces only when the unusable copy
-    is the only one on ``PATH`` -- a broken install or a shim that lost its
-    ``+x`` bit.)
+    ``NotADirectoryError``. (``execvp`` skips a ``PATH`` entry that fails
+    with EACCES and keeps searching, so this surfaces only when the unusable
+    copy is the only one on ``PATH`` -- a broken install or a shim that lost
+    its ``+x`` bit.)
 
     Args:
         command: The executable to look for, or the argv that runs it (e.g.
