@@ -17,7 +17,7 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from enum import Enum
+from enum import Enum, StrEnum
 from typing import NamedTuple, TypeAlias
 
 from packaging.version import InvalidVersion, Version
@@ -126,6 +126,21 @@ class TestStatus(Enum):
     SKIPPED = "skipped"
 
 
+class Ending(StrEnum):
+    """How a finished version ended: the first words of its :class:`Headline`.
+
+    A ``StrEnum``, so each renders as the words themselves and a comparison
+    with one is a name mypy checks, not a string a typo turns into a miss.
+    """
+
+    PASSED = "passed"
+    FAILED = "failed"
+    SETUP_FAILED = "setup failed"
+    NOT_STARTED = "not started"
+    SKIPPED = "skipped"
+    INTERRUPTED = "interrupted"
+
+
 class Headline(NamedTuple):
     """What became of a finished version, in a few words.
 
@@ -135,8 +150,7 @@ class Headline(NamedTuple):
     can tell the same result differently.
 
     Attributes:
-        what: ``passed``, ``failed``, ``setup failed``, ``not started``,
-            ``skipped`` or ``interrupted``
+        what: How it ended (:class:`Ending`)
         why: What qualifies it -- ``uv too old for this Python``, ``deadline
             passed``, ``stopped at the deadline``, ``timed out``,
             ``fail-fast`` -- or None, where a place may add its own detail,
@@ -144,7 +158,7 @@ class Headline(NamedTuple):
         allowed: A failure the run allows (``allow-failure``)
     """
 
-    what: str
+    what: Ending
     why: str | None = None
     allowed: bool = False
 
@@ -241,14 +255,14 @@ class TestResult:
     def headline(self) -> Headline:
         """How this version reads wherever a finished version is shown."""
         if self.interrupted:
-            return Headline("interrupted")
+            return Headline(Ending.INTERRUPTED)
         if self.no_verdict:
-            return Headline("skipped", "fail-fast")
+            return Headline(Ending.SKIPPED, "fail-fast")
         if self.success:
-            return Headline("passed")
+            return Headline(Ending.PASSED)
         allowed = self.allowed_failure
         if self.skipped:
-            return Headline("not started", "deadline passed", allowed)
+            return Headline(Ending.NOT_STARTED, "deadline passed", allowed)
         if self.deadline_reached:
             why: str | None = "stopped at the deadline"
         elif self.uv_outdated:
@@ -257,7 +271,7 @@ class TestResult:
             why = "timed out"
         else:
             why = None
-        return Headline("setup failed" if self.setup_failed else "failed", why, allowed)
+        return Headline(Ending.SETUP_FAILED if self.setup_failed else Ending.FAILED, why, allowed)
 
     @property
     def no_verdict(self) -> bool:

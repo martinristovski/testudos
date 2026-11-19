@@ -25,6 +25,7 @@ from testudos.cpus import (
     resolve_max_concurrency,
 )
 from testudos.executor import (
+    Ending,
     Headline,
     TestResult,
     TestStatus,
@@ -155,6 +156,18 @@ class TestHeadline:
         result = TestResult("3.12", return_code=0 if fields["success"] else 1, **fields)
 
         assert result.headline == expected
+        assert isinstance(result.headline.what, Ending)
+
+    def test_each_ending_reads_as_its_words(self):
+        assert [f"{ending}" for ending in Ending] == [
+            "passed",
+            "failed",
+            "setup failed",
+            "not started",
+            "skipped",
+            "interrupted",
+        ]
+        assert Headline(Ending.NOT_STARTED, allowed=True).verdict == "not started, allowed"
 
     def test_the_verdict_names_an_allowed_failure(self):
         assert Headline("setup failed", allowed=True).verdict == "setup failed, allowed"
