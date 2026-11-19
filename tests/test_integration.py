@@ -390,7 +390,7 @@ class TestCachingIntegration:
             # Reset to default config
             set_cache_config(CacheConfig.default())
 
-    def test_offline_fallback(self, tmp_path, capsys):
+    def test_offline_fallback(self, tmp_path):
         """Test that offline fallback works."""
         from datetime import timedelta
         from unittest.mock import patch
@@ -398,7 +398,7 @@ class TestCachingIntegration:
         from testudos.versions import (
             CacheConfig,
             FetchError,
-            get_supported_python_versions,
+            get_supported_versions_with_source,
             set_cache_config,
         )
 
@@ -415,13 +415,13 @@ class TestCachingIntegration:
         try:
             # Mock API failure
             with patch("testudos.versions._get_json", side_effect=FetchError("Network error")):
-                versions = get_supported_python_versions(use_cache=False)
+                resolution = get_supported_versions_with_source(use_cache=False)
 
-            # Should return fallback versions, and say so on stderr
-            assert isinstance(versions, list)
+            # Should return fallback versions, and say so
+            versions = [v.cycle for v in resolution.versions]
             assert len(versions) > 0
             assert "3.11" in versions or "3.12" in versions
-            assert "bundled fallback" in capsys.readouterr().err.replace("\n", "")
+            assert "bundled fallback" in (resolution.warning or "")
         finally:
             # Reset to default config
             set_cache_config(CacheConfig.default())

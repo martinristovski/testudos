@@ -807,6 +807,7 @@ test-command = "pytest"
         """Create a mock TestRunner."""
         mock = MagicMock(spec=TestRunner)
         mock.untested_floor_warning = None
+        mock.version_warning = None
         mock.versions = ["3.11"]
         mock.config = TestudosConfig()
         mock.plan.return_value = RunPlan(

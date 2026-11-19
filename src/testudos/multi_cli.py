@@ -335,6 +335,14 @@ def _stop(
     fail(message, json_mode=request.json_mode, output=request.output, cause=cause, code=code)
 
 
+def _say_version_warnings(multi_runner: MultiPackageRunner, said: set[str]) -> None:
+    """Print the version-resolution warnings that are not in ``said``, and add them."""
+    for warning in multi_runner.version_warnings:
+        if warning not in said:
+            print_warning(warning)
+            said.add(warning)
+
+
 def _plan_run(request: WorkspaceRequest) -> _Run:
     """Load, resolve and check everything a run needs, and plan it.
 
@@ -367,6 +375,11 @@ def _plan_run(request: WorkspaceRequest) -> _Run:
         strict_versions=request.strict_versions,
     )
     version_modes = _version_modes(multi_runner, options)
+    # Resolution returns a degraded matrix's warning rather than printing it.
+    # The workspace has just resolved its lists: said now, before anything
+    # can stop the run.
+    said: set[str] = set()
+    _say_version_warnings(multi_runner, said)
 
     # Read from the packages, not from the request: offline can come from a
     # package's own [tool.testudos].
@@ -442,6 +455,9 @@ def _plan_run(request: WorkspaceRequest) -> _Run:
 
     # Built once: the workspace dry run renders these same plans.
     workspace_plans = None if single_run is not None else _package_plans(multi_runner, options)
+    # A package with named versions fetches a list of its own as it plans,
+    # to tell which of them are pre-releases.
+    _say_version_warnings(multi_runner, said)
 
     run = _Run(
         request=request,

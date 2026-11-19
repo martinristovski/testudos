@@ -66,9 +66,9 @@ def debug_enabled() -> bool:
 def print_debug(message: str) -> None:
     """Print a debug message to stderr, if debug output is on.
 
-    For the things a run decides not to fail on: a package name that would
-    not parse, a display registration that did not apply. Carrying on is
-    right; ``--debug`` is how to ask what was skipped.
+    For the things a run decides not to fail on, such as a display
+    registration that did not apply. Carrying on is right; ``--debug`` is
+    how to ask what was skipped.
 
     Args:
         message: What was skipped, and why

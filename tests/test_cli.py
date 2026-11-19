@@ -83,6 +83,7 @@ def mock_runner():
     # A property on the spec would otherwise hand back a MagicMock, which the
     # JSON payload cannot serialise.
     mock.version_source = None
+    mock.version_warning = None
     mock.untested_floor_warning = None
     mock.untested_admitted = []
     return mock
@@ -381,6 +382,7 @@ class TestRunCommand:
         """Test running with specific Python version."""
         mock_runner = MagicMock(spec=TestRunner)
         mock_runner.untested_floor_warning = None
+        mock_runner.version_warning = None
         mock_runner.versions = ["3.12"]
         mock_runner.config = TestudosConfig()
         mock_runner.plan.return_value = RunPlan(
@@ -498,6 +500,7 @@ class TestRunCommand:
         """Test running with multiple specific Python versions."""
         mock_runner = MagicMock(spec=TestRunner)
         mock_runner.untested_floor_warning = None
+        mock_runner.version_warning = None
         mock_runner.versions = ["3.11", "3.12"]
         mock_runner.config = TestudosConfig()
         mock_runner.plan.return_value = RunPlan(
@@ -562,6 +565,7 @@ class TestRunCommand:
         """Test error when no versions to test."""
         mock_runner = MagicMock(spec=TestRunner)
         mock_runner.untested_floor_warning = None
+        mock_runner.version_warning = None
         mock_runner.versions = []
         mock_runner.config = TestudosConfig()
 
@@ -1306,26 +1310,18 @@ class TestDebugFlag:
 
         assert "Traceback" not in result.stderr
 
-    def test_a_skipped_package_name_is_explained(self, tmp_path, capsys):
-        """One of the two handlers that swallowed silently."""
+    @pytest.mark.parametrize("debug", [True, False])
+    def test_a_name_that_will_not_parse_falls_back_quietly(self, tmp_path, capsys, debug):
+        """The library prints nothing: loading the package's configuration is
+        what reports the file, and the directory name it falls back to is shown."""
         from testudos.workspace import PackageSpec
 
         (tmp_path / "pyproject.toml").write_text("{not toml")
-        ui.set_debug(True)
+        ui.set_debug(debug)
 
         spec = PackageSpec(path=tmp_path)
 
         assert spec.display_name == tmp_path.name
-        assert "Could not read a package name" in capsys.readouterr().err
-
-    def test_nothing_is_said_when_debug_is_off(self, tmp_path, capsys):
-        from testudos.workspace import PackageSpec
-
-        (tmp_path / "pyproject.toml").write_text("{not toml")
-        ui.set_debug(False)
-
-        PackageSpec(path=tmp_path)
-
         assert capsys.readouterr().err == ""
 
 

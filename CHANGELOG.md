@@ -14,6 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   number on its own (`90`) is still seconds, and only ASCII digits count
   (#435). The error says which number needs a unit.
 
+### Changed
+- A fallback warning about the version matrix is printed once per run. A
+  workspace whose packages name their versions and allow pre-releases to
+  fail printed it once per package (#437).
+- Python API: version resolution prints nothing. The warning about a
+  degraded matrix is `VersionResolution.warning`, also
+  `TestRunner.version_warning` and `MultiPackageRunner.version_warnings`,
+  for the caller to show. `change_impact`, `ChangeImpact` and
+  `ChangeDetectionError` moved from `testudos.workspace` to the new
+  `testudos.changes` (#437).
+
 ### Fixed
 - A bad `TESTUDOS_DEADLINE` is reported as that variable, not as
   `--deadline`, which the user never passed; and a deadline too long to

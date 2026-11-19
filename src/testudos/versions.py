@@ -32,7 +32,6 @@ from testudos.python_version import (
     PythonVersion,
     version_sort_key,
 )
-from testudos.ui import print_warning
 
 # endoflife.date API v1, "Get a product": every release cycle of Python. Not
 # v0's /api/python.json, which is deprecated: a fetch that fails falls back to
@@ -98,10 +97,15 @@ class VersionResolution:
     Attributes:
         versions: The supported cycles, oldest first
         source: Which step of the fallback chain answered
+        warning: What the user should be told about a degraded answer -- the
+            bundled list, or a stale cache after the API failed -- or None.
+            Returned rather than printed, so resolving versions writes
+            nothing to the terminal; the CLI prints it
     """
 
     versions: list[SupportedVersion]
     source: VersionSource
+    warning: str | None = None
 
 
 @dataclass
@@ -555,10 +559,11 @@ def get_supported_versions_with_source(
     """Get the supported Python cycles, and say where they came from.
 
     Tries the endoflife.date API, then cached data, then the bundled
-    fallback. Every degradation is reported through the project's own
-    ``print_warning`` rather than the ``warnings`` module: the warning is the
-    whole safety story for a network failure, and ``PYTHONWARNINGS=ignore``,
-    set for unrelated reasons, would silence ``warnings.warn``.
+    fallback. Every degradation comes back as the result's ``warning``, for
+    the caller to show, rather than through the ``warnings`` module: the
+    warning is the whole safety story for a network failure, and
+    ``PYTHONWARNINGS=ignore``, set for unrelated reasons, would silence
+    ``warnings.warn``.
 
     Args:
         use_cache: Whether to use cached data (default: True)
@@ -586,10 +591,11 @@ def get_supported_versions_with_source(
         stale = _load_cache(ignore_ttl=True)
         if stale:
             return VersionResolution(_cached_versions(stale), VersionSource.STALE_CACHE)
-        print_warning(
-            "Offline mode: no cached version data available, using bundled fallback versions"
+        return VersionResolution(
+            fallback,
+            VersionSource.FALLBACK,
+            "Offline mode: no cached version data available, using bundled fallback versions",
         )
-        return VersionResolution(fallback, VersionSource.FALLBACK)
 
     if use_cache:
         cached = _load_cache()
@@ -619,21 +625,26 @@ def get_supported_versions_with_source(
     if use_cache:
         cached = _load_cache(ignore_ttl=True)
         if cached:
-            print_warning("No usable version data from endoflife.date, using cached version data")
-            return VersionResolution(_cached_versions(cached), VersionSource.STALE_CACHE)
+            return VersionResolution(
+                _cached_versions(cached),
+                VersionSource.STALE_CACHE,
+                "No usable version data from endoflife.date, using cached version data",
+            )
 
-    print_warning(
+    return VersionResolution(
+        fallback,
+        VersionSource.FALLBACK,
         "No usable version data from endoflife.date, using bundled fallback versions; "
-        f"the matrix is a guess ({', '.join(FALLBACK_VERSIONS)}), not this project's"
+        f"the matrix is a guess ({', '.join(FALLBACK_VERSIONS)}), not this project's",
     )
-    return VersionResolution(fallback, VersionSource.FALLBACK)
 
 
 def get_supported_versions(use_cache: bool = True, offline: bool = False) -> list[SupportedVersion]:
     """Get currently supported Python cycles, flagged stable or pre-release.
 
     Tries the endoflife.date API, then cached data, then the bundled
-    fallback list.
+    fallback list. Which of them answered, and the warning a degraded
+    answer deserves, are :func:`get_supported_versions_with_source`'s.
 
     Args:
         use_cache: Whether to use cached data (default: True)

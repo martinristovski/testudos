@@ -20,7 +20,6 @@ from testudos.config import (
     workspace_table,
 )
 from testudos.python_version import version_sort_key
-from testudos.ui import print_debug
 
 if TYPE_CHECKING:
     from testudos.executor import TestResult
@@ -86,10 +85,11 @@ class PackageSpec:
                 poetry_name = data.get("tool", {}).get("poetry", {}).get("name")
                 if poetry_name:
                     return str(poetry_name)
-            except Exception as e:  # noqa: BLE001 - a name is not worth failing over
-                # The directory name below is a perfectly good fallback, so
-                # this is not a failure -- but --debug can ask what happened.
-                print_debug(f"Could not read a package name from {pyproject_path}: {e}")
+            except Exception:  # noqa: BLE001 - a name is not worth failing over
+                # The directory name below is a perfectly good fallback, and a
+                # pyproject.toml that will not parse is reported as the
+                # package's error when its configuration is loaded.
+                pass
         # Fallback to directory name
         return self.path.name
 

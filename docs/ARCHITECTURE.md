@@ -139,7 +139,7 @@ The runtime import graph is acyclic. Ordered by what depends on what:
 | L0 | `python_version`, `tools`, `cpus` — stdlib only |
 | L1 | `config`, `versions`, `coverage`, `process` |
 | L2 | `plan`, `workspace` |
-| L3 | `executor` |
+| L3 | `executor`, `changes` |
 | L4 | `runner`, `github`, `junit`, `output` |
 | L5 | `ui`, `multi_runner` |
 | L6 | `cli_common` |
@@ -147,15 +147,14 @@ The runtime import graph is acyclic. Ordered by what depends on what:
 | L8 | `multi_cli` |
 | L9 | `cli` |
 
-Two edges run the other way, and both are the same thing: `versions.py` and
-`workspace.py` each import one function from `ui` to report something at the
-moment it happens — a version matrix that had to fall back, a package name
-that would not parse. Nothing else below L4 depends on presentation.
+No edge runs the other way: nothing below the presentation layer imports it,
+so the library writes nothing to the terminal. What a core module has to
+report comes back as a value for the CLI to print -- a version matrix that
+had to fall back is `VersionResolution.warning`.
 
-`tests/test_import_graph.py` holds all of this to it: no runtime cycles,
-no core module importing the presentation layer except those two, named
-explicitly, and every import naming the module that defines the name. A new
-edge fails the test, so widening the set is a decision rather than a drift.
+`tests/test_import_graph.py` holds all of this to it: no runtime cycles, no
+core module importing the presentation layer, and every import naming the
+module that defines the name.
 
 ---
 
@@ -251,8 +250,9 @@ happen in October -- and opens a PR when the stable cycles endoflife.date
 supports have moved. The script behind it resolves the list
 through testudos itself and refuses to write one that did not come from the
 API; its assumptions about the files it edits are tested on every CI run,
-since the job itself runs once a year. Each fallback warns — through the project's own
-`print_warning`, on **stderr**, not through `warnings.warn`, which a
+since the job itself runs once a year. Each fallback warns: resolution returns
+the warning (`VersionResolution.warning`) and the CLI prints it on **stderr**,
+once per run, with `print_warning` -- not through `warnings.warn`, which a
 `PYTHONWARNINGS=ignore` in the environment switches off and which would
 otherwise be the whole safety story for a network failure. The step that
 answered is also recorded (`VersionSource`: `api`, `cache`, `stale-cache`,
@@ -1098,6 +1098,7 @@ must not undo without knowing why. What a fix did belongs in the CHANGELOG.
 | 2026-11 | Live progress only on a real TTY | Colour and animation are separate. A colour-forced pipe got every redraw written into it, and a plain pipe got nothing until the run ended; a line per event serves logs. |
 | 2026-11 | `--output` keeps the human-readable run | The JSON document and the log a person reads in CI are both wanted; stdout is reserved for the document only when it is the document's destination. |
 | 2026-11 | SIGTERM and SIGHUP stop a run like Ctrl-C | Test processes lead their own sessions, so a signal to testudos never reaches them; Python's default SIGTERM action orphaned every running suite. Translating to SIGINT reuses the cleanup Ctrl-C already has on every path. |
+| 2026-11 | The library writes nothing to the terminal | Version resolution printed its own fallback warning, so the public API could not be used quietly and the core imported the presentation layer. It returns the warning, and the CLI prints it once per run. |
 | 2026-11 | Linux and macOS only | Process-group termination is POSIX. On Windows a timeout stops `uv` but not the interpreter it forks, so the platform is declared unsupported and a run there warns, rather than shipping a partial tree-kill. |
 | 2026-11 | click is reached through typer, never imported | typer 0.26 vendored click and dropped the dependency, so `import click` crashed every fresh install of 0.42.0–0.44.1 (#243). |
 | 2026-11 | No reusable workflow or composite action | testudos is a command; how an organisation lays out its jobs -- fan-out, required checks, caching, credentials -- is its own decision, and a workflow and action that tried to cover every layout were most of this repository's CI surface and upkeep. The README shows a plain job, and the `run --matrix` fan-out. `run --matrix`, `plan`, the GitHub output and `coverage combine`/`report` stay: they are what a workflow of one's own builds on. Supersedes the rows below on the reusable workflow, the composite action, their pins and their self-tests. Keeping `plan` is superseded by "No `plan` command, and no package-level concurrency". |

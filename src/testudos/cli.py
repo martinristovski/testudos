@@ -1048,11 +1048,13 @@ def versions(
         print_info("[bold]Offline mode:[/bold] using cached/bundled Python versions")
 
     # Fetched here and handed to the runner, so the API is consulted once and
-    # any fallback warning is emitted once.
+    # any fallback warning is printed once.
     try:
         resolution = get_supported_versions_with_source(offline=requested_offline)
     except Exception as e:
         fail(f"Fetching supported versions: {e}", json_mode=json_mode, code=exit_code_for(e))
+    if resolution.warning is not None:
+        print_warning(resolution.warning)
 
     runner.use_supported_versions(resolution.versions, resolution.source)
 
