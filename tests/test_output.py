@@ -18,6 +18,7 @@ from testudos.output import (
     OutputWriteError,
     build_dry_run_json,
     build_run_result_json,
+    build_workspace_dry_run_json,
     build_workspace_result_json,
     write_json_output,
 )
@@ -219,6 +220,33 @@ class TestEveryPayloadCarriesTheSchema:
         payload = build_workspace_result_json(WorkspaceResult(package_results={}))
 
         assert payload["schema"] == SCHEMA_VERSION
+
+    def test_the_workspace_dry_run_payload_carries_it(self):
+        payload = build_workspace_dry_run_json({}, max_concurrency=2)
+
+        assert payload["schema"] == SCHEMA_VERSION
+
+
+class TestBuildWorkspaceDryRunJson:
+    def test_each_package_has_its_plan_or_why_it_has_none(self, tmp_path):
+        plan = RunPlan(versions=["3.12"], working_dir=tmp_path, max_concurrency=8)
+
+        payload = build_workspace_dry_run_json(
+            {"api": (plan, None), "broken": (None, "configuration did not load")},
+            max_concurrency=3,
+            version_source=VersionSource.CACHE,
+        )
+
+        packages = payload["packages"]
+        assert packages["broken"] == {"dry_run": True, "error": "configuration did not load"}
+        assert packages["api"]["versions"] == ["3.12"]
+        # The shared ceiling, once, rather than what each package would get alone.
+        assert "max_concurrency" not in packages["api"]
+        assert payload["max_concurrency"] == 3
+        assert payload["version_source"] == "cache"
+
+    def test_no_version_source_without_a_resolution(self):
+        assert "version_source" not in build_workspace_dry_run_json({}, max_concurrency=1)
 
 
 class TestBuildWorkspaceResultJson:
