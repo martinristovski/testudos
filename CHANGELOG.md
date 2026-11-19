@@ -27,6 +27,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   versions as `supported=` to have both. `change_impact`, `ChangeImpact` and
   `ChangeDetectionError` moved from `testudos.workspace` to the new
   `testudos.changes` (#437).
+- `testudos run` and the `coverage` commands ask `uv --version` once before
+  starting, where they asked twice (#438).
+- Python API: `check_coverage_available()` is removed; it was
+  `check_uv_available()` under another name. `Headline.what` is an `Ending`
+  (a `StrEnum`, so it still reads as "passed", "setup failed", ...) (#438).
+- Internal: every reader of a pyproject.toml walks its tables with
+  `config.toml_table()` and `toml_strings()`; the suite's xdist flags are
+  explained once, in pyproject.toml; `scripts/` is linted, locally and in
+  CI (#438).
 
 ### Fixed
 - A bad `TESTUDOS_DEADLINE` is reported as that variable, not as

@@ -3,8 +3,8 @@ ci: install lint type-check test network-test dogfood check-changelog
 
 # Run linting checks (ruff check + format check)
 lint:
-    uv run ruff check src tests
-    uv run ruff format --check src tests
+    uv run ruff check src tests scripts
+    uv run ruff format --check src tests scripts
 
 # Run type checking with mypy
 type-check:
@@ -26,8 +26,8 @@ dogfood:
 
 # Fix linting issues automatically
 fix:
-    uv run ruff check --fix src tests
-    uv run ruff format src tests
+    uv run ruff check --fix src tests scripts
+    uv run ruff format src tests scripts
 
 # Check the CHANGELOG: an entry under [Unreleased], or a release's notes filed
 check-changelog:

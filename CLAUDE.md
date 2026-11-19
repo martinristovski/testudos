@@ -41,10 +41,10 @@ just install         # uv sync --extra dev
 
 Direct commands:
 ```bash
-uv run pytest                     # Run tests
-uv run ruff check src tests       # Lint
-uv run mypy src                   # Type check
-uv run testudos run               # Run testudos
+uv run pytest                        # Run tests
+uv run ruff check src tests scripts  # Lint
+uv run mypy src                      # Type check
+uv run testudos run                  # Run testudos
 ```
 
 ## Project Structure
