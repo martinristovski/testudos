@@ -92,13 +92,10 @@ jobs:
       - name: Run mypy
         run: uv run mypy src
 
-      # More workers than CPUs because part of the suite waits on real
-      # clocks (the timeout and process-tree tests), and --dist worksteal
-      # because those tests sit together in a few files and the default
-      # distribution hands a worker a run of consecutive tests. On this
-      # runner the rest of the suite is bound by its two CPUs: the step takes
-      # 55-85s (median 69s over 18 runs), against 28s on a developer's
-      # machine, so do not expect a local timing to carry over.
+      # Why -n 8 --dist worksteal: beside [tool.testudos] test-args in
+      # pyproject.toml. On this runner all but the clock-bound tests are
+      # bound by its two CPUs: the step takes 55-85s (median 69s over 18
+      # runs), so a timing taken on a developer's machine does not carry over.
       #
       # --cov-fail-under is the gate; term-missing is what a human reads in
       # the log. Nothing consumes an xml report. Codecov would need
