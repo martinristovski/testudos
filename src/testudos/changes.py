@@ -17,7 +17,14 @@ from pathlib import Path
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
-from testudos.config import ConfigValidationError, change_rules, find_workspace_root, read_toml
+from testudos.config import (
+    ConfigValidationError,
+    change_rules,
+    find_workspace_root,
+    read_toml,
+    toml_strings,
+    toml_table,
+)
 from testudos.coverage import STATE_DIR
 from testudos.workspace import GIT_TIMEOUT, git_package_dirs, glob_regex, matches_any
 
@@ -85,11 +92,10 @@ def _changed_files(root: Path, ref: str) -> list[Path]:
 
 def _rules(root: Path) -> dict[str, list[re.Pattern[str]]]:
     """``[tool.testudos.changed-since]`` from the repository root's pyproject.toml."""
-    tool = read_toml(root / "pyproject.toml").get("tool")
-    testudos = tool.get("testudos") if isinstance(tool, dict) else None
-    table = testudos.get("changed-since", {}) if isinstance(testudos, dict) else {}
+    testudos = toml_table(read_toml(root / "pyproject.toml"), "tool", "testudos")
     try:
-        rules = change_rules(table)
+        # As written, not walked: change_rules() refuses one of the wrong shape.
+        rules = change_rules(testudos.get("changed-since", {}))
     except ConfigValidationError as e:
         raise ChangeDetectionError(f"{root / 'pyproject.toml'}: {e}") from e
     return {key: [glob_regex(p) for p in patterns] for key, patterns in rules.items()}
@@ -101,14 +107,6 @@ class _Dependencies:
 
     names: set[str] = field(default_factory=set)
     paths: set[Path] = field(default_factory=set)
-
-
-def _dict(value: object) -> dict[str, object]:
-    return value if isinstance(value, dict) else {}
-
-
-def _list(value: object) -> list[object]:
-    return value if isinstance(value, list) else []
 
 
 def _add_requirement(deps: _Dependencies, line: str, base: Path) -> None:
@@ -147,15 +145,12 @@ def _read_requirements_file(deps: _Dependencies, path: Path, seen: set[Path]) ->
 
 def _setuptools_dynamic(deps: _Dependencies, package: Path, dynamic: dict[str, object]) -> bool:
     """Requirement files ``[tool.setuptools.dynamic]`` names; False if any is unreadable."""
-    tables = [_dict(dynamic.get("dependencies"))]
-    tables += [_dict(t) for t in _dict(dynamic.get("optional-dependencies")).values()]
+    tables = [toml_table(dynamic, "dependencies")]
+    tables += [toml_table(t) for t in toml_table(dynamic, "optional-dependencies").values()]
     files: list[str] = []
     for table in tables:
         value = table.get("file")
-        if isinstance(value, str):
-            files.append(value)
-        elif isinstance(value, list):
-            files += [f for f in value if isinstance(f, str)]
+        files += [value] if isinstance(value, str) else toml_strings(value)
     if not files:
         return False
     return all(_read_requirements_file(deps, package / name, set()) for name in files)
@@ -164,7 +159,9 @@ def _setuptools_dynamic(deps: _Dependencies, package: Path, dynamic: dict[str, o
 def _poetry_dependencies(deps: _Dependencies, package: Path, poetry: dict[str, object]) -> bool:
     """Poetry's dependency tables; False if it has none."""
     tables = [poetry.get("dependencies"), poetry.get("dev-dependencies")]
-    tables += [_dict(group).get("dependencies") for group in _dict(poetry.get("group")).values()]
+    tables += [
+        toml_table(group).get("dependencies") for group in toml_table(poetry, "group").values()
+    ]
     found = False
     for table in tables:
         if not isinstance(table, dict):
@@ -175,7 +172,7 @@ def _poetry_dependencies(deps: _Dependencies, package: Path, poetry: dict[str, o
                 continue
             deps.names.add(canonicalize_name(name))
             for entry in spec if isinstance(spec, list) else [spec]:
-                local = _dict(entry).get("path")
+                local = toml_table(entry).get("path")
                 if isinstance(local, str):
                     deps.paths.add((package / local).resolve())
     return found
@@ -191,41 +188,40 @@ def _dependencies(package: Path, pyproject: Mapping[str, object]) -> _Dependenci
     unknown dependency could be any package.
     """
     deps = _Dependencies()
-    project = _dict(pyproject.get("project"))
-    tool = _dict(pyproject.get("tool"))
-    requirements = list(_list(project.get("dependencies")))
-    for extra in _dict(project.get("optional-dependencies")).values():
-        requirements += _list(extra)
-    for group in _dict(pyproject.get("dependency-groups")).values():
-        requirements += _list(group)
+    project = toml_table(pyproject, "project")
+    tool = toml_table(pyproject, "tool")
+    # Strings only: an {include-group = ...} entry in a group names none.
+    requirements = toml_strings(project.get("dependencies"))
+    for extra in toml_table(project, "optional-dependencies").values():
+        requirements += toml_strings(extra)
+    for group in toml_table(pyproject, "dependency-groups").values():
+        requirements += toml_strings(group)
     for requirement in requirements:
-        if isinstance(requirement, str):  # not an {include-group = ...} entry
-            _add_requirement(deps, requirement, package)
-    for name, source in _dict(_dict(tool.get("uv")).get("sources")).items():
+        _add_requirement(deps, requirement, package)
+    for name, source in toml_table(tool, "uv", "sources").items():
         deps.names.add(canonicalize_name(name))
-        local = _dict(source).get("path")
+        local = toml_table(source).get("path")
         if isinstance(local, str):
             deps.paths.add((package / local).resolve())
 
     # testudos' own: a local path in test-dependencies is installed into the
     # package's environments like any other dependency. The package's key
     # replaces the workspace root's, as it does in a run.
-    own = _dict(tool.get("testudos"))
+    own = toml_table(tool, "testudos")
     if "test-dependencies" not in own:
         workspace_root = find_workspace_root(package)
         if workspace_root is not None:
-            inherited = read_toml(workspace_root / "pyproject.toml").get("tool")
-            own = _dict(_dict(inherited).get("testudos"))
-    for requirement in _list(own.get("test-dependencies")):
-        if isinstance(requirement, str):
-            _add_requirement(deps, requirement, package)
+            inherited = read_toml(workspace_root / "pyproject.toml")
+            own = toml_table(inherited, "tool", "testudos")
+    for requirement in toml_strings(own.get("test-dependencies")):
+        _add_requirement(deps, requirement, package)
 
-    poetry = _dict(tool.get("poetry"))
+    poetry = toml_table(tool, "poetry")
     has_poetry = _poetry_dependencies(deps, package, poetry)
 
     dynamic = project.get("dynamic")
     if isinstance(dynamic, list) and {"dependencies", "optional-dependencies"} & set(dynamic):
-        setuptools = _dict(_dict(tool.get("setuptools")).get("dynamic"))
+        setuptools = toml_table(tool, "setuptools", "dynamic")
         if not has_poetry and not _setuptools_dynamic(deps, package, setuptools):
             return None
     return deps
@@ -336,8 +332,8 @@ def change_impact(paths: list[Path], ref: str, requirements: Sequence[str] = ())
     by_name: dict[str, set[Path]] = {}
     names: dict[Path, str] = {}
     for path, pyproject in data.items():
-        name = _dict(pyproject.get("project")).get("name") or _dict(
-            _dict(pyproject.get("tool")).get("poetry")
+        name = toml_table(pyproject, "project").get("name") or toml_table(
+            pyproject, "tool", "poetry"
         ).get("name")
         if isinstance(name, str):
             by_name.setdefault(canonicalize_name(name), set()).add(path)

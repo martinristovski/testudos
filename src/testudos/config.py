@@ -523,15 +523,33 @@ def read_toml(path: Path) -> Mapping[str, Any]:
         return {}
 
 
+def toml_table(data: object, *keys: str) -> dict[str, object]:
+    """The TOML table at ``keys`` under ``data``, or ``{}`` the moment one is missing.
+
+    How every reader of a pyproject.toml walks it: a key that is absent, or
+    holds something other than a table, reads as an empty table, so a file
+    of the wrong shape says nothing rather than raising.
+    """
+    current = data
+    for key in keys:
+        if not isinstance(current, dict):
+            return {}
+        current = current.get(key)
+    return current if isinstance(current, dict) else {}
+
+
+def toml_strings(value: object) -> list[str]:
+    """The strings in a TOML array, or nothing when ``value`` is not one."""
+    if not isinstance(value, list):
+        return []
+    return [v for v in value if isinstance(v, str)]
+
+
 def declares_workspace(pyproject: Mapping[str, Any]) -> bool:
     """Whether a pyproject.toml declares a workspace: uv's, or testudos' own."""
-    tool = pyproject.get("tool")
-    if not isinstance(tool, dict):
-        return False
-    uv = tool.get("uv")
-    testudos = tool.get("testudos")
-    return (isinstance(uv, dict) and isinstance(uv.get("workspace"), dict)) or (
-        isinstance(testudos, dict) and isinstance(testudos.get("workspace"), dict)
+    return any(
+        isinstance(toml_table(pyproject, "tool", tool).get("workspace"), dict)
+        for tool in ("uv", "testudos")
     )
 
 
