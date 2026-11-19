@@ -1,17 +1,10 @@
-"""Test execution for testudos.
+"""Running a plan: each version's setup and tests, in turn or in parallel.
 
-This module handles running tests across multiple Python versions
-using uv's isolated environment feature.
-
-Security Note:
-    Commands are always executed as an argv list with shell=False, so shell
-    metacharacters are inert bytes: there is no shell for them to reach. The
-    validation in `plan` is not a second boundary -- it catches values that
-    would otherwise produce a confusing `uv` failure. See docs/ARCHITECTURE.md.
-
-Process lifecycle:
-    Test processes lead their own process group and are signalled as a group,
-    because `uv run` forks the interpreter that actually runs the tests.
+Every version goes through :func:`run_single_test_async`, whichever executor
+schedules it, and every process it starts through
+``process._run_process_async()``. The commands come from the plan
+(``plan.build_test_command()``); this module decides when they run and what
+their outcome means.
 """
 
 from __future__ import annotations
@@ -78,9 +71,8 @@ class Limiter(asyncio.Semaphore):
 def make_limiter(limit: int, slots: int | None = None) -> Limiter:
     """Create the semaphore that bounds concurrent ``uv`` processes.
 
-    One of these is shared by every level of a run — see
-    :func:`run_tests_parallel_async` for why the per-level semaphores are
-    not enough on their own.
+    One of these is shared by every package and version of a run, so the
+    ceiling holds across all of them (see :func:`run_tests_parallel_async`).
 
     Args:
         limit: The ceiling
@@ -956,10 +948,7 @@ async def run_tests_parallel_async(
     on_status_change: StatusCallback | None = None,
     limiter: asyncio.Semaphore | None = None,
 ) -> dict[str, TestResult]:
-    """Run tests in parallel across Python versions using asyncio.
-
-    Uses asyncio for concurrent subprocess execution with lower overhead
-    than threading. Progress can be tracked via the callback.
+    """Run tests in parallel across Python versions.
 
     Every version waits on the run's ``limiter``, which caps uv processes
     across the whole run: packages and versions multiply, so twenty packages
@@ -979,22 +968,19 @@ async def run_tests_parallel_async(
     Returns:
         Dictionary mapping version to TestResult
     """
-    results: dict[str, TestResult] = {}
-
     if not plan.versions:
-        return results
+        return {}
 
     _clear_stale_junit(plan)
     await _prepare_coverage_async(plan)
 
-    # Initialize all versions as pending
     for version in plan.versions:
         _notify(on_status_change, version, TestStatus.PENDING)
 
     limiter = limiter or make_limiter(plan.max_concurrency)
     slots = getattr(limiter, "slots", None) or plan_slots(plan)
 
-    async def run_with_semaphore(version: str) -> tuple[str, TestResult]:
+    async def run_one(version: str) -> tuple[str, TestResult]:
         async with limiter:
             # Checked once a slot is free, before the version is announced:
             # the deadline can pass while the version waits for one.
@@ -1005,27 +991,18 @@ async def run_tests_parallel_async(
                 try:
                     result = await run_single_test_async(plan, version, slots=slots)
                 except Exception as e:
-                    # Handle unexpected errors
-                    result = TestResult(
-                        version=version,
-                        success=False,
-                        return_code=-1,
-                        error=str(e),
+                    # One version's crash is its own result, not its siblings'.
+                    result = _allowing(
+                        plan,
+                        version,
+                        TestResult(version=version, success=False, return_code=-1, error=str(e)),
                     )
 
             _notify(on_status_change, version, _completion_status(result), result)
 
             return version, result
 
-    # Run all tests concurrently
-    tasks = [run_with_semaphore(v) for v in plan.versions]
-    task_results = await asyncio.gather(*tasks)
-
-    # Convert to dictionary
-    for version, result in task_results:
-        results[version] = result
-
-    return results
+    return dict(await asyncio.gather(*(run_one(v) for v in plan.versions)))
 
 
 def interrupted_result(version: str) -> TestResult:

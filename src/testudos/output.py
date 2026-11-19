@@ -310,9 +310,8 @@ def build_dry_run_json(
 
     Returns:
         A dict describing the plan, for ``--dry-run --format json``, carrying
-        the same ``schema`` key as the run payloads so a consumer can version
-        -check every shape this module produces rather than special-casing
-        the one that lacked it.
+        the same ``schema`` key as the run payloads, so a consumer can check
+        the version of every shape this module produces.
     """
     payload: dict[str, object] = {
         "schema": SCHEMA_VERSION,

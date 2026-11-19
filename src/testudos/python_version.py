@@ -9,12 +9,6 @@ import sys
 from dataclasses import dataclass
 from functools import total_ordering
 
-# Matches pre-release version strings like "3.14a1", "3.14.0a1",
-# "3.14b2", "3.14.0b2", "3.14rc1", "3.14.0rc1".
-_PRERELEASE_PATTERN = re.compile(
-    r"^(?P<base>\d+\.\d+)(?:\.\d+)?(?P<pre_kind>a|b|rc)(?P<pre_num>\d+)$"
-)
-
 # A version request as uv takes it for --python: an optional implementation
 # (PyPy), a cycle, optionally a patch, optionally a pre-release, optionally
 # the free-threaded build. Anything after that is a typo, not a detail.
@@ -118,7 +112,7 @@ class PythonVersion:
             raise InvalidPythonVersionError("Version string cannot be empty")
 
         request = _REQUEST_PATTERN.match(version_str)
-        if request and (request.group("impl") or request.group("freethreaded")):
+        if request:
             pre_kind, pre_num = request.group("pre_kind"), request.group("pre_num")
             return cls(
                 major=int(request.group("major")),
@@ -129,16 +123,8 @@ class PythonVersion:
                 implementation="pypy" if request.group("impl") else "cpython",
             )
 
-        pre_match = _PRERELEASE_PATTERN.match(version_str)
-        if pre_match:
-            major_str, minor_str = pre_match.group("base").split(".")
-            return cls(
-                major=int(major_str),
-                minor=int(minor_str),
-                pre_kind=pre_match.group("pre_kind"),
-                pre_num=int(pre_match.group("pre_num")),
-            )
-
+        # Looser than a request: anything after major.minor is ignored, so
+        # "3.12.x" is 3.12 here, and an error to request().
         parts = version_str.split(".")
 
         if len(parts) < 2:
@@ -163,7 +149,7 @@ class PythonVersion:
 
         ``parse()`` reduces a version to its cycle, which is right for
         matching and sorting and wrong for what to run: ``--python 3.12.3``
-        asks for that release, and ran whatever 3.12 uv found. This keeps the
+        asks for that release, not whatever 3.12 uv finds. This keeps the
         request -- ``3.12.3``, ``3.14.0rc1`` -- and is strict about its shape,
         so ``3.12.x`` is an error rather than 3.12.
 

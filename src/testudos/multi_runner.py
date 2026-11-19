@@ -133,7 +133,7 @@ class MultiPackageRunner:
         """Initialize the multi-package runner.
 
         Args:
-            config: Workspace configuration with packages and parallelism settings
+            config: The packages to test
             explicit_versions: Optional list of Python versions to test for all packages
             include_prerelease: Whether to include pre-release versions during
                 auto-detection for all packages
@@ -406,8 +406,8 @@ class MultiPackageRunner:
     def concurrent_demand(self, options: RunOptions) -> int:
         """How many suites this workspace would run at once with no ceiling.
 
-        Each package overlaps its versions when it runs them in parallel
-        (bounded by its jobs) and runs one at a time otherwise; packages all
+        Each package overlaps its versions when it runs them in parallel and
+        runs one at a time otherwise; packages all
         overlap with each other. The ceiling then caps this, and the result
         sizes pytest-xdist so the suites share the CPUs rather than each
         claiming all of them.
@@ -433,7 +433,7 @@ class MultiPackageRunner:
         """Run tests for all packages asynchronously.
 
         Args:
-            options: Run options (parallel, jobs, etc.)
+            options: Run options
             on_status_change: Optional callback for status updates.
                 Called with (package_name, version, status, result).
 
@@ -442,11 +442,10 @@ class MultiPackageRunner:
         """
         self._ensure_initialized()
 
-        # One limiter for the whole workspace. The package-level and
-        # version-level semaphores each default to "all of them" and never
-        # saw each other, so twenty packages of four versions asked for
-        # eighty simultaneous environment builds. Every package runs under
-        # this one, so the ceiling holds whatever the workspace looks like.
+        # One limiter for the whole workspace: packages and their versions
+        # multiply -- twenty packages of four versions would be eighty
+        # environment builds at once -- so every package runs under this one,
+        # and the ceiling holds whatever the workspace looks like.
         limit = self.max_concurrency(options)
         limiter = make_limiter(limit, slots=self.concurrent_demand(options))
 
@@ -480,7 +479,7 @@ class MultiPackageRunner:
                     package=self._contexts[name].package, error=_describe(outcome), cause=outcome
                 )
             else:
-                package_results[name] = outcome[1]
+                package_results[name] = outcome
 
         return WorkspaceResult(package_results=package_results)
 
@@ -491,7 +490,7 @@ class MultiPackageRunner:
         options: RunOptions,
         on_status_change: PackageStatusCallback | None,
         limiter: asyncio.Semaphore,
-    ) -> tuple[str, PackageResult]:
+    ) -> PackageResult:
         """Run tests for a single package.
 
         Args:
@@ -502,7 +501,7 @@ class MultiPackageRunner:
             limiter: The workspace-wide ceiling on uv processes
 
         Returns:
-            Tuple of (package_name, PackageResult)
+            The package's results, or why it did not run
         """
 
         # Create a package-scoped callback that prefixes with package name
@@ -522,7 +521,7 @@ class MultiPackageRunner:
             # than raising a resolution failure.
             _ = ctx.versions
         if ctx.error is not None or ctx.runner is None:
-            return name, PackageResult(package=ctx.package, error=ctx.error, cause=ctx.cause)
+            return PackageResult(package=ctx.package, error=ctx.error, cause=ctx.cause)
 
         try:
             results = await ctx.runner.run_async(
@@ -531,9 +530,9 @@ class MultiPackageRunner:
                 limiter=limiter,
             )
         except Exception as e:  # noqa: BLE001 - recorded as this package's failure
-            return name, PackageResult(package=ctx.package, error=_describe(e), cause=e)
+            return PackageResult(package=ctx.package, error=_describe(e), cause=e)
 
-        return name, PackageResult(package=ctx.package, results=results)
+        return PackageResult(package=ctx.package, results=results)
 
     def run_all(
         self,

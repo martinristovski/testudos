@@ -853,7 +853,7 @@ is made in one place.
 `_workspace_request()` adds only what is workspace-scoped.
 
 `--changed-since REF` narrows the packages before the run
-(`workspace.changed_packages()`): git's changes since the merge base with REF,
+(`workspace.change_impact()`): git's changes since the merge base with REF,
 uncommitted and untracked files included, a rename as both of its paths
 (`--no-renames`: the package a file left has lost it), mapped to the deepest
 package containing each and to every package nested inside that one, then widened to

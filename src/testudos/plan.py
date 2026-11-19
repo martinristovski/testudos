@@ -29,6 +29,7 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 
 from testudos.config import (
+    ALLOW_FAILURE_KEYWORDS,
     RESOLUTIONS,
     TestudosConfig,
     file_signature,
@@ -375,11 +376,6 @@ def validate_test_command(command: str) -> list[str]:
     return parts
 
 
-# A requirement that uv would read as one of its own options rather than as a
-# package to install. The same trap validate_test_command() guards against.
-_OPTION_LIKE = "-"
-
-
 def _looks_like_a_path_or_url(value: str) -> bool:
     """Whether a value uv would accept is a path or URL rather than a name.
 
@@ -421,7 +417,9 @@ def validate_test_dependency(requirement: str) -> str:
     if not value:
         raise CommandValidationError("Test dependency cannot be empty")
 
-    if value.startswith(_OPTION_LIKE):
+    # uv would read it as one of its own options, the same trap
+    # validate_test_command() guards against.
+    if value.startswith("-"):
         raise CommandValidationError(
             f"Test dependency '{redact_credentials(value)}' starts with '-', which `uv run` "
             "reads as one of its own options rather than as a package to install."
@@ -918,10 +916,7 @@ class RunPlan:
         ``pytest==8.4.2`` in ``test-dependencies`` decides the bare ``pytest``
         the test command adds.
         """
-        requirements = list(self.test_dependencies)
-        program = validate_test_command(self.test_command)[0]
-        if program not in PYTHON_COMMANDS and not _names_a_file(program):
-            requirements.insert(0, program)
+        requirements = self._with_requirements()
         # The lock pins only what a locked resolution installs from it.
         fresh = self.resolution != "locked" or self.no_sources
         locked = frozenset() if fresh else locked_names(self.working_dir)
@@ -947,10 +942,7 @@ class RunPlan:
         """
         if self.resolution != "lowest-direct":
             return []
-        requirements = list(self.test_dependencies)
-        program = validate_test_command(self.test_command)[0]
-        if program not in PYTHON_COMMANDS and not _names_a_file(program):
-            requirements.insert(0, program)
+        requirements = self._with_requirements()
         bounded = {
             name for r in requirements + self._project_requirements() if (name := _bounded_name(r))
         }
@@ -961,6 +953,13 @@ class RunPlan:
             and not _looks_like_a_path_or_url(r)
             and name not in bounded
         ]
+
+    def _with_requirements(self) -> list[str]:
+        """What the commands pass to ``--with``: the test command, when it is a
+        package, then ``test_dependencies`` (see :func:`_environment_command`)."""
+        program = validate_test_command(self.test_command)[0]
+        installed = program not in PYTHON_COMMANDS and not _names_a_file(program)
+        return [*([program] if installed else []), *self.test_dependencies]
 
     def _project_requirements(self) -> list[str]:
         """What the environment installs from the project: dependencies, groups, extras."""
@@ -1087,10 +1086,6 @@ class RunPlan:
                     "them with =="
                 )
         return plan
-
-
-# Words allow-failure takes besides version requests.
-ALLOW_FAILURE_KEYWORDS = ("prerelease", "freethreaded")
 
 
 def validate_allow_failure(entry: str) -> str:
@@ -1259,8 +1254,7 @@ def _environment_command(
     for requirement in validate_test_dependencies(plan.test_dependencies):
         cmd.extend(["--with", requirement])
 
-    if plan.working_dir:
-        cmd.extend(["--directory", str(plan.working_dir)])
+    cmd.extend(["--directory", str(plan.working_dir)])
 
     return cmd, command_parts
 
@@ -1344,7 +1338,7 @@ def build_test_command(plan: RunPlan, version: str, *, offline: bool | None = No
 
     if plan.coverage:
         # Run tests through coverage
-        coverage_data_file = get_coverage_data_path(plan.working_dir or Path("."), version)
+        coverage_data_file = get_coverage_data_path(plan.working_dir, version)
         cmd.extend(["coverage", "run"])
         # The project's config plus `patch = ["subprocess"]`, written before
         # the run, so tests run in subprocesses -- pytest-xdist workers -- are
@@ -1352,7 +1346,7 @@ def build_test_command(plan: RunPlan, version: str, *, offline: bool | None = No
         # coverage_source, else the project's own choice, else the layout --
         # since only coverage's reader, run when the file is written, knows
         # whether the project's config chooses (coverage._measuring).
-        cmd.append(f"--rcfile={run_config_path(plan.working_dir or Path('.'))}")
+        cmd.append(f"--rcfile={run_config_path(plan.working_dir)}")
         # No --branch: whether branches are measured is the project's
         # [run] branch, which the rcfile carries, so the percentage is the
         # one its own `coverage run` reports.
@@ -1467,7 +1461,7 @@ def _pytest_options(working_dir: Path) -> list[str]:
 
 def _asks_for_pytest_cov(plan: RunPlan) -> bool:
     """Whether the suite's own pytest options, or the run's test arguments, turn pytest-cov on."""
-    words = [*_pytest_options(plan.working_dir or Path(".")), *plan.test_args]
+    words = [*_pytest_options(plan.working_dir), *plan.test_args]
     return any(_is_cov_option(word) for word in words)
 
 
@@ -1499,8 +1493,8 @@ def _coverage_target(command_parts: list[str]) -> list[str]:
     """Render a test command as the thing ``coverage run`` should execute.
 
     ``coverage run`` takes a script, or ``-m`` and a module — it is the
-    interpreter, so it cannot be handed one. The three shapes a test command
-    comes in each map to one of those:
+    interpreter, so it cannot be handed one. Each shape a test command comes
+    in maps to one of those:
 
     * ``python -m unittest discover`` -> ``-m unittest discover``. Passing
       this through unchanged would ask coverage to run a module named

@@ -6,6 +6,7 @@ This module handles:
 3. Computing the intersection to determine which versions to test
 """
 
+import dataclasses
 import http.client
 import json
 import os
@@ -176,15 +177,12 @@ def cache_config_context(config: CacheConfig) -> Generator[CacheConfig, None, No
         set_cache_config(old_config)
 
 
-# Retry configuration for API calls.
-#
+# How often to ask endoflife.date, and how long to pause between attempts.
 # This runs before any test starts, and a stale cache or the bundled list is a
 # perfectly good answer, so the budget is deliberately small: two attempts at
-# API_TIMEOUT with one short pause between them, roughly 10s at worst.
-MAX_RETRIES = 2
-INITIAL_BACKOFF = 0.5  # seconds
-MAX_BACKOFF = 2.0  # seconds
-BACKOFF_MULTIPLIER = 2.0
+# API_TIMEOUT, roughly 10s at worst.
+API_ATTEMPTS = 2
+RETRY_PAUSE = 0.5
 
 
 class VersionResolutionError(Exception):
@@ -510,31 +508,20 @@ def _fetch_from_api_once() -> list[SupportedVersion]:
 
 
 def _fetch_from_api() -> list[SupportedVersion]:
-    """Fetch currently supported Python versions with retry and exponential backoff.
-
-    Retries up to MAX_RETRIES times with exponential backoff between attempts.
+    """Fetch currently supported Python versions, trying :data:`API_ATTEMPTS` times.
 
     Returns:
         List of supported cycles, each flagged as stable or pre-release
 
     Raises:
-        FetchError: If all retry attempts fail
+        FetchError: If every attempt fails
     """
-    last_exception: Exception | None = None
-    backoff = INITIAL_BACKOFF
-
-    for attempt in range(MAX_RETRIES):
+    for _ in range(API_ATTEMPTS - 1):
         try:
             return _fetch_from_api_once()
-        except FetchError as e:
-            last_exception = e
-            if attempt < MAX_RETRIES - 1:
-                # Wait before retrying with exponential backoff
-                time.sleep(backoff)
-                backoff = min(backoff * BACKOFF_MULTIPLIER, MAX_BACKOFF)
-
-    # All retries exhausted, raise the last exception
-    raise last_exception  # type: ignore[misc]
+        except FetchError:
+            time.sleep(RETRY_PAUSE)
+    return _fetch_from_api_once()
 
 
 def versions_from_env() -> list[SupportedVersion] | None:
@@ -604,7 +591,6 @@ def get_supported_versions_with_source(
         )
         return VersionResolution(fallback, VersionSource.FALLBACK)
 
-    # Try cache first if enabled
     if use_cache:
         cached = _load_cache()
         if cached:
@@ -629,14 +615,13 @@ def get_supported_versions_with_source(
         _save_cache(versions)
         return VersionResolution(versions, VersionSource.API)
 
-    # If the API failed, try the cache even if it has expired
+    # The API failed: an expired cache beats a guess.
     if use_cache:
         cached = _load_cache(ignore_ttl=True)
         if cached:
             print_warning("No usable version data from endoflife.date, using cached version data")
             return VersionResolution(_cached_versions(cached), VersionSource.STALE_CACHE)
 
-    # Fall back to bundled versions
     print_warning(
         "No usable version data from endoflife.date, using bundled fallback versions; "
         f"the matrix is a guess ({', '.join(FALLBACK_VERSIONS)}), not this project's"
@@ -834,11 +819,9 @@ def compatibility_check(
     return admitted
 
 
-# The first cycle with a free-threaded build.
 # The setting that decides what an untested requires-python floor does, when
 # the project's own `untested-floor` does not.
 UNTESTED_FLOOR_ENV = "TESTUDOS_UNTESTED_FLOOR"
-UNTESTED_FLOOR_POLICIES = ("warn", "ignore", "error")
 
 
 def untested_admitted(specifier: SpecifierSet, supported: list[SupportedVersion]) -> list[str]:
@@ -883,6 +866,7 @@ def describe_cycles(cycles: list[str]) -> str:
     return f"{cycles[0]} to {cycles[-1]}" if len(cycles) > 3 else ", ".join(cycles)
 
 
+# The first cycle with a free-threaded build.
 FREETHREADED_SINCE = (3, 13)
 
 
@@ -895,17 +879,7 @@ def _with_freethreaded(cycles: list[str]) -> list[str]:
         if parsed.implementation == "cpython" and (parsed.major, parsed.minor) >= (
             FREETHREADED_SINCE
         ):
-            out.append(
-                str(
-                    PythonVersion(
-                        parsed.major,
-                        parsed.minor,
-                        parsed.pre_kind,
-                        parsed.pre_num,
-                        freethreaded=True,
-                    )
-                )
-            )
+            out.append(str(dataclasses.replace(parsed, freethreaded=True)))
     return list(dict.fromkeys(out))
 
 
@@ -932,6 +906,8 @@ def resolve_test_versions(
         include_prerelease: Whether to include Python cycles that have no
             stable release yet (still in alpha/beta/rc) when auto-detecting
             (default: False)
+        variants: Builds to add to each auto-detected cycle that has one
+            (``include-variants``): ``freethreaded`` adds ``3.13t`` beside 3.13
         offline: Whether to skip the endoflife.date API call and use cached/bundled
             versions only (default: False)
         supported: Pre-fetched supported versions to use instead of calling
@@ -953,7 +929,6 @@ def resolve_test_versions(
     Raises:
         VersionResolutionError: If version resolution fails or explicit versions are invalid
     """
-    # If explicit versions provided, validate and use those
     if explicit_versions:
         try:
             requests = {PythonVersion.request(v) for v in explicit_versions}
@@ -963,11 +938,9 @@ def resolve_test_versions(
         # since results are keyed by version.
         return sorted(requests, key=lambda v: (version_sort_key(v), v))
 
-    # Get supported versions, unless the caller already fetched them
     if supported is None:
         supported = get_supported_versions(offline=offline)
 
-    # Parse requires-python specifier
     specifier = parse_requires_python(pyproject_path)
     own = specifier
     if workspace_requires_python:

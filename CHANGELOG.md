@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `testudos coverage combine` and `coverage report` exit 3 when uv is
+  missing, as `run` does and docs/STABILITY.md promises; they exited 1, the
+  code for failing tests.
+- A coverage combine that fails says so once: its error was printed as
+  "Failed to combine coverage: Failed to combine coverage: ...".
+- Coverage reporting no longer crashes on a report, or a combine message,
+  that is not valid UTF-8; the bytes are replaced.
+- A version whose run raised in a parallel run is marked as an allowed
+  failure when `allow-failure` covers it, as every other failure is.
+- `testudos run --help` no longer shows `--jobs`, which 0.74.0 removed.
+
 ## [0.74.0] - 2026-11-15
 
 ### Breaking

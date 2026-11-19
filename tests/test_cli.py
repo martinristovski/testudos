@@ -1227,14 +1227,14 @@ class TestOfflineAndPrereleaseCanBeRefused:
     )
     def test_the_environment_variable_has_three_answers(self, monkeypatch, value, expected):
         """Unset means "said nothing", so the config still decides."""
-        from testudos.cli import _offline_from_env
+        from testudos.cli import _flag_from_env
 
         if value is None:
             monkeypatch.delenv("TESTUDOS_OFFLINE", raising=False)
         else:
             monkeypatch.setenv("TESTUDOS_OFFLINE", value)
 
-        assert _offline_from_env() is expected
+        assert _flag_from_env("TESTUDOS_OFFLINE") is expected
 
     def test_an_explicit_falsey_environment_value_refuses(self, tmp_path, monkeypatch):
         """`TESTUDOS_OFFLINE=0` is a refusal, like `--no-offline`."""

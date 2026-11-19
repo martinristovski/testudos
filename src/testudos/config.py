@@ -5,6 +5,7 @@ Configuration can be specified in [tool.testudos] section.
 """
 
 import copy
+import dataclasses
 import difflib
 import re
 import tomllib
@@ -22,123 +23,102 @@ class ConfigValidationError(ValueError):
     pass
 
 
-# Schema definition for [tool.testudos] section
-# Each key maps to (expected_type, is_required, description)
-CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], bool, str]] = {
-    "python-versions": ((list, type(None)), False, "list of version strings like ['3.11', '3.12']"),
+# The keys [tool.testudos] takes: each one's type (null where it may be
+# null), and what it is, for an error message about it.
+CONFIG_SCHEMA: dict[str, tuple[type | tuple[type, ...], str]] = {
+    "python-versions": ((list, type(None)), "list of version strings like ['3.11', '3.12']"),
     "allow-failure": (
         list,
-        False,
         "versions whose failure does not fail the run: versions, 'prerelease' or 'freethreaded'",
     ),
     "include-variants": (
         list,
-        False,
         "builds to add to each auto-detected cycle that has one: ['freethreaded']",
     ),
     "include-prerelease": (
         bool,
-        False,
         "whether to include pre-release Python versions (alpha/beta/rc) during auto-detection",
     ),
     "offline": (
         bool,
-        False,
         "whether to skip the endoflife.date API call and use cached/bundled versions only",
     ),
     "strict-versions": (
         bool,
-        False,
         "fail instead of testing the bundled fallback list when no version data is available",
     ),
-    "test-command": (str, False, "test command line (e.g., 'pytest' or 'python -m unittest')"),
-    "test-args": (list, False, "list of test arguments"),
+    "test-command": (str, "test command line (e.g., 'pytest' or 'python -m unittest')"),
+    "test-args": (list, "list of test arguments"),
     "test-dependencies": (
         list,
-        False,
         "extra packages to install in each isolated environment (e.g. pytest plugins)",
     ),
     "test-groups": (
         list,
-        False,
         "dependency groups ([dependency-groups]) to install in each isolated environment",
     ),
     "test-extras": (
         list,
-        False,
         "optional-dependency extras to install in each isolated environment",
     ),
-    "locked": (bool, False, "fail when uv.lock is out of date (uv run --locked)"),
-    "frozen": (bool, False, "use uv.lock as it is, without checking it (uv run --frozen)"),
+    "locked": (bool, "fail when uv.lock is out of date (uv run --locked)"),
+    "frozen": (bool, "use uv.lock as it is, without checking it (uv run --frozen)"),
     "resolution": (
         (str, type(None)),
-        False,
         "which dependency versions to test: locked (uv.lock), highest or lowest-direct",
     ),
     "editable": (
         bool,
-        False,
         "install the project editable (the default) rather than as a built wheel",
     ),
     "no-sources": (
         bool,
-        False,
         "ignore [tool.uv.sources] and resolve against published metadata (uv --no-sources)",
     ),
     "untested-floor": (
         (str, type(None)),
-        False,
         "what to do when requires-python admits versions too old to be tested: "
         "warn, ignore or error",
     ),
     "require-pinned": (
         bool,
-        False,
         "refuse to run when a test dependency is resolved outside the lockfile, unpinned",
     ),
     "setup": (
         bool,
-        False,
         "whether to install each version's interpreter and environment before its tests",
     ),
     "setup-timeout": (
         (int, float, type(None)),
-        False,
         "timeout in seconds for each version's setup (default 900)",
     ),
     "workspace": (
         dict,
-        False,
         "a table: 'members' and 'exclude' globs naming the workspace's packages",
     ),
     "changed-since": (
         dict,
-        False,
         "a table of --changed-since rules: 'ignore' and 'global', lists of path globs",
     ),
     "junit-xml": (
         (str, type(None)),
-        False,
         "directory for a JUnit XML report per Python version (relative to the package)",
     ),
-    "parallel": (bool, False, "whether to run tests in parallel"),
+    "parallel": (bool, "whether to run tests in parallel"),
     "max-concurrency": (
         (int, type(None)),
-        False,
         "ceiling on uv processes in flight at once across the whole run",
     ),
     # Coverage options
-    "coverage": (bool, False, "whether to collect coverage data"),
-    "coverage-report": (list, False, "list of report formats to generate (e.g., ['html', 'xml'])"),
+    "coverage": (bool, "whether to collect coverage data"),
+    "coverage-report": (list, "list of report formats to generate (e.g., ['html', 'xml'])"),
     "coverage-fail-under": (
         (int, float, type(None)),
-        False,
         "minimum coverage percentage required",
     ),
-    "coverage-source": (list, False, "list of source directories for coverage measurement"),
+    "coverage-source": (list, "list of source directories for coverage measurement"),
     "timeout": (
         (int, float, type(None)),
-        False,
         "timeout in seconds per Python version test run (0 disables it; default 1800)",
     ),
 }
@@ -149,6 +129,25 @@ RESOLUTIONS = ("locked", "highest", "lowest-direct")
 
 # What include-variants may name: builds auto-detection can add to a cycle.
 VARIANTS = ("freethreaded",)
+
+# Words allow-failure takes besides version requests.
+ALLOW_FAILURE_KEYWORDS = ("prerelease", "freethreaded")
+
+# What untested-floor (and TESTUDOS_UNTESTED_FLOOR) may say.
+UNTESTED_FLOOR_POLICIES = ("warn", "ignore", "error")
+
+# The keys whose value is a list of strings.
+_STRING_LISTS = frozenset(
+    {
+        "python-versions",
+        "test-args",
+        "test-dependencies",
+        "test-groups",
+        "test-extras",
+        "coverage-report",
+        "coverage-source",
+    }
+)
 
 # Known valid keys
 VALID_KEYS = set(CONFIG_SCHEMA.keys())
@@ -293,18 +292,14 @@ def validate_config(config: dict[str, Any]) -> None:
     if unknown:
         raise ConfigValidationError("; ".join(unknown))
 
-    # Validate known keys
-    for key, (expected_type, is_required, description) in CONFIG_SCHEMA.items():
+    for key, (expected_type, description) in CONFIG_SCHEMA.items():
         if key not in config:
-            if is_required:
-                raise ConfigValidationError(f"Missing required configuration: '{key}'")
             continue
-
         value = config[key]
+        expected_types = expected_type if isinstance(expected_type, tuple) else (expected_type,)
 
-        # Handle None values
         if value is None:
-            if isinstance(expected_type, tuple) and type(None) in expected_type:
+            if type(None) in expected_types:
                 continue
             raise ConfigValidationError(
                 f"Configuration '{key}' cannot be null. Expected {description}"
@@ -315,137 +310,86 @@ def validate_config(config: dict[str, Any]) -> None:
         # catch it either (True < 1 is False): `timeout = true` would be a
         # one-second timeout that fails a real suite for reasons that look
         # nothing like a config typo.
-        expected_types = expected_type if isinstance(expected_type, tuple) else (expected_type,)
-        if isinstance(value, bool) and bool not in expected_types:
+        got = type(value).__name__
+        if (isinstance(value, bool) and bool not in expected_types) or not _has_type(
+            value, expected_type
+        ):
             raise ConfigValidationError(
                 f"Configuration '{key}' has wrong type: expected "
-                f"{_type_names(expected_type)}, got bool. Expected {description}"
+                f"{_type_names(expected_type)}, got {got}. Expected {description}"
             )
 
-        # Type check
-        if not _has_type(value, expected_type):
+        if key in _STRING_LISTS and not all(isinstance(v, str) for v in value):
             raise ConfigValidationError(
-                f"Configuration '{key}' has wrong type: expected "
-                f"{_type_names(expected_type)}, got {type(value).__name__}. "
-                f"Expected {description}"
+                f"Configuration '{key}' must be a list of strings, got {value}"
             )
 
-        # Additional validation for specific fields
-        if key == "python-versions" and value is not None:
-            if not all(isinstance(v, str) for v in value):
-                raise ConfigValidationError(
-                    f"Configuration 'python-versions' must be a list of strings, got {value}"
-                )
-            # Validate version format
+        if key == "python-versions":
             for v in value:
                 if not _is_valid_version_string(v):
                     raise ConfigValidationError(
                         f"Invalid Python version in 'python-versions': '{v}'. "
                         f"Expected format like '3.11' or '3.12'"
                     )
-
-        if key == "test-args" and value is not None:
-            if not all(isinstance(v, str) for v in value):
-                raise ConfigValidationError(
-                    f"Configuration 'test-args' must be a list of strings, got {value}"
-                )
-
-        if key == "test-dependencies" and value is not None:
-            if not all(isinstance(v, str) for v in value):
-                raise ConfigValidationError(
-                    f"Configuration 'test-dependencies' must be a list of strings, got {value}"
-                )
-
-        if key in ("test-groups", "test-extras") and value is not None:
-            if not all(isinstance(v, str) for v in value):
-                raise ConfigValidationError(
-                    f"Configuration '{key}' must be a list of strings, got {value}"
-                )
+        elif key in ("test-groups", "test-extras"):
             for name in value:
                 if not is_valid_dependency_name(name):
                     raise ConfigValidationError(
                         f"Invalid name in '{key}': '{name}'. Expected a group or extra "
                         "name like 'test'"
                     )
-
-        if key == "max-concurrency" and value is not None:
-            if value < 1:
-                raise ConfigValidationError(
-                    f"Configuration 'max-concurrency' must be at least 1, got {value}"
-                )
-
-        if key == "coverage-report" and value is not None:
-            if not all(isinstance(v, str) for v in value):
-                raise ConfigValidationError(
-                    f"Configuration 'coverage-report' must be a list of strings, got {value}"
-                )
+        elif key == "max-concurrency" and value < 1:
+            raise ConfigValidationError(
+                f"Configuration 'max-concurrency' must be at least 1, got {value}"
+            )
+        elif key == "coverage-report":
             for fmt in value:
                 if fmt not in COVERAGE_REPORT_FORMATS:
                     raise ConfigValidationError(
                         f"Invalid coverage report format: '{fmt}'. "
                         f"Valid formats are: {', '.join(sorted(COVERAGE_REPORT_FORMATS))}"
                     )
-
-        if key == "coverage-fail-under" and value is not None:
-            if value < 0 or value > 100:
-                raise ConfigValidationError(
-                    f"Configuration 'coverage-fail-under' must be between 0 and 100, got {value}"
-                )
-
-        if key == "coverage-source" and value is not None:
-            if not all(isinstance(v, str) for v in value):
-                raise ConfigValidationError(
-                    f"Configuration 'coverage-source' must be a list of strings, got {value}"
-                )
-
-        if key == "timeout" and value is not None:
-            if value < 0:
-                raise ConfigValidationError(
-                    f"Configuration 'timeout' must be a positive number, or 0 to disable "
-                    f"it, got {value}"
-                )
-
-        if key == "setup-timeout" and value is not None:
-            if value <= 0:
-                raise ConfigValidationError(
-                    f"Configuration 'setup-timeout' must be a positive number, got {value}"
-                )
-
-        if key == "resolution" and value is not None:
-            if value not in RESOLUTIONS:
-                raise ConfigValidationError(
-                    f"Invalid resolution: '{value}'. Valid values are: {', '.join(RESOLUTIONS)}"
-                )
-
-        if key == "untested-floor" and value is not None:
-            if value not in ("warn", "ignore", "error"):
-                raise ConfigValidationError(
-                    f"Invalid untested-floor: '{value}'. Valid values are: warn, ignore, error"
-                )
-
-        if key == "changed-since":
+        elif key == "coverage-fail-under" and not 0 <= value <= 100:
+            raise ConfigValidationError(
+                f"Configuration 'coverage-fail-under' must be between 0 and 100, got {value}"
+            )
+        elif key == "timeout" and value < 0:
+            raise ConfigValidationError(
+                f"Configuration 'timeout' must be a positive number, or 0 to disable "
+                f"it, got {value}"
+            )
+        elif key == "setup-timeout" and value <= 0:
+            raise ConfigValidationError(
+                f"Configuration 'setup-timeout' must be a positive number, got {value}"
+            )
+        elif key == "resolution" and value not in RESOLUTIONS:
+            raise ConfigValidationError(
+                f"Invalid resolution: '{value}'. Valid values are: {', '.join(RESOLUTIONS)}"
+            )
+        elif key == "untested-floor" and value not in UNTESTED_FLOOR_POLICIES:
+            raise ConfigValidationError(
+                f"Invalid untested-floor: '{value}'. Valid values are: "
+                f"{', '.join(UNTESTED_FLOOR_POLICIES)}"
+            )
+        elif key == "changed-since":
             change_rules(value)
-
-        if key == "workspace":
+        elif key == "workspace":
             workspace_table(value)
-
-        if key == "allow-failure" and not all(
-            isinstance(v, str)
-            and (v in ("prerelease", "freethreaded") or _is_valid_version_string(v))
+        elif key == "allow-failure" and not all(
+            isinstance(v, str) and (v in ALLOW_FAILURE_KEYWORDS or _is_valid_version_string(v))
             for v in value
         ):
             raise ConfigValidationError(
                 "Configuration 'allow-failure' must list versions, 'prerelease' or "
                 f"'freethreaded', got {value!r}"
             )
-
-        if key == "include-variants":
-            unknown = [v for v in value if v not in VARIANTS]
-            if unknown or not all(isinstance(v, str) for v in value):
-                raise ConfigValidationError(
-                    f"Configuration 'include-variants' must list variants from "
-                    f"{', '.join(VARIANTS)}, got {value!r}"
-                )
+        elif key == "include-variants" and not all(
+            isinstance(v, str) and v in VARIANTS for v in value
+        ):
+            raise ConfigValidationError(
+                f"Configuration 'include-variants' must list variants from "
+                f"{', '.join(VARIANTS)}, got {value!r}"
+            )
 
     if config.get("locked") and config.get("frozen"):
         raise ConfigValidationError(
@@ -632,35 +576,12 @@ def _is_valid_version_string(version: str) -> bool:
 
 @dataclass
 class TestudosConfig:
-    """Configuration for testudos test execution.
+    """A package's ``[tool.testudos]``, with the workspace root's beneath it.
 
-    This configuration can be specified in pyproject.toml under [tool.testudos]:
-
-    [tool.testudos]
-    python-versions = ["3.11", "3.12", "3.13"]  # Optional: override auto-detection
-    include-prerelease = false                   # Include alpha/beta/rc versions (default: false)
-    offline = false                               # Skip API call, use cached/bundled versions only
-    strict-versions = false                      # Fail rather than test the bundled fallback list
-    test-command = "pytest"                      # Test command line (default: pytest)
-    test-args = ["-v", "--tb=short"]            # Additional arguments for test command
-    test-dependencies = ["pytest-asyncio"]      # Extra packages for the isolated environments
-    test-groups = ["test"]                       # [dependency-groups] to install (uv --group)
-    test-extras = ["test"]                       # Extras to install (uv --extra)
-    locked = false                               # Fail if uv.lock is stale (uv --locked)
-    frozen = false                               # Use uv.lock unchecked (uv --frozen)
-    require-pinned = false                       # Refuse unpinned --with requirements
-    untested-floor = "warn"                      # requires-python admitting EOL versions
-    resolution = "locked"                        # or highest / lowest-direct, outside uv.lock
-    no-sources = false                           # ignore [tool.uv.sources] (uv --no-sources)
-    editable = true                              # false: test the built wheel (uv --no-editable)
-    parallel = false                             # Run tests in parallel (default: false)
-    max-concurrency = 8                          # Ceiling on uv processes at once (default: CPUs)
-    timeout = 300                                # Timeout per version in seconds (default: 1800;
-                                                 # 0 disables it)
-    coverage = false                             # Enable coverage collection (default: false)
-    coverage-report = ["term"]                   # Report formats to generate
-    coverage-fail-under = 0                      # Minimum coverage percentage (0 = disabled)
-    coverage-source = ["src"]                     # Source directories for coverage measurement
+    One field per key (``CONFIG_SCHEMA``), in snake_case; the README's
+    Configuration section documents each. The tables that describe a
+    workspace (``workspace``, ``changed-since``) are read where they apply,
+    not kept here.
 
     Where packages come from, how new they may be and which interpreters
     satisfy ``--python`` are uv's own settings (``[tool.uv]``, ``uv.toml``,
@@ -762,37 +683,12 @@ class TestudosConfig:
         # same file, and the config's lists are its own to change.
         tool_config = copy.deepcopy(tool_config)
 
-        # Convert kebab-case keys to snake_case for Python
+        # Each key is the field of the same name in snake_case; the tables that
+        # describe a workspace have none, and anything unset keeps its default.
+        fields = {f.name for f in dataclasses.fields(cls)} - {"inherited_from", "inherited_keys"}
+        settings = {key.replace("-", "_"): value for key, value in tool_config.items()}
         return cls(
-            python_versions=tool_config.get("python-versions"),
-            include_prerelease=tool_config.get("include-prerelease", False),
-            include_variants=tool_config.get("include-variants", []),
-            allow_failure=tool_config.get("allow-failure", []),
-            offline=tool_config.get("offline", False),
-            strict_versions=tool_config.get("strict-versions", False),
-            test_command=tool_config.get("test-command", "pytest"),
-            test_args=tool_config.get("test-args", []),
-            test_dependencies=tool_config.get("test-dependencies", []),
-            test_groups=tool_config.get("test-groups", []),
-            test_extras=tool_config.get("test-extras", []),
-            locked=tool_config.get("locked", False),
-            frozen=tool_config.get("frozen", False),
-            require_pinned=tool_config.get("require-pinned", False),
-            untested_floor=tool_config.get("untested-floor"),
-            resolution=tool_config.get("resolution"),
-            no_sources=tool_config.get("no-sources", False),
-            editable=tool_config.get("editable", True),
-            setup=tool_config.get("setup", True),
-            setup_timeout=tool_config.get("setup-timeout"),
-            junit_xml=tool_config.get("junit-xml"),
-            parallel=tool_config.get("parallel", False),
-            max_concurrency=tool_config.get("max-concurrency"),
-            timeout=tool_config.get("timeout"),
-            # Coverage options
-            coverage=tool_config.get("coverage", False),
-            coverage_report=tool_config.get("coverage-report", ["term"]),
-            coverage_fail_under=tool_config.get("coverage-fail-under"),
-            coverage_source=tool_config.get("coverage-source", []),
+            **{name: value for name, value in settings.items() if name in fields},
             inherited_from=inherited_from,
             inherited_keys=inherited_keys,
         )

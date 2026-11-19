@@ -152,9 +152,8 @@ class CoverageResult:
         summary: Coverage summary data (if available)
         report_paths: Paths to generated reports (format -> path)
         terminal_report: What ``term``/``term-missing`` printed. Those formats
-            write to stdout rather than to a file, so they have no
-            ``report_paths`` entry; captured and dropped, they made both
-            formats no-ops.
+            write to stdout rather than to a file, so this is the report
+            itself, and they have no ``report_paths`` entry.
         error: Error message (if operation failed)
         data_file: Path to the coverage data file
     """
@@ -844,8 +843,8 @@ async def write_run_config_async(
     """Write the project's coverage config, plus subprocess measurement.
 
     ``coverage run`` measures its own process only, so a suite whose tests run
-    in workers -- pytest-xdist above all -- recorded almost nothing.
-    coverage's ``patch = ["subprocess"]`` fixes that, but only as a
+    in workers -- pytest-xdist above all -- would record almost nothing.
+    coverage's ``patch = ["subprocess"]`` measures them, but only as a
     config-file setting, and ``--rcfile`` replaces the project's config. The
     project's config is read with coverage's own reader, by
     ``testudos/_rcfile.py`` run under the run's coverage, and written back
@@ -923,6 +922,12 @@ async def _run_coverage(
         await _kill_tree(proc)
         raise
     return (proc.returncode if proc.returncode is not None else -1), stdout, stderr
+
+
+def _text(output: bytes) -> str:
+    """What a coverage command printed, as text: a file name or source line in
+    it need not be UTF-8, and a report is not worth a crash over one byte."""
+    return output.decode(errors="replace")
 
 
 def _timed_out(what: str) -> str:
@@ -1027,7 +1032,6 @@ async def run_coverage_combine(
             error="No coverage data files to combine",
         )
 
-    # Filter to only existing files
     existing_files = [f for f in data_files if f.exists()]
     if not existing_files:
         return CoverageResult(
@@ -1058,7 +1062,7 @@ async def run_coverage_combine(
         # Both streams: combine reports a skipped input on stdout and warns
         # about it on stderr, and a failure with `disable_warnings` set has
         # nothing on stderr at all.
-        output = "\n".join(part for part in (stdout.decode(), stderr.decode()) if part)
+        output = "\n".join(part for part in (_text(stdout), _text(stderr)) if part)
 
         if returncode != 0:
             reported = output.strip() or "Unknown error"
@@ -1153,7 +1157,6 @@ async def generate_coverage_report(
         else await _get_coverage_summary(working_dir, data_file, command)
     )
 
-    # Check fail-under threshold
     if fail_under is not None:
         if summary is None:
             return CoverageResult(
@@ -1247,7 +1250,7 @@ async def _generate_single_report(
         returncode, stdout, stderr = await _run_coverage(cmd, working_dir)
 
         if returncode != 0:
-            error_msg = stderr.decode() if stderr else stdout.decode()
+            error_msg = _text(stderr or stdout)
             return CoverageResult(
                 success=False,
                 error=f"Failed to generate {fmt} report: {error_msg}",
@@ -1258,7 +1261,7 @@ async def _generate_single_report(
         return CoverageResult(
             success=True,
             report_paths=report_paths,
-            terminal_report=stdout.decode() if fmt in ("term", "term-missing") else None,
+            terminal_report=_text(stdout) if fmt in ("term", "term-missing") else None,
         )
 
     except TimeoutError:
@@ -1297,7 +1300,7 @@ async def _get_coverage_summary(
         )
         if returncode != 0:
             return None
-        return _summary_from_json(stdout.decode())
+        return _summary_from_json(_text(stdout))
 
     except (FileNotFoundError, TimeoutError):
         return None
@@ -1378,10 +1381,7 @@ def clear_coverage_data(
         # Fragments too: under the project's own parallel mode the run writes
         # suffixed files and never the base name, so deleting only the base
         # would leave the previous run's numbers behind.
-        for path in [
-            get_coverage_data_path(working_dir, version),
-            *coverage_data_files(working_dir, version),
-        ]:
+        for path in coverage_data_files(working_dir, version):
             path.unlink(missing_ok=True)
     get_combined_coverage_path(working_dir).unlink(missing_ok=True)
 

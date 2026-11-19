@@ -17,9 +17,14 @@ from testudos.workspace import (
     WorkspaceConfig,
     WorkspaceResult,
     change_impact,
-    changed_packages,
     glob_regex,
 )
+
+
+def changed_packages(paths: list[Path], ref: str) -> tuple[list[Path], list[Path]]:
+    """The packages a change since ``ref`` affects, and the rest, without the reasons."""
+    impact = change_impact(paths, ref)
+    return impact.affected, impact.not_affected
 
 
 class TestPackageSpec:

@@ -11,7 +11,7 @@ import asyncio
 import os
 from pathlib import Path
 
-from testudos.config import TestudosConfig
+from testudos.config import UNTESTED_FLOOR_POLICIES, TestudosConfig
 from testudos.executor import (
     StatusCallback,
     TestResult,
@@ -29,7 +29,6 @@ from testudos.plan import (
 from testudos.versions import (
     PYTHON_VERSIONS_ENV,
     UNTESTED_FLOOR_ENV,
-    UNTESTED_FLOOR_POLICIES,
     SupportedVersion,
     VersionDataUnavailableError,
     VersionResolution,
