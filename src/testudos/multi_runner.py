@@ -220,8 +220,10 @@ class MultiPackageRunner:
         # `offline = true`.
         #
         # Only for runners that auto-detect. One whose versions were named
-        # never reads the list, so fetching it would only warn about a
-        # matrix nothing uses.
+        # needs the list only to classify pre-releases for `allow-failure`,
+        # and fetches it itself if it plans with that
+        # (TestRunner._prerelease_cycles); fetched here, it would warn about
+        # a matrix nothing may use.
         resolutions: dict[bool, VersionResolution] = {}
         for ctx in self._contexts.values():
             if ctx.runner is None or not ctx.runner.auto_detects_versions:
@@ -275,9 +277,10 @@ class MultiPackageRunner:
 
         The lists fetched for the whole workspace, then any a package fetched
         for itself -- a runner with named versions classifying pre-releases
-        does, as it plans. Empty when every list was a good answer, and
-        before ``initialize()``.
+        does, as it plans, so ask again after planning. Empty when every list
+        was a good answer.
         """
+        self._ensure_initialized()
         own = [
             ctx.runner.version_warning
             for ctx in self._contexts.values()

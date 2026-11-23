@@ -25,6 +25,7 @@ from testudos.cli_common import (
     expect_json,
     fail,
     report_crash,
+    say_version_warnings,
     warn_about_untested_floor,
     write_json_or_exit,
 )
@@ -883,6 +884,10 @@ def _emit_matrix(
             offline=offline,
             strict_versions=strict_versions,
         )
+        # A matrix from the bundled guess is the one thing a CI job must hear
+        # about, and this is the job that plans the others.
+        said: set[str] = set()
+        say_version_warnings(multi_runner.version_warnings, said)
         for pkg in workspace.packages:
             error = multi_runner.get_package_error(pkg.display_name)
             runner = multi_runner.get_package_runner(pkg.display_name)
@@ -898,6 +903,8 @@ def _emit_matrix(
             try:
                 allowed = runner.plan(options).allow_failure
             except CommandValidationError as e:
+                # Planning named versions fetches a list before it validates.
+                say_version_warnings(multi_runner.version_warnings, said)
                 fail(f"{pkg.display_name}: {e}", json_mode=True, cause=e, code=EXIT_USAGE)
             planned.append(
                 (
@@ -907,6 +914,7 @@ def _emit_matrix(
                     allowed,
                 )
             )
+        say_version_warnings(multi_runner.version_warnings, said)
 
     jobs = sum(len(versions) for _, _, versions, _ in planned)
     if granularity == "package-version" and jobs > GITHUB_MATRIX_LIMIT:
@@ -1039,8 +1047,7 @@ def versions(
         resolution = get_supported_versions_with_source(offline=requested_offline)
     except Exception as e:
         fail(f"Fetching supported versions: {e}", json_mode=json_mode, code=exit_code_for(e))
-    if resolution.warning is not None:
-        print_warning(resolution.warning)
+    say_version_warnings([resolution.warning])
 
     runner.use_supported_versions(resolution.versions, resolution.source)
 

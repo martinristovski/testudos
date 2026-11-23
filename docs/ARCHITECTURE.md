@@ -251,8 +251,10 @@ supports have moved. The script behind it resolves the list
 through testudos itself and refuses to write one that did not come from the
 API; its assumptions about the files it edits are tested on every CI run,
 since the job itself runs once a year. Each fallback warns: resolution returns
-the warning (`VersionResolution.warning`) and the CLI prints it on **stderr**,
-once per run, with `print_warning` -- not through `warnings.warn`, which a
+the warning (`VersionResolution.warning`) and every command that resolves
+versions -- `run`, `run --matrix`, `versions` -- prints it on **stderr**, once,
+with `cli_common.say_version_warnings()`, before anything can stop the
+command -- not through `warnings.warn`, which a
 `PYTHONWARNINGS=ignore` in the environment switches off and which would
 otherwise be the whole safety story for a network failure. The step that
 answered is also recorded (`VersionSource`: `api`, `cache`, `stale-cache`,
