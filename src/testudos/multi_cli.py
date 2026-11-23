@@ -441,7 +441,7 @@ def _plan_run(request: WorkspaceRequest) -> _Run:
         try:
             plan = runner.plan(options)
         except CommandValidationError as e:
-            # Planning fetches its own list before it validates, below.
+            # Planning asks for the list before it validates, below.
             say_version_warnings(multi_runner.version_warnings, said)
             _stop(request, str(e), code=EXIT_USAGE)
         single_run = (only, runner, plan)
@@ -449,7 +449,7 @@ def _plan_run(request: WorkspaceRequest) -> _Run:
 
     # Built once: the workspace dry run renders these same plans.
     workspace_plans = None if single_run is not None else _package_plans(multi_runner, options)
-    # A package with named versions fetches a list of its own as it plans,
+    # A package with named versions asks for the list as it plans,
     # to tell which of them are pre-releases.
     say_version_warnings(multi_runner.version_warnings, said)
 

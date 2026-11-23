@@ -33,13 +33,34 @@ from testudos.versions import (
     VersionDataUnavailableError,
     VersionResolution,
     VersionResolutionError,
+    VersionResolutions,
     VersionSource,
     describe_cycles,
-    get_supported_versions_with_source,
     parse_requires_python,
     resolve_test_versions,
     untested_admitted,
 )
+
+
+def _classifying_warning(resolution: VersionResolution, offline: bool) -> str | None:
+    """What a degraded list means when it only classifies named versions.
+
+    The matrix is the user's own, so the fallback's "the matrix is a guess"
+    would misdescribe it. What suffers is ``allow-failure = ["prerelease"]``:
+    the bundled list marks no cycle a pre-release. A stale cache's warning
+    says only where the list came from, which is as true here.
+    """
+    if resolution.source is not VersionSource.FALLBACK:
+        return resolution.warning
+    cause = (
+        "Offline mode: no cached version data"
+        if offline
+        else "No usable version data from endoflife.date or the cache"
+    )
+    return (
+        f"{cause}, so no named version counts as a pre-release: "
+        'allow-failure "prerelease" lets none of them fail'
+    )
 
 
 class TestRunner:
@@ -70,6 +91,7 @@ class TestRunner:
         package_name: str | None = None,
         *,
         uv_workspaces: UvWorkspaces | None = None,
+        resolutions: VersionResolutions | None = None,
     ) -> None:
         """Initialize the test runner.
 
@@ -99,6 +121,9 @@ class TestRunner:
                 workspace, which qualifies its JUnit suites (``RunPlan.package``)
             uv_workspaces: The uv workspaces this runner's plans share with
                 other packages' (``RunPlan.from_options``)
+            resolutions: Where this runner asks for the supported-version
+                list it was not handed, shared with the other packages of a
+                workspace so the list is fetched once for all of them
         """
         self.project_path = project_path
         self.pyproject_path = project_path / "pyproject.toml"
@@ -110,6 +135,7 @@ class TestRunner:
         self._strict_versions = strict_versions
         self.package_name = package_name
         self._uv_workspaces = uv_workspaces
+        self._resolutions = resolutions or VersionResolutions()
 
         # Load configuration if not provided
         if config is None:
@@ -121,8 +147,6 @@ class TestRunner:
         self._untested: list[str] = []
         self._workspace_excluded: list[str] = []
         self._workspace_requires_python: str | None = None
-        # The supported list, fetched only to classify named versions.
-        self._named_supported: list[SupportedVersion] | None = None
         self._version_warning: str | None = None
 
     @property
@@ -187,9 +211,10 @@ class TestRunner:
         """Whether the versions come from the supported-version list.
 
         False when they were named -- passed in, or pinned with
-        ``python-versions`` -- in which case the list is never read. A
-        workspace asks this to decide which packages need the list fetched,
-        and ``version_source`` to decide whether there is a source to report.
+        ``python-versions`` -- in which case the list is read only to tell
+        which of them are pre-releases, for ``allow-failure``. A workspace
+        asks this to decide which packages to hand the list to, and
+        ``version_source`` to decide whether there is a source to report.
         """
         return self._named_versions is None
 
@@ -208,12 +233,14 @@ class TestRunner:
 
     @property
     def version_warning(self) -> str | None:
-        """What to tell the user about a supported-version list this runner fetched.
+        """What to tell the user about a supported-version list this runner asked for.
 
         The bundled list, or a stale cache after the API failed
-        (:attr:`VersionResolution.warning`). Only a list it fetched itself:
-        one handed to it (:meth:`use_supported_versions`) is the caller's to
-        report. None when there is nothing to say.
+        (:attr:`VersionResolution.warning`), said for what the list was used
+        for: the matrix, or with named versions which of them are
+        pre-releases. Only a list it asked for: one handed to it
+        (:meth:`use_supported_versions`) is the caller's to report. None when
+        there is nothing to say.
         """
         return self._version_warning
 
@@ -229,9 +256,7 @@ class TestRunner:
                 # Fetched here rather than inside resolve_test_versions() so
                 # that the step of the fallback chain that answered is known
                 # to the run, and can reach the --format json payload.
-                resolution: VersionResolution = get_supported_versions_with_source(
-                    offline=self.offline
-                )
+                resolution: VersionResolution = self._resolutions.get(self.offline)
                 self._supported_versions = resolution.versions
                 self._version_source = resolution.source
                 self._version_warning = resolution.warning
@@ -366,15 +391,12 @@ class TestRunner:
         supported = self._supported_versions
         wanted = [*self._config.allow_failure, *(options.allow_failure or [])]
         if supported is None and "prerelease" in wanted:
-            if self._named_supported is None:
-                try:
-                    resolution = get_supported_versions_with_source(offline=self.offline)
-                except VersionResolutionError:
-                    self._named_supported = []
-                else:
-                    self._named_supported = resolution.versions
-                    self._version_warning = resolution.warning
-            supported = self._named_supported
+            try:
+                resolution = self._resolutions.get(self.offline)
+            except VersionResolutionError:
+                return frozenset()
+            supported = resolution.versions
+            self._version_warning = _classifying_warning(resolution, self.offline)
         return frozenset(v.cycle for v in supported or [] if v.prerelease)
 
     def run(

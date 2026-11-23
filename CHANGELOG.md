@@ -22,6 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `testudos.changes` (#437).
 
 ### Fixed
+- In a workspace whose packages name their versions and allow pre-releases
+  to fail, the supported-version list is fetched once for the run rather
+  than once per such package, each of which paid the full retry budget in
+  turn when endoflife.date was unreachable. When the list falls back to the
+  bundled one, those packages are told what that costs them -- no named
+  version counts as a pre-release, so `allow-failure = ["prerelease"]` lets
+  none of them fail -- rather than that their matrix is a guess (#451).
 - `testudos coverage combine` and `coverage report` exit 3 when uv is
   missing, as `run` does and docs/STABILITY.md promises; they exited 1, the
   code for failing tests.

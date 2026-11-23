@@ -1549,7 +1549,7 @@ class TestPinnedWorkspaceDoesNotResolveTheMatrix:
     """
 
     def test_no_lookup_happens(self, packages):
-        with patch("testudos.multi_runner.get_supported_versions_with_source") as fetch:
+        with patch("testudos.versions.get_supported_versions_with_source") as fetch:
             multi_runner = MultiPackageRunner(WorkspaceConfig.from_paths(packages))
             multi_runner.get_all_versions()
 
