@@ -817,6 +817,9 @@ class TestUvFailingIsAFailure:
 
         assert summary is not None
         assert summary.percent_covered == 42.5
+        # Written beside the reports, which needs no system temp directory,
+        # and gone once read.
+        assert list((tmp_path / ".testudos" / "coverage").iterdir()) == []
 
 
 class TestCoverageSummary:
@@ -1465,9 +1468,21 @@ class TestHostCoverageCommandsAreBounded:
 
     @staticmethod
     def _tree(tmp_path):
-        """A command whose child outlives it unless its group is signalled."""
+        """A command whose child outlives it unless its group is signalled.
+
+        Python rather than sh: a non-interactive shell starts a background
+        child with SIGINT ignored, so a cancellation's SIGINT would never
+        reach it and only the SIGKILL fallback would. The arguments combine
+        appends land in sys.argv, unread.
+        """
         pid_file = tmp_path / "grandchild.pid"
-        return ["sh", "-c", f"sleep 30 & echo $! > {pid_file}; wait"], pid_file
+        script = (
+            "import pathlib, subprocess; "
+            "child = subprocess.Popen(['sleep', '30']); "
+            f"pathlib.Path({str(pid_file)!r}).write_text(str(child.pid)); "
+            "child.wait()"
+        )
+        return [sys.executable, "-c", script], pid_file
 
     @staticmethod
     def _dead(pid_file) -> bool:
@@ -1498,26 +1513,40 @@ class TestHostCoverageCommandsAreBounded:
         monkeypatch.setattr(coverage, "COVERAGE_COMMAND_TIMEOUT", 0.5)
         argv, pid_file = self._tree(tmp_path)
         start = time.monotonic()
-        # sh runs the script and ignores combine's arguments, which follow it.
-        result = await coverage.run_coverage_combine(
-            tmp_path, [self._data(tmp_path)], command=[*argv, "sh"]
-        )
+        result = await coverage.run_coverage_combine(tmp_path, [self._data(tmp_path)], command=argv)
 
         assert result.error == "coverage combine timed out after 0.5s and was stopped"
         assert time.monotonic() - start < 5
         assert self._dead(pid_file)
 
     async def test_a_cancellation_stops_the_tree(self, tmp_path):
+        """Within the grace period: the SIGINT stops it, not the SIGKILL after."""
+        import time
+
         from testudos import coverage
+        from testudos.tools import TERMINATE_GRACE_PERIOD
 
         argv, pid_file = self._tree(tmp_path)
-        combine = coverage.run_coverage_combine(
-            tmp_path, [self._data(tmp_path)], command=[*argv, "sh"]
-        )
+        combine = coverage.run_coverage_combine(tmp_path, [self._data(tmp_path)], command=argv)
+        start = time.monotonic()
         with pytest.raises(TimeoutError):
             await asyncio.wait_for(combine, timeout=0.5)
 
+        assert time.monotonic() - start < TERMINATE_GRACE_PERIOD
         assert self._dead(pid_file)
+
+    async def test_a_timeout_says_what_uv_last_printed(self, tmp_path, monkeypatch):
+        from testudos import coverage
+
+        stuck = _Outcome(-1, None, "Retrying index.example (attempt 3)\n", 600.0, timed_out=True)
+        monkeypatch.setattr(coverage, "_run_process_async", AsyncMock(return_value=stuck))
+
+        result = await coverage.run_coverage_combine(tmp_path, [self._data(tmp_path)])
+
+        assert result.error == (
+            "coverage combine timed out after 600s and was stopped: "
+            "Retrying index.example (attempt 3)"
+        )
 
     @pytest.mark.parametrize(
         ("outcome", "error"),

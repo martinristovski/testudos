@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from itertools import takewhile
 from pathlib import Path
 
-from testudos.process import _Outcome, _run_process_async, missing_directory_message
+from testudos.process import _Outcome, _run_process_async
 from testudos.python_version import InvalidPythonVersionError, PythonVersion, version_sort_key
 from testudos.tools import tool_available
 
@@ -152,7 +152,10 @@ class CoverageResult:
         report_paths: Paths to generated reports (format -> path)
         terminal_report: What ``term``/``term-missing`` printed. Those formats
             write to stdout rather than to a file, so this is the report
-            itself, and they have no ``report_paths`` entry.
+            itself, and they have no ``report_paths`` entry. Capped as a
+            suite's output is: past 1 MiB the middle rows give way to a
+            marker saying how much was left out, and the header and the
+            total stay
         error: Error message (if operation failed)
         data_file: Path to the coverage data file
     """
@@ -838,6 +841,7 @@ async def write_run_config_async(
     *,
     installed: bool = False,
     timeout: float = RCFILE_TIMEOUT,
+    deadline: float | None = None,
 ) -> Path:
     """Write the project's coverage config, plus subprocess measurement.
 
@@ -864,6 +868,8 @@ async def write_run_config_async(
         installed: The run tests the installed package (``--no-editable``)
         timeout: How long reading the config may take: the first run
             downloads coverage. A run's deadline caps it
+        deadline: The run's deadline (``time.monotonic()``), which bounds
+            stopping the script too
 
     Returns:
         The file written
@@ -871,16 +877,18 @@ async def write_run_config_async(
     body: str | None = None
     reason: list[str] = []
     try:
-        outcome = await _run_process_async(_rcfile_argv(working_dir), working_dir, timeout)
+        outcome = await _run_process_async(
+            _rcfile_argv(working_dir), working_dir, timeout, deadline=deadline
+        )
     except OSError as e:
-        # A pipe that failed to read. The script has been stopped.
+        # What else the OS refused: a program it would not execute or a
+        # directory it would not enter, where nothing started, or a pipe that
+        # failed to read, where the script has been stopped.
         reason = [str(e)]
     else:
-        unstarted = _unstarted(outcome)
-        if outcome.timed_out:
-            reason = [f"timed out after {timeout:g}s"]
-        elif unstarted is not None:
-            reason = [unstarted]
+        failed = _no_answer(outcome, "Reading the project's coverage configuration", timeout)
+        if failed is not None:
+            reason = [failed]
         elif outcome.returncode == 0:
             body = outcome.stdout
         else:
@@ -901,17 +909,18 @@ async def write_run_config_async(
 COVERAGE_COMMAND_TIMEOUT = 600.0
 
 
-def _unstarted(outcome: _Outcome) -> str | None:
-    """Why a coverage command never started -- no uv, no directory to run in -- if it did not."""
-    if outcome.missing:
-        return COVERAGE_MISSING_MESSAGE
-    if outcome.no_directory is not None:
-        return missing_directory_message(outcome.no_directory)
-    return None
+def _no_answer(outcome: _Outcome, what: str, timeout: float) -> str | None:
+    """Why a coverage command gave no answer -- it never started, or ran out of time -- if so.
 
-
-def _timed_out(what: str) -> str:
-    return f"{what} timed out after {COVERAGE_COMMAND_TIMEOUT:g}s and was stopped"
+    A timeout carries the last line the command wrote to stderr: usually uv,
+    saying what it was waiting for.
+    """
+    unstarted = outcome.unstarted(COVERAGE_MISSING_MESSAGE)
+    if unstarted is not None or not outcome.timed_out:
+        return unstarted
+    stopped = f"{what} timed out after {timeout:g}s and was stopped"
+    said = (outcome.stderr or "").strip().splitlines()[-1:]
+    return f"{stopped}: {said[0]}" if said else stopped
 
 
 def get_combined_coverage_path(working_dir: Path) -> Path:
@@ -1027,11 +1036,9 @@ async def run_coverage_combine(
         working_dir,
         COVERAGE_COMMAND_TIMEOUT,
     )
-    if outcome.timed_out:
-        return CoverageResult(success=False, error=_timed_out("coverage combine"))
-    unstarted = _unstarted(outcome)
-    if unstarted is not None:
-        return CoverageResult(success=False, error=unstarted)
+    failed = _no_answer(outcome, "coverage combine", COVERAGE_COMMAND_TIMEOUT)
+    if failed is not None:
+        return CoverageResult(success=False, error=failed)
 
     # Both streams: combine reports a skipped input on stdout and warns about
     # it on stderr, and a failure with `disable_warnings` set has nothing on
@@ -1213,11 +1220,9 @@ async def _generate_single_report(
     cmd.extend([f"--data-file={data_file}", NO_FAIL_UNDER])
 
     outcome = await _run_process_async(cmd, working_dir, COVERAGE_COMMAND_TIMEOUT)
-    if outcome.timed_out:
-        return CoverageResult(success=False, error=_timed_out(f"The {fmt} report"))
-    unstarted = _unstarted(outcome)
-    if unstarted is not None:
-        return CoverageResult(success=False, error=unstarted)
+    failed = _no_answer(outcome, f"The {fmt} report", COVERAGE_COMMAND_TIMEOUT)
+    if failed is not None:
+        return CoverageResult(success=False, error=failed)
 
     if outcome.returncode != 0:
         error_msg = outcome.stderr or outcome.stdout or ""
@@ -1243,7 +1248,9 @@ async def _get_coverage_summary(
 
     The JSON report is written to a file and read back, not printed: it
     carries every file's lines, so a large project's runs past what a
-    command's captured output keeps, and a cut payload does not parse.
+    command's captured output keeps, and a cut payload does not parse. The
+    file goes in the coverage directory, beside the reports, and is gone
+    once it is read.
 
     Args:
         working_dir: Project working directory
@@ -1253,7 +1260,9 @@ async def _get_coverage_summary(
     Returns:
         CoverageSummary or None if failed
     """
-    with tempfile.TemporaryDirectory(prefix="testudos-coverage-") as scratch:
+    with tempfile.TemporaryDirectory(
+        prefix="summary-", dir=ensure_coverage_dir(working_dir)
+    ) as scratch:
         report = Path(scratch) / "coverage.json"
         outcome = await _run_process_async(
             [*command, "json", f"--data-file={data_file}", "-o", str(report), NO_FAIL_UNDER],

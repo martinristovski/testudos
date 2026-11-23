@@ -1,6 +1,8 @@
 """Running one subprocess to completion, or until its timeout.
 
-Every setup and test run goes through here. The process leads its own group
+Every command testudos starts that runs project code goes through here: a
+version's setup and tests, and coverage's commands on the host -- reading the
+project's config, combine, each report. The process leads its own group
 and is signalled as a group, because ``uv run`` forks the interpreter that
 runs the suite; what it prints is kept, in bounded buffers that survive the
 cancellation a timeout performs, or goes straight to the terminal.
@@ -93,7 +95,7 @@ async def _terminate_process_group_async(
 
 @dataclass
 class _Outcome:
-    """How one subprocess -- a setup or a test run -- ended."""
+    """How one subprocess -- a setup, a test run, a coverage command -- ended."""
 
     returncode: int
     stdout: str | None
@@ -108,6 +110,14 @@ class _Outcome:
     # Processes the run started were still running after uv exited, and were
     # stopped.
     stray: bool = False
+
+    def unstarted(self, missing: str) -> str | None:
+        """Why nothing started, if it did not: ``missing`` when the program was not found."""
+        if self.missing:
+            return missing
+        if self.no_directory is not None:
+            return missing_directory_message(self.no_directory)
+        return None
 
 
 def missing_directory_message(directory: Path) -> str:
@@ -364,8 +374,9 @@ async def _run_process_async(
 ) -> _Outcome:
     """Run one command to completion, or until its timeout.
 
-    The setup and the test run of a version both go through here, so they
-    stop the same way: as a process group, with whatever was printed kept.
+    A version's setup and test run, and coverage's host commands, all go
+    through here, so they stop the same way: as a process group, with
+    whatever was printed kept.
     ``capture`` off sends the output to the terminal instead -- one version
     at a time, streamed as it runs -- and the result carries none.
     ``deadline`` (``time.monotonic()``) bounds stopping what the run left
