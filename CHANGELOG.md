@@ -11,9 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--deadline` and `TESTUDOS_DEADLINE` refuse a number with no unit after
   `h` or `m`, exit 4: `1h30` meant one hour and 30 *seconds*, failing a run
   29.5 minutes before the hour and a half it reads as. Write `1h30m`. A
-  number on its own (`90`) is still seconds (#435).
+  number on its own (`90`) is still seconds, and only ASCII digits count
+  (#435). The error says which number needs a unit.
 
 ### Fixed
+- A bad `TESTUDOS_DEADLINE` is reported as that variable, not as
+  `--deadline`, which the user never passed; and a deadline too long to
+  count is a usage error (exit 4) rather than a crash (#450).
 - `testudos coverage combine` and `coverage report` exit 3 when uv is
   missing, as `run` does and docs/STABILITY.md promises; they exited 1, the
   code for failing tests.

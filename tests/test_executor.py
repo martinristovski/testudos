@@ -2970,9 +2970,24 @@ class TestDeadlines:
 
         assert parse_duration(text) == seconds
 
-    @pytest.mark.parametrize("text", ["1h30", "5m30", "1h5m30"])
-    def test_a_number_after_a_unit_needs_its_own(self, text):
-        """`1h30` reads as an hour and a half, and used to mean 1h 30s."""
+    @pytest.mark.parametrize(("text", "tail"), [("1h30", "30"), ("5m30", "30"), ("1h5m7", "7")])
+    def test_a_number_after_a_unit_needs_its_own(self, text, tail):
+        """`1h30` reads as an hour and a half or as 1h 30s, so it is refused, and says why."""
+        from testudos.plan import parse_duration
+
+        with pytest.raises(ValueError, match=f"{tail} needs a unit"):
+            parse_duration(text)
+
+    @pytest.mark.parametrize("text", ["9" * 400, "9" * 400 + "h", "9" * 5000])
+    def test_one_too_long_to_count_is_refused(self, text):
+        from testudos.plan import parse_duration
+
+        with pytest.raises(ValueError, match="too long to be a deadline"):
+            parse_duration(text)
+
+    @pytest.mark.parametrize("text", ["\u0669\u0660", "\uff11\uff12m"])
+    def test_only_ascii_digits_count(self, text):
+        """Arabic-Indic and full-width digits match `\\d`, and int() reads them."""
         from testudos.plan import parse_duration
 
         with pytest.raises(ValueError, match="not a duration like"):

@@ -163,14 +163,22 @@ def _test_args(given: list[str] | None) -> list[str] | None:
         fail(f"TESTUDOS_TEST_ARGS could not be split: {e}", code=EXIT_USAGE)
 
 
-def _deadline_seconds(value: str | None, *, json_mode: bool, output: Path | None) -> float | None:
-    """--deadline as seconds, or a usage error."""
+def _given_as(ctx: typer.Context, param: str, option: str, variable: str) -> str:
+    """How the user gave ``param``: its variable when the value came from there."""
+    source = ctx.get_parameter_source(param)
+    return variable if source is not None and source.name == "ENVIRONMENT" else option
+
+
+def _deadline_seconds(
+    value: str | None, *, given_as: str, json_mode: bool, output: Path | None
+) -> float | None:
+    """--deadline as seconds, or a usage error naming where it came from."""
     if value is None or not value.strip():
         return None
     try:
         return parse_duration(value)
     except ValueError as e:
-        fail(f"Invalid --deadline: {e}", json_mode=json_mode, output=output, code=EXIT_USAGE)
+        fail(f"Invalid {given_as}: {e}", json_mode=json_mode, output=output, code=EXIT_USAGE)
 
 
 def _passthrough(argv: list[str]) -> list[str]:
@@ -269,6 +277,7 @@ def _select_packages(
 @app.command()
 @_interruptible
 def run(
+    ctx: typer.Context,
     path: Annotated[
         Path | None,
         typer.Argument(
@@ -738,7 +747,12 @@ def run(
         test_dependencies=test_dependency,
         test_args=_test_args(test_arg),
         allow_failure=allow_failure,
-        deadline=_deadline_seconds(deadline, json_mode=json_mode, output=output),
+        deadline=_deadline_seconds(
+            deadline,
+            given_as=_given_as(ctx, "deadline", "--deadline", "TESTUDOS_DEADLINE"),
+            json_mode=json_mode,
+            output=output,
+        ),
         groups=group,
         extras=extra,
         locked=locked,

@@ -1526,24 +1526,38 @@ def _coverage_target(command_parts: list[str]) -> list[str]:
 # A number alone is seconds; beside a unit, every number has its own. `1h30`
 # is refused rather than read: an hour and a half is what it looks like, and
 # guessing seconds would fail a run 29.5 minutes early.
-_DURATION = re.compile(r"^(?:(?P<bare>\d+)|(?:(?P<h>\d+)h)?(?:(?P<m>\d+)m)?(?:(?P<s>\d+)s)?)$")
+_DURATION = re.compile(
+    r"(?P<bare>[0-9]+)|(?:(?P<h>[0-9]+)h)?(?:(?P<m>[0-9]+)m)?(?:(?P<s>[0-9]+)s)?"
+)
+# A unit, then a number without one: `1h30`, `5m30`.
+_UNITLESS_TAIL = re.compile(r"(?:[0-9]+[hms])+(?P<tail>[0-9]+)")
 
 
 def parse_duration(text: str) -> float:
     """``90``, ``90s``, ``50m``, ``1h30m`` -> seconds.
 
+    ASCII digits only, and a number after a unit takes its own: ``1h30``
+    could be read as either an hour and a half or 1h 30s, so it is refused.
+
     Raises:
-        ValueError: If it is not a duration, or is zero
+        ValueError: If it is not a duration, is zero, or is too long to count
     """
-    match = _DURATION.match(text.strip())
-    if not text.strip() or match is None:
+    stripped = text.strip()
+    match = _DURATION.fullmatch(stripped) if stripped else None
+    if match is None:
+        tail = _UNITLESS_TAIL.fullmatch(stripped)
+        if tail is not None:
+            raise ValueError(f"'{text}': {tail['tail']} needs a unit (h, m or s), as in 1h30m")
         raise ValueError(f"'{text}' is not a duration like 90, 90s, 50m or 1h30m")
-    seconds = (
-        int(match["bare"] or 0)
-        + int(match["h"] or 0) * 3600
-        + int(match["m"] or 0) * 60
-        + int(match["s"] or 0)
-    )
+    try:
+        seconds = float(
+            int(match["bare"] or match["s"] or 0)
+            + int(match["h"] or 0) * 3600
+            + int(match["m"] or 0) * 60
+        )
+    except (ValueError, OverflowError):
+        # More digits than int() reads, or more seconds than a float holds.
+        raise ValueError(f"'{text}' is too long to be a deadline") from None
     if seconds <= 0:
         raise ValueError(f"A deadline must be longer than zero, got '{text}'")
-    return float(seconds)
+    return seconds
