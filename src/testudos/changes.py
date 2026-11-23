@@ -156,6 +156,18 @@ def _setuptools_dynamic(deps: _Dependencies, package: Path, dynamic: Mapping[str
     return all(_read_requirements_file(deps, package / name, set()) for name in files)
 
 
+def _add_local_paths(deps: _Dependencies, package: Path, spec: object) -> None:
+    """The local ``path`` of a dependency's source, or of each source in a list.
+
+    uv and Poetry both take a list of sources for one dependency, each with
+    a marker, as well as a single table.
+    """
+    for entry in spec if isinstance(spec, list) else [spec]:
+        local = toml_table(entry).get("path")
+        if isinstance(local, str):
+            deps.paths.add((package / local).resolve())
+
+
 def _poetry_dependencies(deps: _Dependencies, package: Path, poetry: Mapping[str, object]) -> bool:
     """Poetry's dependency tables; False if it has none."""
     tables = [poetry.get("dependencies"), poetry.get("dev-dependencies")]
@@ -171,10 +183,7 @@ def _poetry_dependencies(deps: _Dependencies, package: Path, poetry: Mapping[str
             if name.lower() == "python":
                 continue
             deps.names.add(canonicalize_name(name))
-            for entry in spec if isinstance(spec, list) else [spec]:
-                local = toml_table(entry).get("path")
-                if isinstance(local, str):
-                    deps.paths.add((package / local).resolve())
+            _add_local_paths(deps, package, spec)
     return found
 
 
@@ -200,9 +209,7 @@ def _dependencies(package: Path, pyproject: Mapping[str, object]) -> _Dependenci
         _add_requirement(deps, requirement, package)
     for name, source in toml_table(tool, "uv", "sources").items():
         deps.names.add(canonicalize_name(name))
-        local = toml_table(source).get("path")
-        if isinstance(local, str):
-            deps.paths.add((package / local).resolve())
+        _add_local_paths(deps, package, source)
 
     # testudos' own: a local path in test-dependencies is installed into the
     # package's environments like any other dependency. The package's key
@@ -219,8 +226,8 @@ def _dependencies(package: Path, pyproject: Mapping[str, object]) -> _Dependenci
     poetry = toml_table(tool, "poetry")
     has_poetry = _poetry_dependencies(deps, package, poetry)
 
-    dynamic = project.get("dynamic")
-    if isinstance(dynamic, list) and {"dependencies", "optional-dependencies"} & set(dynamic):
+    dynamic = set(toml_strings(project.get("dynamic")))
+    if {"dependencies", "optional-dependencies"} & dynamic:
         setuptools = toml_table(tool, "setuptools", "dynamic")
         if not has_poetry and not _setuptools_dynamic(deps, package, setuptools):
             return None
