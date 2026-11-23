@@ -143,7 +143,7 @@ def _read_requirements_file(deps: _Dependencies, path: Path, seen: set[Path]) ->
     return True
 
 
-def _setuptools_dynamic(deps: _Dependencies, package: Path, dynamic: dict[str, object]) -> bool:
+def _setuptools_dynamic(deps: _Dependencies, package: Path, dynamic: Mapping[str, object]) -> bool:
     """Requirement files ``[tool.setuptools.dynamic]`` names; False if any is unreadable."""
     tables = [toml_table(dynamic, "dependencies")]
     tables += [toml_table(t) for t in toml_table(dynamic, "optional-dependencies").values()]
@@ -156,7 +156,7 @@ def _setuptools_dynamic(deps: _Dependencies, package: Path, dynamic: dict[str, o
     return all(_read_requirements_file(deps, package / name, set()) for name in files)
 
 
-def _poetry_dependencies(deps: _Dependencies, package: Path, poetry: dict[str, object]) -> bool:
+def _poetry_dependencies(deps: _Dependencies, package: Path, poetry: Mapping[str, object]) -> bool:
     """Poetry's dependency tables; False if it has none."""
     tables = [poetry.get("dependencies"), poetry.get("dev-dependencies")]
     tables += [

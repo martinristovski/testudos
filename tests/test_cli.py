@@ -3258,10 +3258,13 @@ class TestUvVersionAndUnpinnedRequirements:
         assert result.exit_code == 0
         assert "Could not tell" in strip_ansi(result.stderr)
 
-    def test_a_dry_run_does_not_ask_uv(self, temp_project, mock_runner):
-        with patch("testudos.cli.uv_version_problem") as asked:
-            self._run(temp_project, mock_runner, "--dry-run")
-        asked.assert_not_called()
+    def test_a_dry_run_does_not_need_uv(self, temp_project):
+        """It shows the commands; whether uv will take them is the real run's question."""
+        with patch("testudos.tools.uv_version_output", return_value=None):
+            result = runner.invoke(app, ["run", str(temp_project), "-p", "3.11", "--dry-run"])
+
+        assert result.exit_code == 0, result.output
+        assert "uv run" in strip_ansi(result.stdout)
 
     def test_a_real_run_names_unpinned_requirements(self, temp_project, mock_runner):
         mock_runner.config = TestudosConfig(test_dependencies=["pytest-mock"])

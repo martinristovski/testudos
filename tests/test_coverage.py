@@ -34,7 +34,6 @@ from testudos.coverage import (
     run_coverage_combine,
 )
 from testudos.coverage_cli import Output, handle_coverage_reporting_async
-from testudos.executor import check_uv_available
 from testudos.process import _Outcome
 
 
@@ -166,9 +165,6 @@ class TestRunCoverageCombine:
 
     async def test_per_version_files_survive_and_combine_repeats(self, tmp_path):
         """Combining twice works, and leaves the per-version data in place."""
-        if not check_uv_available():
-            pytest.skip("uv is not installed")
-
         module = tmp_path / "measured.py"
         module.write_text("a = 1\nb = 2\nc = 3\n")
 

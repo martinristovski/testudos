@@ -88,16 +88,16 @@ ignore = []
 test-extras = ["dev"]
 # The same lockfile CI syncs from, enforced in every isolated environment too.
 locked = true
-# How the suite runs everywhere: here, `just test` and CI's suite step pass
-# the same flags, and this is where they are explained.
+# The suite's xdist flags, which dogfood passes to each version's pytest.
+# `just test` and CI's suite step pass the same ones, and point here for why.
 #
 # Part of the suite waits on real clocks -- the timeout and process-tree
 # tests -- so it takes more workers than there are cores: the extra workers
-# overlap that waiting rather than compete for CPU. Those tests sit together
-# in a few files, and xdist's default distribution hands a worker a run of
-# consecutive tests, so worksteal is what spreads them across the workers.
-# Eight rather than more because of coverage: pytest-cov writes a data file
-# per worker and combines them at the end.
+# overlap that waiting rather than compete for CPU. A number, since testudos
+# sizes `-n auto` to each version's share of the CPUs. Those tests sit
+# together in a few files, and xdist's default distribution hands a worker a
+# run of consecutive tests, so worksteal is what spreads them across the
+# workers.
 test-args = ["-n", "8", "--dist", "worksteal"]
 
 [tool.pytest.ini_options]

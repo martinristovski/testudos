@@ -136,26 +136,26 @@ class TestHeadline:
     @pytest.mark.parametrize(
         ("fields", "expected"),
         [
-            ({"success": True}, Headline("passed")),
-            ({}, Headline("failed")),
-            ({"allowed_failure": True}, Headline("failed", None, True)),
-            ({"timed_out": True}, Headline("failed", "timed out")),
-            ({"deadline_reached": True}, Headline("failed", "stopped at the deadline")),
-            ({"setup_failed": True}, Headline("setup failed")),
+            ({"success": True}, Headline(Ending.PASSED)),
+            ({}, Headline(Ending.FAILED)),
+            ({"allowed_failure": True}, Headline(Ending.FAILED, None, True)),
+            ({"timed_out": True}, Headline(Ending.FAILED, "timed out")),
+            ({"deadline_reached": True}, Headline(Ending.FAILED, "stopped at the deadline")),
+            ({"setup_failed": True}, Headline(Ending.SETUP_FAILED)),
             (
                 {"setup_failed": True, "timed_out": True},
-                Headline("setup failed", "timed out"),
+                Headline(Ending.SETUP_FAILED, "timed out"),
             ),
             (
                 {"setup_failed": True, "uv_outdated": True, "allowed_failure": True},
-                Headline("setup failed", "uv too old for this Python", True),
+                Headline(Ending.SETUP_FAILED, "uv too old for this Python", True),
             ),
             (
                 {"skipped": True, "deadline_reached": True},
-                Headline("not started", "deadline passed"),
+                Headline(Ending.NOT_STARTED, "deadline passed"),
             ),
-            ({"skipped": True}, Headline("skipped", "fail-fast")),
-            ({"skipped": True, "interrupted": True}, Headline("interrupted")),
+            ({"skipped": True}, Headline(Ending.SKIPPED, "fail-fast")),
+            ({"skipped": True, "interrupted": True}, Headline(Ending.INTERRUPTED)),
         ],
     )
     def test_each_kind_of_result(self, fields, expected):
@@ -177,39 +177,26 @@ class TestHeadline:
         assert Headline(Ending.NOT_STARTED, allowed=True).verdict == "not started, allowed"
 
     def test_the_verdict_names_an_allowed_failure(self):
-        assert Headline("setup failed", allowed=True).verdict == "setup failed, allowed"
-        assert Headline("failed").verdict == "failed"
+        assert Headline(Ending.SETUP_FAILED, allowed=True).verdict == "setup failed, allowed"
+        assert Headline(Ending.FAILED).verdict == "failed"
 
     def test_the_details_are_one_aside(self):
-        headline = Headline("failed", "timed out")
+        headline = Headline(Ending.FAILED, "timed out")
 
         assert headline.details("30.0s") == " (timed out, 30.0s)"
         assert headline.details(None) == " (timed out)"
-        assert Headline("failed").details() == ""
+        assert Headline(Ending.FAILED).details() == ""
 
 
 class TestCheckUvAvailable:
-    """Tests for check_uv_available."""
-
-    @staticmethod
-    def _finished(returncode):
-        proc = MagicMock(returncode=returncode)
-        proc.communicate.return_value = (b"", b"")
-        return proc
+    """The pre-flight check's answer: `uv --version`, asked once per process."""
 
     def test_uv_available(self):
-        """Test when uv is available."""
-        with patch("testudos.tools.subprocess.Popen", return_value=self._finished(0)):
+        with patch("testudos.executor.tools.uv_version_output", return_value="uv 0.13.0\n"):
             assert check_uv_available() is True
 
     def test_uv_not_available(self):
-        """Test when uv is not available."""
-        with patch("testudos.tools.subprocess.Popen", side_effect=FileNotFoundError):
-            assert check_uv_available() is False
-
-    def test_uv_returns_error(self):
-        """Test when uv returns non-zero exit code."""
-        with patch("testudos.tools.subprocess.Popen", return_value=self._finished(1)):
+        with patch("testudos.executor.tools.uv_version_output", return_value=None):
             assert check_uv_available() is False
 
 
@@ -2105,6 +2092,13 @@ class TestUvVersion:
         with patch("testudos.executor.tools.uv_version_output", return_value="uv 0.4.0"):
             message, _ = uv_version_problem() or ("", False)
         assert "0.4.0" in message and "0.13.0" in message and "uv self update" in message
+
+    def test_a_missing_uv_is_said_in_the_callers_terms(self):
+        from testudos.executor import UV_MISSING_MESSAGE, uv_version_problem
+
+        with patch("testudos.executor.tools.uv_version_output", return_value=None):
+            assert uv_version_problem() == (UV_MISSING_MESSAGE, True)
+            assert uv_version_problem(missing="no coverage") == ("no coverage", True)
 
     def test_ci_runs_the_smoke_project_at_the_floor(self):
         """Every other workflow runs the newest uv; this leg is all that tests the floor."""
