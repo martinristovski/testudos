@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from conftest import report_coverage_of
 from testudos.coverage import (
     COVERAGE_DIR,
     NO_FAIL_UNDER,
+    CoverageCommand,
     CoverageResult,
     CoverageSummary,
     _get_coverage_summary,
@@ -864,7 +866,8 @@ class TestUvFailingIsAFailure:
 
         monkeypatch.setattr(coverage, "_run_process_async", writes)
 
-        assert await _get_coverage_summary(tmp_path, tmp_path / ".coverage", ["coverage"]) is None
+        command = CoverageCommand(["coverage"])
+        assert await _get_coverage_summary(tmp_path, tmp_path / ".coverage", command) is None
 
     async def test_a_summary_larger_than_the_capture_limit_is_read(self, tmp_path):
         """The payload carries every file's lines: a big project's runs past the
@@ -879,7 +882,7 @@ class TestUvFailingIsAFailure:
         )
 
         summary = await _get_coverage_summary(
-            tmp_path, tmp_path / ".coverage", [sys.executable, "-c", writer]
+            tmp_path, tmp_path / ".coverage", CoverageCommand([sys.executable, "-c", writer])
         )
 
         assert summary is not None
@@ -1580,7 +1583,9 @@ class TestHostCoverageCommandsAreBounded:
         monkeypatch.setattr(coverage, "COVERAGE_COMMAND_TIMEOUT", 0.5)
         argv, pid_file = self._tree(tmp_path)
         start = time.monotonic()
-        result = await coverage.run_coverage_combine(tmp_path, [self._data(tmp_path)], command=argv)
+        result = await coverage.run_coverage_combine(
+            tmp_path, [self._data(tmp_path)], command=CoverageCommand(argv)
+        )
 
         assert result.error == "coverage combine timed out after 0.5s and was stopped"
         assert time.monotonic() - start < 5
@@ -1594,13 +1599,35 @@ class TestHostCoverageCommandsAreBounded:
         from testudos.tools import TERMINATE_GRACE_PERIOD
 
         argv, pid_file = self._tree(tmp_path)
-        combine = coverage.run_coverage_combine(tmp_path, [self._data(tmp_path)], command=argv)
+        combine = coverage.run_coverage_combine(
+            tmp_path, [self._data(tmp_path)], command=CoverageCommand(argv)
+        )
         start = time.monotonic()
         with pytest.raises(TimeoutError):
             await asyncio.wait_for(combine, timeout=0.5)
 
         assert time.monotonic() - start < TERMINATE_GRACE_PERIOD
         assert self._dead(pid_file)
+
+    async def test_every_command_runs_in_the_environment_it_is_given(self, tmp_path):
+        """Combine, each report and the summary: the plugins run in each (#446)."""
+        from testudos import coverage
+
+        seen = tmp_path / "seen"
+        script = (
+            "import os, pathlib; "
+            f"p = pathlib.Path({str(seen)!r}); "
+            "p.write_text(p.read_text() + os.environ.get('UV_INDEX_X_PASSWORD', '-') "
+            "if p.exists() else os.environ.get('UV_INDEX_X_PASSWORD', '-'))"
+        )
+        command = CoverageCommand([sys.executable, "-c", script], env={"PATH": os.environ["PATH"]})
+        data = self._data(tmp_path)
+
+        with patch.dict(os.environ, {"UV_INDEX_X_PASSWORD": "s"}):
+            await coverage.run_coverage_combine(tmp_path, [data], command=command)
+            await coverage.generate_coverage_report(tmp_path, data, ["xml"], command=command)
+
+        assert seen.read_text() == "---"  # combine, the xml report, the summary
 
     async def test_a_timeout_says_what_uv_last_printed(self, tmp_path, monkeypatch):
         from testudos import coverage

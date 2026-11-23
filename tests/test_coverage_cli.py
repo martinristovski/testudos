@@ -26,6 +26,7 @@ from testudos.cli_common import EXIT_ERROR
 from testudos.config import TestudosConfig
 from testudos.coverage import (
     COVERAGE_DIR,
+    CoverageCommand,
     CoverageResult,
     CoverageSummary,
     coverage_version,
@@ -901,10 +902,11 @@ class TestAProjectsCoveragePlugins:
         command = coverage_cli._plugin_command(tmp_path, plan, ["3.12", "3.13"])
 
         assert command is not None
-        assert command[:4] == ["uv", "run", "--isolated", "--offline"]
-        assert "--python=3.13" in command and command[-1] == "coverage"
-        assert command[command.index("--group") + 1] == "cov"
-        assert f"coverage=={coverage_version()}" in command
+        argv = command.argv
+        assert argv[:4] == ["uv", "run", "--isolated", "--offline"]
+        assert "--python=3.13" in argv and argv[-1] == "coverage"
+        assert argv[argv.index("--group") + 1] == "cov"
+        assert f"coverage=={coverage_version()}" in argv
 
     def test_a_subcommand_builds_the_environment_from_the_projects_configuration(self, tmp_path):
         self._project(
@@ -916,8 +918,9 @@ class TestAProjectsCoveragePlugins:
         command = coverage_cli._plugin_command(tmp_path, None, ["3.12"])
 
         assert command is not None
-        assert "--offline" not in command and "--python=3.12" in command
-        assert command[command.index("covdefaults") - 1] == "--with"
+        argv = command.argv
+        assert "--offline" not in argv and "--python=3.12" in argv
+        assert argv[argv.index("covdefaults") - 1] == "--with"
 
     def test_a_version_that_ran_online_is_reported_online(self, tmp_path):
         """uv's cache could not build its environment for the tests, so it cannot here (#406)."""
@@ -929,13 +932,15 @@ class TestAProjectsCoveragePlugins:
         online = coverage_cli._plugin_command(tmp_path, plan, ["3.12", "3.13"], {"3.13"})
         other = coverage_cli._plugin_command(tmp_path, plan, ["3.12", "3.13"], {"3.12"})
 
-        assert online is not None and "--offline" not in online
-        assert other is not None and "--offline" in other
+        assert online is not None and "--offline" not in online.argv
+        assert other is not None and "--offline" in other.argv
 
     def test_a_failed_subcommand_says_where_its_environment_comes_from(self, tmp_path, capsys):
         self._project(tmp_path, "[run]\nplugins = covdefaults\n")
 
-        coverage_cli._explain_plugin_environment(tmp_path, ["uv", "run", "coverage"])
+        coverage_cli._explain_plugin_environment(
+            tmp_path, CoverageCommand(["uv", "run", "coverage"])
+        )
         coverage_cli._explain_plugin_environment(tmp_path, None)
 
         err = strip_ansi(capsys.readouterr().err).replace("\n", " ")
@@ -945,6 +950,24 @@ class TestAProjectsCoveragePlugins:
         self._project(tmp_path, "[run]\nplugins = covdefaults\n")
 
         assert coverage_cli._plugin_command(tmp_path, None, []) is None
+
+    def test_offline_the_plugins_get_none_of_uvs_credentials(self, tmp_path, monkeypatch):
+        """They are project code, as the suite is, and the suite gets none (#446)."""
+        self._project(tmp_path, "[run]\nplugins = covdefaults\n")
+        monkeypatch.setenv("UV_INDEX_PRIVATE_PASSWORD", "hunter2")
+        monkeypatch.setenv("UV_INDEX_URL", "https://me:token@index.example/simple")
+        plan = RunPlan.from_options(
+            ["3.12", "3.13"], tmp_path, TestudosConfig(), RunOptions(coverage=True, setup=True)
+        )
+
+        offline = coverage_cli._plugin_command(tmp_path, plan, ["3.13"])
+        online = coverage_cli._plugin_command(tmp_path, plan, ["3.13"], {"3.13"})
+
+        assert offline is not None and offline.env is not None
+        assert "UV_INDEX_PRIVATE_PASSWORD" not in offline.env
+        assert offline.env["UV_INDEX_URL"] == "https://index.example/simple"
+        # Online, uv may need them to build the environment, as the test phase does.
+        assert online is not None and online.env is None
 
 
 class TestPytestCovsOwnThreshold:

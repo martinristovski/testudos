@@ -24,6 +24,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from itertools import takewhile
 from pathlib import Path
+from typing import NamedTuple
 
 from testudos.process import _Outcome, _run_process_async
 from testudos.python_version import InvalidPythonVersionError, PythonVersion, version_sort_key
@@ -403,6 +404,18 @@ def _host_uv_run(python: str | None) -> list[str]:
         *(["--python", interpreter] if interpreter else []),
         *coverage_requirement(),
     ]
+
+
+class CoverageCommand(NamedTuple):
+    """The coverage to run, and the environment to run it in.
+
+    ``env`` None is testudos' own. One run in a version's environment
+    (``plan.host_coverage_command()``) can carry another: it imports the
+    project's coverage plugins, which are project code.
+    """
+
+    argv: list[str]
+    env: dict[str, str] | None = None
 
 
 def coverage_command(python: str | None = None) -> list[str]:
@@ -975,7 +988,7 @@ async def run_coverage_combine(
     target: Path | None = None,
     keep: bool = True,
     rcfile: Path | None = None,
-    command: list[str] | None = None,
+    command: CoverageCommand | None = None,
 ) -> CoverageResult:
     """Combine multiple coverage data files into one.
 
@@ -1025,11 +1038,12 @@ async def run_coverage_combine(
     if combined_path.exists() and not folding:
         combined_path.unlink()
 
+    command = command or CoverageCommand(coverage_command())
     failed: str | None = "coverage combine was stopped"
     try:
         outcome = await _run_process_async(
             [
-                *(command or coverage_command()),
+                *command.argv,
                 "combine",
                 *(["--keep"] if keep else []),
                 *([f"--rcfile={rcfile}"] if rcfile is not None else []),
@@ -1038,6 +1052,7 @@ async def run_coverage_combine(
             ],
             working_dir,
             COVERAGE_COMMAND_TIMEOUT,
+            env=command.env,
         )
         failed = _combine_failure(outcome)
     finally:
@@ -1080,7 +1095,7 @@ async def generate_coverage_report(
     fail_under: float | None = None,
     *,
     python: str | None = None,
-    command: list[str] | None = None,
+    command: CoverageCommand | None = None,
 ) -> CoverageResult:
     """Generate coverage reports in specified formats.
 
@@ -1107,7 +1122,7 @@ async def generate_coverage_report(
             error=f"Coverage data file not found: {data_file}",
         )
 
-    command = command or coverage_command(python)
+    command = command or CoverageCommand(coverage_command(python))
     report_paths: dict[str, Path] = {}
 
     terminal_reports: list[str] = []
@@ -1168,7 +1183,7 @@ async def _generate_single_report(
     working_dir: Path,
     data_file: Path,
     fmt: str,
-    command: list[str],
+    command: CoverageCommand,
 ) -> CoverageResult:
     """Generate a single coverage report.
 
@@ -1188,7 +1203,7 @@ async def _generate_single_report(
     coverage_dir = ensure_coverage_dir(working_dir)
     report_paths: dict[str, Path] = {}
 
-    cmd = list(command)
+    cmd = list(command.argv)
 
     if fmt in ("term", "term-missing"):
         cmd.append("report")
@@ -1222,7 +1237,7 @@ async def _generate_single_report(
 
     cmd.extend([f"--data-file={data_file}", NO_FAIL_UNDER])
 
-    outcome = await _run_process_async(cmd, working_dir, COVERAGE_COMMAND_TIMEOUT)
+    outcome = await _run_process_async(cmd, working_dir, COVERAGE_COMMAND_TIMEOUT, env=command.env)
     failed = _no_answer(outcome, f"The {fmt} report", COVERAGE_COMMAND_TIMEOUT)
     if failed is not None:
         return CoverageResult(success=False, error=failed)
@@ -1245,7 +1260,7 @@ async def _generate_single_report(
 
 
 async def _get_coverage_summary(
-    working_dir: Path, data_file: Path, command: list[str]
+    working_dir: Path, data_file: Path, command: CoverageCommand
 ) -> CoverageSummary | None:
     """Get coverage summary from a data file.
 
@@ -1268,9 +1283,10 @@ async def _get_coverage_summary(
     ) as scratch:
         report = Path(scratch) / "coverage.json"
         outcome = await _run_process_async(
-            [*command, "json", f"--data-file={data_file}", "-o", str(report), NO_FAIL_UNDER],
+            [*command.argv, "json", f"--data-file={data_file}", "-o", str(report), NO_FAIL_UNDER],
             working_dir,
             COVERAGE_COMMAND_TIMEOUT,
+            env=command.env,
         )
         # Not started, timed out or failed: -1 or coverage's own exit code.
         if outcome.returncode != 0:
