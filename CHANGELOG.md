@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A bad `TESTUDOS_DEADLINE` is reported as that variable, not as
   `--deadline`, which the user never passed; and a deadline too long to
   count is a usage error (exit 4) rather than a crash (#450).
+- A suite's captured output between 512 KiB and 1 MiB, kept whole, no longer
+  shows a non-ASCII character that straddled 512 KiB as two `�`: the two ends
+  testudos keeps were decoded apart even when nothing between them was
+  dropped (#448).
 - `testudos coverage combine` and `coverage report` exit 3 when uv is
   missing, as `run` does and docs/STABILITY.md promises; they exited 1, the
   code for failing tests.
