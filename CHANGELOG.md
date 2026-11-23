@@ -23,14 +23,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `testudos run` and the `coverage` commands ask `uv --version` once before
   starting, where they asked twice (#438).
 - Python API: `check_coverage_available()` is removed; it was
-  `check_uv_available()` under another name. `Headline.what` is an `Ending`
-  (a `StrEnum`, so it still reads as "passed", "setup failed", ...) (#438).
+  `check_uv_available()` under another name, which now reads the answer the
+  run's own check got rather than starting `uv --version` again.
+  `tools.tool_available()` is removed: `tool_version()` is not None is the
+  same question. `Headline.what` is an `Ending` (a `StrEnum`, so it still
+  reads as "passed", "setup failed", ...) (#438).
 - Internal: every reader of a pyproject.toml walks its tables with
   `config.toml_table()` and `toml_strings()`; the suite's xdist flags are
   explained once, in pyproject.toml; `scripts/` is linted, locally and in
   CI (#438).
 
 ### Fixed
+- A malformed `[tool.uv.workspace]` -- an `exclude` that is not a list, say --
+  is reported as `[tool.uv.workspace]`; the error named
+  `[tool.testudos.workspace]`, a table the project may not have (#438).
 - `testudos coverage combine` and `coverage report` exit 3 when uv is
   missing, as `run` does and docs/STABILITY.md promises; they exited 1, the
   code for failing tests.

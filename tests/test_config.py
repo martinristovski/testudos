@@ -2,6 +2,7 @@
 
 import os
 import tomllib
+from types import MappingProxyType
 from unittest.mock import patch
 
 import pytest
@@ -37,6 +38,20 @@ class TestTomlWalkers:
     def test_no_keys_is_the_value_itself_if_it_is_a_table(self):
         assert toml_table(self.DATA) is self.DATA
         assert toml_table(["not", "a", "table"]) == {}
+
+    def test_a_read_only_view_is_walked_like_the_table(self):
+        """What a caller wraps load_toml's shared table in to keep it unmodified."""
+        view = MappingProxyType(self.DATA)
+
+        assert toml_table(view, "tool", "uv", "workspace") == {"members": ["a"]}
+        assert toml_table(view) is view
+
+    def test_nesting_too_deep_to_parse_reads_as_an_empty_file(self, tmp_path):
+        """tomllib reports it as a RecursionError rather than a decode error."""
+        path = tmp_path / "pyproject.toml"
+        path.write_text("a = " + "[" * 5000 + "]" * 5000 + "\n")
+
+        assert read_toml(path) == {}
 
     @pytest.mark.parametrize(
         ("value", "expected"),

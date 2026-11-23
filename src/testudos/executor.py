@@ -40,7 +40,6 @@ from testudos.plan import (
 )
 from testudos.process import ELISION_PREFIX, _Outcome, _run_process_async
 from testudos.python_version import InvalidPythonVersionError, PythonVersion
-from testudos.tools import tool_available
 
 # Called with (version, status, result); result is None until the run finishes.
 StatusCallback: TypeAlias = Callable[[str, "TestStatus", "TestResult | None"], None]
@@ -321,12 +320,12 @@ UV_MISSING_MESSAGE = "uv not found. Install from https://docs.astral.sh/uv/"
 
 
 def check_uv_available() -> bool:
-    """Check if uv is available on the system.
+    """Whether uv runs: the answer the pre-flight check got, asked once per process.
 
     Returns:
-        True if uv is available, False otherwise
+        True if ``uv --version`` ran and succeeded
     """
-    return tool_available("uv")
+    return tools.uv_version_output() is not None
 
 
 # The oldest uv whose `uv run` takes every flag testudos passes without
@@ -337,7 +336,7 @@ def check_uv_available() -> bool:
 MIN_UV_VERSION = Version("0.13.0")
 
 
-def uv_version_problem() -> tuple[str, bool] | None:
+def uv_version_problem(missing: str = UV_MISSING_MESSAGE) -> tuple[str, bool] | None:
     """Why the uv on PATH will not do, if it will not.
 
     Below :data:`MIN_UV_VERSION`, uv mishandles ``--exclude-newer-package``,
@@ -347,6 +346,10 @@ def uv_version_problem() -> tuple[str, bool] | None:
     coverage combine and report, as if the project were at fault rather
     than uv.
 
+    Args:
+        missing: What to say when uv does not run at all, in the caller's
+            terms: the coverage commands name coverage
+
     Returns:
         None when uv is new enough; otherwise the message, and whether it is
         fatal. A version that cannot be read (a development build, a wrapper
@@ -355,7 +358,7 @@ def uv_version_problem() -> tuple[str, bool] | None:
     """
     printed = tools.uv_version_output()
     if printed is None:
-        return UV_MISSING_MESSAGE, True
+        return missing, True
     try:
         found: Version | None = Version(tools.parse_uv_version(printed) or "")
     except InvalidVersion:

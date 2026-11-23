@@ -20,13 +20,12 @@ import re
 import shutil
 import signal
 import sys
-import tomllib
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import takewhile
 from pathlib import Path
 
-from testudos.config import toml_strings, toml_table
+from testudos.config import read_toml, toml_strings, toml_table
 from testudos.python_version import InvalidPythonVersionError, PythonVersion, version_sort_key
 from testudos.tools import (
     START_NEW_SESSION,
@@ -166,7 +165,7 @@ class CoverageResult:
     data_file: Path | None = None
 
 
-def _hatch_packages(tool: dict[str, object]) -> list[str]:
+def _hatch_packages(tool: Mapping[str, object]) -> list[str]:
     """Hatchling's declared packages, from the wheel target or the global table.
 
     ``[tool.hatch.build] packages`` applies to every target, so a project may
@@ -176,7 +175,7 @@ def _hatch_packages(tool: dict[str, object]) -> list[str]:
     return declared + toml_strings(toml_table(tool, "hatch", "build").get("packages"))
 
 
-def _setuptools_packages(tool: dict[str, object]) -> list[str]:
+def _setuptools_packages(tool: Mapping[str, object]) -> list[str]:
     """Setuptools' declared packages, find-directories and single modules."""
     setuptools = toml_table(tool, "setuptools")
     found = toml_strings(setuptools.get("packages"))
@@ -188,7 +187,7 @@ def _setuptools_packages(tool: dict[str, object]) -> list[str]:
     return found + toml_strings(setuptools.get("py-modules"))
 
 
-def _poetry_packages(tool: dict[str, object]) -> list[str]:
+def _poetry_packages(tool: Mapping[str, object]) -> list[str]:
     """Poetry's ``packages = [{include = "mypkg", from = "lib"}]``."""
     found: list[str] = []
     packages = toml_table(tool, "poetry").get("packages")
@@ -205,20 +204,20 @@ def _poetry_packages(tool: dict[str, object]) -> list[str]:
     return found
 
 
-def _flit_module(tool: dict[str, object]) -> list[str]:
+def _flit_module(tool: Mapping[str, object]) -> list[str]:
     """Flit's ``[tool.flit.module] name``."""
     name = toml_table(tool, "flit", "module").get("name")
     return [name] if isinstance(name, str) and name else []
 
 
-def _pdm_includes(tool: dict[str, object]) -> list[str]:
+def _pdm_includes(tool: Mapping[str, object]) -> list[str]:
     """PDM's ``[tool.pdm.build] includes``, minus the glob patterns."""
     return [
         p for p in toml_strings(toml_table(tool, "pdm", "build").get("includes")) if "*" not in p
     ]
 
 
-def _declared_packages(pyproject: dict[str, object]) -> list[str]:
+def _declared_packages(pyproject: Mapping[str, object]) -> list[str]:
     """Package paths a build backend has already been told about.
 
     A project that spells out where its code lives is the most reliable
@@ -311,16 +310,10 @@ def detect_coverage_source(project_path: Path) -> list[str]:
         Coverage ``source`` entries, each of which exists; empty when none of
         those turn anything up
     """
-    pyproject_path = project_path / "pyproject.toml"
-    if pyproject_path.exists():
-        try:
-            with open(pyproject_path, "rb") as f:
-                pyproject = tomllib.load(f)
-        except (OSError, ValueError):
-            pyproject = {}
-        declared = [p for p in _declared_packages(pyproject) if _source_exists(project_path, p)]
-        if declared:
-            return declared
+    pyproject = read_toml(project_path / "pyproject.toml")
+    declared = [p for p in _declared_packages(pyproject) if _source_exists(project_path, p)]
+    if declared:
+        return declared
 
     if (project_path / "src").is_dir():
         return ["src"]

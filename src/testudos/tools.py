@@ -214,21 +214,6 @@ def ignoring_termination_signals() -> Iterator[None]:
             signal.signal(sig, handler)
 
 
-def tool_available(command: str, *, timeout: float = TOOL_CHECK_TIMEOUT) -> bool:
-    """Whether ``command --version`` runs and succeeds.
-
-    See :func:`tool_version`, which this asks.
-
-    Args:
-        command: The executable to look for
-        timeout: Seconds to wait for it to report its version
-
-    Returns:
-        True if the tool ran and exited 0
-    """
-    return tool_version(command, timeout=timeout) is not None
-
-
 def tool_version(
     command: str | Sequence[str], *, timeout: float = TOOL_CHECK_TIMEOUT
 ) -> str | None:

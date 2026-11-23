@@ -219,19 +219,17 @@ def _requires_python(pyproject: Mapping[str, object]) -> str | None:
     return value
 
 
-def _uv_workspace(pyproject: Mapping[str, object]) -> dict[str, object] | None:
+def _uv_workspace(pyproject: Mapping[str, object]) -> Mapping[str, object] | None:
     # None, not {}: an empty [tool.uv.workspace] still declares a workspace.
     workspace = toml_table(pyproject, "tool", "uv").get("workspace")
-    return workspace if isinstance(workspace, dict) else None
+    return workspace if isinstance(workspace, Mapping) else None
 
 
 def _glob_dirs(root: Path, patterns: object) -> set[Path]:
     """The directories under ``root`` a workspace's member or exclude globs name."""
-    found: set[Path] = set()
-    for pattern in patterns if isinstance(patterns, list) else []:
-        if isinstance(pattern, str):
-            found |= {d.resolve() for d in root.glob(pattern) if d.is_dir()}
-    return found
+    return {
+        d.resolve() for pattern in toml_strings(patterns) for d in root.glob(pattern) if d.is_dir()
+    }
 
 
 def _described(directories: list[Path]) -> tuple[str | None, list[str]]:

@@ -22,7 +22,7 @@ import typer
 from rich.markup import escape
 from rich.text import Text
 
-from testudos import tools, ui
+from testudos import ui
 from testudos.cli_common import EXIT_USAGE, fail
 from testudos.config import ConfigValidationError, TestudosConfig
 from testudos.coverage import (
@@ -635,13 +635,11 @@ def _require_uv() -> None:
     Raises:
         typer.Exit: ``EXIT_ERROR`` when uv is missing or too old
     """
-    problem = uv_version_problem()
+    problem = uv_version_problem(missing=COVERAGE_MISSING_MESSAGE)
     if problem is not None:
         message, fatal = problem
         if fatal:
-            # A missing uv is said in coverage's terms. The output is cached:
-            # uv_version_problem() has just read it.
-            fail(COVERAGE_MISSING_MESSAGE if tools.uv_version_output() is None else message)
+            fail(message)
         print_warning(message)
 
 

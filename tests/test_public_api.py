@@ -68,5 +68,5 @@ class TestThePresentationLayerIsNotExported:
     """Stated in the module docstring, and held to here."""
 
     def test_no_ui_or_output_names_leak(self):
-        for name in ("console", "print_error", "build_dry_run_json", "tool_available"):
+        for name in ("console", "print_error", "build_dry_run_json", "tool_version"):
             assert name not in testudos.__all__

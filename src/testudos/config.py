@@ -440,29 +440,29 @@ def change_rules(table: object) -> dict[str, list[str]]:
 WORKSPACE_KEYS = ("members", "exclude")
 
 
-def workspace_table(table: object) -> dict[str, list[str]]:
-    """Validate ``[tool.testudos.workspace]`` and return its globs.
+def workspace_table(table: object, name: str = "[tool.testudos.workspace]") -> dict[str, list[str]]:
+    """Validate a workspace definition and return its globs.
+
+    Args:
+        table: The table, as read
+        name: What the errors call it: testudos' own, or ``[tool.uv.workspace]``
 
     Raises:
         ConfigValidationError: If the table or a list has the wrong shape
     """
-    if not isinstance(table, dict):
-        raise ConfigValidationError(
-            f"[tool.testudos.workspace] must be a table, got {type(table).__name__}"
-        )
+    if not isinstance(table, Mapping):
+        raise ConfigValidationError(f"{name} must be a table, got {type(table).__name__}")
     unknown = sorted(set(table) - set(WORKSPACE_KEYS))
     if unknown:
         raise ConfigValidationError(
-            f"Unknown key in [tool.testudos.workspace]: {', '.join(unknown)}. "
+            f"Unknown key in {name}: {', '.join(unknown)}. "
             f"Valid keys are: {', '.join(WORKSPACE_KEYS)}"
         )
     out: dict[str, list[str]] = {}
     for key in WORKSPACE_KEYS:
         value = table.get(key, [])
         if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
-            raise ConfigValidationError(
-                f"[tool.testudos.workspace] {key} must be a list of path globs, got {value!r}"
-            )
+            raise ConfigValidationError(f"{name} {key} must be a list of path globs, got {value!r}")
         out[key] = list(value)
     return out
 
@@ -516,26 +516,31 @@ def load_toml(path: Path) -> Mapping[str, Any]:
 
 
 def read_toml(path: Path) -> Mapping[str, Any]:
-    """:func:`load_toml`, or ``{}`` when the file is missing, unreadable or malformed."""
+    """:func:`load_toml`, or ``{}`` when the file is missing, unreadable or malformed.
+
+    Malformed includes nesting deeper than tomllib's recursion reaches, which
+    it reports as a ``RecursionError`` rather than a decode error.
+    """
     try:
         return load_toml(path)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
 
 
-def toml_table(data: object, *keys: str) -> dict[str, object]:
+def toml_table(data: object, *keys: str) -> Mapping[str, object]:
     """The TOML table at ``keys`` under ``data``, or ``{}`` the moment one is missing.
 
     How every reader of a pyproject.toml walks it: a key that is absent, or
     holds something other than a table, reads as an empty table, so a file
-    of the wrong shape says nothing rather than raising.
+    of the wrong shape says nothing rather than raising. Read-only, since
+    what it returns is usually :func:`load_toml`'s shared table.
     """
     current = data
     for key in keys:
-        if not isinstance(current, dict):
+        if not isinstance(current, Mapping):
             return {}
         current = current.get(key)
-    return current if isinstance(current, dict) else {}
+    return current if isinstance(current, Mapping) else {}
 
 
 def toml_strings(value: object) -> list[str]:
@@ -548,7 +553,7 @@ def toml_strings(value: object) -> list[str]:
 def declares_workspace(pyproject: Mapping[str, Any]) -> bool:
     """Whether a pyproject.toml declares a workspace: uv's, or testudos' own."""
     return any(
-        isinstance(toml_table(pyproject, "tool", tool).get("workspace"), dict)
+        isinstance(toml_table(pyproject, "tool", tool).get("workspace"), Mapping)
         for tool in ("uv", "testudos")
     )
 
