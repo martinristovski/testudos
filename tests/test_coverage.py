@@ -1630,7 +1630,7 @@ class TestTheStateDirectoryIgnoresItself:
     def test_marking_it_never_fails_the_writer(self, tmp_path, monkeypatch):
         from testudos import coverage
 
-        def unwritable(_working_dir):
+        def unwritable(_working_dir, **_kwargs):
             raise PermissionError("read-only checkout")
 
         monkeypatch.setattr(coverage, "ensure_state_dir", unwritable)

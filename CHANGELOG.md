@@ -20,7 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `testudos run --help` no longer shows `--jobs`, which 0.74.0 removed.
 - A version whose directory does not exist -- a workspace member removed
   during the run, or a path handed to the Python API -- says so; it was
-  reported as "uv not found", with advice to install uv (#434).
+  reported as "uv not found", with advice to install uv (#434). Neither
+  coverage nor a JUnit report recreates the directory any more, which hid
+  the problem behind uv's own error from an empty directory; a file in its
+  place is reported too; and the reason is printed when the suite's output
+  was streamed.
 
 ## [0.74.0] - 2026-11-15
 

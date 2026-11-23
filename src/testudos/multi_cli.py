@@ -762,9 +762,20 @@ def _write_junit_reports(report: _Report) -> None:
             path = junit_path(
                 pkg_result.package.path, Path(junit_dir).expanduser(), version, package
             )
+            if _under_a_deleted_package(path, pkg_result.package.path):
+                continue
             if not path.exists():
                 write_fallback_report(path, result, package)
             result.junit_xml = str(path)
+
+
+def _under_a_deleted_package(path: Path, package_dir: Path) -> bool:
+    """Whether ``path`` lies in a package directory that is gone.
+
+    Writing a report there would recreate the directory. Its versions say
+    the directory is missing; a report elsewhere is still written.
+    """
+    return not package_dir.is_dir() and path.absolute().is_relative_to(package_dir.absolute())
 
 
 def _report_to_github(report: _Report) -> None:
@@ -1038,13 +1049,16 @@ def _show_failed_output(
     """
     if plan is not None:
         results = next(iter(workspace_result.package_results.values())).results
-        # A setup is always captured, so its failure is shown even when the
+        # A setup is always captured, and so is what testudos itself says --
+        # why nothing started, a timeout -- so those are shown even when the
         # suite's own output was streamed.
         captured = plan.parallel or options.capture_output
         failed = [
             r
             for r in results.values()
-            if not r.success and not r.skipped and (captured or r.setup_failed)
+            if not r.success
+            and not r.skipped
+            and (captured or r.setup_failed or r.error is not None)
         ]
         if failed:
             ui.console.print("\n[bold red]Failed test output:[/bold red]")

@@ -59,6 +59,7 @@ from testudos.process import (
     CappedBuffer,
     _Outcome,
     _run_process_async,
+    missing_directory_message,
 )
 from testudos.runner import TestRunner
 
@@ -569,15 +570,45 @@ class TestNothingToStart:
         ):
             await _run_process_async(["uv"], tmp_path, 5)
 
-    async def test_a_version_whose_directory_is_gone_does_not_blame_uv(self, tmp_path):
-        gone = tmp_path / "gone"
-        result = await run_single_test_async(
-            RunPlan(test_command="pytest", test_args=[], working_dir=gone), "3.11"
+    async def test_a_file_in_the_way_is_not_a_directory(self, tmp_path):
+        afile = tmp_path / "afile"
+        afile.write_text("")
+
+        for cwd in (afile, afile / "sub"):
+            outcome = await _run_process_async(["true"], cwd, 5)
+
+            assert outcome.no_directory == cwd
+        assert missing_directory_message(afile) == (
+            f"The path to run in is not a directory: {afile}"
         )
 
-        assert result.success is False
-        assert "uv not found" not in result.error
-        assert str(gone) in result.error
+    async def test_a_file_on_path_is_a_missing_program(self, tmp_path, monkeypatch):
+        afile = tmp_path / "afile"
+        afile.write_text("")
+        monkeypatch.setenv("PATH", f"{tmp_path / 'nonexistent'}:{afile}")
+
+        outcome = await _run_process_async(["testudos-no-such-program"], tmp_path, 5)
+
+        assert outcome.missing
+
+    @pytest.mark.parametrize("exists", [True, False])
+    async def test_an_unnamed_failure_is_told_apart_by_the_directory(self, tmp_path, exists):
+        cwd = tmp_path if exists else tmp_path / "gone"
+        error = FileNotFoundError(2, "No such file or directory")
+        with patch("asyncio.create_subprocess_exec", side_effect=error):
+            outcome = await _run_process_async(["uv"], cwd, 5)
+
+        assert outcome.missing is exists
+        assert outcome.no_directory == (None if exists else cwd)
+
+    async def test_a_setup_whose_directory_is_gone_does_not_blame_uv(self, tmp_path):
+        gone = tmp_path / "gone"
+        result = await run_single_test_async(
+            RunPlan(test_command="pytest", test_args=[], working_dir=gone, setup=True), "3.11"
+        )
+
+        assert result.setup_failed
+        assert result.error == f"The directory to run in does not exist: {gone}"
 
     async def test_without_setup_too(self, tmp_path):
         gone = tmp_path / "gone"
@@ -586,7 +617,29 @@ class TestNothingToStart:
         )
 
         assert result.success is False
+        assert not result.setup_failed
         assert result.error == f"The directory to run in does not exist: {gone}"
+
+    async def test_preparing_coverage_and_junit_does_not_recreate_it(self, tmp_path):
+        gone = tmp_path / "gone"
+        plan = RunPlan(
+            test_command="pytest",
+            test_args=[],
+            working_dir=gone,
+            coverage=True,
+            junit_dir=Path(".testudos/junit"),
+        )
+
+        result = await run_single_test_async(plan, "3.11")
+
+        assert not gone.exists()
+        assert result.error == f"The directory to run in does not exist: {gone}"
+
+    def test_its_state_directory_is_not_created_with_it(self, tmp_path):
+        with pytest.raises(FileNotFoundError):
+            ensure_coverage_dir(tmp_path / "gone")
+
+        assert not (tmp_path / "gone").exists()
 
 
 class TestRunTestsParallelAsync:

@@ -112,6 +112,8 @@ class _Outcome:
 
 def missing_directory_message(directory: Path) -> str:
     """What to report for a command that could not start in ``directory``."""
+    if directory.exists():
+        return f"The path to run in is not a directory: {directory}"
     return f"The directory to run in does not exist: {directory}"
 
 
@@ -394,13 +396,16 @@ async def _run_process_async(
     except asyncio.CancelledError:
         await _terminate_pending_creation(creation)
         raise
-    except FileNotFoundError as e:
+    except (FileNotFoundError, NotADirectoryError) as e:
         # The child names what it could not find: the program when exec
-        # fails, the directory when changing into it does.
-        if e.filename == cmd[0]:
-            return _Outcome(-1, None, None, time.monotonic() - start_time, missing=True)
-        if e.filename == cwd:
+        # fails, the directory when changing into it does. NotADirectoryError
+        # is the same failure with a file in the way. A spawner that names
+        # neither leaves the directory to tell them apart.
+        unnamed = e.filename is None
+        if e.filename == cwd or (unnamed and not cwd.is_dir()):
             return _Outcome(-1, None, None, time.monotonic() - start_time, no_directory=cwd)
+        if e.filename == cmd[0] or unnamed:
+            return _Outcome(-1, None, None, time.monotonic() - start_time, missing=True)
         raise
     try:
         stray, ended = await _communicate_into(proc, stdout_buf, stderr_buf, timeout, deadline)

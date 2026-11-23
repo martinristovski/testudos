@@ -631,7 +631,7 @@ async def _no_download_reason(plan: RunPlan, version: str, setup: _Outcome) -> s
     download: upgrading uv is then what fixes it. None otherwise, and for a
     hint uv rewords, which leaves an ordinary setup failure.
     """
-    if setup.missing or setup.timed_out or setup.returncode == 0:
+    if _unstarted(setup) is not None or setup.timed_out or setup.returncode == 0:
         return None
     if _NO_DOWNLOAD_HINT not in " ".join((setup.stderr or "").split()):
         return None
@@ -729,9 +729,13 @@ async def run_single_test_async(
     Returns:
         TestResult with the outcome
     """
-    if plan.coverage:
+    # What goes in the directory is prepared only while it exists: making
+    # .testudos/ there would recreate a package deleted during the run, which
+    # the first command below then reports as missing.
+    present = plan.working_dir.is_dir()
+    if plan.coverage and present:
         await prepare_coverage_run_async(plan)
-    if plan.junit_dir is not None:
+    if plan.junit_dir is not None and present:
         # Gone before the run, so a report that exists afterwards is this
         # run's: a version whose suite never wrote one gets testudos' own.
         report = junit_path(plan.working_dir, plan.junit_dir, version, plan.package)

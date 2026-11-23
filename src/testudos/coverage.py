@@ -47,14 +47,18 @@ COVERAGE_DIR = f"{STATE_DIR}/coverage"
 _STATE_DIR_GITIGNORE = "# Written by testudos: run output, not source.\n*\n"
 
 
-def ensure_state_dir(working_dir: Path) -> Path:
+def ensure_state_dir(working_dir: Path, *, parents: bool = False) -> Path:
     """Create ``working_dir``'s ``.testudos/``, ignoring itself, and return it.
 
     The ``.gitignore`` is written once and left alone after that. One that
     cannot be written is not worth failing a run over.
+
+    ``working_dir`` has to exist unless ``parents`` says to create it: a
+    package directory deleted during a run raises FileNotFoundError here
+    rather than coming back as an empty directory.
     """
     state = working_dir / STATE_DIR
-    state.mkdir(parents=True, exist_ok=True)
+    state.mkdir(parents=parents, exist_ok=True)
     ignore = state / ".gitignore"
     if not ignore.exists():
         with contextlib.suppress(OSError):
@@ -66,14 +70,15 @@ def ignore_state_dir_of(path: Path) -> None:
     """Make the ``.testudos/`` that ``path`` lies under ignore itself, if any.
 
     For output whose location is the user's choice -- ``--junit-xml``,
-    ``--output`` -- and that is usually, but not always, inside it. Best
+    ``--output`` -- and that is usually, but not always, inside it. The
+    writer creates the directories on the way, so this may too. Best
     effort: a directory that cannot be created is the writer's to report,
     when it tries to write there.
     """
     for parent in path.absolute().parents:
         if parent.name == STATE_DIR:
             with contextlib.suppress(OSError):
-                ensure_state_dir(parent.parent)
+                ensure_state_dir(parent.parent, parents=True)
             return
 
 
@@ -476,7 +481,7 @@ def ensure_coverage_dir(working_dir: Path) -> Path:
     """
     ensure_state_dir(working_dir)
     coverage_dir = working_dir / COVERAGE_DIR
-    coverage_dir.mkdir(parents=True, exist_ok=True)
+    coverage_dir.mkdir(exist_ok=True)
     return coverage_dir
 
 
