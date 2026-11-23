@@ -19,7 +19,7 @@ from packaging.utils import canonicalize_name
 
 from testudos.config import ConfigValidationError, change_rules, find_workspace_root, read_toml
 from testudos.coverage import STATE_DIR
-from testudos.workspace import _GIT_TIMEOUT, _git_package_dirs, _matches, glob_regex
+from testudos.workspace import GIT_TIMEOUT, git_package_dirs, glob_regex, matches_any
 
 
 class ChangeDetectionError(ValueError):
@@ -40,7 +40,7 @@ def _git(root: Path, *args: str) -> str:
             ["git", "-C", str(root), *args],
             capture_output=True,
             text=True,
-            timeout=_GIT_TIMEOUT,
+            timeout=GIT_TIMEOUT,
             check=True,
         )
     except FileNotFoundError as e:
@@ -308,10 +308,10 @@ def change_impact(paths: list[Path], ref: str, requirements: Sequence[str] = ())
     reasons: dict[Path, str] = {}
     for changed in files:
         relative = label(changed)
-        if _matches(rules["ignore"], relative):
+        if matches_any(rules["ignore"], relative):
             continue
         owner = next((p for p in packages if changed.is_relative_to(p)), None)
-        if owner is None or _matches(rules["global"], relative):
+        if owner is None or matches_any(rules["global"], relative):
             why = "matches a changed-since global rule" if owner else "outside every package"
             reason = f"{relative} changed ({why})"
             return ChangeImpact(list(paths), [], {p.resolve(): reason for p in paths})
@@ -328,7 +328,7 @@ def change_impact(paths: list[Path], ref: str, requirements: Sequence[str] = ())
     # Which package a changed file belongs to is decided among the tested
     # ones alone, above, so a change inside one left out tests everything.
     known = dict.fromkeys(packages)
-    known.update(dict.fromkeys(_git_package_dirs(root) or []))
+    known.update(dict.fromkeys(git_package_dirs(root) or []))
     data = {p: read_toml(p / "pyproject.toml") for p in known}
     # A name can be declared twice (an example or a fixture named after the
     # real package), and which one a requirement means is not knowable here:

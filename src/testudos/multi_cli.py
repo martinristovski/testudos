@@ -28,6 +28,7 @@ from testudos.cli_common import (
     EXIT_USAGE,
     exit_code_for,
     fail,
+    say_version_warnings,
     warn_about_untested_floor,
     write_json_or_exit,
 )
@@ -335,14 +336,6 @@ def _stop(
     fail(message, json_mode=request.json_mode, output=request.output, cause=cause, code=code)
 
 
-def _say_version_warnings(multi_runner: MultiPackageRunner, said: set[str]) -> None:
-    """Print the version-resolution warnings that are not in ``said``, and add them."""
-    for warning in multi_runner.version_warnings:
-        if warning not in said:
-            print_warning(warning)
-            said.add(warning)
-
-
 def _plan_run(request: WorkspaceRequest) -> _Run:
     """Load, resolve and check everything a run needs, and plan it.
 
@@ -375,11 +368,10 @@ def _plan_run(request: WorkspaceRequest) -> _Run:
         strict_versions=request.strict_versions,
     )
     version_modes = _version_modes(multi_runner, options)
-    # Resolution returns a degraded matrix's warning rather than printing it.
-    # The workspace has just resolved its lists: said now, before anything
-    # can stop the run.
+    # The workspace's lists are resolved by now: said before anything can
+    # stop the run.
     said: set[str] = set()
-    _say_version_warnings(multi_runner, said)
+    say_version_warnings(multi_runner.version_warnings, said)
 
     # Read from the packages, not from the request: offline can come from a
     # package's own [tool.testudos].
@@ -449,6 +441,8 @@ def _plan_run(request: WorkspaceRequest) -> _Run:
         try:
             plan = runner.plan(options)
         except CommandValidationError as e:
+            # Planning fetches its own list before it validates, below.
+            say_version_warnings(multi_runner.version_warnings, said)
             _stop(request, str(e), code=EXIT_USAGE)
         single_run = (only, runner, plan)
         version_modes = {plan.parallel}
@@ -457,7 +451,7 @@ def _plan_run(request: WorkspaceRequest) -> _Run:
     workspace_plans = None if single_run is not None else _package_plans(multi_runner, options)
     # A package with named versions fetches a list of its own as it plans,
     # to tell which of them are pre-releases.
-    _say_version_warnings(multi_runner, said)
+    say_version_warnings(multi_runner.version_warnings, said)
 
     run = _Run(
         request=request,

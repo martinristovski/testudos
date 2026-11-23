@@ -21,7 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Python API: version resolution prints nothing. The warning about a
   degraded matrix is `VersionResolution.warning`, also
   `TestRunner.version_warning` and `MultiPackageRunner.version_warnings`,
-  for the caller to show. `change_impact`, `ChangeImpact` and
+  for the caller to show. `get_supported_versions()` and
+  `resolve_test_versions()` return only the list, so their warning is no
+  longer seen: call `get_supported_versions_with_source()` and pass its
+  versions as `supported=` to have both. `change_impact`, `ChangeImpact` and
   `ChangeDetectionError` moved from `testudos.workspace` to the new
   `testudos.changes` (#437).
 

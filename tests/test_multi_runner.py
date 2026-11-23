@@ -116,6 +116,18 @@ class TestMultiPackageRunner:
             assert ctx.runner.version_source is VersionSource.API
         assert runner.version_source is VersionSource.API
 
+    def test_the_warnings_are_there_when_asked_first(self, sample_packages: list[Path]) -> None:
+        """Asking for them resolves the workspace, as asking for its versions does."""
+        runner = MultiPackageRunner(config=WorkspaceConfig.from_paths(sample_packages))
+        fallback = VersionResolution(
+            [SupportedVersion(cycle="3.12")], VersionSource.FALLBACK, "a guess"
+        )
+
+        with patch(
+            "testudos.multi_runner.get_supported_versions_with_source", return_value=fallback
+        ):
+            assert runner.version_warnings == ["a guess"]
+
     @pytest.mark.asyncio
     async def test_run_all_async_parallel(self, workspace_config: WorkspaceConfig) -> None:
         """Test run_all_async runs packages in parallel."""

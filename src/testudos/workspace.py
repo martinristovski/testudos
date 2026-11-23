@@ -306,14 +306,14 @@ def _hidden_or_noise(relative_parts: tuple[str, ...]) -> bool:
     return any(part.startswith(".") or part in _NOT_SEARCHED for part in relative_parts)
 
 
-def _git_package_dirs(root: Path) -> list[Path] | None:
+def git_package_dirs(root: Path) -> list[Path] | None:
     """Directories with a pyproject.toml git tracks or would track, or None outside git."""
     try:
         listed = subprocess.run(
             ["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard"],
             capture_output=True,
             text=True,
-            timeout=_GIT_TIMEOUT,
+            timeout=GIT_TIMEOUT,
             check=True,
         ).stdout
     except (OSError, subprocess.SubprocessError):
@@ -480,7 +480,7 @@ class WorkspaceConfig:
         root = root.resolve()
         members, excluded = _workspace_globs(root)
         not_members = {d.resolve() for pattern in excluded for d in root.glob(pattern)}
-        tracked = _git_package_dirs(root)
+        tracked = git_package_dirs(root)
         if members:
             directories = [d for d in _members(root, members) if d not in not_members]
         else:
@@ -492,7 +492,7 @@ class WorkspaceConfig:
         rules = [glob_regex(pattern) for pattern in exclude_patterns or []]
 
         def left_out(directory: Path) -> bool:
-            return _matches(rules, directory.relative_to(root).as_posix())
+            return matches_any(rules, directory.relative_to(root).as_posix())
 
         # A project the definition does not mention is one uv does not manage
         # with the rest, and nothing else would say it went untested.
@@ -510,7 +510,7 @@ class WorkspaceConfig:
                 # root is also distributable would otherwise leave it untested.
                 # `--exclude .` leaves it out: a root that is a project only
                 # to hold the workspace's settings has no suite of its own.
-                if _declares_a_package(root / "pyproject.toml") and not _matches(rules, "."):
+                if _declares_a_package(root / "pyproject.toml") and not matches_any(rules, "."):
                     packages.append(PackageSpec(path=root))
                 continue
             if left_out(directory):
@@ -549,7 +549,7 @@ class WorkspaceConfig:
 
 # How long one git query may take. Generous for `git diff` on a large
 # repository, short enough that a hung git fails the run rather than stalls it.
-_GIT_TIMEOUT = 60.0
+GIT_TIMEOUT = 60.0
 
 
 def glob_regex(pattern: str) -> re.Pattern[str]:
@@ -584,5 +584,6 @@ def glob_regex(pattern: str) -> re.Pattern[str]:
     return re.compile(("" if anchored else "(?:.*/)?") + "".join(out))
 
 
-def _matches(patterns: list[re.Pattern[str]], relative: str) -> bool:
+def matches_any(patterns: list[re.Pattern[str]], relative: str) -> bool:
+    """Whether any :func:`glob_regex` pattern matches a whole relative path."""
     return any(p.fullmatch(relative) for p in patterns)
