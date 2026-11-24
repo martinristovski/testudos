@@ -25,6 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the problem behind uv's own error from an empty directory; a file in its
   place is reported too; and the reason is printed when the suite's output
   was streamed.
+- Coverage commands on the host -- reading the project's config, combine,
+  each report -- stop the way a version's tests do: SIGTERM on a timeout,
+  SIGINT when the run is interrupted or reporting is cut off, and a grace
+  period before SIGKILL, where they were killed at once; what they print is
+  capped, and a timeout says the last thing uv printed. The totals are read from a file
+  rather than from what coverage prints, which the cap would cut short on a
+  large project (#432).
 
 ## [0.74.0] - 2026-11-15
 

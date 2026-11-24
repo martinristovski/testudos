@@ -42,7 +42,6 @@ from testudos.process import (
     ELISION_PREFIX,
     _Outcome,
     _run_process_async,
-    missing_directory_message,
 )
 from testudos.python_version import InvalidPythonVersionError, PythonVersion
 from testudos.tools import tool_available
@@ -388,6 +387,7 @@ async def prepare_coverage_run_async(plan: RunPlan) -> None:
             plan.coverage_source,
             installed=not plan.editable,
             timeout=limit or RCFILE_TIMEOUT,
+            deadline=plan.deadline_at,
         )
 
 
@@ -442,15 +442,6 @@ def run_single_test(
     )
 
 
-def _unstarted(outcome: _Outcome) -> str | None:
-    """Why a command never started -- no uv, no directory to run in -- if it did not."""
-    if outcome.missing:
-        return UV_MISSING_MESSAGE
-    if outcome.no_directory is not None:
-        return missing_directory_message(outcome.no_directory)
-    return None
-
-
 def _test_result(
     version: str,
     outcome: _Outcome,
@@ -465,7 +456,7 @@ def _test_result(
     ``deadline`` says the limit it ran under was the time left before the
     run's deadline rather than its own timeout.
     """
-    unstarted = _unstarted(outcome)
+    unstarted = outcome.unstarted(UV_MISSING_MESSAGE)
     if unstarted is not None:
         return TestResult(
             version=version,
@@ -631,7 +622,7 @@ async def _no_download_reason(plan: RunPlan, version: str, setup: _Outcome) -> s
     download: upgrading uv is then what fixes it. None otherwise, and for a
     hint uv rewords, which leaves an ordinary setup failure.
     """
-    if _unstarted(setup) is not None or setup.timed_out or setup.returncode == 0:
+    if setup.unstarted(UV_MISSING_MESSAGE) is not None or setup.timed_out or setup.returncode == 0:
         return None
     if _NO_DOWNLOAD_HINT not in " ".join((setup.stderr or "").split()):
         return None
@@ -666,7 +657,7 @@ def _setup_failure(
     with the upgrade it needs.
     """
     outdated = False
-    unstarted = _unstarted(setup)
+    unstarted = setup.unstarted(UV_MISSING_MESSAGE)
     if unstarted is not None:
         reason = unstarted
     elif setup.timed_out and deadline:
@@ -835,6 +826,7 @@ async def _prepare_coverage_async(plan: RunPlan) -> None:
         plan.coverage_source,
         installed=not plan.editable,
         timeout=limit or RCFILE_TIMEOUT,
+        deadline=plan.deadline_at,
     )
 
 

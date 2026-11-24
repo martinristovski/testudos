@@ -8,7 +8,8 @@ A leaf module -- stdlib only -- because ``process``, ``executor`` and
 * the process-group primitives every subprocess is stopped with
   (``signal_group()``, ``group_alive()``, ``first_signal()``), and the
   blocking stop the pre-flight check uses (``terminate_process_group()``);
-  ``process`` builds the asynchronous one a run uses on the same primitives;
+  ``process`` builds the asynchronous one on the same primitives, which
+  every setup, test run and host coverage command uses;
 * turning SIGTERM and SIGHUP into the Ctrl-C path
   (``interrupt_on_termination_signals()``).
 """

@@ -422,13 +422,18 @@ also a warning when the run reports (`coverage.run_config_problem()` finds the
 reason in the file): the run measured without the project's `plugins` or
 `concurrency`, which a comment in a generated file did not tell anyone.
 
-Every host-side coverage command runs in its own process group under
-`COVERAGE_COMMAND_TIMEOUT` (`coverage._run_coverage()`), and is stopped, tree
-and all, when it times out or is cancelled. Reporting is part of the run, not
-something after it: `coverage_cli.report_coverage()` takes the run's deadline and
-cuts reporting off `REPORTING_GRACE` (two minutes) past it, as a failed coverage
-result for each package not finished by then -- the deadline stops the tests,
-and the margin before the job's own limit is for reporting what ran.
+Every host-side coverage command runs through `process._run_process_async()`,
+as a version's setup and tests do -- reading the config under `RCFILE_TIMEOUT`
+and the run's deadline, combine and each report under
+`COVERAGE_COMMAND_TIMEOUT`: in its own process group, with bounded capture,
+and stopped the same way, tree and all, when it times out or is cancelled.
+Reporting is part of the run, not something after it:
+`coverage_cli.report_coverage()` takes the run's deadline and cuts reporting
+off `REPORTING_GRACE` (two minutes) past it, as a failed coverage result for
+each package not finished by then -- the deadline stops the tests, and the
+margin before the job's own limit is for reporting what ran. A command cut
+off there gets the same `TERMINATE_GRACE_PERIOD` to exit as any other, so
+coverage is not killed mid-write.
 
 Combining and rendering reports are coverage's own work, one host process at a
 time per package, so `report_coverage()` runs every package's at once, under a
