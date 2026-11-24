@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.75.0] - 2026-11-24
+
 ### Breaking
 - `--deadline` and `TESTUDOS_DEADLINE` refuse a number with no unit after
   `h` or `m`, exit 4: `1h30` meant one hour and 30 *seconds*, failing a run
