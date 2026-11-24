@@ -36,6 +36,8 @@ from testudos.config import (
     find_workspace_root,
     is_valid_dependency_name,
     read_toml,
+    toml_strings,
+    toml_table,
 )
 from testudos.coverage import (
     CoverageCommand,
@@ -208,8 +210,7 @@ def _python_request(version: str, requires_python: str | None) -> str:
 
 
 def _requires_python(pyproject: Mapping[str, object]) -> str | None:
-    project = pyproject.get("project")
-    value = project.get("requires-python") if isinstance(project, dict) else None
+    value = toml_table(pyproject, "project").get("requires-python")
     if not isinstance(value, str):
         return None
     try:
@@ -219,20 +220,17 @@ def _requires_python(pyproject: Mapping[str, object]) -> str | None:
     return value
 
 
-def _uv_workspace(pyproject: Mapping[str, object]) -> dict[str, object] | None:
-    tool = pyproject.get("tool")
-    uv = tool.get("uv") if isinstance(tool, dict) else None
-    workspace = uv.get("workspace") if isinstance(uv, dict) else None
-    return workspace if isinstance(workspace, dict) else None
+def _uv_workspace(pyproject: Mapping[str, object]) -> Mapping[str, object] | None:
+    # None, not {}: an empty [tool.uv.workspace] still declares a workspace.
+    workspace = toml_table(pyproject, "tool", "uv").get("workspace")
+    return workspace if isinstance(workspace, Mapping) else None
 
 
 def _glob_dirs(root: Path, patterns: object) -> set[Path]:
     """The directories under ``root`` a workspace's member or exclude globs name."""
-    found: set[Path] = set()
-    for pattern in patterns if isinstance(patterns, list) else []:
-        if isinstance(pattern, str):
-            found |= {d.resolve() for d in root.glob(pattern) if d.is_dir()}
-    return found
+    return {
+        d.resolve() for pattern in toml_strings(patterns) for d in root.glob(pattern) if d.is_dir()
+    }
 
 
 def _described(directories: list[Path]) -> tuple[str | None, list[str]]:
@@ -248,8 +246,7 @@ def _described(directories: list[Path]) -> tuple[str | None, list[str]]:
         specifier = _requires_python(pyproject)
         if specifier:
             specifiers[specifier] = None
-        project = pyproject.get("project")
-        name = project.get("name") if isinstance(project, dict) else None
+        name = toml_table(pyproject, "project").get("name")
         if isinstance(name, str) and name:
             names.add(name)
     return ",".join(specifiers) or None, sorted(names)
@@ -965,22 +962,14 @@ class RunPlan:
     def _project_requirements(self) -> list[str]:
         """What the environment installs from the project: dependencies, groups, extras."""
         data = read_toml(self.working_dir / "pyproject.toml")
-
-        def table(parent: object, key: str) -> dict[str, object]:
-            value = parent.get(key) if isinstance(parent, dict) else None
-            return value if isinstance(value, dict) else {}
-
-        def strings(value: object) -> list[str]:
-            return [r for r in value if isinstance(r, str)] if isinstance(value, list) else []
-
-        project = table(data, "project")
-        groups = table(data, "dependency-groups")
-        extras = table(project, "optional-dependencies")
-        found = strings(project.get("dependencies"))
+        project = toml_table(data, "project")
+        groups = toml_table(data, "dependency-groups")
+        extras = toml_table(project, "optional-dependencies")
+        found = toml_strings(project.get("dependencies"))
         for name in ["dev", *self.groups]:
-            found += strings(groups.get(name))
+            found += toml_strings(groups.get(name))
         for name in self.extras:
-            found += strings(extras.get(name))
+            found += toml_strings(extras.get(name))
         return found
 
     def command_for(self, version: str) -> list[str]:

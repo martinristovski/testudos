@@ -17,10 +17,9 @@ from testudos.executor import TestResult, TestStatus, make_limiter
 from testudos.plan import RunOptions, UvWorkspaces, resolve_flag, resolve_timeout
 from testudos.runner import TestRunner
 from testudos.versions import (
-    VersionResolution,
     VersionResolutionError,
+    VersionResolutions,
     VersionSource,
-    get_supported_versions_with_source,
 )
 from testudos.workspace import (
     PackageResult,
@@ -149,9 +148,15 @@ class MultiPackageRunner:
         self._strict_versions = strict_versions
         self._contexts: dict[str, PackageRunContext] = {}
         self._initialized = False
+        # What the supported-version lists fetched for the whole workspace
+        # had to fall back on, if anything.
+        self._resolution_warnings: list[str] = []
         # Every member of a uv workspace plans against all of its members'
         # requires-python, worked out once for all of them.
         self._uv_workspaces = UvWorkspaces()
+        # The supported-version list, once per offline setting, for every
+        # runner that needs it.
+        self._resolutions = VersionResolutions()
 
     def _ensure_initialized(self) -> None:
         """Lazily create a TestRunner for each package.
@@ -191,6 +196,7 @@ class MultiPackageRunner:
                     strict_versions=self._strict_versions,
                     package_name=self.junit_package(pkg.display_name),
                     uv_workspaces=self._uv_workspaces,
+                    resolutions=self._resolutions,
                 )
             except Exception as e:  # noqa: BLE001 - recorded, not swallowed
                 self._contexts[pkg.display_name] = PackageRunContext(
@@ -202,40 +208,38 @@ class MultiPackageRunner:
                 runner=runner,
             )
 
-        # get_supported_versions() is workspace-independent: it depends only
-        # on the offline flag, not on any package's requires-python. Left to
-        # each TestRunner it would still be called once per package, and
-        # with a cold cache and an unreachable API every one of those calls
-        # pays the full retry budget serially before the first test starts.
-        # Resolve it once per distinct effective offline setting (there are
-        # rarely more than one) and hand the result to every runner that
-        # shares it, so per-package resolution becomes a pure, fast
-        # specifier match instead of blocking I/O.
+        # The supported list depends only on the offline flag, and with a
+        # cold cache and an unreachable API each fetch pays the full retry
+        # budget, so it is resolved once per effective offline setting
+        # (self._resolutions) and handed to every runner that auto-detects,
+        # up front: per-package resolution is then a fast specifier match,
+        # and the run knows its version source before anything starts.
         #
         # The effective setting is the runner's own, so it is merged the way
         # the runner merges it, and --no-offline can refuse a configured
         # `offline = true`.
         #
-        # Only for runners that auto-detect. One whose versions were named
-        # never reads the list, so fetching it would only print a fallback
-        # warning about a matrix nothing uses.
-        resolutions: dict[bool, VersionResolution] = {}
+        # A runner whose versions were named needs the list only to classify
+        # pre-releases for `allow-failure`, and asks the same resolutions for
+        # it if it plans with that (TestRunner._prerelease_cycles). Fetched
+        # here, it would warn about a matrix nothing may use.
         for ctx in self._contexts.values():
             if ctx.runner is None or not ctx.runner.auto_detects_versions:
                 continue
-            offline = ctx.runner.offline
-            if offline not in resolutions:
-                try:
-                    resolutions[offline] = get_supported_versions_with_source(offline=offline)
-                except VersionResolutionError:
-                    # A malformed TESTUDOS_PYTHON_VERSIONS. Left unset, each
-                    # runner meets the same error resolving its own versions
-                    # and records it as that package's failure, as it would
-                    # any other resolution error; no network is involved.
-                    continue
-            ctx.runner.use_supported_versions(
-                resolutions[offline].versions, resolutions[offline].source
-            )
+            try:
+                resolution = self._resolutions.get(ctx.runner.offline)
+            except VersionResolutionError:
+                # A malformed TESTUDOS_PYTHON_VERSIONS. Left unset, each
+                # runner meets the same error resolving its own versions and
+                # records it as that package's failure, as it would any
+                # other resolution error; no network is involved.
+                continue
+            if (
+                resolution.warning is not None
+                and resolution.warning not in self._resolution_warnings
+            ):
+                self._resolution_warnings.append(resolution.warning)
+            ctx.runner.use_supported_versions(resolution.versions, resolution.source)
 
         self._initialized = True
 
@@ -262,6 +266,23 @@ class MultiPackageRunner:
         if not sources:
             return None
         return max(sources, key=_SOURCE_TRUST.__getitem__)
+
+    @property
+    def version_warnings(self) -> list[str]:
+        """What to tell the user about the supported-version lists, each once.
+
+        The lists handed to the packages that auto-detect, then what a
+        package with named versions has to say about classifying them as
+        pre-releases, which it asks for as it plans -- so ask again after
+        planning. Empty when every list was a good answer.
+        """
+        self._ensure_initialized()
+        own = [
+            ctx.runner.version_warning
+            for ctx in self._contexts.values()
+            if ctx.runner is not None and ctx.runner.version_warning is not None
+        ]
+        return list(dict.fromkeys([*self._resolution_warnings, *own]))
 
     def get_package_versions(self, package_name: str) -> list[str]:
         """Get the Python versions that will be tested for a package.

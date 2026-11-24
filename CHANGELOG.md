@@ -22,6 +22,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   environment without `UV_INDEX_*` passwords, tokens, or the userinfo in
   index URLs, and now so do they (#446).
 
+### Changed
+- A fallback warning about the version matrix is printed once per run. A
+  workspace whose packages name their versions and allow pre-releases to
+  fail printed it once per package (#437).
+- Python API: version resolution prints nothing. The warning about a
+  degraded matrix is `VersionResolution.warning`, also
+  `TestRunner.version_warning` and `MultiPackageRunner.version_warnings`,
+  for the caller to show. `get_supported_versions()` and
+  `resolve_test_versions()` return only the list, so their warning is no
+  longer seen: call `get_supported_versions_with_source()` and pass its
+  versions as `supported=` to have both. `change_impact`, `ChangeImpact` and
+  `ChangeDetectionError` moved from `testudos.workspace` to the new
+  `testudos.changes` (#437).
+- `testudos run` and the `coverage` commands ask `uv --version` once before
+  starting, where they asked twice (#438).
+- Python API: `check_coverage_available()` is removed; it was
+  `check_uv_available()` under another name, which now reads the answer the
+  run's own check got rather than starting `uv --version` again.
+  `tools.tool_available()` is removed: `tool_version()` is not None is the
+  same question. `Headline.what` is an `Ending` (a `StrEnum`, so it still
+  reads as "passed", "setup failed", ...) (#438).
+- Internal: every reader of a pyproject.toml walks its tables with
+  `config.toml_table()` and `toml_strings()`; the suite's xdist flags are
+  explained once, in pyproject.toml; `scripts/` is linted, locally and in
+  CI (#438).
+
 ### Fixed
 - A bad `TESTUDOS_DEADLINE` is reported as that variable, not as
   `--deadline`, which the user never passed; and a deadline too long to
@@ -30,6 +56,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shows a non-ASCII character that straddled 512 KiB as two `�`: the two ends
   testudos keeps were decoded apart even when nothing between them was
   dropped (#448).
+- In a workspace whose packages name their versions and allow pre-releases
+  to fail, the supported-version list is fetched once for the run rather
+  than once per such package, each of which paid the full retry budget in
+  turn when endoflife.date was unreachable. When the list falls back to the
+  bundled one, those packages are told what that costs them -- no named
+  version counts as a pre-release, so `allow-failure = ["prerelease"]` lets
+  none of them fail -- rather than that their matrix is a guess (#451).
+- `--changed-since` follows a `[tool.uv.sources]` entry given as a list of
+  sources with markers, as uv allows: a change under its local `path` reaches
+  the package. It read only a single table, so the path was missed unless
+  the local package's name matched the key. A `dynamic` entry that is not a
+  string, in any package of the repository, no longer crashes it (#449).
+- A malformed `[tool.uv.workspace]` -- an `exclude` that is not a list, say --
+  is reported as `[tool.uv.workspace]`; the error named
+  `[tool.testudos.workspace]`, a table the project may not have (#438).
 - `testudos coverage combine` and `coverage report` exit 3 when uv is
   missing, as `run` does and docs/STABILITY.md promises; they exited 1, the
   code for failing tests.

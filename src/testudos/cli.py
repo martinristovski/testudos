@@ -17,6 +17,7 @@ from typing import Annotated, ParamSpec
 import typer
 
 from testudos import github, tools, ui
+from testudos.changes import ChangeDetectionError, change_impact
 from testudos.cli_common import (
     EXIT_INTERRUPTED,
     EXIT_USAGE,
@@ -24,6 +25,7 @@ from testudos.cli_common import (
     expect_json,
     fail,
     report_crash,
+    say_version_warnings,
     warn_about_untested_floor,
     write_json_or_exit,
 )
@@ -32,8 +34,6 @@ from testudos.coverage_cli import (
     coverage_app,
 )
 from testudos.executor import (
-    UV_MISSING_MESSAGE,
-    check_uv_available,
     uv_version_problem,
 )
 from testudos.multi_cli import WorkspaceRequest, run_workspace
@@ -60,12 +60,7 @@ from testudos.versions import (
     compatibility_check,
     get_supported_versions_with_source,
 )
-from testudos.workspace import (
-    ChangeDetectionError,
-    WorkspaceConfig,
-    WorkspaceResult,
-    change_impact,
-)
+from testudos.workspace import WorkspaceConfig, WorkspaceResult
 
 
 def _click_exception(name: str) -> type[Exception]:
@@ -815,10 +810,9 @@ def run(
                 print_info(f"Nothing affected by changes since {changed_since} ({names}).")
             return
 
-    # Check uv is available (skip for dry-run)
+    # uv runs everything: missing, or too old for the flags testudos passes,
+    # stops the run. A dry run starts nothing, so it needs no uv.
     if not dry_run:
-        if not check_uv_available():
-            fail(UV_MISSING_MESSAGE, json_mode=json_mode, output=output)
         problem = uv_version_problem()
         if problem is not None:
             message, fatal = problem
@@ -901,6 +895,10 @@ def _emit_matrix(
             offline=offline,
             strict_versions=strict_versions,
         )
+        # A matrix from the bundled guess is the one thing a CI job must hear
+        # about, and this is the job that plans the others.
+        said: set[str] = set()
+        say_version_warnings(multi_runner.version_warnings, said)
         for pkg in workspace.packages:
             error = multi_runner.get_package_error(pkg.display_name)
             runner = multi_runner.get_package_runner(pkg.display_name)
@@ -916,6 +914,8 @@ def _emit_matrix(
             try:
                 allowed = runner.plan(options).allow_failure
             except CommandValidationError as e:
+                # Planning named versions asks for the list before it validates.
+                say_version_warnings(multi_runner.version_warnings, said)
                 fail(f"{pkg.display_name}: {e}", json_mode=True, cause=e, code=EXIT_USAGE)
             planned.append(
                 (
@@ -925,6 +925,7 @@ def _emit_matrix(
                     allowed,
                 )
             )
+        say_version_warnings(multi_runner.version_warnings, said)
 
     jobs = sum(len(versions) for _, _, versions, _ in planned)
     if granularity == "package-version" and jobs > GITHUB_MATRIX_LIMIT:
@@ -1052,11 +1053,12 @@ def versions(
         print_info("[bold]Offline mode:[/bold] using cached/bundled Python versions")
 
     # Fetched here and handed to the runner, so the API is consulted once and
-    # any fallback warning is emitted once.
+    # any fallback warning is printed once.
     try:
         resolution = get_supported_versions_with_source(offline=requested_offline)
     except Exception as e:
         fail(f"Fetching supported versions: {e}", json_mode=json_mode, code=exit_code_for(e))
+    say_version_warnings([resolution.warning])
 
     runner.use_supported_versions(resolution.versions, resolution.source)
 

@@ -25,6 +25,7 @@ from testudos.cpus import (
     resolve_max_concurrency,
 )
 from testudos.executor import (
+    Ending,
     Headline,
     TestResult,
     TestStatus,
@@ -135,26 +136,26 @@ class TestHeadline:
     @pytest.mark.parametrize(
         ("fields", "expected"),
         [
-            ({"success": True}, Headline("passed")),
-            ({}, Headline("failed")),
-            ({"allowed_failure": True}, Headline("failed", None, True)),
-            ({"timed_out": True}, Headline("failed", "timed out")),
-            ({"deadline_reached": True}, Headline("failed", "stopped at the deadline")),
-            ({"setup_failed": True}, Headline("setup failed")),
+            ({"success": True}, Headline(Ending.PASSED)),
+            ({}, Headline(Ending.FAILED)),
+            ({"allowed_failure": True}, Headline(Ending.FAILED, None, True)),
+            ({"timed_out": True}, Headline(Ending.FAILED, "timed out")),
+            ({"deadline_reached": True}, Headline(Ending.FAILED, "stopped at the deadline")),
+            ({"setup_failed": True}, Headline(Ending.SETUP_FAILED)),
             (
                 {"setup_failed": True, "timed_out": True},
-                Headline("setup failed", "timed out"),
+                Headline(Ending.SETUP_FAILED, "timed out"),
             ),
             (
                 {"setup_failed": True, "uv_outdated": True, "allowed_failure": True},
-                Headline("setup failed", "uv too old for this Python", True),
+                Headline(Ending.SETUP_FAILED, "uv too old for this Python", True),
             ),
             (
                 {"skipped": True, "deadline_reached": True},
-                Headline("not started", "deadline passed"),
+                Headline(Ending.NOT_STARTED, "deadline passed"),
             ),
-            ({"skipped": True}, Headline("skipped", "fail-fast")),
-            ({"skipped": True, "interrupted": True}, Headline("interrupted")),
+            ({"skipped": True}, Headline(Ending.SKIPPED, "fail-fast")),
+            ({"skipped": True, "interrupted": True}, Headline(Ending.INTERRUPTED)),
         ],
     )
     def test_each_kind_of_result(self, fields, expected):
@@ -162,41 +163,40 @@ class TestHeadline:
         result = TestResult("3.12", return_code=0 if fields["success"] else 1, **fields)
 
         assert result.headline == expected
+        assert isinstance(result.headline.what, Ending)
+
+    def test_each_ending_reads_as_its_words(self):
+        assert [f"{ending}" for ending in Ending] == [
+            "passed",
+            "failed",
+            "setup failed",
+            "not started",
+            "skipped",
+            "interrupted",
+        ]
+        assert Headline(Ending.NOT_STARTED, allowed=True).verdict == "not started, allowed"
 
     def test_the_verdict_names_an_allowed_failure(self):
-        assert Headline("setup failed", allowed=True).verdict == "setup failed, allowed"
-        assert Headline("failed").verdict == "failed"
+        assert Headline(Ending.SETUP_FAILED, allowed=True).verdict == "setup failed, allowed"
+        assert Headline(Ending.FAILED).verdict == "failed"
 
     def test_the_details_are_one_aside(self):
-        headline = Headline("failed", "timed out")
+        headline = Headline(Ending.FAILED, "timed out")
 
         assert headline.details("30.0s") == " (timed out, 30.0s)"
         assert headline.details(None) == " (timed out)"
-        assert Headline("failed").details() == ""
+        assert Headline(Ending.FAILED).details() == ""
 
 
 class TestCheckUvAvailable:
-    """Tests for check_uv_available."""
-
-    @staticmethod
-    def _finished(returncode):
-        proc = MagicMock(returncode=returncode)
-        proc.communicate.return_value = (b"", b"")
-        return proc
+    """The pre-flight check's answer: `uv --version`, asked once per process."""
 
     def test_uv_available(self):
-        """Test when uv is available."""
-        with patch("testudos.tools.subprocess.Popen", return_value=self._finished(0)):
+        with patch("testudos.executor.tools.uv_version_output", return_value="uv 0.13.0\n"):
             assert check_uv_available() is True
 
     def test_uv_not_available(self):
-        """Test when uv is not available."""
-        with patch("testudos.tools.subprocess.Popen", side_effect=FileNotFoundError):
-            assert check_uv_available() is False
-
-    def test_uv_returns_error(self):
-        """Test when uv returns non-zero exit code."""
-        with patch("testudos.tools.subprocess.Popen", return_value=self._finished(1)):
+        with patch("testudos.executor.tools.uv_version_output", return_value=None):
             assert check_uv_available() is False
 
 
@@ -2093,6 +2093,13 @@ class TestUvVersion:
             message, _ = uv_version_problem() or ("", False)
         assert "0.4.0" in message and "0.13.0" in message and "uv self update" in message
 
+    def test_a_missing_uv_is_said_in_the_callers_terms(self):
+        from testudos.executor import UV_MISSING_MESSAGE, uv_version_problem
+
+        with patch("testudos.executor.tools.uv_version_output", return_value=None):
+            assert uv_version_problem() == (UV_MISSING_MESSAGE, True)
+            assert uv_version_problem(missing="no coverage") == ("no coverage", True)
+
     def test_ci_runs_the_smoke_project_at_the_floor(self):
         """Every other workflow runs the newest uv; this leg is all that tests the floor."""
         from testudos.executor import MIN_UV_VERSION
@@ -2991,7 +2998,7 @@ class TestAllowedFailures:
         named = TestRunner(tmp_path, explicit_versions=["3.15", "3.16"])
 
         with patch(
-            "testudos.runner.get_supported_versions_with_source", return_value=resolution
+            "testudos.versions.get_supported_versions_with_source", return_value=resolution
         ) as fetch:
             plan = named.plan(RunOptions(allow_failure=["prerelease"]))
             named.plan(RunOptions(allow_failure=["prerelease"]))
@@ -3004,7 +3011,7 @@ class TestAllowedFailures:
         from testudos.runner import TestRunner
 
         (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "0"\n')
-        with patch("testudos.runner.get_supported_versions_with_source") as fetch:
+        with patch("testudos.versions.get_supported_versions_with_source") as fetch:
             TestRunner(tmp_path, explicit_versions=["3.16"]).plan(
                 RunOptions(allow_failure=["3.16"])
             )
@@ -3016,13 +3023,37 @@ class TestAllowedFailures:
 
         (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "0"\n')
         with patch(
-            "testudos.runner.get_supported_versions_with_source",
+            "testudos.versions.get_supported_versions_with_source",
             side_effect=VersionResolutionError("bad TESTUDOS_PYTHON_VERSIONS"),
         ):
             plan = TestRunner(tmp_path, explicit_versions=["3.16"]).plan(
                 RunOptions(allow_failure=["prerelease"])
             )
         assert plan.allow_failure == []
+
+    @pytest.mark.parametrize(
+        ("offline", "cause"),
+        [(False, "No usable version data from endoflife.date"), (True, "Offline mode")],
+    )
+    def test_the_fallback_is_said_for_what_it_costs_named_versions(self, tmp_path, offline, cause):
+        """The matrix is the user's; what the bundled list guesses is which are pre-releases."""
+        from testudos.runner import TestRunner
+        from testudos.versions import SupportedVersion, VersionResolution, VersionSource
+
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "0"\n')
+        fallback = VersionResolution(
+            [SupportedVersion("3.16")], VersionSource.FALLBACK, "the matrix is a guess"
+        )
+        named = TestRunner(tmp_path, explicit_versions=["3.16"], offline=offline)
+
+        with patch("testudos.versions.get_supported_versions_with_source", return_value=fallback):
+            plan = named.plan(RunOptions(allow_failure=["prerelease"]))
+
+        warning = named.version_warning or ""
+        assert plan.allow_failure == []
+        assert warning.startswith(cause)
+        assert 'allow-failure "prerelease" lets none of them fail' in warning
+        assert "guess" not in warning
 
     def test_a_bad_entry_is_rejected(self):
         from testudos.plan import CommandValidationError, allowed_failures

@@ -807,6 +807,7 @@ test-command = "pytest"
         """Create a mock TestRunner."""
         mock = MagicMock(spec=TestRunner)
         mock.untested_floor_warning = None
+        mock.version_warning = None
         mock.versions = ["3.11"]
         mock.config = TestudosConfig()
         mock.plan.return_value = RunPlan(
@@ -824,7 +825,6 @@ test-command = "pytest"
     def test_coverage_source_passed_to_run_options(self, temp_project, mock_runner):
         """Test that --coverage-source is forwarded to RunOptions via plan()."""
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = cli_runner.invoke(
@@ -846,7 +846,6 @@ test-command = "pytest"
     def test_coverage_source_multiple_values(self, temp_project, mock_runner):
         """Test that --coverage-source can be repeated for multiple directories."""
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = cli_runner.invoke(
@@ -870,7 +869,6 @@ test-command = "pytest"
     def test_a_missing_coverage_source_dir_stops_the_run(self, temp_project, mock_runner):
         """Nothing would be measured, so the run does not start."""
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = cli_runner.invoke(
@@ -891,7 +889,6 @@ test-command = "pytest"
     def test_no_warning_when_coverage_source_exists(self, temp_project, mock_runner):
         """Test that no warning is printed when the coverage source directory exists."""
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
         ):
             result = cli_runner.invoke(

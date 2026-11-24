@@ -16,20 +16,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from testudos.coverage import check_coverage_available
-from testudos.executor import check_uv_available
 from testudos.tools import (
     START_NEW_SESSION,
     TOOL_CHECK_TIMEOUT,
     group_of,
-    tool_available,
     tool_version,
 )
-
-CHECKS = [
-    pytest.param(check_uv_available, id="uv"),
-    pytest.param(check_coverage_available, id="coverage"),
-]
 
 
 def fake_proc(returncode: int = 0) -> MagicMock:
@@ -40,28 +32,27 @@ def fake_proc(returncode: int = 0) -> MagicMock:
     return proc
 
 
-class TestToolAvailable:
-    """The shared check both pre-flight functions are built on."""
+class TestToolVersionNeverRaises:
+    """How a tool is asked: every failure is None, never an exception or a hang."""
 
     @patch("testudos.tools.subprocess.Popen")
     def test_a_working_tool_is_available(self, mock_popen):
         mock_popen.return_value = fake_proc()
 
-        assert tool_available("uv") is True
+        assert tool_version("uv") is not None
 
     @patch("testudos.tools.subprocess.Popen")
     def test_a_nonzero_exit_is_not_available(self, mock_popen):
         mock_popen.return_value = fake_proc(returncode=1)
 
-        assert tool_available("uv") is False
+        assert tool_version("uv") is None
 
     @pytest.mark.parametrize(
         "failure",
         [
             FileNotFoundError("not found"),
             # Present but unusable: a copy without its execute bit, and a
-            # PATH component that is not a directory. Both are OSError, and
-            # neither used to be caught.
+            # PATH component that is not a directory. Both are OSError.
             PermissionError("permission denied"),
             NotADirectoryError("not a directory"),
             OSError("something else"),
@@ -71,7 +62,7 @@ class TestToolAvailable:
     def test_a_tool_that_will_not_start_answers_rather_than_raising(self, mock_popen, failure):
         mock_popen.side_effect = failure
 
-        assert tool_available("uv") is False
+        assert tool_version("uv") is None
 
     @patch("testudos.tools.terminate_process_group")
     @patch("testudos.tools.subprocess.Popen")
@@ -80,7 +71,7 @@ class TestToolAvailable:
         proc.communicate.side_effect = subprocess.TimeoutExpired(cmd="uv", timeout=5.0)
         mock_popen.return_value = proc
 
-        assert tool_available("uv") is False
+        assert tool_version("uv") is None
 
     @patch("testudos.tools.terminate_process_group")
     @patch("testudos.tools.subprocess.Popen")
@@ -91,7 +82,7 @@ class TestToolAvailable:
         proc.communicate.side_effect = subprocess.TimeoutExpired(cmd="uv", timeout=5.0)
         mock_popen.return_value = proc
 
-        tool_available("uv")
+        tool_version("uv")
 
         mock_terminate.assert_called_once_with(proc)
 
@@ -100,7 +91,7 @@ class TestToolAvailable:
         """Which is what makes the tree signallable at all."""
         mock_popen.return_value = fake_proc()
 
-        tool_available("uv")
+        tool_version("uv")
 
         assert mock_popen.call_args.kwargs["start_new_session"] is START_NEW_SESSION
 
@@ -109,7 +100,7 @@ class TestToolAvailable:
         """A tool that hangs must not hang the run before it starts."""
         mock_popen.return_value = fake_proc()
 
-        tool_available("uv")
+        tool_version("uv")
 
         proc = mock_popen.return_value
         assert proc.communicate.call_args.kwargs["timeout"] == TOOL_CHECK_TIMEOUT
@@ -118,7 +109,7 @@ class TestToolAvailable:
     def test_the_tool_is_asked_for_its_version(self, mock_popen):
         mock_popen.return_value = fake_proc()
 
-        tool_available("coverage")
+        tool_version("coverage")
 
         assert mock_popen.call_args.args[0] == ["coverage", "--version"]
 
@@ -160,31 +151,6 @@ class TestToolVersion:
         ]
 
 
-class TestBothChecksShareTheBehaviour:
-    """uv and coverage are looked up the same way and fail the same ways."""
-
-    @pytest.mark.parametrize("check", CHECKS)
-    def test_a_tool_that_will_not_start_reads_as_unavailable(self, check):
-        with patch("testudos.tools.subprocess.Popen", side_effect=PermissionError("denied")):
-            assert check() is False
-
-    @pytest.mark.parametrize("check", CHECKS)
-    def test_a_hanging_tool_reads_as_unavailable(self, check):
-        proc = fake_proc()
-        proc.communicate.side_effect = subprocess.TimeoutExpired(cmd="x", timeout=5.0)
-
-        with (
-            patch("testudos.tools.subprocess.Popen", return_value=proc),
-            patch("testudos.tools.terminate_process_group"),
-        ):
-            assert check() is False
-
-    @pytest.mark.parametrize("check", CHECKS)
-    def test_a_working_tool_reads_as_available(self, check):
-        with patch("testudos.tools.subprocess.Popen", return_value=fake_proc()):
-            assert check() is True
-
-
 @pytest.mark.skipif(os.name != "posix", reason="process-group termination is POSIX-only")
 class TestAHangingToolLeavesNothingBehind:
     """The check returned promptly; what it left running was the defect.
@@ -208,7 +174,7 @@ class TestAHangingToolLeavesNothingBehind:
         monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
 
         try:
-            assert tool_available("hangs", timeout=1.0) is False
+            assert tool_version("hangs", timeout=1.0) is None
 
             # A process killed microseconds ago may still have a write in
             # flight, so the question is whether the marker stops growing.

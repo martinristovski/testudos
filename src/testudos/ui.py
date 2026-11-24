@@ -20,7 +20,7 @@ from rich.text import Text
 
 from testudos import github
 from testudos.coverage import CoverageSummary
-from testudos.executor import Headline, TestResult, TestStatus
+from testudos.executor import Ending, Headline, TestResult, TestStatus
 from testudos.python_version import version_sort_key
 
 if TYPE_CHECKING:
@@ -66,9 +66,9 @@ def debug_enabled() -> bool:
 def print_debug(message: str) -> None:
     """Print a debug message to stderr, if debug output is on.
 
-    For the things a run decides not to fail on: a package name that would
-    not parse, a display registration that did not apply. Carrying on is
-    right; ``--debug`` is how to ask what was skipped.
+    For the things a run decides not to fail on, such as a display
+    registration that did not apply. Carrying on is right; ``--debug`` is
+    how to ask what was skipped.
 
     Args:
         message: What was skipped, and why
@@ -529,16 +529,16 @@ class MultiPackageProgressDisplay:
 def _status_cell(result: TestResult) -> str:
     """The results table's status for a version (:attr:`TestResult.headline`)."""
     headline = result.headline
-    if headline.what == "interrupted":
+    if headline.what is Ending.INTERRUPTED:
         return "[yellow]INTERRUPTED[/yellow]"
-    if headline.what == "skipped":
+    if headline.what is Ending.SKIPPED:
         return "[dim]SKIPPED[/dim]"
-    if headline.what == "passed":
+    if headline.what is Ending.PASSED:
         return "[green]PASSED[/green]"
     # An ordinary failure says what the suite exited with.
     exit_code = (
         f"exit code: {result.return_code}"
-        if headline.what == "failed" and headline.why is None
+        if headline.what is Ending.FAILED and headline.why is None
         else None
     )
     style = _style(headline)

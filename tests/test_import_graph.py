@@ -13,17 +13,9 @@ from pathlib import Path
 import pytest
 from conftest import SRC, defined_names
 
-# Modules that render for the CLI. Nothing below them should import them.
+# Modules that render for the CLI. Nothing below them imports them: what a core
+# module has to report, it returns for the CLI to print.
 PRESENTATION = {"ui", "output", "cli", "multi_cli", "coverage_cli", "cli_common"}
-
-# The two edges that do, and why. Each is a single function import, made so a
-# core module can report something at the moment it happens rather than
-# returning a value nobody reads. Listed rather than hidden: a new entry here
-# should be a decision, and anything not listed fails.
-KNOWN_PRESENTATION_EDGES = {
-    ("versions", "ui"),  # a version matrix that had to fall back
-    ("workspace", "ui"),  # a package name that would not parse, under --debug
-}
 
 
 def modules() -> list[str]:
@@ -111,7 +103,7 @@ class TestTheRuntimeGraphIsAcyclic:
 class TestTheCoreDoesNotImportThePresentationLayer:
     """The library half has to be usable without the CLI half."""
 
-    def test_only_the_known_edges_exist(self, graph):
+    def test_no_core_module_imports_it(self, graph):
         found = {
             (module, dep)
             for module, deps in graph.items()
@@ -120,7 +112,7 @@ class TestTheCoreDoesNotImportThePresentationLayer:
             if dep in PRESENTATION
         }
 
-        assert found == KNOWN_PRESENTATION_EDGES
+        assert found == set()
 
     def test_the_leaves_import_nothing_internal(self, graph):
         """python_version and tools are the bottom of the graph."""

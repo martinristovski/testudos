@@ -31,7 +31,6 @@ from testudos.coverage import (
     CoverageCommand,
     CoverageResult,
     CoverageSummary,
-    check_coverage_available,
     clean_coverage_data,
     coverage_data_files,
     coverage_data_version,
@@ -637,9 +636,7 @@ def _require_uv() -> None:
     Raises:
         typer.Exit: ``EXIT_ERROR`` when uv is missing or too old
     """
-    if not check_coverage_available():
-        fail(COVERAGE_MISSING_MESSAGE)
-    problem = uv_version_problem()
+    problem = uv_version_problem(missing=COVERAGE_MISSING_MESSAGE)
     if problem is not None:
         message, fatal = problem
         if fatal:
