@@ -1505,10 +1505,7 @@ class TestAPackageDeletedDuringTheRun:
     def test_a_streamed_run_still_prints_why(self, temp_project, mock_runner):
         mock_runner.versions = ["3.11"]
         mock_runner.run.side_effect = self._gone(temp_project)
-        with (
-            patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
-        ):
+        with patch("testudos.multi_runner.TestRunner", return_value=mock_runner):
             result = runner.invoke(app, ["run", str(temp_project)])
 
         assert result.exit_code == 1
@@ -1518,10 +1515,7 @@ class TestAPackageDeletedDuringTheRun:
     def test_its_junit_report_is_not_written_into_it(self, temp_project, mock_runner):
         mock_runner.versions = ["3.11"]
         mock_runner.run.side_effect = self._gone(temp_project)
-        with (
-            patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
-        ):
+        with patch("testudos.multi_runner.TestRunner", return_value=mock_runner):
             result = runner.invoke(
                 app, ["run", str(temp_project), "--junit-xml", ".testudos/junit"]
             )
@@ -2583,10 +2577,7 @@ class TestExitCodes:
         else:
             monkeypatch.setenv("TESTUDOS_DEADLINE", "1h30")
 
-        with (
-            patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
-        ):
+        with patch("testudos.multi_runner.TestRunner", return_value=mock_runner):
             result = runner.invoke(app, args)
 
         assert result.exit_code == 4
@@ -2594,10 +2585,7 @@ class TestExitCodes:
         assert f"Invalid {named}: '1h30': 30 needs a unit" in error
 
     def test_one_too_long_to_count_is_a_usage_error(self, temp_project, mock_runner):
-        with (
-            patch("testudos.cli.check_uv_available", return_value=True),
-            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
-        ):
+        with patch("testudos.multi_runner.TestRunner", return_value=mock_runner):
             result = runner.invoke(
                 app, ["run", str(temp_project), "--dry-run", "--deadline", "9" * 400]
             )
