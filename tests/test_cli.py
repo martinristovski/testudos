@@ -2,6 +2,7 @@
 
 import json
 import re
+import shutil
 import sys
 from io import StringIO
 from pathlib import Path
@@ -1529,6 +1530,51 @@ class TestParallelismFromConfigReachesTheDisplay:
         output = strip_ansi(result.stdout)
         assert "Failed test output:" in output
         assert "assert 1 == 2" in output
+
+
+class TestAPackageDeletedDuringTheRun:
+    """A version that could not start says why, and nothing recreates the directory."""
+
+    def _gone(self, temp_project):
+        def run(*_args, **_kwargs):
+            shutil.rmtree(temp_project)
+            return {
+                "3.11": TestResult(
+                    version="3.11",
+                    success=False,
+                    return_code=-1,
+                    error=f"The directory to run in does not exist: {temp_project}",
+                )
+            }
+
+        return run
+
+    def test_a_streamed_run_still_prints_why(self, temp_project, mock_runner):
+        mock_runner.versions = ["3.11"]
+        mock_runner.run.side_effect = self._gone(temp_project)
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, ["run", str(temp_project)])
+
+        assert result.exit_code == 1
+        output = " ".join(strip_ansi(result.stdout).split())
+        assert f"The directory to run in does not exist: {temp_project}" in output
+
+    def test_its_junit_report_is_not_written_into_it(self, temp_project, mock_runner):
+        mock_runner.versions = ["3.11"]
+        mock_runner.run.side_effect = self._gone(temp_project)
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(
+                app, ["run", str(temp_project), "--junit-xml", ".testudos/junit"]
+            )
+
+        assert result.exit_code == 1
+        assert not temp_project.exists()
 
 
 class TestCoverageReportedAfterFailures:

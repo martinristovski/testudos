@@ -38,7 +38,12 @@ from testudos.plan import (
     junit_path,
     without_uv_credentials,
 )
-from testudos.process import ELISION_PREFIX, _Outcome, _run_process_async
+from testudos.process import (
+    ELISION_PREFIX,
+    _Outcome,
+    _run_process_async,
+    missing_directory_message,
+)
 from testudos.python_version import InvalidPythonVersionError, PythonVersion
 from testudos.tools import tool_available
 
@@ -437,6 +442,15 @@ def run_single_test(
     )
 
 
+def _unstarted(outcome: _Outcome) -> str | None:
+    """Why a command never started -- no uv, no directory to run in -- if it did not."""
+    if outcome.missing:
+        return UV_MISSING_MESSAGE
+    if outcome.no_directory is not None:
+        return missing_directory_message(outcome.no_directory)
+    return None
+
+
 def _test_result(
     version: str,
     outcome: _Outcome,
@@ -451,12 +465,13 @@ def _test_result(
     ``deadline`` says the limit it ran under was the time left before the
     run's deadline rather than its own timeout.
     """
-    if outcome.missing:
+    unstarted = _unstarted(outcome)
+    if unstarted is not None:
         return TestResult(
             version=version,
             success=False,
             return_code=-1,
-            error=UV_MISSING_MESSAGE,
+            error=unstarted,
             duration=outcome.duration,
             python=python,
             setup_duration=setup_duration,
@@ -616,7 +631,7 @@ async def _no_download_reason(plan: RunPlan, version: str, setup: _Outcome) -> s
     download: upgrading uv is then what fixes it. None otherwise, and for a
     hint uv rewords, which leaves an ordinary setup failure.
     """
-    if setup.missing or setup.timed_out or setup.returncode == 0:
+    if _unstarted(setup) is not None or setup.timed_out or setup.returncode == 0:
         return None
     if _NO_DOWNLOAD_HINT not in " ".join((setup.stderr or "").split()):
         return None
@@ -651,8 +666,9 @@ def _setup_failure(
     with the upgrade it needs.
     """
     outdated = False
-    if setup.missing:
-        reason = UV_MISSING_MESSAGE
+    unstarted = _unstarted(setup)
+    if unstarted is not None:
+        reason = unstarted
     elif setup.timed_out and deadline:
         reason = f"Stopped at the run's deadline during setup of Python {version}; no test ran"
     elif setup.timed_out:
@@ -713,9 +729,13 @@ async def run_single_test_async(
     Returns:
         TestResult with the outcome
     """
-    if plan.coverage:
+    # What goes in the directory is prepared only while it exists: making
+    # .testudos/ there would recreate a package deleted during the run, which
+    # the first command below then reports as missing.
+    present = plan.working_dir.is_dir()
+    if plan.coverage and present:
         await prepare_coverage_run_async(plan)
-    if plan.junit_dir is not None:
+    if plan.junit_dir is not None and present:
         # Gone before the run, so a report that exists afterwards is this
         # run's: a version whose suite never wrote one gets testudos' own.
         report = junit_path(plan.working_dir, plan.junit_dir, version, plan.package)
