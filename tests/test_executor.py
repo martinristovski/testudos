@@ -470,7 +470,7 @@ class TestRunTestsSequential:
 
             run_tests_sequential(plan)
 
-            mock_run.assert_called_once_with(plan, "3.11", slots=1, capture_output=False)
+            mock_run.assert_called_once_with(plan, "3.11", slots=1, capture_output=True)
 
 
 class TestTestStatus:
@@ -1681,15 +1681,67 @@ class TestOnlyASequentialRunChoosesToCapture:
 
         assert seen == {"3.11": True}
 
-    def test_streaming_is_the_default(self, tmp_path):
-        """Nothing is piped unless a caller asks for it."""
+    @pytest.mark.parametrize(
+        "takes_it",
+        [run_single_test, run_single_test_async, run_tests_sequential, run_tests_sequential_async],
+    )
+    def test_the_sync_and_async_functions_share_one_default(self, takes_it):
+        """Capturing: streaming is the CLI's choice, which it makes explicitly (#436)."""
+        import inspect
+
+        assert inspect.signature(takes_it).parameters["capture_output"].default is True
+
+    def test_so_do_the_options(self):
+        from testudos.plan import RunOptions
+
+        assert RunOptions().capture_output is True
+
+    def test_the_output_is_captured_unless_a_caller_asks_to_stream(self, tmp_path):
+        plan = RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path)
         spawn = AsyncMock(return_value=fake_proc())
         with patch("asyncio.create_subprocess_exec", new=spawn):
-            run_single_test(
-                RunPlan(test_command="pytest", test_args=[], working_dir=tmp_path), "3.11"
-            )
+            run_single_test(plan, "3.11")
+            captured = spawn.call_args.kwargs["stdout"]
+            run_single_test(plan, "3.11", capture_output=False)
+            streamed = spawn.call_args.kwargs["stdout"]
 
-        assert spawn.call_args.kwargs["stdout"] is None
+        assert captured == asyncio.subprocess.PIPE
+        assert streamed is None
+
+
+class TestTheRunnerHandsOnTheCaptureChoice:
+    """`run()` and `run_async()` act on `RunOptions.capture_output` alike (#436).
+
+    A caller moving from one to the other gets its output in the same place.
+    """
+
+    @staticmethod
+    def _seen(tmp_path, *, sync: bool, options: RunOptions | None) -> dict[str, bool]:
+        seen: dict[str, bool] = {}
+
+        async def record(plan, version, *, slots, capture_output):
+            seen[version] = capture_output
+            return TestResult(version=version, success=True, return_code=0)
+
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "0"\n')
+        runner = TestRunner(tmp_path, explicit_versions=["3.11"])
+        with patch("testudos.executor.run_single_test_async", record):
+            if sync:
+                runner.run(options)
+            else:
+                asyncio.run(runner.run_async(options))
+        return seen
+
+    @pytest.mark.parametrize("sync", [True, False], ids=["run", "run_async"])
+    @pytest.mark.parametrize("capture", [True, False], ids=["capture", "stream"])
+    def test_an_explicit_choice_reaches_the_sequential_path(self, tmp_path, sync, capture):
+        options = RunOptions(parallel=False, capture_output=capture)
+
+        assert self._seen(tmp_path, sync=sync, options=options) == {"3.11": capture}
+
+    @pytest.mark.parametrize("sync", [True, False], ids=["run", "run_async"])
+    def test_both_capture_by_default(self, tmp_path, sync):
+        assert self._seen(tmp_path, sync=sync, options=None) == {"3.11": True}
 
 
 class TestFormatSeconds:

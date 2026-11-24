@@ -598,8 +598,9 @@ class RunOptions:
             the configuration says
         frozen: Use uv.lock without checking it, or None to take whatever the
             configuration says
-        capture_output: Capture stdout/stderr instead of streaming to the
-            terminal (sequential mode only; parallel mode always captures)
+        capture_output: Keep each version's output in its result. Off streams
+            it to the terminal instead, which only a sequential run of one
+            package can do: parallel versions and a workspace always capture
         setup: Whether to run the setup phase before each version's tests,
             or None to take whatever the configuration says
         setup_timeout: Timeout in seconds for each version's setup phase
@@ -635,7 +636,7 @@ class RunOptions:
     extras: list[str] | None = None
     locked: bool | None = None
     frozen: bool | None = None
-    capture_output: bool = False
+    capture_output: bool = True
     setup: bool | None = None
     setup_timeout: float | None = None
     junit_xml: str | None = None

@@ -495,6 +495,27 @@ class TestPackageLevelConcurrency:
         assert elapsed < 0.5
 
 
+class TestAWorkspaceAlwaysCaptures:
+    """Its packages run at once on one terminal: streamed, they would interleave (#436)."""
+
+    async def test_even_when_the_options_ask_to_stream(
+        self, workspace_config: WorkspaceConfig
+    ) -> None:
+        seen: list[bool] = []
+
+        async def record(
+            plan: object, version: str, *, slots: int, capture_output: bool
+        ) -> TestResult:
+            seen.append(capture_output)
+            return TestResult(version=version, success=True, return_code=0)
+
+        runner = MultiPackageRunner(config=workspace_config, explicit_versions=["3.11"])
+        with patch("testudos.executor.run_single_test_async", record):
+            await runner.run_all_async(RunOptions(parallel=False, capture_output=False))
+
+        assert seen == [True, True]
+
+
 class TestAnErrorAlwaysHasAReason:
     """A package rendered NOT PLANNED has to say why.
 
