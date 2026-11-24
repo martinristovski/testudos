@@ -242,14 +242,15 @@ class CappedBuffer:
 
         ``errors="replace"`` because a timeout can cut the stream
         mid-character, and because a suite's output is not guaranteed to be
-        UTF-8 at all.
+        UTF-8 at all. Output kept whole is decoded as one, so a character
+        across the head's limit survives; only an elision cuts one.
         """
         if not len(self):
             return None
+        if not self.truncated:
+            return (self._head + self._tail).decode(errors="replace")
         head = self._head.decode(errors="replace")
         tail = self._tail.decode(errors="replace")
-        if not self.truncated:
-            return head + tail
         return head + _elision(self.dropped) + tail
 
 

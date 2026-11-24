@@ -1468,6 +1468,14 @@ class TestCapturedOutputIsCapped:
         assert buf.text() == "hello"
         assert buf.truncated is False
 
+    def test_a_character_across_the_heads_limit_is_kept_whole(self):
+        """Nothing was dropped, so nothing was cut: head and tail are one stream."""
+        buf = CappedBuffer(head_limit=2, tail_limit=10)
+        buf.extend("aé".encode())
+
+        assert buf.text() == "aé"
+        assert buf.truncated is False
+
     def test_nothing_written_is_none(self):
         assert CappedBuffer().text() is None
 
