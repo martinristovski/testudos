@@ -55,6 +55,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bundled one, those packages are told what that costs them -- no named
   version counts as a pre-release, so `allow-failure = ["prerelease"]` lets
   none of them fail -- rather than that their matrix is a guess (#451).
+- `--changed-since` follows a `[tool.uv.sources]` entry given as a list of
+  sources with markers, as uv allows: a change under its local `path` reaches
+  the package. It read only a single table, so the path was missed unless
+  the local package's name matched the key. A `dynamic` entry that is not a
+  string, in any package of the repository, no longer crashes it (#449).
 - A malformed `[tool.uv.workspace]` -- an `exclude` that is not a list, say --
   is reported as `[tool.uv.workspace]`; the error named
   `[tool.testudos.workspace]`, a table the project may not have (#438).
