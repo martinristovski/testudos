@@ -42,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   capped, and a timeout says the last thing uv printed. The totals are read from a file
   rather than from what coverage prints, which the cap would cut short on a
   large project (#432).
+- A combine that fails -- an input it could not read, a non-zero exit, a
+  timeout, an interrupt -- no longer leaves `.coverage.combined` behind.
+  `testudos coverage report` read that partial file first and judged
+  `--fail-under` on the versions that were left (#447).
 
 ## [0.74.0] - 2026-11-15
 

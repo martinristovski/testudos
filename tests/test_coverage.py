@@ -1,6 +1,7 @@
 """Tests for coverage collection and aggregation."""
 
 import asyncio
+import contextlib
 import json
 import shutil
 import subprocess
@@ -465,6 +466,72 @@ class TestPartialCombineIsAFailure:
 
         assert result.success is False
         assert ".coverage.3.12" in result.error
+        # Combine wrote 3.11's data alone; `coverage report` would read it as the whole.
+        assert not get_combined_coverage_path(tmp_path).exists()
+
+
+class TestAFailedCombineLeavesNoCombinedFile:
+    """`testudos coverage report` reads .coverage.combined first, so a partial one must go."""
+
+    @staticmethod
+    def _writes_then(outcome: _Outcome | BaseException):
+        """A combine that writes its --data-file, then ends this way."""
+
+        async def run(cmd, *_args, **_kwargs):
+            target = next(a for a in cmd if a.startswith("--data-file="))
+            Path(target.removeprefix("--data-file=")).write_text("partial")
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+        return run
+
+    @pytest.mark.parametrize(
+        "ending",
+        [
+            _Outcome(1, "No usable data files\n", None, 0.0),
+            _Outcome(0, "Combined 1 file, 1 file errored\n", None, 0.0),
+            _Outcome(-1, None, None, 600.0, timed_out=True),
+            asyncio.CancelledError(),
+        ],
+        ids=["exit-1", "skipped-input", "timed-out", "cancelled"],
+    )
+    async def test_it_is_removed(self, tmp_path, ending):
+        data = ensure_coverage_dir(tmp_path) / ".coverage.3.11"
+        data.write_text("")
+        with (
+            patch("testudos.coverage._run_process_async", self._writes_then(ending)),
+            contextlib.suppress(asyncio.CancelledError),
+        ):
+            result = await run_coverage_combine(tmp_path, [data])
+            assert result.success is False
+
+        assert not get_combined_coverage_path(tmp_path).exists()
+        assert data.exists()
+
+    async def test_a_version_folded_into_its_own_file_keeps_it(self, tmp_path):
+        own = ensure_coverage_dir(tmp_path) / ".coverage.3.11"
+        fragment = own.with_name(".coverage.3.11.host.1234")
+        own.write_text("")
+        fragment.write_text("")
+        failed = _Outcome(1, "No usable data files\n", None, 0.0)
+
+        with patch("testudos.coverage._run_process_async", self._writes_then(failed)):
+            result = await run_coverage_combine(tmp_path, [own, fragment], target=own, keep=False)
+
+        assert result.success is False
+        assert own.exists()
+
+    async def test_a_combine_that_worked_keeps_it(self, tmp_path):
+        data = ensure_coverage_dir(tmp_path) / ".coverage.3.11"
+        data.write_text("")
+        worked = _Outcome(0, "Combined data file .coverage.3.11\n", None, 0.0)
+
+        with patch("testudos.coverage._run_process_async", self._writes_then(worked)):
+            result = await run_coverage_combine(tmp_path, [data])
+
+        assert result.success is True
+        assert get_combined_coverage_path(tmp_path).read_text() == "partial"
 
 
 class TestTerminalReportsProduceOutput:

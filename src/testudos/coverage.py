@@ -1018,39 +1018,50 @@ async def run_coverage_combine(
 
     ensure_coverage_dir(working_dir)
     combined_path = target if target is not None else get_combined_coverage_path(working_dir)
+    # Folding a version's fragments back into its own data file: that file is
+    # the version's data, and stays whatever happens.
+    folding = combined_path in existing_files
 
-    # Remove an existing target, unless it is one of the inputs being folded
-    # back into itself.
-    if combined_path.exists() and combined_path not in existing_files:
+    if combined_path.exists() and not folding:
         combined_path.unlink()
 
-    outcome = await _run_process_async(
-        [
-            *(command or coverage_command()),
-            "combine",
-            *(["--keep"] if keep else []),
-            *([f"--rcfile={rcfile}"] if rcfile is not None else []),
-            f"--data-file={combined_path}",
-            *[str(f) for f in existing_files],
-        ],
-        working_dir,
-        COVERAGE_COMMAND_TIMEOUT,
-    )
-    failed = _no_answer(outcome, "coverage combine", COVERAGE_COMMAND_TIMEOUT)
+    failed: str | None = "coverage combine was stopped"
+    try:
+        outcome = await _run_process_async(
+            [
+                *(command or coverage_command()),
+                "combine",
+                *(["--keep"] if keep else []),
+                *([f"--rcfile={rcfile}"] if rcfile is not None else []),
+                f"--data-file={combined_path}",
+                *[str(f) for f in existing_files],
+            ],
+            working_dir,
+            COVERAGE_COMMAND_TIMEOUT,
+        )
+        failed = _combine_failure(outcome)
+    finally:
+        # What a failed combine wrote lacks some of the data, and `testudos
+        # coverage report` would read it as the whole.
+        if failed is not None and not folding:
+            combined_path.unlink(missing_ok=True)
     if failed is not None:
         return CoverageResult(success=False, error=failed)
+    return CoverageResult(success=True, data_file=combined_path)
+
+
+def _combine_failure(outcome: _Outcome) -> str | None:
+    """Why ``coverage combine`` did not combine every input, or None if it did."""
+    failed = _no_answer(outcome, "coverage combine", COVERAGE_COMMAND_TIMEOUT)
+    if failed is not None:
+        return failed
 
     # Both streams: combine reports a skipped input on stdout and warns about
     # it on stderr, and a failure with `disable_warnings` set has nothing on
     # stderr at all.
     output = "\n".join(part for part in (outcome.stdout, outcome.stderr) if part)
-
     if outcome.returncode != 0:
-        reported = output.strip() or "Unknown error"
-        return CoverageResult(
-            success=False,
-            error=f"Failed to combine coverage: {reported}",
-        )
+        return f"Failed to combine coverage: {output.strip() or 'Unknown error'}"
 
     # `coverage combine` exits 0 when only *some* inputs are unreadable: it
     # names them and moves on. Trusting the exit code would let a version
@@ -1058,16 +1069,8 @@ async def run_coverage_combine(
     # the versions that were left.
     skipped = _uncombinable(output)
     if skipped:
-        reported = "\n".join(skipped)
-        return CoverageResult(
-            success=False,
-            error=f"Failed to combine coverage: {reported}",
-        )
-
-    return CoverageResult(
-        success=True,
-        data_file=combined_path,
-    )
+        return "Failed to combine coverage: " + "\n".join(skipped)
+    return None
 
 
 async def generate_coverage_report(
