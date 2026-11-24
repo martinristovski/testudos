@@ -2630,6 +2630,39 @@ class TestExitCodes:
         assert result.exit_code == 1
         assert "NOT STARTED (deadline passed)" in strip_ansi(result.stdout)
 
+    @pytest.mark.parametrize(
+        ("given", "named"), [("option", "--deadline"), ("variable", "TESTUDOS_DEADLINE")]
+    )
+    def test_a_bad_one_is_a_usage_error_naming_where_it_came_from(
+        self, temp_project, mock_runner, monkeypatch, given, named
+    ):
+        args = ["run", str(temp_project), "--dry-run"]
+        if given == "option":
+            args += ["--deadline", "1h30"]
+        else:
+            monkeypatch.setenv("TESTUDOS_DEADLINE", "1h30")
+
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(app, args)
+
+        assert result.exit_code == 4
+        error = " ".join(strip_ansi(result.stderr).split())
+        assert f"Invalid {named}: '1h30': 30 needs a unit" in error
+
+    def test_one_too_long_to_count_is_a_usage_error(self, temp_project, mock_runner):
+        with (
+            patch("testudos.cli.check_uv_available", return_value=True),
+            patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
+        ):
+            result = runner.invoke(
+                app, ["run", str(temp_project), "--dry-run", "--deadline", "9" * 400]
+            )
+
+        assert result.exit_code == 4, result.output
+
     def test_an_allowed_version_the_deadline_kept_from_starting_is_zero(
         self, temp_project, mock_runner
     ):

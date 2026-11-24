@@ -378,10 +378,12 @@ long run never looks hung. `FORCE_COLOR` and `--color` add colour to those
 lines; they do not turn the live table on.
 
 `--deadline` (or `TESTUDOS_DEADLINE`) bounds the whole run rather than one
-version: `90`, `90s`, `50m`, `1h30m`. When it passes, versions not yet started
-are recorded as skipped, running ones are stopped the way a timeout stops them,
-and the results are reported as usual -- set it a few minutes inside a CI job's
-own limit, which kills the job with nothing written. A run the deadline cut
+version: `90`, `90s`, `50m`, `1h30m`. A number on its own is seconds; next to
+a unit each number has its own, so `1h30` is refused rather than guessed at.
+When it passes, versions not yet started are recorded as skipped, running
+ones are stopped the way a timeout stops them, and the results are reported
+as usual -- set it a few minutes inside a CI job's own limit, which kills the
+job with nothing written. A run the deadline cut
 short exits 1, as a failing one does: not every version was tested in the time
 it had, and a retry would overrun the same way. The versions it cut short say
 so (`"deadline_reached": true` in JSON, beside `"skipped": true` for those that
