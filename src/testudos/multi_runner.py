@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from testudos.config import TestudosConfig
 from testudos.cpus import resolve_max_concurrency
@@ -480,6 +480,9 @@ class MultiPackageRunner:
     ) -> WorkspaceResult:
         """Run every package at once, within the run-wide ``limiter`` that
         bounds uv processes: the limiter is the only ceiling a run needs."""
+        # All at once on one terminal, streamed output would interleave, so
+        # every package captures whatever the options ask.
+        options = replace(options, capture_output=True)
         names = list(self._contexts)
         tasks = [
             self._run_package(name, self._contexts[name], options, on_status_change, limiter)

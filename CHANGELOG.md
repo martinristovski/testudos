@@ -13,6 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   29.5 minutes before the hour and a half it reads as. Write `1h30m`. A
   number on its own (`90`) is still seconds, and only ASCII digits count
   (#435). The error says which number needs a unit.
+- Python API: everything that takes `capture_output` defaults to capturing,
+  so a version's output is in its result. `run_single_test()`,
+  `run_tests_sequential()` and `TestRunner.run()` (through
+  `RunOptions.capture_output`) streamed it to the terminal by default, the
+  opposite of their async counterparts; pass `capture_output=False` to
+  stream. `TestRunner.run_async()` acts on `RunOptions(capture_output=False)`
+  in a sequential run, which it ignored, and `TestRunner.run()` is now
+  `run_async()` under `asyncio.run()`. The CLI is unchanged (#436).
 
 ### Security
 - Combine and report no longer give uv's index credentials to the project's

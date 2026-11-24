@@ -445,14 +445,12 @@ def deadline_skipped(version: str) -> TestResult:
 
 
 def run_single_test(
-    plan: RunPlan, version: str, *, capture_output: bool = False, slots: int = 1
+    plan: RunPlan, version: str, *, capture_output: bool = True, slots: int = 1
 ) -> TestResult:
     """Run tests for a single Python version, outside any event loop.
 
-    :func:`run_single_test_async` under ``asyncio.run()``, with one
-    difference: ``capture_output`` defaults to False here, so output streams to
-    the terminal, and to True there. Inside a running event loop, await the
-    async version.
+    :func:`run_single_test_async` under ``asyncio.run()``. Inside a running
+    event loop, await that instead.
     """
     return asyncio.run(
         run_single_test_async(plan, version, slots=slots, capture_output=capture_output)
@@ -889,14 +887,12 @@ def run_tests_sequential(
     plan: RunPlan,
     on_status_change: StatusCallback | None = None,
     *,
-    capture_output: bool = False,
+    capture_output: bool = True,
 ) -> dict[str, TestResult]:
     """Run tests one Python version at a time, outside any event loop.
 
-    :func:`run_tests_sequential_async` under ``asyncio.run()``, with one
-    difference: ``capture_output`` defaults to False here, so output streams to
-    the terminal, and to True there. Inside a running event loop, await the
-    async version.
+    :func:`run_tests_sequential_async` under ``asyncio.run()``. Inside a
+    running event loop, await that instead.
 
     Returns:
         Dictionary mapping version to TestResult. Versions skipped by

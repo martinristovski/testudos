@@ -16,7 +16,6 @@ from testudos.executor import (
     StatusCallback,
     TestResult,
     run_tests_parallel_async,
-    run_tests_sequential,
     run_tests_sequential_async,
 )
 from testudos.plan import (
@@ -404,7 +403,10 @@ class TestRunner:
         options: RunOptions | None = None,
         on_status_change: StatusCallback | None = None,
     ) -> dict[str, TestResult]:
-        """Run tests across all resolved Python versions.
+        """Run tests across all resolved Python versions, outside any event loop.
+
+        :meth:`run_async` under ``asyncio.run()``. Inside a running event
+        loop, await that instead.
 
         Args:
             options: Run options (uses defaults if None)
@@ -413,18 +415,7 @@ class TestRunner:
         Returns:
             Dictionary mapping version string to TestResult
         """
-        options = options or RunOptions()
-        plan = self.plan(options)
-
-        if options.dry_run:
-            # In dry-run mode, return empty results
-            return {}
-
-        if plan.parallel:
-            return asyncio.run(run_tests_parallel_async(plan, on_status_change))
-        # Only a sequential run can honour it: concurrent versions would
-        # interleave on the terminal, so the parallel path always captures.
-        return run_tests_sequential(plan, on_status_change, capture_output=options.capture_output)
+        return asyncio.run(self.run_async(options, on_status_change))
 
     async def run_async(
         self,
@@ -457,8 +448,11 @@ class TestRunner:
         # Sequential *within* this runner, but still awaited: a caller may be
         # running several TestRunners concurrently (the multi-package runner
         # does exactly that), and a blocking subprocess.run() here would
-        # serialise them and stall the live display.
-        return await run_tests_sequential_async(plan, on_status_change, limiter)
+        # serialise them and stall the live display. Only this path can stream:
+        # concurrent versions would interleave, so the parallel one captures.
+        return await run_tests_sequential_async(
+            plan, on_status_change, limiter, capture_output=options.capture_output
+        )
 
 
 __all__ = [

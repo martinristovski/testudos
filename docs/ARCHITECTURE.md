@@ -747,7 +747,10 @@ the plan. The parallel path always pipes -- concurrent runs would interleave
 terminal. As a `RunPlan` field it read as a property of the run while most
 paths ignored it, in an object `--dry-run` renders and that is exported
 publicly. `RunOptions.capture_output` still carries what the user asked for;
-`TestRunner.run()` hands it to the path that can act on it.
+`TestRunner.run_async()`, and `run()` through it, hands it to the path that can
+act on it, and `MultiPackageRunner` sets it before handing the options to each
+package. Every API that takes it defaults to capturing: streaming is the CLI's
+choice for one package's sequential run, which it makes explicitly.
 
 Fail-fast applies to the sequential modes. Versions it skips are recorded with
 `TestStatus.SKIPPED` and a `skipped` flag rather than being omitted, so the
