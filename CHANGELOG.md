@@ -14,6 +14,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   number on its own (`90`) is still seconds, and only ASCII digits count
   (#435). The error says which number needs a unit.
 
+### Changed
+- A fallback warning about the version matrix is printed once per run. A
+  workspace whose packages name their versions and allow pre-releases to
+  fail printed it once per package (#437).
+- Python API: version resolution prints nothing. The warning about a
+  degraded matrix is `VersionResolution.warning`, also
+  `TestRunner.version_warning` and `MultiPackageRunner.version_warnings`,
+  for the caller to show. `get_supported_versions()` and
+  `resolve_test_versions()` return only the list, so their warning is no
+  longer seen: call `get_supported_versions_with_source()` and pass its
+  versions as `supported=` to have both. `change_impact`, `ChangeImpact` and
+  `ChangeDetectionError` moved from `testudos.workspace` to the new
+  `testudos.changes` (#437).
+
 ### Fixed
 - A bad `TESTUDOS_DEADLINE` is reported as that variable, not as
   `--deadline`, which the user never passed; and a deadline too long to
@@ -22,6 +36,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shows a non-ASCII character that straddled 512 KiB as two `�`: the two ends
   testudos keeps were decoded apart even when nothing between them was
   dropped (#448).
+- In a workspace whose packages name their versions and allow pre-releases
+  to fail, the supported-version list is fetched once for the run rather
+  than once per such package, each of which paid the full retry budget in
+  turn when endoflife.date was unreachable. When the list falls back to the
+  bundled one, those packages are told what that costs them -- no named
+  version counts as a pre-release, so `allow-failure = ["prerelease"]` lets
+  none of them fail -- rather than that their matrix is a guess (#451).
 - `testudos coverage combine` and `coverage report` exit 3 when uv is
   missing, as `run` does and docs/STABILITY.md promises; they exited 1, the
   code for failing tests.

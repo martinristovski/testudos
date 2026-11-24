@@ -104,7 +104,7 @@ class TestMultiPackageRunner:
 
         supported = [SupportedVersion(cycle="3.11"), SupportedVersion(cycle="3.12")]
         with patch(
-            "testudos.multi_runner.get_supported_versions_with_source",
+            "testudos.versions.get_supported_versions_with_source",
             return_value=VersionResolution(supported, VersionSource.API),
         ) as mock_get_supported:
             runner._ensure_initialized()
@@ -115,6 +115,16 @@ class TestMultiPackageRunner:
             assert ctx.runner._supported_versions == supported
             assert ctx.runner.version_source is VersionSource.API
         assert runner.version_source is VersionSource.API
+
+    def test_the_warnings_are_there_when_asked_first(self, sample_packages: list[Path]) -> None:
+        """Asking for them resolves the workspace, as asking for its versions does."""
+        runner = MultiPackageRunner(config=WorkspaceConfig.from_paths(sample_packages))
+        fallback = VersionResolution(
+            [SupportedVersion(cycle="3.12")], VersionSource.FALLBACK, "a guess"
+        )
+
+        with patch("testudos.versions.get_supported_versions_with_source", return_value=fallback):
+            assert runner.version_warnings == ["a guess"]
 
     @pytest.mark.asyncio
     async def test_run_all_async_parallel(self, workspace_config: WorkspaceConfig) -> None:
@@ -539,7 +549,7 @@ class TestOfflineIsMergedLikeTheRunnerMergesIt:
     def _initialize(self, runner: MultiPackageRunner) -> MagicMock:
         resolution = VersionResolution([SupportedVersion("3.12")], VersionSource.API)
         with patch(
-            "testudos.multi_runner.get_supported_versions_with_source",
+            "testudos.versions.get_supported_versions_with_source",
             return_value=resolution,
         ) as mock_get_supported:
             runner._ensure_initialized()
@@ -603,13 +613,45 @@ class TestWorkspaceVersionPolicy:
     def test_strict_fallback_is_each_package_error(self, workspace_config):
         fallback = VersionResolution([SupportedVersion("3.12")], VersionSource.FALLBACK)
 
-        with patch(
-            "testudos.multi_runner.get_supported_versions_with_source", return_value=fallback
-        ):
+        with patch("testudos.versions.get_supported_versions_with_source", return_value=fallback):
             runner = MultiPackageRunner(config=workspace_config, strict_versions=True)
             for pkg in workspace_config.packages:
                 assert runner.get_package_versions(pkg.display_name) == []
                 assert "strict-versions" in (runner.get_package_error(pkg.display_name) or "")
+
+
+class TestTheSupportedListIsFetchedOncePerWorkspace:
+    """Named versions ask for it too, to classify pre-releases (#451).
+
+    The bundled list is never cached, so each fetch with the API unreachable
+    pays the whole retry budget.
+    """
+
+    NAMED = '[tool.testudos]\npython-versions = ["3.15"]\nallow-failure = ["prerelease"]\n'
+
+    def test_every_package_shares_one_fetch(self, tmp_path: Path) -> None:
+        paths = []
+        for name, extra in (("named1", self.NAMED), ("named2", self.NAMED), ("detected", "")):
+            (tmp_path / name).mkdir()
+            (tmp_path / name / "pyproject.toml").write_text(
+                f'[project]\nname = "{name}"\nrequires-python = ">=3.11"\n{extra}'
+            )
+            paths.append(tmp_path / name)
+        config = WorkspaceConfig.from_paths(paths)
+        fallback = VersionResolution(
+            [SupportedVersion(cycle="3.15")], VersionSource.FALLBACK, "a guess"
+        )
+
+        with patch(
+            "testudos.versions.get_supported_versions_with_source", return_value=fallback
+        ) as fetch:
+            runner = MultiPackageRunner(config=config)
+            for pkg in config.packages:
+                package_runner = runner.get_package_runner(pkg.display_name)
+                assert package_runner is not None
+                package_runner.plan(RunOptions())
+
+        assert fetch.call_count == 1
 
 
 class TestPlanningAWorkspaceReadsEachFileABoundedNumberOfTimes:

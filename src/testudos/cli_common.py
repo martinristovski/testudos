@@ -11,6 +11,7 @@ here is the CLI's reaction to a write that failed.
 import sys
 import tomllib
 import traceback
+from collections.abc import Iterable
 from pathlib import Path
 from typing import NoReturn
 
@@ -174,6 +175,27 @@ def write_json_or_exit(payload: dict[str, object], output: Path | None) -> None:
         write_json_output(payload, output)
     except OutputWriteError as e:
         fail(str(e))
+
+
+def say_version_warnings(warnings: Iterable[str | None], said: set[str] | None = None) -> None:
+    """Print what the user should know about the supported-version lists, each once.
+
+    Resolution returns a degraded list's warning -- the bundled guess, a
+    stale cache -- instead of printing it, so every command that resolves
+    versions says it here. A run can fetch more than one list: the
+    workspace's, then any a package with named versions fetches as it
+    plans. A command calls this after each fetch and before anything can
+    stop it, with one ``said`` throughout.
+
+    Args:
+        warnings: The warnings, None for a list that needed none
+        said: Those already printed, which are skipped; each printed is added
+    """
+    said = set() if said is None else said
+    for warning in warnings:
+        if warning is not None and warning not in said:
+            print_warning(warning)
+            said.add(warning)
 
 
 def warn_about_untested_floor(runner: TestRunner | None, package: str | None = None) -> None:
