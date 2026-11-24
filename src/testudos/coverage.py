@@ -19,15 +19,14 @@ import re
 import shutil
 import sys
 import tempfile
-import tomllib
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from itertools import takewhile
 from pathlib import Path
 
+from testudos.config import read_toml, toml_strings, toml_table
 from testudos.process import _Outcome, _run_process_async
 from testudos.python_version import InvalidPythonVersionError, PythonVersion, version_sort_key
-from testudos.tools import tool_available
 
 # Where a run writes inside a project: coverage data, and JUnit reports by
 # convention. It ignores itself, as .pytest_cache and .mypy_cache do, so it
@@ -168,49 +167,32 @@ class CoverageResult:
     data_file: Path | None = None
 
 
-def _str_list(value: object) -> list[str]:
-    """The strings in ``value`` if it is a list, else nothing."""
-    if not isinstance(value, list):
-        return []
-    return [v for v in value if isinstance(v, str)]
-
-
-def _table(parent: object, *keys: str) -> dict[str, object]:
-    """Walk a chain of TOML tables, returning {} the moment one is missing."""
-    current = parent
-    for key in keys:
-        if not isinstance(current, dict):
-            return {}
-        current = current.get(key, {})
-    return current if isinstance(current, dict) else {}
-
-
-def _hatch_packages(tool: dict[str, object]) -> list[str]:
+def _hatch_packages(tool: Mapping[str, object]) -> list[str]:
     """Hatchling's declared packages, from the wheel target or the global table.
 
     ``[tool.hatch.build] packages`` applies to every target, so a project may
     set it there and nothing under ``targets.wheel``.
     """
-    declared = _str_list(_table(tool, "hatch", "build", "targets", "wheel").get("packages"))
-    return declared + _str_list(_table(tool, "hatch", "build").get("packages"))
+    declared = toml_strings(toml_table(tool, "hatch", "build", "targets", "wheel").get("packages"))
+    return declared + toml_strings(toml_table(tool, "hatch", "build").get("packages"))
 
 
-def _setuptools_packages(tool: dict[str, object]) -> list[str]:
+def _setuptools_packages(tool: Mapping[str, object]) -> list[str]:
     """Setuptools' declared packages, find-directories and single modules."""
-    setuptools = _table(tool, "setuptools")
-    found = _str_list(setuptools.get("packages"))
+    setuptools = toml_table(tool, "setuptools")
+    found = toml_strings(setuptools.get("packages"))
     if not found:
-        found += _str_list(_table(setuptools, "packages", "find").get("where"))
+        found += toml_strings(toml_table(setuptools, "packages", "find").get("where"))
     # A py-modules entry is a module name: "mymod" is the file mymod.py.
     # coverage --source takes the importable name, so it is recorded as-is
     # and _source_exists() is what knows to look for the .py.
-    return found + _str_list(setuptools.get("py-modules"))
+    return found + toml_strings(setuptools.get("py-modules"))
 
 
-def _poetry_packages(tool: dict[str, object]) -> list[str]:
+def _poetry_packages(tool: Mapping[str, object]) -> list[str]:
     """Poetry's ``packages = [{include = "mypkg", from = "lib"}]``."""
     found: list[str] = []
-    packages = _table(tool, "poetry").get("packages")
+    packages = toml_table(tool, "poetry").get("packages")
     if not isinstance(packages, list):
         return found
     for entry in packages:
@@ -224,18 +206,20 @@ def _poetry_packages(tool: dict[str, object]) -> list[str]:
     return found
 
 
-def _flit_module(tool: dict[str, object]) -> list[str]:
+def _flit_module(tool: Mapping[str, object]) -> list[str]:
     """Flit's ``[tool.flit.module] name``."""
-    name = _table(tool, "flit", "module").get("name")
+    name = toml_table(tool, "flit", "module").get("name")
     return [name] if isinstance(name, str) and name else []
 
 
-def _pdm_includes(tool: dict[str, object]) -> list[str]:
+def _pdm_includes(tool: Mapping[str, object]) -> list[str]:
     """PDM's ``[tool.pdm.build] includes``, minus the glob patterns."""
-    return [p for p in _str_list(_table(tool, "pdm", "build").get("includes")) if "*" not in p]
+    return [
+        p for p in toml_strings(toml_table(tool, "pdm", "build").get("includes")) if "*" not in p
+    ]
 
 
-def _declared_packages(pyproject: dict[str, object]) -> list[str]:
+def _declared_packages(pyproject: Mapping[str, object]) -> list[str]:
     """Package paths a build backend has already been told about.
 
     A project that spells out where its code lives is the most reliable
@@ -249,10 +233,7 @@ def _declared_packages(pyproject: dict[str, object]) -> list[str]:
     ``tests/``, ``noxfile.py`` and anything else lying around, diluting the
     total until the threshold means nothing.
     """
-    tool = pyproject.get("tool")
-    if not isinstance(tool, dict):
-        return []
-
+    tool = toml_table(pyproject, "tool")
     found = (
         _hatch_packages(tool)
         + _setuptools_packages(tool)
@@ -331,16 +312,10 @@ def detect_coverage_source(project_path: Path) -> list[str]:
         Coverage ``source`` entries, each of which exists; empty when none of
         those turn anything up
     """
-    pyproject_path = project_path / "pyproject.toml"
-    if pyproject_path.exists():
-        try:
-            with open(pyproject_path, "rb") as f:
-                pyproject = tomllib.load(f)
-        except (OSError, ValueError):
-            pyproject = {}
-        declared = [p for p in _declared_packages(pyproject) if _source_exists(project_path, p)]
-        if declared:
-            return declared
+    pyproject = read_toml(project_path / "pyproject.toml")
+    declared = [p for p in _declared_packages(pyproject) if _source_exists(project_path, p)]
+    if declared:
+        return declared
 
     if (project_path / "src").is_dir():
         return ["src"]
@@ -452,15 +427,6 @@ def reporting_python(versions: Iterable[str]) -> str | None:
         return (-implementation, major, minor, final, pre, pre_num, -freethreaded)
 
     return max(versions, key=preference, default=None)
-
-
-def check_coverage_available() -> bool:
-    """Whether coverage can run: uv, which runs it, is installed.
-
-    Returns:
-        True if uv is available, False otherwise
-    """
-    return tool_available("uv")
 
 
 def ensure_coverage_dir(working_dir: Path) -> Path:

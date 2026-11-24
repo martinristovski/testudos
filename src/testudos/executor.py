@@ -17,7 +17,7 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from enum import Enum
+from enum import Enum, StrEnum
 from typing import NamedTuple, TypeAlias
 
 from packaging.version import InvalidVersion, Version
@@ -44,7 +44,6 @@ from testudos.process import (
     _run_process_async,
 )
 from testudos.python_version import InvalidPythonVersionError, PythonVersion
-from testudos.tools import tool_available
 
 # Called with (version, status, result); result is None until the run finishes.
 StatusCallback: TypeAlias = Callable[[str, "TestStatus", "TestResult | None"], None]
@@ -130,6 +129,21 @@ class TestStatus(Enum):
     SKIPPED = "skipped"
 
 
+class Ending(StrEnum):
+    """How a finished version ended: the first words of its :class:`Headline`.
+
+    A ``StrEnum``, so each renders as the words themselves and a comparison
+    with one is a name mypy checks, not a string a typo turns into a miss.
+    """
+
+    PASSED = "passed"
+    FAILED = "failed"
+    SETUP_FAILED = "setup failed"
+    NOT_STARTED = "not started"
+    SKIPPED = "skipped"
+    INTERRUPTED = "interrupted"
+
+
 class Headline(NamedTuple):
     """What became of a finished version, in a few words.
 
@@ -139,8 +153,7 @@ class Headline(NamedTuple):
     can tell the same result differently.
 
     Attributes:
-        what: ``passed``, ``failed``, ``setup failed``, ``not started``,
-            ``skipped`` or ``interrupted``
+        what: How it ended (:class:`Ending`)
         why: What qualifies it -- ``uv too old for this Python``, ``deadline
             passed``, ``stopped at the deadline``, ``timed out``,
             ``fail-fast`` -- or None, where a place may add its own detail,
@@ -148,7 +161,7 @@ class Headline(NamedTuple):
         allowed: A failure the run allows (``allow-failure``)
     """
 
-    what: str
+    what: Ending
     why: str | None = None
     allowed: bool = False
 
@@ -245,14 +258,14 @@ class TestResult:
     def headline(self) -> Headline:
         """How this version reads wherever a finished version is shown."""
         if self.interrupted:
-            return Headline("interrupted")
+            return Headline(Ending.INTERRUPTED)
         if self.no_verdict:
-            return Headline("skipped", "fail-fast")
+            return Headline(Ending.SKIPPED, "fail-fast")
         if self.success:
-            return Headline("passed")
+            return Headline(Ending.PASSED)
         allowed = self.allowed_failure
         if self.skipped:
-            return Headline("not started", "deadline passed", allowed)
+            return Headline(Ending.NOT_STARTED, "deadline passed", allowed)
         if self.deadline_reached:
             why: str | None = "stopped at the deadline"
         elif self.uv_outdated:
@@ -261,7 +274,7 @@ class TestResult:
             why = "timed out"
         else:
             why = None
-        return Headline("setup failed" if self.setup_failed else "failed", why, allowed)
+        return Headline(Ending.SETUP_FAILED if self.setup_failed else Ending.FAILED, why, allowed)
 
     @property
     def no_verdict(self) -> bool:
@@ -311,12 +324,12 @@ UV_MISSING_MESSAGE = "uv not found. Install from https://docs.astral.sh/uv/"
 
 
 def check_uv_available() -> bool:
-    """Check if uv is available on the system.
+    """Whether uv runs: the answer the pre-flight check got, asked once per process.
 
     Returns:
-        True if uv is available, False otherwise
+        True if ``uv --version`` ran and succeeded
     """
-    return tool_available("uv")
+    return tools.uv_version_output() is not None
 
 
 # The oldest uv whose `uv run` takes every flag testudos passes without
@@ -327,7 +340,7 @@ def check_uv_available() -> bool:
 MIN_UV_VERSION = Version("0.13.0")
 
 
-def uv_version_problem() -> tuple[str, bool] | None:
+def uv_version_problem(missing: str = UV_MISSING_MESSAGE) -> tuple[str, bool] | None:
     """Why the uv on PATH will not do, if it will not.
 
     Below :data:`MIN_UV_VERSION`, uv mishandles ``--exclude-newer-package``,
@@ -337,6 +350,10 @@ def uv_version_problem() -> tuple[str, bool] | None:
     coverage combine and report, as if the project were at fault rather
     than uv.
 
+    Args:
+        missing: What to say when uv does not run at all, in the caller's
+            terms: the coverage commands name coverage
+
     Returns:
         None when uv is new enough; otherwise the message, and whether it is
         fatal. A version that cannot be read (a development build, a wrapper
@@ -345,7 +362,7 @@ def uv_version_problem() -> tuple[str, bool] | None:
     """
     printed = tools.uv_version_output()
     if printed is None:
-        return UV_MISSING_MESSAGE, True
+        return missing, True
     try:
         found: Version | None = Version(tools.parse_uv_version(printed) or "")
     except InvalidVersion:

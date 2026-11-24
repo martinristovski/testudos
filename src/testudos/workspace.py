@@ -14,11 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from testudos.config import (
-    load_toml,
-    read_toml,
-    workspace_table,
-)
+from testudos.config import WORKSPACE_KEYS, read_toml, toml_table, workspace_table
 from testudos.python_version import version_sort_key
 
 if TYPE_CHECKING:
@@ -45,12 +41,10 @@ def _declares_a_package(pyproject_path: Path) -> bool:
         unreadable, which is the same answer as "not a package" here
     """
     data = read_toml(pyproject_path)
-    tool = data.get("tool")
-    poetry = tool.get("poetry") if isinstance(tool, dict) else None
     legacy = bool(data.get("build-system")) and any(
         (pyproject_path.parent / name).is_file() for name in ("setup.py", "setup.cfg")
     )
-    return bool(data.get("project")) or bool(poetry) or legacy
+    return bool(data.get("project")) or bool(toml_table(data, "tool", "poetry")) or legacy
 
 
 @dataclass
@@ -73,24 +67,14 @@ class PackageSpec:
 
     def _derive_name(self) -> str:
         """Derive package name from pyproject.toml or directory name."""
-        pyproject_path = self.path / "pyproject.toml"
-        if pyproject_path.exists():
-            try:
-                data = load_toml(pyproject_path)
-                # Try [project].name first (PEP 621)
-                project_name = data.get("project", {}).get("name")
-                if project_name:
-                    return str(project_name)
-                # Fallback to [tool.poetry].name for Poetry projects
-                poetry_name = data.get("tool", {}).get("poetry", {}).get("name")
-                if poetry_name:
-                    return str(poetry_name)
-            except Exception:  # noqa: BLE001 - a name is not worth failing over
-                # The directory name below is a perfectly good fallback, and a
-                # pyproject.toml that will not parse is reported as the
-                # package's error when its configuration is loaded.
-                pass
-        # Fallback to directory name
+        # A pyproject.toml that will not parse reads as empty: the directory
+        # name is a good fallback, and the file is reported as the package's
+        # error when its configuration is loaded.
+        data = read_toml(self.path / "pyproject.toml")
+        # [project].name (PEP 621), then [tool.poetry].name
+        for table in (toml_table(data, "project"), toml_table(data, "tool", "poetry")):
+            if table.get("name"):
+                return str(table["name"])
         return self.path.name
 
     @property
@@ -278,17 +262,13 @@ _NOT_SEARCHED = {".git", ".hg", ".svn", "node_modules", "venv", ".venv", "__pyca
 def _workspace_globs(root: Path) -> tuple[list[str], list[str]]:
     """``members`` and ``exclude`` from the root's workspace definition, if any."""
     data = read_toml(root / "pyproject.toml")
-    tool = data.get("tool")
-    tool = tool if isinstance(tool, dict) else {}
-    for table in (
-        (tool.get("uv") or {}).get("workspace") if isinstance(tool.get("uv"), dict) else None,
-        (tool.get("testudos") or {}).get("workspace")
-        if isinstance(tool.get("testudos"), dict)
-        else None,
-    ):
-        if isinstance(table, dict) and table.get("members"):
+    for tool in ("uv", "testudos"):
+        definition = toml_table(data, "tool", tool, "workspace")
+        if definition.get("members"):
+            # Only the keys testudos reads: uv's table may hold others.
             globs = workspace_table(
-                {k: table.get(k, []) for k in ("members", "exclude") if k in table}
+                {k: definition[k] for k in WORKSPACE_KEYS if k in definition},
+                f"[tool.{tool}.workspace]",
             )
             return globs["members"], globs["exclude"]
     return [], []

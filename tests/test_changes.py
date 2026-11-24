@@ -269,6 +269,43 @@ class TestDependenciesBeyondPep621:
         assert affected == {"libs/shared", "apps/web"}
         assert impact.reasons[(root / "apps/web").resolve()] == "depends on Shared_Lib"
 
+    def test_a_uv_source_given_as_a_list_is_followed(self, tmp_path):
+        """Several sources for one package, each with a marker: the local one counts.
+
+        Named apart from its key, so only the path can tie them together.
+        """
+        root = self._repo(
+            tmp_path,
+            {
+                "libs/shared": '[project]\nname = "shared-impl"\nversion = "0"\n',
+                "apps/web": (
+                    '[project]\nname = "web"\nversion = "0"\ndependencies = ["common"]\n'
+                    "[tool.uv.sources]\n"
+                    "common = [\n"
+                    '  { path = "../../libs/shared", marker = "sys_platform == \'linux\'" },\n'
+                    '  { index = "internal", marker = "sys_platform != \'linux\'" },\n'
+                    "]\n"
+                ),
+                "apps/api": '[project]\nname = "api"\nversion = "0"\n',
+            },
+        )
+        affected, _ = self._affected(
+            root, ["libs/shared", "apps/web", "apps/api"], "libs/shared/x.py"
+        )
+        assert affected == {"libs/shared", "apps/web"}
+
+    def test_a_dynamic_entry_that_is_not_a_string_is_ignored(self, tmp_path):
+        """Invalid metadata but valid TOML, in a package that is not even being tested."""
+        root = self._repo(
+            tmp_path,
+            {
+                "libs/core": '[project]\nname = "core"\nversion = "0"\n',
+                "apps/odd": '[project]\nname = "odd"\nversion = "0"\ndynamic = [{ a = 1 }]\n',
+            },
+        )
+        affected, _ = self._affected(root, ["libs/core"], "libs/core/x.py")
+        assert affected == {"libs/core"}
+
     def test_setuptools_requirement_files_are_read(self, tmp_path):
         root = self._repo(
             tmp_path,

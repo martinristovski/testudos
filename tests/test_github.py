@@ -384,7 +384,6 @@ class TestTheRunWritesThem:
             return {"3.12": TestResult("3.12", success=False, return_code=1, duration=2.0)}
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.runner.TestRunner.run", fake_run),
         ):
             result = runner.invoke(app, ["run", str(tmp_path), "-p", "3.12"])
@@ -409,7 +408,6 @@ class TestTheRunWritesThem:
             return {"3.12": TestResult("3.12", success=True, return_code=0), "3.13": not_started}
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.runner.TestRunner.run", fake_run),
         ):
             result = runner.invoke(
@@ -448,7 +446,6 @@ class TestJsonStaysJsonOnGitHub:
             return {"3.12": TestResult("3.12", success=False, return_code=1, duration=2.0)}
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.runner.TestRunner.run", fake_run),
         ):
             result = runner.invoke(app, ["run", str(tmp_path), "-p", "3.12", "--format", "json"])

@@ -56,6 +56,14 @@ version = "1.0.0"
         pkg = PackageSpec(path=tmp_path)
         assert pkg.name == "poetry-project"
 
+    def test_a_pyproject_too_deep_to_parse_falls_back_to_the_directory(
+        self, tmp_path: Path
+    ) -> None:
+        """Loading its configuration is what reports the file; naming it does not."""
+        (tmp_path / "pyproject.toml").write_text("a = " + "[" * 5000 + "]" * 5000 + "\n")
+
+        assert PackageSpec(path=tmp_path).name == tmp_path.name
+
     def test_path_is_resolved(self, tmp_path: Path) -> None:
         """Test that path is resolved to absolute."""
         relative = Path(".")
@@ -680,6 +688,15 @@ class TestDiscoveryFollowsTheWorkspace:
         names = [p.display_name for p in WorkspaceConfig.auto_discover(tmp_path).packages]
 
         assert names == ["a", "seeds"]
+
+    def test_a_malformed_uv_definition_is_called_uvs(self, tmp_path):
+        """The error names the table the user wrote, not testudos' own."""
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.uv.workspace]\nmembers = ["packages/*"]\nexclude = "old"\n'
+        )
+
+        with pytest.raises(ConfigValidationError, match=r"^\[tool\.uv\.workspace\] exclude"):
+            WorkspaceConfig.auto_discover(tmp_path)
 
     def test_the_command_lines_exclude_still_matches_at_any_depth(self, tmp_path):
         (tmp_path / "pyproject.toml").write_text('[tool.uv.workspace]\nmembers = ["packages/*"]\n')

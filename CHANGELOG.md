@@ -27,6 +27,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   versions as `supported=` to have both. `change_impact`, `ChangeImpact` and
   `ChangeDetectionError` moved from `testudos.workspace` to the new
   `testudos.changes` (#437).
+- `testudos run` and the `coverage` commands ask `uv --version` once before
+  starting, where they asked twice (#438).
+- Python API: `check_coverage_available()` is removed; it was
+  `check_uv_available()` under another name, which now reads the answer the
+  run's own check got rather than starting `uv --version` again.
+  `tools.tool_available()` is removed: `tool_version()` is not None is the
+  same question. `Headline.what` is an `Ending` (a `StrEnum`, so it still
+  reads as "passed", "setup failed", ...) (#438).
+- Internal: every reader of a pyproject.toml walks its tables with
+  `config.toml_table()` and `toml_strings()`; the suite's xdist flags are
+  explained once, in pyproject.toml; `scripts/` is linted, locally and in
+  CI (#438).
 
 ### Fixed
 - A bad `TESTUDOS_DEADLINE` is reported as that variable, not as
@@ -43,6 +55,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bundled one, those packages are told what that costs them -- no named
   version counts as a pre-release, so `allow-failure = ["prerelease"]` lets
   none of them fail -- rather than that their matrix is a guess (#451).
+- `--changed-since` follows a `[tool.uv.sources]` entry given as a list of
+  sources with markers, as uv allows: a change under its local `path` reaches
+  the package. It read only a single table, so the path was missed unless
+  the local package's name matched the key. A `dynamic` entry that is not a
+  string, in any package of the repository, no longer crashes it (#449).
+- A malformed `[tool.uv.workspace]` -- an `exclude` that is not a list, say --
+  is reported as `[tool.uv.workspace]`; the error named
+  `[tool.testudos.workspace]`, a table the project may not have (#438).
 - `testudos coverage combine` and `coverage report` exit 3 when uv is
   missing, as `run` does and docs/STABILITY.md promises; they exited 1, the
   code for failing tests.

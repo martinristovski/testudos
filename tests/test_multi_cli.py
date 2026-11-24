@@ -110,7 +110,6 @@ class TestMultiPackageRouting:
         """--discover reports as a workspace however many packages it finds."""
         packages[1].rename(tmp_path / "elsewhere-b")
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.cli.run_workspace") as mock_run,
         ):
             runner.invoke(app, ["run", str(tmp_path), "--discover"])
@@ -119,7 +118,6 @@ class TestMultiPackageRouting:
 
     def test_two_explicit_packages_route_to_the_workspace(self, packages):
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.cli.run_workspace") as mock_run,
         ):
             result = runner.invoke(app, ["run", str(packages[0]), "--package", str(packages[1])])
@@ -135,7 +133,6 @@ class TestMultiPackageRouting:
         monkeypatch.chdir(elsewhere)
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.cli.run_workspace") as mock_run,
         ):
             result = runner.invoke(
@@ -152,7 +149,6 @@ class TestMultiPackageRouting:
         monkeypatch.chdir(packages[0])
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.cli.run_workspace") as mock_run,
         ):
             result = runner.invoke(app, ["run", ".", "--package", str(packages[1])])
@@ -166,7 +162,6 @@ class TestMultiPackageRouting:
         monkeypatch.chdir(packages[0])
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.cli.run_workspace") as mock_run,
         ):
             result = runner.invoke(app, ["run", "--package", str(packages[1]), "--dry-run"])
@@ -181,7 +176,6 @@ class TestMultiPackageRouting:
         monkeypatch.chdir(packages[0])
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.cli.run_workspace") as mock_run,
         ):
             result = runner.invoke(app, ["run", "--dry-run"])
@@ -193,7 +187,6 @@ class TestMultiPackageRouting:
 
     def test_discover_routes_to_the_workspace(self, packages, tmp_path):
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.cli.run_workspace") as mock_run,
         ):
             result = runner.invoke(app, ["run", str(tmp_path), "--discover"])
@@ -212,7 +205,6 @@ class TestMultiPackageRouting:
         packages[0].rename(discover_root / "pkg-a")
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.cli.run_workspace") as mock_run,
         ):
             result = runner.invoke(
@@ -225,7 +217,6 @@ class TestMultiPackageRouting:
 
     def test_discover_does_not_test_a_named_package_twice(self, packages, tmp_path):
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.cli.run_workspace") as mock_run,
         ):
             result = runner.invoke(
@@ -241,7 +232,6 @@ class TestMultiPackageRouting:
         monkeypatch.chdir(packages[0])
 
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.cli.run_workspace") as mock_run,
         ):
             result = runner.invoke(app, ["run", ".", "--package", ".", "--dry-run"])
@@ -260,7 +250,6 @@ class TestMultiPackageRouting:
     def test_cli_options_reach_the_request(self, packages):
         """The request carries user intent, unmerged with any config."""
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.cli.run_workspace") as mock_run,
         ):
             runner.invoke(
@@ -292,7 +281,6 @@ class TestMultiPackageRouting:
         because nothing downstream could tell "disabled" from "unset".
         """
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.cli.run_workspace") as mock_run,
         ):
             runner.invoke(
@@ -1463,7 +1451,6 @@ class TestBothBranchesGetTheSameOptions:
     @staticmethod
     def _workspace_options(packages, *args):
         with (
-            patch("testudos.cli.check_uv_available", return_value=True),
             patch("testudos.cli.run_workspace") as mock_run,
         ):
             runner.invoke(

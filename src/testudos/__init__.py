@@ -25,7 +25,6 @@ from testudos.config import ConfigValidationError, TestudosConfig, validate_conf
 from testudos.coverage import (
     CoverageResult,
     CoverageSummary,
-    check_coverage_available,
     clean_coverage_data,
     clear_coverage_data,
     generate_coverage_report,
@@ -89,7 +88,6 @@ __all__ = [
     # Coverage
     "CoverageResult",
     "CoverageSummary",
-    "check_coverage_available",
     "clean_coverage_data",
     "clear_coverage_data",
     "generate_coverage_report",

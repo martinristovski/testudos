@@ -65,15 +65,14 @@ class TestCoverageCombineCommand:
     """`testudos coverage combine`."""
 
     def test_reports_missing_coverage_tool(self, tmp_path):
-        with patch("testudos.coverage_cli.check_coverage_available", return_value=False):
+        with patch("testudos.tools.uv_version_output", return_value=None):
             result = runner.invoke(app, ["coverage", "combine", str(tmp_path)])
 
         assert result.exit_code == EXIT_ERROR
-        assert "uv not found" in strip_ansi(result.stderr)
+        assert "uv not found, and coverage runs through it" in strip_ansi(result.stderr)
 
     def test_reports_no_data_files(self, tmp_path):
-        with patch("testudos.coverage_cli.check_coverage_available", return_value=True):
-            result = runner.invoke(app, ["coverage", "combine", str(tmp_path)])
+        result = runner.invoke(app, ["coverage", "combine", str(tmp_path)])
 
         assert result.exit_code == 1
         assert "No coverage data files found" in strip_ansi(result.stderr)
@@ -83,7 +82,6 @@ class TestCoverageCombineCommand:
         combined = tmp_path / COVERAGE_DIR / ".coverage.combined"
 
         with (
-            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
             patch(
                 "testudos.coverage_cli.run_coverage_combine",
                 new_callable=AsyncMock,
@@ -104,7 +102,6 @@ class TestCoverageCombineCommand:
         combine = AsyncMock(return_value=CoverageResult(success=True, data_file=files[0]))
 
         with (
-            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
             patch("testudos.coverage_cli.run_coverage_combine", combine),
         ):
             result = runner.invoke(app, ["coverage", "combine", str(tmp_path)])
@@ -117,7 +114,6 @@ class TestCoverageCombineCommand:
         make_data_files(tmp_path, "3.11")
 
         with (
-            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
             patch(
                 "testudos.coverage_cli.run_coverage_combine",
                 new_callable=AsyncMock,
@@ -148,7 +144,6 @@ class TestTheSubcommandsCheckUv:
         done = CoverageResult(success=True, data_file=tmp_path / COVERAGE_DIR / ".coverage.3.11")
 
         with (
-            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
             patch(
                 "testudos.coverage_cli.run_coverage_combine",
                 new_callable=AsyncMock,
@@ -171,15 +166,14 @@ class TestCoverageReportCommand:
     """`testudos coverage report`."""
 
     def test_reports_missing_coverage_tool(self, tmp_path):
-        with patch("testudos.coverage_cli.check_coverage_available", return_value=False):
+        with patch("testudos.tools.uv_version_output", return_value=None):
             result = runner.invoke(app, ["coverage", "report", str(tmp_path)])
 
         assert result.exit_code == EXIT_ERROR
-        assert "uv not found" in strip_ansi(result.stderr)
+        assert "uv not found, and coverage runs through it" in strip_ansi(result.stderr)
 
     def test_reports_no_data(self, tmp_path):
-        with patch("testudos.coverage_cli.check_coverage_available", return_value=True):
-            result = runner.invoke(app, ["coverage", "report", str(tmp_path)])
+        result = runner.invoke(app, ["coverage", "report", str(tmp_path)])
 
         assert result.exit_code == 1
         assert "No coverage data found" in strip_ansi(result.stderr)
@@ -190,7 +184,6 @@ class TestCoverageReportCommand:
         combined.touch()
 
         with (
-            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
             patch(
                 "testudos.coverage_cli.generate_coverage_report",
                 new_callable=AsyncMock,
@@ -207,7 +200,6 @@ class TestCoverageReportCommand:
         files = make_data_files(tmp_path, "3.11", "3.12")
 
         with (
-            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
             patch(
                 "testudos.coverage_cli.generate_coverage_report",
                 new_callable=AsyncMock,
@@ -229,7 +221,6 @@ class TestCoverageReportCommand:
         os.utime(by_version["3.10"], (3000, 3000))
 
         with (
-            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
             patch(
                 "testudos.coverage_cli.generate_coverage_report",
                 new_callable=AsyncMock,
@@ -248,7 +239,6 @@ class TestCoverageReportCommand:
         (tmp_path / COVERAGE_DIR / ".coverage.combined").touch()
 
         with (
-            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
             patch(
                 "testudos.coverage_cli.generate_coverage_report",
                 new_callable=AsyncMock,
@@ -267,7 +257,6 @@ class TestCoverageReportCommand:
             os.utime(f, (1000, 1000))
 
         with (
-            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
             patch(
                 "testudos.coverage_cli.generate_coverage_report",
                 new_callable=AsyncMock,
@@ -284,7 +273,6 @@ class TestCoverageReportCommand:
         make_data_files(tmp_path, "3.11", "3.12")
 
         with (
-            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
             patch(
                 "testudos.coverage_cli.generate_coverage_report",
                 new_callable=AsyncMock,
@@ -301,7 +289,6 @@ class TestCoverageReportCommand:
         make_data_files(tmp_path, "3.11")
 
         with (
-            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
             patch(
                 "testudos.coverage_cli.generate_coverage_report",
                 new_callable=AsyncMock,
@@ -317,7 +304,6 @@ class TestCoverageReportCommand:
         html = tmp_path / COVERAGE_DIR / "htmlcov" / "index.html"
 
         with (
-            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
             patch(
                 "testudos.coverage_cli.generate_coverage_report",
                 new_callable=AsyncMock,
@@ -341,7 +327,6 @@ class TestCoverageReportCommand:
         make_data_files(tmp_path, "3.11")
 
         with (
-            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
             patch(
                 "testudos.coverage_cli.generate_coverage_report",
                 new_callable=AsyncMock,
@@ -363,7 +348,6 @@ class TestCoverageReportCommand:
         make_data_files(tmp_path, "3.11")
 
         with (
-            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
             patch(
                 "testudos.coverage_cli.generate_coverage_report",
                 new_callable=AsyncMock,
@@ -379,8 +363,7 @@ class TestCoverageReportCommand:
         (tmp_path / "pyproject.toml").write_text('[tool.testudos]\ncoverage-fail-under = "x"\n')
         make_data_files(tmp_path, "3.11")
 
-        with patch("testudos.coverage_cli.check_coverage_available", return_value=True):
-            result = runner.invoke(app, ["coverage", "report", str(tmp_path)])
+        result = runner.invoke(app, ["coverage", "report", str(tmp_path)])
 
         assert result.exit_code == 4
 
@@ -393,7 +376,6 @@ class TestTerminalReportReachesTheTerminal:
         table = "Name    Stmts   Miss  Cover   Missing\nm.py        4      1    75%   3\n"
 
         with (
-            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
             patch(
                 "testudos.coverage_cli.generate_coverage_report",
                 new_callable=AsyncMock,
@@ -431,7 +413,6 @@ class TestTerminalReportReachesTheTerminal:
         table = "Name              Stmts   Miss  Cover\nsrc/[slug]/m.py       4      1    75%\n"
 
         with (
-            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
             patch(
                 "testudos.coverage_cli.generate_coverage_report",
                 new_callable=AsyncMock,
@@ -448,7 +429,6 @@ class TestTerminalReportReachesTheTerminal:
         make_data_files(tmp_path, "3.11")
 
         with (
-            patch("testudos.coverage_cli.check_coverage_available", return_value=True),
             patch(
                 "testudos.coverage_cli.generate_coverage_report",
                 new_callable=AsyncMock,
