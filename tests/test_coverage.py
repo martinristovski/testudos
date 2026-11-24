@@ -1543,16 +1543,29 @@ class TestHostCoverageCommandsAreBounded:
         Python rather than sh: a non-interactive shell starts a background
         child with SIGINT ignored, so a cancellation's SIGINT would never
         reach it and only the SIGKILL fallback would. The arguments combine
-        appends land in sys.argv, unread.
+        appends land in sys.argv, unread. The pid file is written aside and
+        renamed into place, so a stop landing mid-write leaves no half of it.
         """
         pid_file = tmp_path / "grandchild.pid"
         script = (
-            "import pathlib, subprocess; "
+            "import os, pathlib, subprocess; "
             "child = subprocess.Popen(['sleep', '30']); "
-            f"pathlib.Path({str(pid_file)!r}).write_text(str(child.pid)); "
+            f"aside = pathlib.Path({str(pid_file)!r} + '.tmp'); "
+            "aside.write_text(str(child.pid)); "
+            f"os.replace(aside, {str(pid_file)!r}); "
             "child.wait()"
         )
         return [sys.executable, "-c", script], pid_file
+
+    @staticmethod
+    async def _started(pid_file) -> None:
+        """Wait, bounded, until the command has started its grandchild."""
+        import time
+
+        deadline = time.monotonic() + 30
+        while not pid_file.exists():
+            assert time.monotonic() < deadline, "the command never started its grandchild"
+            await asyncio.sleep(0.05)
 
     @staticmethod
     def _dead(pid_file) -> bool:
@@ -1576,19 +1589,28 @@ class TestHostCoverageCommandsAreBounded:
         return data
 
     async def test_a_timeout_stops_the_tree(self, tmp_path, monkeypatch):
+        """Within the grace period: the signal to the group stops it, not the SIGKILL after.
+
+        The timeout runs from the start, so it cannot wait for the tree the
+        way a cancellation can: it is long enough for the grandchild to start
+        on a runner busy with every version's suite at once.
+        """
         import time
 
         from testudos import coverage
+        from testudos.tools import TERMINATE_GRACE_PERIOD
 
-        monkeypatch.setattr(coverage, "COVERAGE_COMMAND_TIMEOUT", 0.5)
+        timeout = 2.0
+        monkeypatch.setattr(coverage, "COVERAGE_COMMAND_TIMEOUT", timeout)
         argv, pid_file = self._tree(tmp_path)
         start = time.monotonic()
         result = await coverage.run_coverage_combine(
             tmp_path, [self._data(tmp_path)], command=CoverageCommand(argv)
         )
 
-        assert result.error == "coverage combine timed out after 0.5s and was stopped"
-        assert time.monotonic() - start < 5
+        assert result.error == f"coverage combine timed out after {timeout:g}s and was stopped"
+        assert time.monotonic() - start < timeout + TERMINATE_GRACE_PERIOD
+        assert pid_file.exists(), f"the grandchild had not started {timeout:g}s in"
         assert self._dead(pid_file)
 
     async def test_a_cancellation_stops_the_tree(self, tmp_path):
@@ -1599,12 +1621,16 @@ class TestHostCoverageCommandsAreBounded:
         from testudos.tools import TERMINATE_GRACE_PERIOD
 
         argv, pid_file = self._tree(tmp_path)
-        combine = coverage.run_coverage_combine(
-            tmp_path, [self._data(tmp_path)], command=CoverageCommand(argv)
+        combine = asyncio.create_task(
+            coverage.run_coverage_combine(
+                tmp_path, [self._data(tmp_path)], command=CoverageCommand(argv)
+            )
         )
+        await self._started(pid_file)
         start = time.monotonic()
-        with pytest.raises(TimeoutError):
-            await asyncio.wait_for(combine, timeout=0.5)
+        combine.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(combine, timeout=30)
 
         assert time.monotonic() - start < TERMINATE_GRACE_PERIOD
         assert self._dead(pid_file)
