@@ -14,6 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   number on its own (`90`) is still seconds, and only ASCII digits count
   (#435). The error says which number needs a unit.
 
+### Security
+- Combine and report no longer give uv's index credentials to the project's
+  coverage plugins. With `[tool.coverage.run] plugins` set, they run in a
+  version's environment, `--offline` after a setup, and coverage imports
+  the plugins there; the test phase run the same way already got the
+  environment without `UV_INDEX_*` passwords, tokens, or the userinfo in
+  index URLs, and now so do they (#446).
+
 ### Changed
 - A fallback warning about the version matrix is printed once per run. A
   workspace whose packages name their versions and allow pre-releases to

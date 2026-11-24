@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from conftest import report_coverage_of
 from testudos.coverage import (
     COVERAGE_DIR,
     NO_FAIL_UNDER,
+    CoverageCommand,
     CoverageResult,
     CoverageSummary,
     _get_coverage_summary,
@@ -842,7 +844,8 @@ class TestUvFailingIsAFailure:
 
         monkeypatch.setattr(coverage, "_run_process_async", writes)
 
-        assert await _get_coverage_summary(tmp_path, tmp_path / ".coverage", ["coverage"]) is None
+        command = CoverageCommand(["coverage"])
+        assert await _get_coverage_summary(tmp_path, tmp_path / ".coverage", command) is None
 
     async def test_a_summary_larger_than_the_capture_limit_is_read(self, tmp_path):
         """The payload carries every file's lines: a big project's runs past the
@@ -857,7 +860,7 @@ class TestUvFailingIsAFailure:
         )
 
         summary = await _get_coverage_summary(
-            tmp_path, tmp_path / ".coverage", [sys.executable, "-c", writer]
+            tmp_path, tmp_path / ".coverage", CoverageCommand([sys.executable, "-c", writer])
         )
 
         assert summary is not None
@@ -1512,16 +1515,29 @@ class TestHostCoverageCommandsAreBounded:
         Python rather than sh: a non-interactive shell starts a background
         child with SIGINT ignored, so a cancellation's SIGINT would never
         reach it and only the SIGKILL fallback would. The arguments combine
-        appends land in sys.argv, unread.
+        appends land in sys.argv, unread. The pid file is written aside and
+        renamed into place, so a stop landing mid-write leaves no half of it.
         """
         pid_file = tmp_path / "grandchild.pid"
         script = (
-            "import pathlib, subprocess; "
+            "import os, pathlib, subprocess; "
             "child = subprocess.Popen(['sleep', '30']); "
-            f"pathlib.Path({str(pid_file)!r}).write_text(str(child.pid)); "
+            f"aside = pathlib.Path({str(pid_file)!r} + '.tmp'); "
+            "aside.write_text(str(child.pid)); "
+            f"os.replace(aside, {str(pid_file)!r}); "
             "child.wait()"
         )
         return [sys.executable, "-c", script], pid_file
+
+    @staticmethod
+    async def _started(pid_file) -> None:
+        """Wait, bounded, until the command has started its grandchild."""
+        import time
+
+        deadline = time.monotonic() + 30
+        while not pid_file.exists():
+            assert time.monotonic() < deadline, "the command never started its grandchild"
+            await asyncio.sleep(0.05)
 
     @staticmethod
     def _dead(pid_file) -> bool:
@@ -1545,17 +1561,28 @@ class TestHostCoverageCommandsAreBounded:
         return data
 
     async def test_a_timeout_stops_the_tree(self, tmp_path, monkeypatch):
+        """Within the grace period: the signal to the group stops it, not the SIGKILL after.
+
+        The timeout runs from the start, so it cannot wait for the tree the
+        way a cancellation can: it is long enough for the grandchild to start
+        on a runner busy with every version's suite at once.
+        """
         import time
 
         from testudos import coverage
+        from testudos.tools import TERMINATE_GRACE_PERIOD
 
-        monkeypatch.setattr(coverage, "COVERAGE_COMMAND_TIMEOUT", 0.5)
+        timeout = 2.0
+        monkeypatch.setattr(coverage, "COVERAGE_COMMAND_TIMEOUT", timeout)
         argv, pid_file = self._tree(tmp_path)
         start = time.monotonic()
-        result = await coverage.run_coverage_combine(tmp_path, [self._data(tmp_path)], command=argv)
+        result = await coverage.run_coverage_combine(
+            tmp_path, [self._data(tmp_path)], command=CoverageCommand(argv)
+        )
 
-        assert result.error == "coverage combine timed out after 0.5s and was stopped"
-        assert time.monotonic() - start < 5
+        assert result.error == f"coverage combine timed out after {timeout:g}s and was stopped"
+        assert time.monotonic() - start < timeout + TERMINATE_GRACE_PERIOD
+        assert pid_file.exists(), f"the grandchild had not started {timeout:g}s in"
         assert self._dead(pid_file)
 
     async def test_a_cancellation_stops_the_tree(self, tmp_path):
@@ -1566,13 +1593,39 @@ class TestHostCoverageCommandsAreBounded:
         from testudos.tools import TERMINATE_GRACE_PERIOD
 
         argv, pid_file = self._tree(tmp_path)
-        combine = coverage.run_coverage_combine(tmp_path, [self._data(tmp_path)], command=argv)
+        combine = asyncio.create_task(
+            coverage.run_coverage_combine(
+                tmp_path, [self._data(tmp_path)], command=CoverageCommand(argv)
+            )
+        )
+        await self._started(pid_file)
         start = time.monotonic()
-        with pytest.raises(TimeoutError):
-            await asyncio.wait_for(combine, timeout=0.5)
+        combine.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(combine, timeout=30)
 
         assert time.monotonic() - start < TERMINATE_GRACE_PERIOD
         assert self._dead(pid_file)
+
+    async def test_every_command_runs_in_the_environment_it_is_given(self, tmp_path):
+        """Combine, each report and the summary: the plugins run in each (#446)."""
+        from testudos import coverage
+
+        seen = tmp_path / "seen"
+        script = (
+            "import os, pathlib; "
+            f"p = pathlib.Path({str(seen)!r}); "
+            "p.write_text(p.read_text() + os.environ.get('UV_INDEX_X_PASSWORD', '-') "
+            "if p.exists() else os.environ.get('UV_INDEX_X_PASSWORD', '-'))"
+        )
+        command = CoverageCommand([sys.executable, "-c", script], env={"PATH": os.environ["PATH"]})
+        data = self._data(tmp_path)
+
+        with patch.dict(os.environ, {"UV_INDEX_X_PASSWORD": "s"}):
+            await coverage.run_coverage_combine(tmp_path, [data], command=command)
+            await coverage.generate_coverage_report(tmp_path, data, ["xml"], command=command)
+
+        assert seen.read_text() == "---"  # combine, the xml report, the summary
 
     async def test_a_timeout_says_what_uv_last_printed(self, tmp_path, monkeypatch):
         from testudos import coverage

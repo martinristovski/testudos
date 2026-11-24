@@ -28,6 +28,7 @@ from testudos.config import ConfigValidationError, TestudosConfig
 from testudos.coverage import (
     COVERAGE_DIR,
     COVERAGE_MISSING_MESSAGE,
+    CoverageCommand,
     CoverageResult,
     CoverageSummary,
     clean_coverage_data,
@@ -230,7 +231,7 @@ def _plugin_command(
     plan: RunPlan | None,
     versions: list[str],
     online: Collection[str] = (),
-) -> list[str] | None:
+) -> CoverageCommand | None:
     """The coverage to combine and report with, when the project's config names plugins.
 
     coverage imports a project's ``[run] plugins`` for every command, and
@@ -268,7 +269,7 @@ async def _consolidate_fragments(
     output: Output,
     *,
     quiet: bool,
-    command: list[str] | None = None,
+    command: CoverageCommand | None = None,
 ) -> None:
     """Fold each version's parallel-mode fragments into its own data file.
 
@@ -599,7 +600,7 @@ async def _report_package(
     return _failed(COVERAGE_DEADLINE_MESSAGE, output, quiet)
 
 
-def _subcommand_plugin_command(path: Path, versions: list[str]) -> list[str] | None:
+def _subcommand_plugin_command(path: Path, versions: list[str]) -> CoverageCommand | None:
     """:func:`_plugin_command` for a ``coverage`` subcommand, which has no plan of a run."""
     try:
         return _plugin_command(path, None, versions)
@@ -608,7 +609,7 @@ def _subcommand_plugin_command(path: Path, versions: list[str]) -> list[str] | N
         raise typer.Exit(EXIT_USAGE) from None
 
 
-def _explain_plugin_environment(path: Path, command: list[str] | None) -> None:
+def _explain_plugin_environment(path: Path, command: CoverageCommand | None) -> None:
     """Say where a ``coverage`` subcommand's environment comes from, after it failed in one.
 
     The command ran in an environment built from ``[tool.testudos]`` alone

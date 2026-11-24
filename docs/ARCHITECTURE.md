@@ -710,6 +710,10 @@ that cache on the URL without it; so do the interpreter mirrors'
 uses. `UV_FIND_LINKS` keeps its, since uv caches a
 find-links page under the URL as written. The setup phase inherits the
 environment unchanged, and so does a test phase with no setup before it.
+coverage's own commands follow the same rule when they run in a version's
+environment to load the project's plugins (`plan.host_coverage_command()`,
+a `coverage.CoverageCommand` carrying its environment): `--offline`, without
+the credentials; online, with them.
 
 Setup ends by checking that the offline phase will work: the probe again,
 `--offline` and without the credentials (`RunPlan.offline_check_command_for()`).

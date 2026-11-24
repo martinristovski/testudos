@@ -40,6 +40,7 @@ from testudos.config import (
     toml_table,
 )
 from testudos.coverage import (
+    CoverageCommand,
     coverage_requirement,
     get_coverage_data_path,
     run_config_path,
@@ -1248,7 +1249,7 @@ def _environment_command(
     return cmd, command_parts
 
 
-def host_coverage_command(plan: RunPlan, version: str, *, online: bool = False) -> list[str]:
+def host_coverage_command(plan: RunPlan, version: str, *, online: bool = False) -> CoverageCommand:
     """coverage on the host, run inside one version's environment.
 
     For a project whose coverage configuration names plugins
@@ -1265,7 +1266,11 @@ def host_coverage_command(plan: RunPlan, version: str, *, online: bool = False) 
         CommandValidationError: As :func:`build_test_command` does
     """
     offline = plan.setup and not online
-    return [*_environment_command(plan, version, offline=offline)[0], "coverage"]
+    argv = [*_environment_command(plan, version, offline=offline)[0], "coverage"]
+    # coverage imports the plugins, which are project code. Offline, uv needs
+    # no credential, so they get none, as the test phase run the same way
+    # gets none; online, uv may need them to build the environment.
+    return CoverageCommand(argv, without_uv_credentials(dict(os.environ)) if offline else None)
 
 
 # What the setup phase runs in the environment: it reports the exact
