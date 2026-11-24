@@ -917,7 +917,7 @@ def _emit_matrix(
             try:
                 allowed = runner.plan(options).allow_failure
             except CommandValidationError as e:
-                # Planning named versions fetches a list before it validates.
+                # Planning named versions asks for the list before it validates.
                 say_version_warnings(multi_runner.version_warnings, said)
                 fail(f"{pkg.display_name}: {e}", json_mode=True, cause=e, code=EXIT_USAGE)
             planned.append(

@@ -2991,7 +2991,7 @@ class TestAllowedFailures:
         named = TestRunner(tmp_path, explicit_versions=["3.15", "3.16"])
 
         with patch(
-            "testudos.runner.get_supported_versions_with_source", return_value=resolution
+            "testudos.versions.get_supported_versions_with_source", return_value=resolution
         ) as fetch:
             plan = named.plan(RunOptions(allow_failure=["prerelease"]))
             named.plan(RunOptions(allow_failure=["prerelease"]))
@@ -3004,7 +3004,7 @@ class TestAllowedFailures:
         from testudos.runner import TestRunner
 
         (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "0"\n')
-        with patch("testudos.runner.get_supported_versions_with_source") as fetch:
+        with patch("testudos.versions.get_supported_versions_with_source") as fetch:
             TestRunner(tmp_path, explicit_versions=["3.16"]).plan(
                 RunOptions(allow_failure=["3.16"])
             )
@@ -3016,13 +3016,37 @@ class TestAllowedFailures:
 
         (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "0"\n')
         with patch(
-            "testudos.runner.get_supported_versions_with_source",
+            "testudos.versions.get_supported_versions_with_source",
             side_effect=VersionResolutionError("bad TESTUDOS_PYTHON_VERSIONS"),
         ):
             plan = TestRunner(tmp_path, explicit_versions=["3.16"]).plan(
                 RunOptions(allow_failure=["prerelease"])
             )
         assert plan.allow_failure == []
+
+    @pytest.mark.parametrize(
+        ("offline", "cause"),
+        [(False, "No usable version data from endoflife.date"), (True, "Offline mode")],
+    )
+    def test_the_fallback_is_said_for_what_it_costs_named_versions(self, tmp_path, offline, cause):
+        """The matrix is the user's; what the bundled list guesses is which are pre-releases."""
+        from testudos.runner import TestRunner
+        from testudos.versions import SupportedVersion, VersionResolution, VersionSource
+
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "0"\n')
+        fallback = VersionResolution(
+            [SupportedVersion("3.16")], VersionSource.FALLBACK, "the matrix is a guess"
+        )
+        named = TestRunner(tmp_path, explicit_versions=["3.16"], offline=offline)
+
+        with patch("testudos.versions.get_supported_versions_with_source", return_value=fallback):
+            plan = named.plan(RunOptions(allow_failure=["prerelease"]))
+
+        warning = named.version_warning or ""
+        assert plan.allow_failure == []
+        assert warning.startswith(cause)
+        assert 'allow-failure "prerelease" lets none of them fail' in warning
+        assert "guess" not in warning
 
     def test_a_bad_entry_is_rejected(self):
         from testudos.plan import CommandValidationError, allowed_failures

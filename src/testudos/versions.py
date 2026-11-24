@@ -639,6 +639,33 @@ def get_supported_versions_with_source(
     )
 
 
+class VersionResolutions:
+    """The supported-version list, resolved at most once per ``offline`` setting.
+
+    The list depends only on ``offline``, never on a package, so every
+    runner in a workspace shares one of these. It is fetched when first
+    asked for, so a run that needs no list fetches none. A degraded answer
+    is shared too: the bundled list is never written to the cache, so
+    without this an unreachable API would cost its retry budget once per
+    package that asks.
+    """
+
+    def __init__(self) -> None:
+        self._resolved: dict[bool, VersionResolution] = {}
+
+    def get(self, offline: bool) -> VersionResolution:
+        """:func:`get_supported_versions_with_source` for ``offline``, fetched once.
+
+        Raises:
+            VersionResolutionError: As that function does, each time it is
+                asked: a malformed ``TESTUDOS_PYTHON_VERSIONS``, which
+                involves no network
+        """
+        if offline not in self._resolved:
+            self._resolved[offline] = get_supported_versions_with_source(offline=offline)
+        return self._resolved[offline]
+
+
 def get_supported_versions(use_cache: bool = True, offline: bool = False) -> list[SupportedVersion]:
     """Get currently supported Python cycles, flagged stable or pre-release.
 

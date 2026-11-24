@@ -945,7 +945,7 @@ class TestDegradedResolutionIsAlwaysReported:
     a `PYTHONWARNINGS=ignore` set in CI for unrelated reasons switches off.
     """
 
-    # Named versions: each package fetches the list itself, as it plans, to
+    # Named versions: each package asks for the list as it plans, to
     # tell which are pre-releases.
     NAMED = '[tool.testudos]\npython-versions = ["3.12"]\nallow-failure = ["prerelease"]\n'
 
@@ -1009,6 +1009,18 @@ class TestDegradedResolutionIsAlwaysReported:
 
         assert result.exit_code == 0, result.output
         assert " ".join(result.stderr.split()).count("No usable version data") == 1
+
+    def test_named_versions_hear_what_the_fallback_costs_them(self, temp_cache_config, tmp_path):
+        """Their matrix is their own: it is which of them are pre-releases that is guessed."""
+        for name in ("alpha", "beta"):
+            self._project(tmp_path / name, self.NAMED)
+
+        result = self._invoke(["run", str(tmp_path), "--discover", "--dry-run"])
+
+        assert result.exit_code == 0, result.output
+        stderr = " ".join(result.stderr.split())
+        assert stderr.count('allow-failure "prerelease" lets none of them fail') == 1
+        assert "the matrix is a guess" not in stderr
 
     @pytest.mark.parametrize(
         "mode", [["--dry-run"], ["--matrix", "package-version"]], ids=["run", "matrix"]
