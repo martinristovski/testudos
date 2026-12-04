@@ -856,6 +856,31 @@ async def _prepare_coverage_async(plan: RunPlan) -> None:
     )
 
 
+async def _run_version(
+    plan: RunPlan, version: str, *, slots: int, capture_output: bool = True
+) -> TestResult:
+    """One version, for an executor: :func:`run_single_test_async`, or why it raised.
+
+    What raises there -- preparing a directory that cannot be written, a pipe
+    that fails to read -- is that version's failure, not its siblings': the
+    versions that finished keep their results, and fail-fast treats it as any
+    other failure. An interrupt is not an ``Exception``, and still stops the
+    run.
+    """
+    try:
+        return await run_single_test_async(
+            plan, version, slots=slots, capture_output=capture_output
+        )
+    except Exception as e:
+        return _allowing(
+            plan,
+            version,
+            TestResult(
+                version=version, success=False, return_code=-1, error=str(e) or type(e).__name__
+            ),
+        )
+
+
 def executed_versions(results: dict[str, TestResult]) -> list[str]:
     """The versions a run actually executed, in the order they were planned.
 
@@ -961,9 +986,7 @@ async def run_tests_sequential_async(
                 )
                 break
             _notify(on_status_change, version, TestStatus.RUNNING)
-            result = await run_single_test_async(
-                plan, version, slots=slots, capture_output=capture_output
-            )
+            result = await _run_version(plan, version, slots=slots, capture_output=capture_output)
         results[version] = result
 
         _notify(on_status_change, version, _completion_status(result), result)
@@ -1024,15 +1047,7 @@ async def run_tests_parallel_async(
                 result = _allowing(plan, version, deadline_skipped(version))
             else:
                 _notify(on_status_change, version, TestStatus.RUNNING)
-                try:
-                    result = await run_single_test_async(plan, version, slots=slots)
-                except Exception as e:
-                    # One version's crash is its own result, not its siblings'.
-                    result = _allowing(
-                        plan,
-                        version,
-                        TestResult(version=version, success=False, return_code=-1, error=str(e)),
-                    )
+                result = await _run_version(plan, version, slots=slots)
 
             _notify(on_status_change, version, _completion_status(result), result)
 
