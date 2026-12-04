@@ -255,9 +255,11 @@ class MultiPackageRunner:
         Workspace-wide rather than per package: the list is fetched once for
         the whole run. With packages on different ``offline`` settings there
         can be more than one, and the most degraded is reported -- the run
-        is only as trustworthy as its worst resolution. None before
-        ``initialize()``, and for a run given explicit versions.
+        is only as trustworthy as its worst resolution. None for a run given
+        explicit versions. Asking resolves the list, as the packages' versions
+        would, if nothing has yet.
         """
+        self._ensure_initialized()
         sources = [
             ctx.runner.version_source
             for ctx in self._contexts.values()
