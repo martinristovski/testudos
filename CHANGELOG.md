@@ -33,6 +33,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every finished version's result: a one-package run was reported as a
   crash (exit 3) with no results, and in a workspace the package read as not
   run, though versions before it had passed (#465).
+- Python API: `run_single_test()` and `run_single_test_async()` write the
+  coverage config the command names (`.testudos/coverage/coveragerc`) for
+  their own plan. They wrote it only when none was there, so a version run
+  on its own used an earlier run's -- one measuring another
+  `coverage-source`, one written for the editable install under
+  `editable = False`, whose missing `[paths]` alias left combining unable to
+  find the files, or one predating a change to the project's coverage
+  configuration. The executors still write it once for all their versions,
+  and say so with the new `run_config_written=True` (#466).
 
 ## [0.75.0] - 2026-11-24
 

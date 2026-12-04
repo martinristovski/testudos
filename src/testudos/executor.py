@@ -28,7 +28,6 @@ from testudos.coverage import (
     clear_coverage_data,
     ensure_coverage_dir,
     ignore_state_dir_of,
-    run_config_path,
     write_run_config_async,
 )
 from testudos.cpus import XDIST_WORKERS_ENV, xdist_workers
@@ -390,22 +389,23 @@ def _allowing(plan: RunPlan, version: str, result: TestResult) -> TestResult:
 
 
 async def prepare_coverage_run_async(plan: RunPlan) -> None:
-    """Make what a coverage run's command refers to exist.
+    """Make what a coverage run's command refers to exist, for this plan.
 
-    The data directory, and the config ``--rcfile`` names. The executors
-    write the config once per run (:func:`_prepare_coverage_async`); this
-    writes it only when it is missing, for a version run on its own.
+    The data directory, and the config ``--rcfile`` names, written whatever
+    is there already: an earlier run's may have measured another source,
+    tested the editable install, or read a coverage configuration since
+    changed. For a version run on its own; the executors write the config
+    once for all their versions (:func:`_prepare_coverage_async`).
     """
     ensure_coverage_dir(plan.working_dir)
-    if not run_config_path(plan.working_dir).exists():
-        limit, _ = _capped(RCFILE_TIMEOUT, plan)
-        await write_run_config_async(
-            plan.working_dir,
-            plan.coverage_source,
-            installed=not plan.editable,
-            timeout=limit or RCFILE_TIMEOUT,
-            deadline=plan.deadline_at,
-        )
+    limit, _ = _capped(RCFILE_TIMEOUT, plan)
+    await write_run_config_async(
+        plan.working_dir,
+        plan.coverage_source,
+        installed=not plan.editable,
+        timeout=limit or RCFILE_TIMEOUT,
+        deadline=plan.deadline_at,
+    )
 
 
 def _capped(timeout: float | None, plan: RunPlan) -> tuple[float | None, bool]:
@@ -714,7 +714,12 @@ def _probed_python(stdout: str | None) -> str | None:
 
 
 async def run_single_test_async(
-    plan: RunPlan, version: str, *, slots: int = 1, capture_output: bool = True
+    plan: RunPlan,
+    version: str,
+    *,
+    slots: int = 1,
+    capture_output: bool = True,
+    run_config_written: bool = False,
 ) -> TestResult:
     """Run tests for a single Python version: setup, then the tests.
 
@@ -731,6 +736,10 @@ async def run_single_test_async(
             the terminal instead, which only a caller running one version at
             a time can do -- concurrent runs would interleave. Setup is
             always captured: what uv printed is the failure's explanation.
+        run_config_written: The coverage config the command names has been
+            written for this run already, as the executors write it once
+            for all their versions. Otherwise a coverage plan writes it here
+            (:func:`prepare_coverage_run_async`).
 
     Returns:
         TestResult with the outcome
@@ -739,7 +748,7 @@ async def run_single_test_async(
     # .testudos/ there would recreate a package deleted during the run, which
     # the first command below then reports as missing.
     present = plan.working_dir.is_dir()
-    if plan.coverage and present:
+    if plan.coverage and present and not run_config_written:
         await prepare_coverage_run_async(plan)
     if plan.junit_dir is not None and present:
         # Gone before the version runs, so a report that exists afterwards is
@@ -869,7 +878,7 @@ async def _run_version(
     """
     try:
         return await run_single_test_async(
-            plan, version, slots=slots, capture_output=capture_output
+            plan, version, slots=slots, capture_output=capture_output, run_config_written=True
         )
     except Exception as e:
         return _allowing(
