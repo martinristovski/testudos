@@ -742,8 +742,10 @@ async def run_single_test_async(
     if plan.coverage and present:
         await prepare_coverage_run_async(plan)
     if plan.junit_dir is not None and present:
-        # Gone before the run, so a report that exists afterwards is this
-        # run's: a version whose suite never wrote one gets testudos' own.
+        # Gone before the version runs, so a report that exists afterwards is
+        # this run's: a version whose suite never wrote one gets testudos'
+        # own. The executors have removed it already (_clear_stale_junit);
+        # this is for a version run on its own.
         report = junit_path(plan.working_dir, plan.junit_dir, version, plan.package)
         ignore_state_dir_of(report)
         report.unlink(missing_ok=True)
@@ -798,16 +800,25 @@ async def run_single_test_async(
 
 
 def _clear_stale_junit(plan: RunPlan) -> None:
-    """Delete the JUnit reports of versions this run does not test.
+    """Delete earlier runs' JUnit reports before any version starts.
 
-    Each planned version's report is removed as it starts
-    (:func:`run_single_test_async`). One left by an earlier run for a version
-    since dropped from the matrix, where the directory is kept between runs,
-    would be read by a report viewer as this run's. Only when the run is
-    the project's whole matrix (``RunPlan.whole_matrix``): a caller that
-    picked its versions may be collecting them a run at a time.
+    After a run, a report that exists is taken to be this run's: the
+    reporting step writes testudos' own only for a version that has none.
+    So every planned version's report goes now, including the reports of
+    versions that will never start -- fail-fast, the deadline or an interrupt
+    keeping them from it -- where the directory is kept between runs.
+
+    A version since dropped from the matrix goes too when the run is the
+    project's whole matrix (``RunPlan.whole_matrix``), or a report viewer
+    would read its old report as this run's. A caller that picked its
+    versions may be collecting them a run at a time, so its other versions'
+    reports stay.
     """
-    if plan.junit_dir is None or not plan.whole_matrix:
+    if plan.junit_dir is None:
+        return
+    for version in plan.versions:
+        junit_path(plan.working_dir, plan.junit_dir, version, plan.package).unlink(missing_ok=True)
+    if not plan.whole_matrix:
         return
     directory = junit_path(plan.working_dir, plan.junit_dir, "0", plan.package).parent
     for report in directory.glob("*.xml"):
