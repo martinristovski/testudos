@@ -199,6 +199,57 @@ class TestMultiPackageProgressDisplay:
 
         assert "2/3" in self._rendered(display)
 
+    @staticmethod
+    def _allowed(version: str) -> TestResult:
+        return TestResult(version=version, success=False, return_code=1, allowed_failure=True)
+
+    def test_an_allowed_failure_is_not_a_failure(self, sample_packages: list[PackageSpec]) -> None:
+        """The executors send FAILED for it; the result says the run allows it (#463)."""
+        display = MultiPackageProgressDisplay(sample_packages[:1])
+        display.register_versions("pkg1", ["3.14", "3.15"])
+        display.update(
+            "pkg1", "3.14", TestStatus.PASSED, TestResult("3.14", success=True, return_code=0)
+        )
+        display.update("pkg1", "3.15", TestStatus.FAILED, self._allowed("3.15"))
+
+        output = self._rendered(display)
+        assert "2/2" in output
+        assert "1 passed, 1 allowed to fail" in output
+        assert "failed" not in output.replace("allowed to fail", "")
+
+    def test_an_allowed_failure_beside_a_real_one_is_counted_apart(
+        self, sample_packages: list[PackageSpec]
+    ) -> None:
+        display = MultiPackageProgressDisplay(sample_packages[:1])
+        display.register_versions("pkg1", ["3.14", "3.15"])
+        display.update(
+            "pkg1", "3.14", TestStatus.FAILED, TestResult("3.14", success=False, return_code=1)
+        )
+        display.update("pkg1", "3.15", TestStatus.FAILED, self._allowed("3.15"))
+
+        assert "1 failed, 1 allowed to fail" in self._rendered(display)
+
+    def test_a_package_whose_only_failure_is_allowed(
+        self, sample_packages: list[PackageSpec]
+    ) -> None:
+        display = MultiPackageProgressDisplay(sample_packages[:1])
+        display.register_versions("pkg1", ["3.15"])
+        display.update("pkg1", "3.15", TestStatus.FAILED, self._allowed("3.15"))
+
+        output = self._rendered(display)
+        assert "✗ 1 allowed to fail" in output and "passed" not in output
+
+    def test_an_allowed_failure_does_not_hide_what_is_still_running(
+        self, sample_packages: list[PackageSpec]
+    ) -> None:
+        display = MultiPackageProgressDisplay(sample_packages[:1])
+        display.register_versions("pkg1", ["3.14", "3.15"])
+        display.update("pkg1", "3.15", TestStatus.FAILED, self._allowed("3.15"))
+        display.update("pkg1", "3.14", TestStatus.RUNNING, None)
+
+        output = self._rendered(display)
+        assert "1/2" in output and "Running (1)" in output
+
     def test_a_wholly_skipped_package_says_so(self, sample_packages: list[PackageSpec]) -> None:
         """ "All 0 passed" would be a strange way to report it."""
         display = MultiPackageProgressDisplay(sample_packages[:1])

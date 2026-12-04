@@ -430,13 +430,14 @@ class MultiPackageProgressDisplay:
         """Render collapsed view (one row per package with aggregate status)."""
         table = Table(title="Multi-Package Test Progress", show_header=True)
         table.add_column("Package", style="cyan", width=30)
-        table.add_column("Progress", width=15)
-        table.add_column("Status", width=25)
+        table.add_column("Progress", width=10)
+        table.add_column("Status", width=30)
 
         with self._lock:
             for pkg in self.packages:
                 pkg_name = pkg.display_name
                 pkg_statuses = self.statuses.get(pkg_name, {})
+                pkg_results = self.results.get(pkg_name, {})
 
                 # Calculate aggregate status. SKIPPED is a terminal state
                 # like the other two: a package that fail-fasted on its first
@@ -445,22 +446,34 @@ class MultiPackageProgressDisplay:
                 total = len(pkg_statuses)
                 running = sum(1 for s in pkg_statuses.values() if s == TestStatus.RUNNING)
                 passed = sum(1 for s in pkg_statuses.values() if s == TestStatus.PASSED)
-                failed = sum(1 for s in pkg_statuses.values() if s == TestStatus.FAILED)
                 skipped = sum(1 for s in pkg_statuses.values() if s == TestStatus.SKIPPED)
                 pending = sum(1 for s in pkg_statuses.values() if s == TestStatus.PENDING)
+                # FAILED is every finished version that did not pass; the
+                # result says whether the run allows it (allow-failure), as
+                # it does for every other display.
+                finished_failing = [
+                    pkg_results.get(version)
+                    for version, s in pkg_statuses.items()
+                    if s == TestStatus.FAILED
+                ]
+                allowed = sum(1 for r in finished_failing if r is not None and not r.failed)
+                failed = len(finished_failing) - allowed
 
                 # Progress text
                 if total == 0:
                     progress = Text("...", style="dim")
                 else:
-                    done = passed + failed + skipped
+                    done = passed + failed + allowed + skipped
                     progress = Text(f"{done}/{total}")
 
                 skipped_note = f", {skipped} skipped" if skipped else ""
+                allowed_note = f", {allowed} allowed to fail" if allowed else ""
 
                 # Status text with appropriate styling
                 if failed > 0:
-                    status_text = Text(f"✗ {failed} failed{skipped_note}", style="red")
+                    status_text = Text(
+                        f"✗ {failed} failed{allowed_note}{skipped_note}", style="red"
+                    )
                 elif running > 0:
                     status_text = Text(f"⠋ Running ({running})...", style="yellow")
                 elif pending > 0 and passed > 0:
@@ -469,6 +482,17 @@ class MultiPackageProgressDisplay:
                     status_text = Text("○ Pending", style="dim")
                 elif total == 0:
                     status_text = Text("○ Initializing...", style="dim")
+                elif pending > 0:
+                    status_text = Text(f"○ {pending} pending", style="dim")
+                elif allowed:
+                    # Nothing fails the run, but not everything passed: in
+                    # yellow, as a version's own "✗ Failed, allowed" is.
+                    counts = (
+                        f"✓ {passed} passed{allowed_note}"
+                        if passed
+                        else f"✗ {allowed} allowed to fail"
+                    )
+                    status_text = Text(f"{counts}{skipped_note}", style="yellow")
                 elif skipped and not passed:
                     # Every version skipped: nothing passed, so "All 0 passed"
                     # would be a strange way to say it.

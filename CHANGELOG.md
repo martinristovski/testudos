@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   report of its own for it, `junit_xml` in the JSON named the old file, and
   its old failures were annotated on GitHub. Every planned version's report
   is now removed before the first version starts (#462).
+- The live table of a workspace run (one row per package) no longer shows a
+  version allowed to fail (`allow-failure`) as a red failure: it is counted
+  apart, in yellow -- "✓ 2 passed, 1 allowed to fail" -- as the per-version
+  tables and the line-per-event progress already showed it, and a package
+  whose only failures are allowed no longer reads as failed (#463).
 
 ## [0.75.0] - 2026-11-24
 
