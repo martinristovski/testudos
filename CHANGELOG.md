@@ -21,6 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   apart, in yellow -- "✓ 2 passed, 1 allowed to fail" -- as the per-version
   tables and the line-per-event progress already showed it, and a package
   whose only failures are allowed no longer reads as failed (#463).
+- On GitHub Actions, an interrupted run ends the log group of the version
+  it stopped before reporting. It ended only the block that keeps the
+  suite's output from being read as workflow commands, so the results
+  table and warnings were folded into that version's collapsed group, in a
+  one-package run without `--parallel`, or when reporting the output of
+  what failed was interrupted (#464).
 
 ## [0.75.0] - 2026-11-24
 

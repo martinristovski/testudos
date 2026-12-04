@@ -56,12 +56,16 @@ class _State:
         errors_emitted: Error annotations written so far, against the limit
         open_token: The token of a stop-commands block not yet ended, so a run
             interrupted while output streamed can end it before reporting
+        group_open: Whether a log group was started and not yet ended, for the
+            same reason: a group the interrupt left open would fold the
+            report into it
     """
 
     enabled: bool = False
     to_stderr: bool = False
     errors_emitted: int = 0
     open_token: str | None = None
+    group_open: bool = False
 
 
 # Per command, not per process: each `configure()` sets a fresh state in the
@@ -134,14 +138,18 @@ def _emit(line: str) -> None:
 
 def start_group(title: str) -> None:
     """Open a collapsible group in the log, if GitHub output is on."""
-    if _current().enabled:
+    state = _current()
+    if state.enabled:
         _emit(_command("group", title))
+        state.group_open = True
 
 
 def end_group() -> None:
     """Close the group opened by :func:`start_group`."""
-    if _current().enabled:
+    state = _current()
+    if state.enabled:
         _emit("::endgroup::")
+        state.group_open = False
 
 
 def start_verbatim() -> str | None:
@@ -181,6 +189,20 @@ def end_open_verbatim() -> None:
     and groups an interrupted run reports would be printed as text.
     """
     end_verbatim(_current().open_token)
+
+
+def end_open_blocks() -> None:
+    """End what an interrupt left open: a stop-commands block, then a group.
+
+    A version streaming its output sits in both, and an interrupt stops it
+    before either is ended. Left open, the group would fold everything the
+    interrupted run then reports -- the results table, the warnings -- into
+    that version's collapsed section of the log. The block goes first: inside
+    it, the runner would show the group's end as text.
+    """
+    end_open_verbatim()
+    if _current().group_open:
+        end_group()
 
 
 @contextlib.contextmanager
