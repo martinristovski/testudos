@@ -42,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   find the files, or one predating a change to the project's coverage
   configuration. The executors still write it once for all their versions,
   and say so with the new `run_config_written=True` (#466).
+- Python API: `MultiPackageRunner.version_source` resolves the workspace's
+  supported-version list when asked first, as `version_warnings` does. It
+  read `None` on a fresh runner, and the real source once another getter had
+  run; its docstring named an `initialize()` that does not exist (#467).
 
 ## [0.75.0] - 2026-11-24
 
