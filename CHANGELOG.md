@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- A SIGTERM or SIGHUP that arrives while a run is stopping on Ctrl-C no
+  longer cuts that stop short. Termination signals were ignored once a
+  termination signal had stopped the run, but not once a Ctrl-C had, so the
+  SIGTERM a cancelled CI job sends after its SIGINT was raised as a second
+  Ctrl-C, which ends the stop at once: suites still tearing down -- fixture
+  teardown, writing coverage data -- were killed half way. A second Ctrl-C
+  still ends the stop, so a person can insist.
+- The results table of an interrupted workspace run reads `INTERRUPTED` for
+  a package stopped before it finished with nothing failed, rather than
+  `FAILED` beside a failure count of 0. A package with a failure still reads
+  `FAILED`.
+- The live table of a workspace run shows a package that cannot be planned
+  as "✗ Not planned" for the whole run. It read "○ Initializing..." when its
+  configuration would not load or its versions would not resolve, "○
+  Pending" when its command is invalid, and with `--verbose` it had no row.
+
 ## [0.75.1] - 2026-12-06
 
 ### Changed

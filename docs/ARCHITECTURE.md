@@ -642,6 +642,12 @@ run, and the cancellation stops each running group. Without it, Python's
 default action for `SIGTERM` ended testudos at once and orphaned every running
 suite -- the signal a cancelled CI job, `docker stop` and `timeout(1)` send.
 A signal that is already ignored (`SIGHUP` under `nohup`) is left ignored.
+Once the run is stopping, a termination signal is ignored, whether the stop
+began with one or with Ctrl-C: raised as SIGINT, it would be asyncio's
+second, which ends the graceful stop at once. A Ctrl-C asyncio has taken
+is read off its runner's private `_interrupt_count` (`tools._sigint_taken()`),
+the one place that knows: asyncio installs its handler only over the default
+one, so testudos cannot handle SIGINT itself without losing the cancellation.
 
 The moment of spawning is guarded too. The child is forked before
 `create_subprocess_exec()` hands it back, so a cancellation in between would
@@ -1185,6 +1191,7 @@ must not undo without knowing why. What a fix did belongs in the CHANGELOG.
 | 2026-11 | CI timings are taken on the runner | The suite and dogfood changes of #382 were sized on a developer's machine held to two CPUs with `taskset`, which predicted 65 s for Checks and 100 s for dogfood; the runner gives 114 s and 232 s at the median, about what they were. Two cores of a fast machine are not a shared two-vCPU runner: there the suite is bound by CPU. A CI change is judged by `gh run view` on its own pull request, and the comments beside the commands quote those numbers (#412). |
 | 2026-11 | `--jobs`, `coverage-combine` and `--no-timeout` are removed | The surface, not dead code, is what grew: 44 `run` options, 35 variables and 32 keys, about 20 settings spelled three ways. `--jobs` only lowered a package's share under `--max-concurrency`, at the cost of a second semaphore and a warning for when it did nothing; `coverage-combine` off reported one version as the run's; `--no-timeout` was a second spelling of `timeout = 0`. Removed keys and variables are refused, naming what to use (#413). |
 | 2026-11 | Branch coverage and the default threshold are the project's | `--branch` was always passed and every report runs with `--fail-under=0`, so a project measuring lines got a lower, branch percentage, and one gating on `[report] fail_under` was not gated at all: a threshold calibrated in its own CI carried over in neither direction, against "What coverage measures follows the project's coverage config". The command leaves `branch` to the rcfile, and testudos applies the project's `fail_under` when given none of its own (#374). |
+| 2026-12 | A termination signal after Ctrl-C is ignored, read off asyncio's runner | Repeated termination signals were ignored during the graceful stop, but a Ctrl-C followed by SIGTERM -- a cancelled CI job's sequence -- raised the SIGTERM as asyncio's second SIGINT, which ends the stop at once and kills suites mid-teardown. Only asyncio knows a Ctrl-C has arrived, and it installs its cancelling handler only over the default one, so a handler of testudos' own would lose the cancellation. `_interrupt` reads `asyncio.Runner._interrupt_count` through the installed handler, defensively: should a Python release change it, the old behaviour returns, and `test_a_sigterm_after_ctrl_c_leaves_the_graceful_stop_alone` fails on that version in dogfood. |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. Its version bump is superseded by "Releases are batched". |
 
 ---

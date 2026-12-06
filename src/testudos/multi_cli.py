@@ -10,7 +10,7 @@ runs and knows nothing about how they are displayed.
 import asyncio
 import contextlib
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NoReturn, TypeAlias
@@ -636,7 +636,11 @@ def _execute(run: _Run, held: contextlib.ExitStack) -> _Report:
                     workspace_result = multi_runner.run_all(options, record_package)
                 else:
                     workspace_result = _run_multi_package_with_display(
-                        multi_runner, options, record_package, show_versions=run.request.verbose
+                        multi_runner,
+                        options,
+                        record_package,
+                        show_versions=run.request.verbose,
+                        not_planned=_not_planned(run),
                     )
             except Exception as e:
                 _stop(run.request, f"Test execution failed: {e}")
@@ -658,6 +662,16 @@ def _execute(run: _Run, held: contextlib.ExitStack) -> _Report:
         wall_clock_time=time.monotonic() - start_time,
         interrupted=interrupted,
     )
+
+
+def _not_planned(run: _Run) -> set[str]:
+    """The packages of a workspace that will run nothing: no plan could be built.
+
+    Its configuration would not load, its versions would not resolve, or its
+    command is invalid: only the plans say all three.
+    """
+    plans = run.workspace_plans or {}
+    return {name for name, (plan, _) in plans.items() if plan is None}
 
 
 def _report(report: _Report, held: contextlib.ExitStack) -> None:
@@ -1191,6 +1205,7 @@ async def _run_multi_package_with_display_async(
     options: RunOptions,
     observe: PackageStatusCallback | None = None,
     show_versions: bool = False,
+    not_planned: Collection[str] = (),
 ) -> WorkspaceResult:
     """Run tests for multiple packages with a live progress display.
 
@@ -1198,6 +1213,7 @@ async def _run_multi_package_with_display_async(
         multi_runner: The multi-package runner instance
         options: Run options
         show_versions: Whether to show individual version status
+        not_planned: The packages that will run nothing (:func:`_not_planned`)
 
     Returns:
         WorkspaceResult with all package results
@@ -1206,6 +1222,9 @@ async def _run_multi_package_with_display_async(
     progress = MultiPackageProgressDisplay(packages, show_versions=show_versions)
 
     for pkg in packages:
+        if pkg.display_name in not_planned:
+            progress.register_not_planned(pkg.display_name)
+            continue
         try:
             versions = multi_runner.get_package_versions(pkg.display_name)
             progress.register_versions(pkg.display_name, versions)
@@ -1247,6 +1266,7 @@ def _run_multi_package_with_display(
     options: RunOptions,
     observe: PackageStatusCallback | None = None,
     show_versions: bool = False,
+    not_planned: Collection[str] = (),
 ) -> WorkspaceResult:
     """Run tests for multiple packages with a live progress display.
 
@@ -1256,12 +1276,15 @@ def _run_multi_package_with_display(
         multi_runner: The multi-package runner instance
         options: Run options
         show_versions: Whether to show individual version status
+        not_planned: The packages that will run nothing (:func:`_not_planned`)
 
     Returns:
         WorkspaceResult with all package results
     """
     return asyncio.run(
-        _run_multi_package_with_display_async(multi_runner, options, observe, show_versions)
+        _run_multi_package_with_display_async(
+            multi_runner, options, observe, show_versions, not_planned
+        )
     )
 
 
