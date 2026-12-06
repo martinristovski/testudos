@@ -574,6 +574,11 @@ async def _report_package(
     async def reporting() -> CoverageResult:
         try:
             async with limiter:
+                # Checked once a slot is free. Every package's cut-off is the
+                # same moment, so the package ahead, stopped by its own, can
+                # free the slot before this one's timer has fired.
+                if cutoff is not None and time.monotonic() >= cutoff:
+                    return _failed(COVERAGE_DEADLINE_MESSAGE, output, quiet)
                 return await handle_coverage_reporting_async(
                     job.path,
                     job.versions,

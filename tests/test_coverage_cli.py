@@ -6,6 +6,7 @@ the same gap that let the `coverage combine` and coverage-gating bugs ship.
 """
 
 import asyncio
+import contextlib
 import os
 import re
 import signal
@@ -36,6 +37,8 @@ from testudos.coverage import (
 )
 from testudos.coverage_cli import (
     COVERAGE_DEADLINE_MESSAGE,
+    CoverageJob,
+    CoverageSettings,
     Output,
     handle_coverage_reporting_async,
     resolve_coverage_settings,
@@ -794,6 +797,33 @@ class TestAWorkspaceReportsConcurrently:
         captured = capsys.readouterr()
         assert "Combining coverage data..." in captured.out
         assert COVERAGE_DEADLINE_MESSAGE in " ".join(strip_ansi(captured.err).split())
+
+    async def test_a_slot_freed_at_the_cutoff_starts_nothing(self, tmp_path, monkeypatch):
+        """Every package's cut-off is the same moment, so the package ahead, cut off,
+        could hand its slot to one still waiting before that one's own timer had
+        stopped it: the waiting package then started reporting past the cutoff."""
+
+        class FreedAtTheCutoff(asyncio.Semaphore):
+            """The slot comes free as the cut-off fires, before the waiting package stops."""
+
+            async def acquire(self) -> bool:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.sleep(30)
+                return True
+
+        started = AsyncMock(return_value=CoverageResult(success=True))
+        monkeypatch.setattr(coverage_cli, "handle_coverage_reporting_async", started)
+        settings = CoverageSettings(
+            enabled=True, report_formats=["term"], fail_under=None, source=None
+        )
+        job = CoverageJob(tmp_path, ["3.12"], settings)
+
+        result = await coverage_cli._report_package(
+            job, Output(), FreedAtTheCutoff(0), quiet=True, cutoff=time.monotonic() + 0.1
+        )
+
+        started.assert_not_called()
+        assert not result.success and result.error == COVERAGE_DEADLINE_MESSAGE
 
     def test_an_interrupt_stops_every_package_still_reporting(self, tmp_path, monkeypatch, ctrl_c):
         names = ["a", "b", "c"]
