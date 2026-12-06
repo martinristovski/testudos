@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.75.1] - 2026-12-06
+
 ### Changed
 - CI runs `astral-sh/setup-uv` v10.4.0 (was v10.3.3) in every workflow,
   the install check that gates publishing included, and the OSV scanner
