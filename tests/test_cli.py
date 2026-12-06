@@ -3220,6 +3220,31 @@ class TestAllowedFailuresInTheRun:
         assert "::error" not in result.stdout
 
 
+class TestAnInterruptedStreamOnGitHub:
+    """A version interrupted while its output streams leaves nothing open (#264, #464)."""
+
+    def test_its_block_and_group_end_before_the_report(self, temp_project, mock_runner):
+        def interrupted(_options, on_status_change=None):
+            on_status_change("3.11", TestStatus.RUNNING, None)
+            raise KeyboardInterrupt
+
+        mock_runner.run.side_effect = interrupted
+        with patch("testudos.multi_runner.TestRunner", return_value=mock_runner):
+            result = runner.invoke(
+                app, ["run", str(temp_project), "--ci-format", "github", "--no-parallel"]
+            )
+
+        assert result.exit_code == 2
+        lines = strip_ansi(result.stdout).splitlines()
+        token = next(line for line in lines if line.startswith("::stop-commands::"))
+        token = token.removeprefix("::stop-commands::")
+        opened = lines.index("::group::Python 3.11")
+        ended = lines.index(f"::{token}::")
+        closed = lines.index("::endgroup::")
+        table = next(i for i, line in enumerate(lines) if "Test Results" in line)
+        assert opened < ended < closed < table
+
+
 class TestUvVersionAndUnpinnedRequirements:
     """An old uv exits 3; unpinned requirements are named in real runs (#307, #308)."""
 

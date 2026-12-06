@@ -28,7 +28,6 @@ from testudos.coverage import (
     clear_coverage_data,
     ensure_coverage_dir,
     ignore_state_dir_of,
-    run_config_path,
     write_run_config_async,
 )
 from testudos.cpus import XDIST_WORKERS_ENV, xdist_workers
@@ -390,22 +389,23 @@ def _allowing(plan: RunPlan, version: str, result: TestResult) -> TestResult:
 
 
 async def prepare_coverage_run_async(plan: RunPlan) -> None:
-    """Make what a coverage run's command refers to exist.
+    """Make what a coverage run's command refers to exist, for this plan.
 
-    The data directory, and the config ``--rcfile`` names. The executors
-    write the config once per run (:func:`_prepare_coverage_async`); this
-    writes it only when it is missing, for a version run on its own.
+    The data directory, and the config ``--rcfile`` names, written whatever
+    is there already: an earlier run's may have measured another source,
+    tested the editable install, or read a coverage configuration since
+    changed. For a version run on its own; the executors write the config
+    once for all their versions (:func:`_prepare_coverage_async`).
     """
     ensure_coverage_dir(plan.working_dir)
-    if not run_config_path(plan.working_dir).exists():
-        limit, _ = _capped(RCFILE_TIMEOUT, plan)
-        await write_run_config_async(
-            plan.working_dir,
-            plan.coverage_source,
-            installed=not plan.editable,
-            timeout=limit or RCFILE_TIMEOUT,
-            deadline=plan.deadline_at,
-        )
+    limit, _ = _capped(RCFILE_TIMEOUT, plan)
+    await write_run_config_async(
+        plan.working_dir,
+        plan.coverage_source,
+        installed=not plan.editable,
+        timeout=limit or RCFILE_TIMEOUT,
+        deadline=plan.deadline_at,
+    )
 
 
 def _capped(timeout: float | None, plan: RunPlan) -> tuple[float | None, bool]:
@@ -714,7 +714,12 @@ def _probed_python(stdout: str | None) -> str | None:
 
 
 async def run_single_test_async(
-    plan: RunPlan, version: str, *, slots: int = 1, capture_output: bool = True
+    plan: RunPlan,
+    version: str,
+    *,
+    slots: int = 1,
+    capture_output: bool = True,
+    run_config_written: bool = False,
 ) -> TestResult:
     """Run tests for a single Python version: setup, then the tests.
 
@@ -731,6 +736,10 @@ async def run_single_test_async(
             the terminal instead, which only a caller running one version at
             a time can do -- concurrent runs would interleave. Setup is
             always captured: what uv printed is the failure's explanation.
+        run_config_written: The coverage config the command names has been
+            written for this run already, as the executors write it once
+            for all their versions. Otherwise a coverage plan writes it here
+            (:func:`prepare_coverage_run_async`).
 
     Returns:
         TestResult with the outcome
@@ -739,11 +748,13 @@ async def run_single_test_async(
     # .testudos/ there would recreate a package deleted during the run, which
     # the first command below then reports as missing.
     present = plan.working_dir.is_dir()
-    if plan.coverage and present:
+    if plan.coverage and present and not run_config_written:
         await prepare_coverage_run_async(plan)
     if plan.junit_dir is not None and present:
-        # Gone before the run, so a report that exists afterwards is this
-        # run's: a version whose suite never wrote one gets testudos' own.
+        # Gone before the version runs, so a report that exists afterwards is
+        # this run's: a version whose suite never wrote one gets testudos'
+        # own. The executors have removed it already (_clear_stale_junit);
+        # this is for a version run on its own.
         report = junit_path(plan.working_dir, plan.junit_dir, version, plan.package)
         ignore_state_dir_of(report)
         report.unlink(missing_ok=True)
@@ -798,16 +809,25 @@ async def run_single_test_async(
 
 
 def _clear_stale_junit(plan: RunPlan) -> None:
-    """Delete the JUnit reports of versions this run does not test.
+    """Delete earlier runs' JUnit reports before any version starts.
 
-    Each planned version's report is removed as it starts
-    (:func:`run_single_test_async`). One left by an earlier run for a version
-    since dropped from the matrix, where the directory is kept between runs,
-    would be read by a report viewer as this run's. Only when the run is
-    the project's whole matrix (``RunPlan.whole_matrix``): a caller that
-    picked its versions may be collecting them a run at a time.
+    After a run, a report that exists is taken to be this run's: the
+    reporting step writes testudos' own only for a version that has none.
+    So every planned version's report goes now, including the reports of
+    versions that will never start -- fail-fast, the deadline or an interrupt
+    keeping them from it -- where the directory is kept between runs.
+
+    A version since dropped from the matrix goes too when the run is the
+    project's whole matrix (``RunPlan.whole_matrix``), or a report viewer
+    would read its old report as this run's. A caller that picked its
+    versions may be collecting them a run at a time, so its other versions'
+    reports stay.
     """
-    if plan.junit_dir is None or not plan.whole_matrix:
+    if plan.junit_dir is None:
+        return
+    for version in plan.versions:
+        junit_path(plan.working_dir, plan.junit_dir, version, plan.package).unlink(missing_ok=True)
+    if not plan.whole_matrix:
         return
     directory = junit_path(plan.working_dir, plan.junit_dir, "0", plan.package).parent
     for report in directory.glob("*.xml"):
@@ -843,6 +863,31 @@ async def _prepare_coverage_async(plan: RunPlan) -> None:
         timeout=limit or RCFILE_TIMEOUT,
         deadline=plan.deadline_at,
     )
+
+
+async def _run_version(
+    plan: RunPlan, version: str, *, slots: int, capture_output: bool = True
+) -> TestResult:
+    """One version, for an executor: :func:`run_single_test_async`, or why it raised.
+
+    What raises there -- preparing a directory that cannot be written, a pipe
+    that fails to read -- is that version's failure, not its siblings': the
+    versions that finished keep their results, and fail-fast treats it as any
+    other failure. An interrupt is not an ``Exception``, and still stops the
+    run.
+    """
+    try:
+        return await run_single_test_async(
+            plan, version, slots=slots, capture_output=capture_output, run_config_written=True
+        )
+    except Exception as e:
+        return _allowing(
+            plan,
+            version,
+            TestResult(
+                version=version, success=False, return_code=-1, error=str(e) or type(e).__name__
+            ),
+        )
 
 
 def executed_versions(results: dict[str, TestResult]) -> list[str]:
@@ -950,9 +995,7 @@ async def run_tests_sequential_async(
                 )
                 break
             _notify(on_status_change, version, TestStatus.RUNNING)
-            result = await run_single_test_async(
-                plan, version, slots=slots, capture_output=capture_output
-            )
+            result = await _run_version(plan, version, slots=slots, capture_output=capture_output)
         results[version] = result
 
         _notify(on_status_change, version, _completion_status(result), result)
@@ -1013,15 +1056,7 @@ async def run_tests_parallel_async(
                 result = _allowing(plan, version, deadline_skipped(version))
             else:
                 _notify(on_status_change, version, TestStatus.RUNNING)
-                try:
-                    result = await run_single_test_async(plan, version, slots=slots)
-                except Exception as e:
-                    # One version's crash is its own result, not its siblings'.
-                    result = _allowing(
-                        plan,
-                        version,
-                        TestResult(version=version, success=False, return_code=-1, error=str(e)),
-                    )
+                result = await _run_version(plan, version, slots=slots)
 
             _notify(on_status_change, version, _completion_status(result), result)
 

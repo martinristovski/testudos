@@ -1023,9 +1023,12 @@ overruns the same way. `TestResult.deadline_reached` marks both, and
 `TestResult.failed` is true of such a skip unless the version is allowed to
 fail (`allowed_failure`, set by `_allowing()` as for a version that ran). The
 exit code, the counts (`PackageResult.failed_count`, the JSON summary), the
-progress status (`FAILED`), the annotations and the JUnit report all read that
-one property; `no_verdict` -- fail-fast's skips, which always come with the
+progress displays, the annotations and the JUnit report all read that one
+property; `no_verdict` -- fail-fast's skips, which always come with the
 failure that caused them, and an interrupt's -- is what is counted as skipped.
+The progress status itself is coarser: `FAILED` is every finished version
+with a verdict that did not pass, so a display reads the result that comes
+with it to tell an allowed failure from one that fails the run.
 The executors decide that a version will not start before they announce it, so
 nothing shows a version as running that never ran.
 The one setup failure that is not a 1 is `TestResult.uv_outdated`, a Python
@@ -1093,7 +1096,7 @@ must not undo without knowing why. What a fix did belongs in the CHANGELOG.
 | 2026-11 | The release build is pinned by hash | `pip install build` on "3.x" was the one unpinned link in the release path; `uv build` with `--build-constraint` and `--require-hashes` fixes the interpreter, hatchling and its dependencies. |
 | 2026-11 | A reusable workflow ships with testudos | The settings that matter in CI -- strict versions, managed interpreters, the lockfile, JUnit -- are easy to miss one by one; one `uses:` line gets them all. Superseded by "No reusable workflow or composite action". |
 | 2026-11 | GitHub Actions output is plain text | Groups, annotations and the step summary are lines on stdout and a file; no API, token or dependency is needed, and `--ci-format` turns it off. |
-| 2026-11 | Every planned version has a JUnit report | pytest writes its own; a version it never reached gets one from testudos, so a report cannot silently lack a version. A stale report is removed before each version runs. |
+| 2026-11 | Every planned version has a JUnit report | pytest writes its own; a version it never reached gets one from testudos, so a report cannot silently lack a version. Every planned version's earlier report is removed before the first version starts, since a report that exists afterwards is read as this run's: removed as each version started, a version that never did kept an old run's (#462). |
 | 2026-11 | `--changed-since` follows dependents and is conservative | A shared library's change must test its consumers; a change outside every package might reach any of them, so it tests all. |
 | 2026-11 | The standard library makes the one HTTP request | httpx brought five transitive packages for one GET, two of which needed CVE floors in a week, and it ignored the OS trust store that corporate TLS proxies rely on. |
 | 2026-11 | A setup phase before each version's tests | A timeout that counted interpreter downloads and environment builds had to be sized for a cold runner, and an install failure looked like a test failure. |

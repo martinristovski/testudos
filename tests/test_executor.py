@@ -470,7 +470,9 @@ class TestRunTestsSequential:
 
             run_tests_sequential(plan)
 
-            mock_run.assert_called_once_with(plan, "3.11", slots=1, capture_output=True)
+            mock_run.assert_called_once_with(
+                plan, "3.11", slots=1, capture_output=True, run_config_written=True
+            )
 
 
 class TestTestStatus:
@@ -1671,7 +1673,7 @@ class TestOnlyASequentialRunChoosesToCapture:
     def test_the_sequential_path_passes_it_through(self, tmp_path):
         seen = {}
 
-        async def record(plan, version, *, slots, capture_output):
+        async def record(plan, version, *, slots, capture_output, **_kwargs):
             seen[version] = capture_output
             return TestResult(version=version, success=True, return_code=0)
 
@@ -1719,7 +1721,7 @@ class TestTheRunnerHandsOnTheCaptureChoice:
     def _seen(tmp_path, *, sync: bool, options: RunOptions | None) -> dict[str, bool]:
         seen: dict[str, bool] = {}
 
-        async def record(plan, version, *, slots, capture_output):
+        async def record(plan, version, *, slots, capture_output, **_kwargs):
             seen[version] = capture_output
             return TestResult(version=version, success=True, return_code=0)
 
@@ -3484,8 +3486,8 @@ class TestFilesLeftByAVersionNoLongerTested:
         testudos_executor._clear_stale_junit(plan)
 
         assert [p.name for p in coverage_dir.iterdir() if p.name.startswith(".coverage")] == []
-        # 3.11's report goes as that version starts; a file that is no version's stays.
-        assert sorted(p.name for p in junit.iterdir()) == ["3.11.xml", "notes.xml"]
+        # A planned version's report goes too (#462); a file that is no version's stays.
+        assert sorted(p.name for p in junit.iterdir()) == ["notes.xml"]
 
     def test_versions_a_caller_picked_leave_the_others(self, tmp_path):
         """A fan-out leg, or runs made a version at a time and then combined."""
@@ -3500,6 +3502,14 @@ class TestFilesLeftByAVersionNoLongerTested:
         ).exists()
         assert sorted(p.name for p in junit.iterdir()) == ["3.11.xml", "3.13.xml", "notes.xml"]
 
+    def test_versions_a_caller_picked_lose_their_own_reports(self, tmp_path):
+        _, junit = self._leftovers(tmp_path)
+        plan = RunPlan(versions=["3.13"], working_dir=tmp_path, junit_dir=Path(".testudos/junit"))
+
+        testudos_executor._clear_stale_junit(plan)
+
+        assert sorted(p.name for p in junit.iterdir()) == ["3.11.xml", "notes.xml"]
+
     def test_a_runner_knows_which_it_is(self, tmp_path):
         (tmp_path / "pyproject.toml").write_text(
             '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.12"\n'
@@ -3508,3 +3518,175 @@ class TestFilesLeftByAVersionNoLongerTested:
 
         assert TestRunner(tmp_path).plan().whole_matrix is True
         assert TestRunner(tmp_path, explicit_versions=["3.13"]).plan().whole_matrix is False
+
+
+class TestAVersionThatNeverStartsKeepsNoOldReport:
+    """A report that exists after a run is read as this run's (#462).
+
+    Each version removed its report as it started, so one that never started
+    kept an earlier run's: the reporting step then wrote no fallback, pointed
+    ``junit_xml`` at it, and annotated its old failures.
+    """
+
+    @staticmethod
+    def _leftover(tmp_path, version):
+        report = tmp_path / "r" / f"{version}.xml"
+        report.parent.mkdir(exist_ok=True)
+        report.write_text("<old/>")
+        return report
+
+    def test_skipped_by_fail_fast(self, tmp_path):
+        leftover = self._leftover(tmp_path, "3.13")
+        plan = RunPlan(versions=["3.12", "3.13"], working_dir=tmp_path, junit_dir=Path("r"))
+        failing = AsyncMock(return_value=TestResult("3.12", success=False, return_code=1))
+
+        with patch("testudos.executor.run_single_test_async", failing):
+            results = run_tests_sequential(plan)
+
+        assert results["3.13"].skipped and results["3.13"].no_verdict
+        assert not leftover.exists()
+
+    async def test_kept_from_starting_by_the_deadline(self, tmp_path):
+        import time
+
+        leftover = self._leftover(tmp_path, "3.12")
+        plan = RunPlan(
+            versions=["3.12"],
+            working_dir=tmp_path,
+            junit_dir=Path("r"),
+            parallel=True,
+            deadline_at=time.monotonic() - 1,
+        )
+
+        results = await run_tests_parallel_async(plan)
+
+        assert results["3.12"].skipped and results["3.12"].deadline_reached
+        assert not leftover.exists()
+
+    def test_only_this_packages_reports_go(self, tmp_path):
+        """Under a shared absolute directory, a workspace's packages each have their own."""
+        shared = tmp_path / "reports"
+        mine = shared / "core" / "3.12.xml"
+        theirs = shared / "other" / "3.12.xml"
+        for report in (mine, theirs):
+            report.parent.mkdir(parents=True)
+            report.write_text("<old/>")
+        plan = RunPlan(
+            versions=["3.12"], working_dir=tmp_path / "core", junit_dir=shared, package="core"
+        )
+
+        testudos_executor._clear_stale_junit(plan)
+
+        assert not mine.exists() and theirs.exists()
+
+
+class TestAVersionThatRaisesIsItsOwnFailure:
+    """Both executors keep the versions that finished (#465).
+
+    The sequential one let the exception escape, taking every finished result
+    with it: a one-package run crashed, and a workspace package read as not run.
+    """
+
+    @staticmethod
+    def _raising_on(failing: str):
+        async def run(_plan, version, **_kwargs):
+            if version == failing:
+                raise PermissionError(13, "Permission denied", ".testudos")
+            return TestResult(version=version, success=True, return_code=0)
+
+        return run
+
+    @pytest.mark.parametrize("parallel", [False, True])
+    async def test_the_others_keep_their_results(self, tmp_path, parallel):
+        plan = RunPlan(versions=["3.12", "3.13"], working_dir=tmp_path, parallel=parallel)
+        statuses = []
+        execute = run_tests_parallel_async if parallel else run_tests_sequential_async
+
+        with patch("testudos.executor.run_single_test_async", self._raising_on("3.13")):
+            results = await execute(plan, lambda v, status, _r: statuses.append((v, status)))
+
+        assert results["3.12"].success
+        assert results["3.13"].failed and results["3.13"].return_code == -1
+        assert "Permission denied" in (results["3.13"].error or "")
+        assert ("3.13", TestStatus.FAILED) in statuses
+
+    async def test_fail_fast_stops_at_it(self, tmp_path):
+        plan = RunPlan(versions=["3.12", "3.13", "3.14"], working_dir=tmp_path)
+
+        with patch("testudos.executor.run_single_test_async", self._raising_on("3.13")):
+            results = await run_tests_sequential_async(plan)
+
+        assert results["3.13"].failed
+        assert results["3.14"].no_verdict
+
+    async def test_a_version_allowed_to_fail_may_raise(self, tmp_path):
+        plan = RunPlan(versions=["3.12", "3.13"], working_dir=tmp_path, allow_failure=["3.13"])
+
+        with patch("testudos.executor.run_single_test_async", self._raising_on("3.13")):
+            results = await run_tests_sequential_async(plan)
+
+        assert results["3.13"].allowed_failure and not results["3.13"].failed
+
+    async def test_an_exception_with_no_message_is_named(self, tmp_path):
+        plan = RunPlan(versions=["3.12"], working_dir=tmp_path)
+
+        with patch("testudos.executor.run_single_test_async", side_effect=RuntimeError):
+            results = await run_tests_sequential_async(plan)
+
+        assert results["3.12"].error == "RuntimeError"
+
+    async def test_a_cancellation_still_stops_the_run(self, tmp_path):
+        """How Ctrl-C reaches an executor: it is not a version's failure."""
+        plan = RunPlan(versions=["3.12", "3.13"], working_dir=tmp_path)
+
+        with (
+            patch("testudos.executor.run_single_test_async", side_effect=asyncio.CancelledError),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await run_tests_sequential_async(plan)
+
+
+class TestTheRunConfigIsThisPlans:
+    """The rcfile the command names is written for the plan that runs (#466).
+
+    A version run on its own used whatever rcfile was there, whichever run
+    wrote it; the executors write it once for all their versions.
+    """
+
+    @staticmethod
+    def _project(tmp_path):
+        (tmp_path / "src" / "pkg").mkdir(parents=True)
+        (tmp_path / "src" / "pkg" / "__init__.py").write_text("")
+        ensure_coverage_dir(tmp_path)
+        run_config_path(tmp_path).write_text("[run]\nsource =\n\telsewhere\n")
+
+    async def test_a_version_run_on_its_own_replaces_an_earlier_one(self, tmp_path):
+        self._project(tmp_path)
+        plan = RunPlan(working_dir=tmp_path, versions=["3.12"], coverage=True, editable=False)
+        passed = AsyncMock(return_value=_Outcome(0, None, None, 0.1))
+
+        with patch("testudos.executor._run_process_async", passed):
+            result = await run_single_test_async(plan, "3.12")
+
+        assert result.success
+        text = run_config_path(tmp_path).read_text()
+        assert "elsewhere" not in text
+        assert "source_pkgs = \n\tpkg\n" in text, "the installed package, by import name"
+
+    @pytest.mark.parametrize("parallel", [False, True])
+    async def test_the_executors_write_it_once(self, tmp_path, parallel):
+        self._project(tmp_path)
+        plan = RunPlan(
+            working_dir=tmp_path, versions=["3.12", "3.13"], coverage=True, parallel=parallel
+        )
+        passed = AsyncMock(return_value=_Outcome(0, None, None, 0.1))
+        execute = run_tests_parallel_async if parallel else run_tests_sequential_async
+
+        with (
+            patch("testudos.executor._run_process_async", passed),
+            patch("testudos.executor.write_run_config_async", new_callable=AsyncMock) as write,
+        ):
+            results = await execute(plan)
+
+        assert all(result.success for result in results.values())
+        write.assert_awaited_once()

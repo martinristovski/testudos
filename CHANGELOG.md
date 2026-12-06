@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- With `--junit-xml` and a report directory kept between runs (Jenkins,
+  GitLab, a developer's machine), a version that never started -- skipped by
+  fail-fast, kept from starting by `--deadline`, or interrupted first -- no
+  longer keeps an earlier run's report. Each version removed its report as
+  it started, so one that never started kept the old one: testudos wrote no
+  report of its own for it, `junit_xml` in the JSON named the old file, and
+  its old failures were annotated on GitHub. Every planned version's report
+  is now removed before the first version starts (#462).
+- The live table of a workspace run (one row per package) no longer shows a
+  version allowed to fail (`allow-failure`) as a red failure: it is counted
+  apart, in yellow -- "✓ 2 passed, 1 allowed to fail" -- as the per-version
+  tables and the line-per-event progress already showed it, and a package
+  whose only failures are allowed no longer reads as failed (#463).
+- On GitHub Actions, an interrupted run ends the log group of the version
+  it stopped before reporting. It ended only the block that keeps the
+  suite's output from being read as workflow commands, so the results
+  table and warnings were folded into that version's collapsed group, in a
+  one-package run without `--parallel`, or when reporting the output of
+  what failed was interrupted (#464).
+- Without `--parallel`, an error inside one version -- writing `.testudos/`
+  into a directory that cannot be written, say -- is that version's
+  failure, as it already was with `--parallel`. It escaped the run with
+  every finished version's result: a one-package run was reported as a
+  crash (exit 3) with no results, and in a workspace the package read as not
+  run, though versions before it had passed (#465).
+- Python API: `run_single_test()` and `run_single_test_async()` write the
+  coverage config the command names (`.testudos/coverage/coveragerc`) for
+  their own plan. They wrote it only when none was there, so a version run
+  on its own used an earlier run's -- one measuring another
+  `coverage-source`, one written for the editable install under
+  `editable = False`, whose missing `[paths]` alias left combining unable to
+  find the files, or one predating a change to the project's coverage
+  configuration. The executors still write it once for all their versions,
+  and say so with the new `run_config_written=True` (#466).
+- Python API: `MultiPackageRunner.version_source` resolves the workspace's
+  supported-version list when asked first, as `version_warnings` does. It
+  read `None` on a fresh runner, and the real source once another getter had
+  run; its docstring named an `initialize()` that does not exist (#467).
+
 ## [0.75.0] - 2026-11-24
 
 ### Breaking

@@ -126,6 +126,25 @@ class TestMultiPackageRunner:
         with patch("testudos.versions.get_supported_versions_with_source", return_value=fallback):
             assert runner.version_warnings == ["a guess"]
 
+    def test_the_source_is_there_when_asked_first(self, sample_packages: list[Path]) -> None:
+        """It read None on a fresh runner and the real source after any other getter (#467)."""
+        runner = MultiPackageRunner(config=WorkspaceConfig.from_paths(sample_packages))
+        fallback = VersionResolution([SupportedVersion(cycle="3.12")], VersionSource.FALLBACK)
+
+        with patch("testudos.versions.get_supported_versions_with_source", return_value=fallback):
+            assert runner.version_source is VersionSource.FALLBACK
+
+    def test_named_versions_have_no_source_whenever_asked(
+        self, sample_packages: list[Path]
+    ) -> None:
+        runner = MultiPackageRunner(
+            config=WorkspaceConfig.from_paths(sample_packages), explicit_versions=["3.12"]
+        )
+
+        with patch("testudos.versions.get_supported_versions_with_source") as fetch:
+            assert runner.version_source is None
+        fetch.assert_not_called()
+
     @pytest.mark.asyncio
     async def test_run_all_async_parallel(self, workspace_config: WorkspaceConfig) -> None:
         """Test run_all_async runs packages in parallel."""
@@ -504,7 +523,7 @@ class TestAWorkspaceAlwaysCaptures:
         seen: list[bool] = []
 
         async def record(
-            plan: object, version: str, *, slots: int, capture_output: bool
+            plan: object, version: str, *, slots: int, capture_output: bool, **_kwargs: object
         ) -> TestResult:
             seen.append(capture_output)
             return TestResult(version=version, success=True, return_code=0)
