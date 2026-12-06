@@ -822,6 +822,65 @@ class TestTerminationSignalsStopTheRun:
         assert all(r["interrupted"] for r in payload["results"].values())
         assert_tree_is_dead(marker)
 
+    def test_a_sigterm_after_ctrl_c_leaves_the_graceful_stop_alone(
+        self, tmp_path: Path, stub_uv: StubFactory
+    ):
+        """A cancelled CI job sends SIGINT, then SIGTERM seconds later. The
+        SIGTERM lands while the suite is still tearing down on the SIGINT, and
+        the teardown finishes rather than being killed half way."""
+        worker = tmp_path / "worker.py"
+        worker.write_text(
+            "import pathlib, signal, sys, time\n"
+            "marker = pathlib.Path(sys.argv[1])\n"
+            "def stop(*_):\n"
+            "    time.sleep(1.5)\n"
+            "    marker.with_suffix('.teardown').write_text('done')\n"
+            "    sys.exit(0)\n"
+            "signal.signal(signal.SIGINT, stop)\n"
+            "while True:\n"
+            "    with marker.open('a') as f:\n"
+            "        f.write('tick')\n"
+            "    time.sleep(0.05)\n"
+        )
+        marker = stub_uv(
+            "#!/bin/sh\n"
+            'if [ "$1" = "--version" ]; then echo "uv 0.13.6"; exit 0; fi\n'
+            f'"{sys.executable}" "{worker}" "{{marker}}" &\n'
+            "sleep {lifetime}\n"
+        )
+        project = tmp_path / "project"
+        project.mkdir()
+
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "from testudos.cli import app; app()",
+                *("run", str(project), "--no-parallel", "-p", "3.12"),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            deadline = time.monotonic() + 30
+            while not marker.exists():
+                assert proc.poll() is None, "testudos exited before the suite started"
+                assert time.monotonic() < deadline, "the stub never ran; is it on PATH?"
+                time.sleep(0.05)
+
+            proc.send_signal(signal.SIGINT)
+            # Inside the worker's teardown, well before it ends.
+            time.sleep(0.5)
+            proc.send_signal(signal.SIGTERM)
+            returncode = proc.wait(timeout=30)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+        assert returncode == 2
+        assert marker.with_suffix(".teardown").read_text() == "done"
+        assert_tree_is_dead(marker)
+
     def test_handlers_are_restored(self):
         before = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP)}
 

@@ -120,6 +120,11 @@ class PackageResult:
         return self.error is not None
 
     @property
+    def interrupted(self) -> bool:
+        """Whether an interrupt stopped any of its versions before it finished."""
+        return any(r.interrupted for r in self.results.values())
+
+    @property
     def success(self) -> bool:
         """Whether every version passed, or was allowed to fail."""
         if self.errored or not self.results:

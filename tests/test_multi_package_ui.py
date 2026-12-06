@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from rich.console import Console
 
-from testudos.executor import TestResult, TestStatus
+from testudos.executor import TestResult, TestStatus, interrupted_result
 from testudos.ui import MultiPackageProgressDisplay, display_multi_package_results
 from testudos.workspace import PackageResult, PackageSpec, WorkspaceResult
 
@@ -320,6 +320,41 @@ class TestMultiPackageProgressDisplay:
         assert "1 failed" in output
         assert "passed" not in output
 
+    @staticmethod
+    def _rendered(display: MultiPackageProgressDisplay) -> str:
+        console = Console(file=StringIO(), force_terminal=True, width=120)
+        console.print(display.render())
+        return strip_ansi(console.file.getvalue())
+
+    @pytest.mark.parametrize("show_versions", [False, True], ids=["collapsed", "expanded"])
+    def test_a_package_that_cannot_be_planned_says_so(
+        self, sample_packages: list[PackageSpec], show_versions: bool
+    ) -> None:
+        """It runs no version, so it is not still initializing: the final
+        frame said so for the whole run, and the expanded view left it out."""
+        display = MultiPackageProgressDisplay(sample_packages[:2], show_versions=show_versions)
+        display.register_versions("pkg1", ["3.12"])
+        display.register_not_planned("pkg2")
+        display.update(
+            "pkg1",
+            "3.12",
+            TestStatus.PASSED,
+            TestResult(version="3.12", success=True, return_code=0),
+        )
+
+        output = self._rendered(display)
+
+        assert "Initializing" not in output
+        row = next(line for line in output.splitlines() if "pkg2" in line)
+        assert "Not planned" in row
+
+    def test_a_package_not_registered_yet_is_initializing(
+        self, sample_packages: list[PackageSpec]
+    ) -> None:
+        display = MultiPackageProgressDisplay(sample_packages[:1])
+
+        assert "Initializing" in self._rendered(display)
+
     def test_render_running_shows_count(self, sample_packages: list[PackageSpec]) -> None:
         """Test rendering shows running count."""
         display = MultiPackageProgressDisplay(sample_packages[:1])
@@ -465,6 +500,58 @@ class TestDisplayMultiPackageResults:
         output = strip_ansi(output_file.getvalue())
         assert "FAILED" in output
         assert "1/2 packages passed" in output
+
+
+class TestAnInterruptedPackage:
+    """A package an interrupt stopped is not one that failed."""
+
+    @staticmethod
+    def _render(results: dict[str, TestResult], tmp_path: Path) -> str:
+        pkg = PackageSpec(path=tmp_path / "pkg", name="pkg")
+        workspace = WorkspaceResult(
+            package_results={"pkg": PackageResult(package=pkg, results=results)}
+        )
+        output_file = StringIO()
+
+        import testudos.ui
+
+        original_console = testudos.ui.console
+        testudos.ui.console = Console(file=output_file, force_terminal=True, width=200)
+        try:
+            display_multi_package_results(workspace)
+        finally:
+            testudos.ui.console = original_console
+        return strip_ansi(output_file.getvalue())
+
+    @staticmethod
+    def _row(output: str) -> str:
+        return next(line for line in output.splitlines() if "pkg" in line and "│" in line)
+
+    def test_it_reads_interrupted(self, tmp_path: Path) -> None:
+        output = self._render(
+            {
+                "3.12": TestResult(version="3.12", success=True, return_code=0),
+                "3.13": interrupted_result("3.13"),
+            },
+            tmp_path,
+        )
+
+        row = self._row(output)
+        assert "INTERRUPTED" in row
+        assert "FAILED" not in row
+
+    def test_a_failure_before_the_interrupt_still_reads_failed(self, tmp_path: Path) -> None:
+        output = self._render(
+            {
+                "3.12": TestResult(version="3.12", success=False, return_code=1),
+                "3.13": interrupted_result("3.13"),
+            },
+            tmp_path,
+        )
+
+        row = self._row(output)
+        assert "FAILED" in row
+        assert "INTERRUPTED" not in row
 
 
 class TestSkippedVersionsReachTheWorkspaceOutput:

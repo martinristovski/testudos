@@ -1027,6 +1027,48 @@ class TestWorkspaceLiveDisplay:
 
         assert not [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
 
+    async def test_a_package_that_cannot_be_planned_says_so(self, packages, monkeypatch):
+        """It will run nothing: its row says so, not that it is initializing."""
+        buffer, console = self._capture_console()
+        monkeypatch.setattr(ui, "console", console)
+        monkeypatch.setattr(ui, "live_display_supported", lambda: True)
+
+        async def fake_run_all(options, on_status_change=None):
+            return passing_result(packages)
+
+        multi_runner = MultiPackageRunner(config=WorkspaceConfig.from_paths(packages))
+        monkeypatch.setattr(multi_runner, "run_all_async", fake_run_all)
+
+        await _run_multi_package_with_display_async(
+            multi_runner, RunOptions(), not_planned={"pkg-b"}
+        )
+
+        output = strip_ansi(buffer.getvalue())
+        assert "Initializing" not in output
+        assert "Not planned" in next(line for line in output.splitlines() if "pkg-b" in line)
+
+    def test_the_run_tells_it_which_packages_cannot_be_planned(self, packages):
+        """Both ways a package ends up with no plan: a configuration that will
+        not load, and one that loads with a command no plan can be built from,
+        which leaves the package with no error of its own until it runs."""
+        unloadable, unplannable = packages[0].parent / "pkg-c", packages[1]
+        unloadable.mkdir()
+        (unloadable / "pyproject.toml").write_text(
+            '[project]\nname = "pkg-c"\nrequires-python = ">=3.11"\n\n'
+            '[tool.testudos]\ntimeout = "soon"\n'
+        )
+        pyproject = unplannable / "pyproject.toml"
+        pyproject.write_text(pyproject.read_text() + 'test-command = "pytest \'"\n')
+        request = WorkspaceRequest(paths=[*packages, unloadable], options=RunOptions())
+
+        with patch(
+            "testudos.multi_cli._run_multi_package_with_display",
+            return_value=passing_result(packages[:1]),
+        ) as display:
+            run_workspace(request)
+
+        assert display.call_args.kwargs["not_planned"] == {"pkg-b", "pkg-c"}
+
 
 class TestWorkspaceRequestDefaults:
     """The request is the single place a workspace option is declared."""

@@ -14,6 +14,7 @@ A leaf module -- stdlib only -- because ``process``, ``executor`` and
   (``interrupt_on_termination_signals()``).
 """
 
+import asyncio
 import contextlib
 import functools
 import os
@@ -141,8 +142,24 @@ TERMINATION_SIGNALS = tuple(
     getattr(signal, name) for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)
 )
 
-# The termination signal that is stopping this run, once one has arrived.
+# The signal that is stopping this run, once one has arrived: a termination
+# signal, or SIGINT when a termination signal found a Ctrl-C already doing it.
 _stopping_on: int | None = None
+
+
+def _sigint_taken() -> bool:
+    """Whether the ``asyncio.run()`` in progress has already taken a Ctrl-C.
+
+    It cancels its task on the first SIGINT and raises KeyboardInterrupt on
+    the next, cutting that cancellation short. Its handler is
+    ``functools.partial(runner._on_sigint, main_task=...)``, and the runner
+    counts the SIGINTs it took in ``_interrupt_count``. Both are private, so
+    they are read defensively: should either change, a termination signal
+    after Ctrl-C is raised as SIGINT again, as when nothing was taken.
+    """
+    handler = signal.getsignal(signal.SIGINT)
+    runner = getattr(getattr(handler, "func", None), "__self__", None)
+    return isinstance(runner, asyncio.Runner) and getattr(runner, "_interrupt_count", 0) > 0
 
 
 def _interrupt(signum: int, _frame: FrameType | None) -> None:
@@ -153,12 +170,19 @@ def _interrupt(signum: int, _frame: FrameType | None) -> None:
     spot, orphaning every running suite. Ctrl-C already stops a run cleanly:
     asyncio.run()'s own SIGINT handler cancels it, and the cancellation stops
     each running group. Raising SIGINT puts a termination signal on that same
-    path rather than a second one. Repeats are ignored: the cleanup is
-    bounded, and a second signal landing in it would only skip the graceful
-    stop.
+    path rather than a second one.
+
+    A termination signal is ignored once the run is stopping -- on an earlier
+    termination signal, or on a Ctrl-C asyncio has taken: the cleanup is
+    bounded, and raising SIGINT in it would only skip the graceful stop. A
+    cancelled CI job sends SIGINT, then SIGTERM seconds later. A second
+    Ctrl-C still goes straight to asyncio, so a person can insist.
     """
     global _stopping_on
     if _stopping_on is not None:
+        return
+    if _sigint_taken():
+        _stopping_on = signal.SIGINT
         return
     _stopping_on = signum
     signal.raise_signal(signal.SIGINT)

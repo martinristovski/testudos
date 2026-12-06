@@ -345,6 +345,10 @@ class ParallelProgressDisplay:
         return table
 
 
+# A live table's status for a package that cannot be planned.
+_NOT_PLANNED = Text("✗ Not planned", style="red")
+
+
 class MultiPackageProgressDisplay:
     """Manages the live display for multi-package parallel test execution.
 
@@ -372,6 +376,9 @@ class MultiPackageProgressDisplay:
         # Nested status: package_name -> version -> status
         self.statuses: dict[str, dict[str, TestStatus]] = {}
         self.results: dict[str, dict[str, TestResult | None]] = {}
+        # Packages that cannot be planned, so run no version. Apart from
+        # ``statuses``: no versions also describes one not registered yet.
+        self._not_planned: set[str] = set()
         self._lock = threading.Lock()
 
         # Initialize for each package
@@ -393,6 +400,20 @@ class MultiPackageProgressDisplay:
             for v in versions:
                 self.statuses[package_name][v] = TestStatus.PENDING
                 self.results[package_name][v] = None
+
+    def register_not_planned(self, package_name: str) -> None:
+        """Record a package that cannot be planned, so will run no version.
+
+        Its row says so for the whole run, rather than reading as a package
+        whose versions are still to come.
+
+        Args:
+            package_name: Name of the package
+        """
+        with self._lock:
+            self._not_planned.add(package_name)
+            self.statuses[package_name] = {}
+            self.results[package_name] = {}
 
     def update(
         self,
@@ -436,6 +457,9 @@ class MultiPackageProgressDisplay:
         with self._lock:
             for pkg in self.packages:
                 pkg_name = pkg.display_name
+                if pkg_name in self._not_planned:
+                    table.add_row(Text(pkg_name), Text("–", style="dim"), _NOT_PLANNED)
+                    continue
                 pkg_statuses = self.statuses.get(pkg_name, {})
                 pkg_results = self.results.get(pkg_name, {})
 
@@ -518,6 +542,8 @@ class MultiPackageProgressDisplay:
                 pkg_results = self.results.get(pkg_name, {})
 
                 versions = sorted(pkg_statuses.keys(), key=version_sort_key)
+                if pkg_name in self._not_planned:
+                    table.add_row(Text(pkg_name), Text("–", style="dim"), _NOT_PLANNED)
 
                 for i, version in enumerate(versions):
                     status = pkg_statuses[version]
@@ -544,7 +570,7 @@ class MultiPackageProgressDisplay:
                     table.add_row(pkg_cell, version, status_text)
 
                 # Add empty row between packages for visual separation
-                if pkg != self.packages[-1] and versions:
+                if pkg != self.packages[-1] and (versions or pkg_name in self._not_planned):
                     table.add_row("", "", "")
 
         return table
@@ -809,6 +835,10 @@ def display_multi_package_results(
             # This package never ran; "0 failed of 0 versions" would read as
             # if there had been nothing to do.
             status = "[red]NOT PLANNED[/red]"
+        elif pkg_result.interrupted and not failed:
+            # Stopped before it finished, with nothing failed by then: not a
+            # failure, as its counts say. One that had failed reads FAILED.
+            status = "[yellow]INTERRUPTED[/yellow]"
         elif pkg_result.success:
             status = "[green]PASSED[/green]"
         else:

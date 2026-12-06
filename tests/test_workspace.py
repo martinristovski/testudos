@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from testudos.config import ConfigValidationError, TestudosConfig
-from testudos.executor import TestResult
+from testudos.executor import TestResult, interrupted_result
 from testudos.workspace import (
     PackageResult,
     PackageSpec,
@@ -119,6 +119,28 @@ class TestPackageResult:
         pkg = PackageSpec(path=tmp_path, name="pkg")
         result = PackageResult(package=pkg, results={})
         assert result.success is False
+
+    def test_interrupted(self, tmp_path: Path) -> None:
+        """An interrupt left one of its versions unfinished; it neither passed nor failed."""
+        pkg = PackageSpec(path=tmp_path, name="pkg")
+        result = PackageResult(
+            package=pkg,
+            results={
+                "3.11": TestResult(version="3.11", success=True, return_code=0),
+                "3.12": interrupted_result("3.12"),
+            },
+        )
+        assert result.interrupted is True
+        assert result.success is False
+        assert result.failed_count == 0
+
+    def test_not_interrupted(self, tmp_path: Path) -> None:
+        pkg = PackageSpec(path=tmp_path, name="pkg")
+        result = PackageResult(
+            package=pkg,
+            results={"3.11": TestResult(version="3.11", success=False, return_code=1)},
+        )
+        assert result.interrupted is False
 
     def test_total_duration(self, tmp_path: Path) -> None:
         """Test total_duration property."""
