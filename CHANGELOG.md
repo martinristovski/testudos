@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.75.1] - 2026-12-06
+
 ### Fixed
 - With `--junit-xml` and a report directory kept between runs (Jenkins,
   GitLab, a developer's machine), a version that never started -- skipped by
