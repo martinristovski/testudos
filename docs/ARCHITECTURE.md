@@ -1023,9 +1023,12 @@ overruns the same way. `TestResult.deadline_reached` marks both, and
 `TestResult.failed` is true of such a skip unless the version is allowed to
 fail (`allowed_failure`, set by `_allowing()` as for a version that ran). The
 exit code, the counts (`PackageResult.failed_count`, the JSON summary), the
-progress status (`FAILED`), the annotations and the JUnit report all read that
-one property; `no_verdict` -- fail-fast's skips, which always come with the
+progress displays, the annotations and the JUnit report all read that one
+property; `no_verdict` -- fail-fast's skips, which always come with the
 failure that caused them, and an interrupt's -- is what is counted as skipped.
+The progress status itself is coarser: `FAILED` is every finished version
+with a verdict that did not pass, so a display reads the result that comes
+with it to tell an allowed failure from one that fails the run.
 The executors decide that a version will not start before they announce it, so
 nothing shows a version as running that never ran.
 The one setup failure that is not a 1 is `TestResult.uv_outdated`, a Python
