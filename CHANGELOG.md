@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   v2.7.1 (was v2.7.0) (#461).
 
 ### Fixed
+- With `--deadline` and coverage in a workspace, a package still waiting for
+  one of the run's slots when reporting's cut-off passed could start a
+  coverage command anyway, only for it to be stopped at once. Every
+  package's cut-off is the same moment, and the package ahead, cut off by
+  its own, could free the slot before the waiting one's had fired. A
+  package now checks the cut-off once it has a slot, as a version checks
+  the deadline (#476).
 - With `--junit-xml` and a report directory kept between runs (Jenkins,
   GitLab, a developer's machine), a version that never started -- skipped by
   fail-fast, kept from starting by `--deadline`, or interrupted first -- no
