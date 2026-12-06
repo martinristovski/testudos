@@ -646,7 +646,7 @@ def _execute(run: _Run, held: contextlib.ExitStack) -> _Report:
         # recorded as interrupted, and the run exits EXIT_INTERRUPTED.
         held.enter_context(ignoring_termination_signals())
         interrupted = True
-        github.end_open_verbatim()
+        github.end_open_blocks()
         workspace_result = _interrupted_workspace(
             multi_runner, run.single_run[0] if run.single_run else None, collected
         )
@@ -681,7 +681,7 @@ def _report(report: _Report, held: contextlib.ExitStack) -> None:
                 raise
             report.interrupted = True
             held.enter_context(ignoring_termination_signals())
-            github.end_open_verbatim()
+            github.end_open_blocks()
             print_warning("Interrupted while reporting: writing what is left of the report")
 
     if report.interrupted:

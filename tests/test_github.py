@@ -632,6 +632,26 @@ class TestReplayedOutputIsReadVerbatim:
 
         assert capsys.readouterr().out.splitlines()[1:] == [f"::{token}::"]
 
+    def test_an_interrupted_group_is_ended_after_its_block(self, capsys):
+        """Left open, the group folds the report; inside the block its end is text (#464)."""
+        github.configure("github")
+        github.start_group("Python 3.12")
+        token = github.start_verbatim()
+
+        github.end_open_blocks()
+        github.end_open_blocks()  # once only
+
+        assert capsys.readouterr().out.splitlines()[2:] == [f"::{token}::", "::endgroup::"]
+
+    def test_a_group_already_ended_is_not_ended_again(self, capsys):
+        github.configure("github")
+        github.start_group("Python 3.12")
+        github.end_group()
+
+        github.end_open_blocks()
+
+        assert capsys.readouterr().out == "::group::Python 3.12\n::endgroup::\n"
+
     def test_failed_output_is_replayed_inside_the_fence(self):
         """The CLI's failed-output section wraps what the suite printed."""
         github.configure("github")
