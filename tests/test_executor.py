@@ -470,7 +470,9 @@ class TestRunTestsSequential:
 
             run_tests_sequential(plan)
 
-            mock_run.assert_called_once_with(plan, "3.11", slots=1, capture_output=True)
+            mock_run.assert_called_once_with(
+                plan, "3.11", slots=1, capture_output=True, run_config_written=True
+            )
 
 
 class TestTestStatus:
@@ -1671,7 +1673,7 @@ class TestOnlyASequentialRunChoosesToCapture:
     def test_the_sequential_path_passes_it_through(self, tmp_path):
         seen = {}
 
-        async def record(plan, version, *, slots, capture_output):
+        async def record(plan, version, *, slots, capture_output, **_kwargs):
             seen[version] = capture_output
             return TestResult(version=version, success=True, return_code=0)
 
@@ -1719,7 +1721,7 @@ class TestTheRunnerHandsOnTheCaptureChoice:
     def _seen(tmp_path, *, sync: bool, options: RunOptions | None) -> dict[str, bool]:
         seen: dict[str, bool] = {}
 
-        async def record(plan, version, *, slots, capture_output):
+        async def record(plan, version, *, slots, capture_output, **_kwargs):
             seen[version] = capture_output
             return TestResult(version=version, success=True, return_code=0)
 
@@ -3642,3 +3644,49 @@ class TestAVersionThatRaisesIsItsOwnFailure:
             pytest.raises(asyncio.CancelledError),
         ):
             await run_tests_sequential_async(plan)
+
+
+class TestTheRunConfigIsThisPlans:
+    """The rcfile the command names is written for the plan that runs (#466).
+
+    A version run on its own used whatever rcfile was there, whichever run
+    wrote it; the executors write it once for all their versions.
+    """
+
+    @staticmethod
+    def _project(tmp_path):
+        (tmp_path / "src" / "pkg").mkdir(parents=True)
+        (tmp_path / "src" / "pkg" / "__init__.py").write_text("")
+        ensure_coverage_dir(tmp_path)
+        run_config_path(tmp_path).write_text("[run]\nsource =\n\telsewhere\n")
+
+    async def test_a_version_run_on_its_own_replaces_an_earlier_one(self, tmp_path):
+        self._project(tmp_path)
+        plan = RunPlan(working_dir=tmp_path, versions=["3.12"], coverage=True, editable=False)
+        passed = AsyncMock(return_value=_Outcome(0, None, None, 0.1))
+
+        with patch("testudos.executor._run_process_async", passed):
+            result = await run_single_test_async(plan, "3.12")
+
+        assert result.success
+        text = run_config_path(tmp_path).read_text()
+        assert "elsewhere" not in text
+        assert "source_pkgs = \n\tpkg\n" in text, "the installed package, by import name"
+
+    @pytest.mark.parametrize("parallel", [False, True])
+    async def test_the_executors_write_it_once(self, tmp_path, parallel):
+        self._project(tmp_path)
+        plan = RunPlan(
+            working_dir=tmp_path, versions=["3.12", "3.13"], coverage=True, parallel=parallel
+        )
+        passed = AsyncMock(return_value=_Outcome(0, None, None, 0.1))
+        execute = run_tests_parallel_async if parallel else run_tests_sequential_async
+
+        with (
+            patch("testudos.executor._run_process_async", passed),
+            patch("testudos.executor.write_run_config_async", new_callable=AsyncMock) as write,
+        ):
+            results = await execute(plan)
+
+        assert all(result.success for result in results.values())
+        write.assert_awaited_once()

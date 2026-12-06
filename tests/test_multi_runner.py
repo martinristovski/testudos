@@ -504,7 +504,7 @@ class TestAWorkspaceAlwaysCaptures:
         seen: list[bool] = []
 
         async def record(
-            plan: object, version: str, *, slots: int, capture_output: bool
+            plan: object, version: str, *, slots: int, capture_output: bool, **_kwargs: object
         ) -> TestResult:
             seen.append(capture_output)
             return TestResult(version=version, success=True, return_code=0)
