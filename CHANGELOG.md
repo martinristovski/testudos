@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   table and warnings were folded into that version's collapsed group, in a
   one-package run without `--parallel`, or when reporting the output of
   what failed was interrupted (#464).
+- Without `--parallel`, an error inside one version -- writing `.testudos/`
+  into a directory that cannot be written, say -- is that version's
+  failure, as it already was with `--parallel`. It escaped the run with
+  every finished version's result: a one-package run was reported as a
+  crash (exit 3) with no results, and in a workspace the package read as not
+  run, though versions before it had passed (#465).
 
 ## [0.75.0] - 2026-11-24
 

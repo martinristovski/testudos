@@ -3576,3 +3576,69 @@ class TestAVersionThatNeverStartsKeepsNoOldReport:
         testudos_executor._clear_stale_junit(plan)
 
         assert not mine.exists() and theirs.exists()
+
+
+class TestAVersionThatRaisesIsItsOwnFailure:
+    """Both executors keep the versions that finished (#465).
+
+    The sequential one let the exception escape, taking every finished result
+    with it: a one-package run crashed, and a workspace package read as not run.
+    """
+
+    @staticmethod
+    def _raising_on(failing: str):
+        async def run(_plan, version, **_kwargs):
+            if version == failing:
+                raise PermissionError(13, "Permission denied", ".testudos")
+            return TestResult(version=version, success=True, return_code=0)
+
+        return run
+
+    @pytest.mark.parametrize("parallel", [False, True])
+    async def test_the_others_keep_their_results(self, tmp_path, parallel):
+        plan = RunPlan(versions=["3.12", "3.13"], working_dir=tmp_path, parallel=parallel)
+        statuses = []
+        execute = run_tests_parallel_async if parallel else run_tests_sequential_async
+
+        with patch("testudos.executor.run_single_test_async", self._raising_on("3.13")):
+            results = await execute(plan, lambda v, status, _r: statuses.append((v, status)))
+
+        assert results["3.12"].success
+        assert results["3.13"].failed and results["3.13"].return_code == -1
+        assert "Permission denied" in (results["3.13"].error or "")
+        assert ("3.13", TestStatus.FAILED) in statuses
+
+    async def test_fail_fast_stops_at_it(self, tmp_path):
+        plan = RunPlan(versions=["3.12", "3.13", "3.14"], working_dir=tmp_path)
+
+        with patch("testudos.executor.run_single_test_async", self._raising_on("3.13")):
+            results = await run_tests_sequential_async(plan)
+
+        assert results["3.13"].failed
+        assert results["3.14"].no_verdict
+
+    async def test_a_version_allowed_to_fail_may_raise(self, tmp_path):
+        plan = RunPlan(versions=["3.12", "3.13"], working_dir=tmp_path, allow_failure=["3.13"])
+
+        with patch("testudos.executor.run_single_test_async", self._raising_on("3.13")):
+            results = await run_tests_sequential_async(plan)
+
+        assert results["3.13"].allowed_failure and not results["3.13"].failed
+
+    async def test_an_exception_with_no_message_is_named(self, tmp_path):
+        plan = RunPlan(versions=["3.12"], working_dir=tmp_path)
+
+        with patch("testudos.executor.run_single_test_async", side_effect=RuntimeError):
+            results = await run_tests_sequential_async(plan)
+
+        assert results["3.12"].error == "RuntimeError"
+
+    async def test_a_cancellation_still_stops_the_run(self, tmp_path):
+        """How Ctrl-C reaches an executor: it is not a version's failure."""
+        plan = RunPlan(versions=["3.12", "3.13"], working_dir=tmp_path)
+
+        with (
+            patch("testudos.executor.run_single_test_async", side_effect=asyncio.CancelledError),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await run_tests_sequential_async(plan)
