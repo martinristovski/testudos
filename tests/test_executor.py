@@ -3484,8 +3484,8 @@ class TestFilesLeftByAVersionNoLongerTested:
         testudos_executor._clear_stale_junit(plan)
 
         assert [p.name for p in coverage_dir.iterdir() if p.name.startswith(".coverage")] == []
-        # 3.11's report goes as that version starts; a file that is no version's stays.
-        assert sorted(p.name for p in junit.iterdir()) == ["3.11.xml", "notes.xml"]
+        # A planned version's report goes too (#462); a file that is no version's stays.
+        assert sorted(p.name for p in junit.iterdir()) == ["notes.xml"]
 
     def test_versions_a_caller_picked_leave_the_others(self, tmp_path):
         """A fan-out leg, or runs made a version at a time and then combined."""
@@ -3500,6 +3500,14 @@ class TestFilesLeftByAVersionNoLongerTested:
         ).exists()
         assert sorted(p.name for p in junit.iterdir()) == ["3.11.xml", "3.13.xml", "notes.xml"]
 
+    def test_versions_a_caller_picked_lose_their_own_reports(self, tmp_path):
+        _, junit = self._leftovers(tmp_path)
+        plan = RunPlan(versions=["3.13"], working_dir=tmp_path, junit_dir=Path(".testudos/junit"))
+
+        testudos_executor._clear_stale_junit(plan)
+
+        assert sorted(p.name for p in junit.iterdir()) == ["3.11.xml", "notes.xml"]
+
     def test_a_runner_knows_which_it_is(self, tmp_path):
         (tmp_path / "pyproject.toml").write_text(
             '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.12"\n'
@@ -3508,3 +3516,63 @@ class TestFilesLeftByAVersionNoLongerTested:
 
         assert TestRunner(tmp_path).plan().whole_matrix is True
         assert TestRunner(tmp_path, explicit_versions=["3.13"]).plan().whole_matrix is False
+
+
+class TestAVersionThatNeverStartsKeepsNoOldReport:
+    """A report that exists after a run is read as this run's (#462).
+
+    Each version removed its report as it started, so one that never started
+    kept an earlier run's: the reporting step then wrote no fallback, pointed
+    ``junit_xml`` at it, and annotated its old failures.
+    """
+
+    @staticmethod
+    def _leftover(tmp_path, version):
+        report = tmp_path / "r" / f"{version}.xml"
+        report.parent.mkdir(exist_ok=True)
+        report.write_text("<old/>")
+        return report
+
+    def test_skipped_by_fail_fast(self, tmp_path):
+        leftover = self._leftover(tmp_path, "3.13")
+        plan = RunPlan(versions=["3.12", "3.13"], working_dir=tmp_path, junit_dir=Path("r"))
+        failing = AsyncMock(return_value=TestResult("3.12", success=False, return_code=1))
+
+        with patch("testudos.executor.run_single_test_async", failing):
+            results = run_tests_sequential(plan)
+
+        assert results["3.13"].skipped and results["3.13"].no_verdict
+        assert not leftover.exists()
+
+    async def test_kept_from_starting_by_the_deadline(self, tmp_path):
+        import time
+
+        leftover = self._leftover(tmp_path, "3.12")
+        plan = RunPlan(
+            versions=["3.12"],
+            working_dir=tmp_path,
+            junit_dir=Path("r"),
+            parallel=True,
+            deadline_at=time.monotonic() - 1,
+        )
+
+        results = await run_tests_parallel_async(plan)
+
+        assert results["3.12"].skipped and results["3.12"].deadline_reached
+        assert not leftover.exists()
+
+    def test_only_this_packages_reports_go(self, tmp_path):
+        """Under a shared absolute directory, a workspace's packages each have their own."""
+        shared = tmp_path / "reports"
+        mine = shared / "core" / "3.12.xml"
+        theirs = shared / "other" / "3.12.xml"
+        for report in (mine, theirs):
+            report.parent.mkdir(parents=True)
+            report.write_text("<old/>")
+        plan = RunPlan(
+            versions=["3.12"], working_dir=tmp_path / "core", junit_dir=shared, package="core"
+        )
+
+        testudos_executor._clear_stale_junit(plan)
+
+        assert not mine.exists() and theirs.exists()

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- With `--junit-xml` and a report directory kept between runs (Jenkins,
+  GitLab, a developer's machine), a version that never started -- skipped by
+  fail-fast, kept from starting by `--deadline`, or interrupted first -- no
+  longer keeps an earlier run's report. Each version removed its report as
+  it started, so one that never started kept the old one: testudos wrote no
+  report of its own for it, `junit_xml` in the JSON named the old file, and
+  its old failures were annotated on GitHub. Every planned version's report
+  is now removed before the first version starts (#462).
+
 ## [0.75.0] - 2026-11-24
 
 ### Breaking
