@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.75.2] - 2026-12-14
+
 ### Fixed
 - A SIGTERM or SIGHUP that arrives while a run is stopping on Ctrl-C no
   longer cuts that stop short. Termination signals were ignored once a
