@@ -739,7 +739,7 @@ wheels = [
 
 [[package]]
 name = "testudos"
-version = "0.75.1"
+version = "0.75.2"
 source = { editable = "." }
 dependencies = [
     { name = "packaging" },
