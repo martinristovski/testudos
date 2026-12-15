@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from testudos.config import ConfigValidationError, TestudosConfig
-from testudos.executor import TestResult, interrupted_result
+from testudos.executor import Ending, TestResult, interrupted_result
 from testudos.workspace import (
     PackageResult,
     PackageSpec,
@@ -96,8 +96,8 @@ class TestPackageResult:
         result = PackageResult(
             package=pkg,
             results={
-                "3.11": TestResult(version="3.11", success=True, return_code=0),
-                "3.12": TestResult(version="3.12", success=True, return_code=0),
+                "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0),
+                "3.12": TestResult(version="3.12", ending=Ending.PASSED, return_code=0),
             },
         )
         assert result.success is True
@@ -108,8 +108,8 @@ class TestPackageResult:
         result = PackageResult(
             package=pkg,
             results={
-                "3.11": TestResult(version="3.11", success=True, return_code=0),
-                "3.12": TestResult(version="3.12", success=False, return_code=1),
+                "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0),
+                "3.12": TestResult(version="3.12", ending=Ending.FAILED, return_code=1),
             },
         )
         assert result.success is False
@@ -126,7 +126,7 @@ class TestPackageResult:
         result = PackageResult(
             package=pkg,
             results={
-                "3.11": TestResult(version="3.11", success=True, return_code=0),
+                "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0),
                 "3.12": interrupted_result("3.12"),
             },
         )
@@ -138,7 +138,7 @@ class TestPackageResult:
         pkg = PackageSpec(path=tmp_path, name="pkg")
         result = PackageResult(
             package=pkg,
-            results={"3.11": TestResult(version="3.11", success=False, return_code=1)},
+            results={"3.11": TestResult(version="3.11", ending=Ending.FAILED, return_code=1)},
         )
         assert result.interrupted is False
 
@@ -148,8 +148,12 @@ class TestPackageResult:
         result = PackageResult(
             package=pkg,
             results={
-                "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.5),
-                "3.12": TestResult(version="3.12", success=True, return_code=0, duration=2.5),
+                "3.11": TestResult(
+                    version="3.11", ending=Ending.PASSED, return_code=0, duration=1.5
+                ),
+                "3.12": TestResult(
+                    version="3.12", ending=Ending.PASSED, return_code=0, duration=2.5
+                ),
             },
         )
         assert result.total_duration == 4.0
@@ -160,9 +164,9 @@ class TestPackageResult:
         result = PackageResult(
             package=pkg,
             results={
-                "3.11": TestResult(version="3.11", success=True, return_code=0),
-                "3.12": TestResult(version="3.12", success=False, return_code=1),
-                "3.13": TestResult(version="3.13", success=True, return_code=0),
+                "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0),
+                "3.12": TestResult(version="3.12", ending=Ending.FAILED, return_code=1),
+                "3.13": TestResult(version="3.13", ending=Ending.PASSED, return_code=0),
             },
         )
         assert result.passed_count == 2
@@ -173,9 +177,9 @@ class TestPackageResult:
         result = PackageResult(
             package=pkg,
             results={
-                "3.11": TestResult(version="3.11", success=True, return_code=0),
-                "3.12": TestResult(version="3.12", success=False, return_code=1),
-                "3.13": TestResult(version="3.13", success=False, return_code=1),
+                "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0),
+                "3.12": TestResult(version="3.12", ending=Ending.FAILED, return_code=1),
+                "3.13": TestResult(version="3.13", ending=Ending.FAILED, return_code=1),
             },
         )
         assert result.failed_count == 2
@@ -187,10 +191,7 @@ class TestPackageResult:
             package=pkg,
             results={
                 "3.11": TestResult(
-                    version="3.11",
-                    success=False,
-                    return_code=1,
-                    output="Test failed!",
+                    version="3.11", ending=Ending.FAILED, return_code=1, output="Test failed!"
                 ),
             },
         )
@@ -205,7 +206,7 @@ class TestPackageResult:
         result = PackageResult(
             package=pkg,
             results={
-                v: TestResult(version=v, success=False, return_code=1, output=f"out-{v}")
+                v: TestResult(version=v, ending=Ending.FAILED, return_code=1, output=f"out-{v}")
                 for v in ("3.10", "3.9", "3.14rc1", "3.11")
             },
         )
@@ -228,11 +229,15 @@ class TestWorkspaceResult:
             package_results={
                 "pkg1": PackageResult(
                     package=pkg1,
-                    results={"3.11": TestResult(version="3.11", success=True, return_code=0)},
+                    results={
+                        "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0)
+                    },
                 ),
                 "pkg2": PackageResult(
                     package=pkg2,
-                    results={"3.11": TestResult(version="3.11", success=True, return_code=0)},
+                    results={
+                        "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0)
+                    },
                 ),
             }
         )
@@ -247,11 +252,15 @@ class TestWorkspaceResult:
             package_results={
                 "pkg1": PackageResult(
                     package=pkg1,
-                    results={"3.11": TestResult(version="3.11", success=True, return_code=0)},
+                    results={
+                        "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0)
+                    },
                 ),
                 "pkg2": PackageResult(
                     package=pkg2,
-                    results={"3.11": TestResult(version="3.11", success=False, return_code=1)},
+                    results={
+                        "3.11": TestResult(version="3.11", ending=Ending.FAILED, return_code=1)
+                    },
                 ),
             }
         )
@@ -267,15 +276,21 @@ class TestWorkspaceResult:
             package_results={
                 "pkg1": PackageResult(
                     package=pkg1,
-                    results={"3.11": TestResult(version="3.11", success=True, return_code=0)},
+                    results={
+                        "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0)
+                    },
                 ),
                 "pkg2": PackageResult(
                     package=pkg2,
-                    results={"3.11": TestResult(version="3.11", success=False, return_code=1)},
+                    results={
+                        "3.11": TestResult(version="3.11", ending=Ending.FAILED, return_code=1)
+                    },
                 ),
                 "pkg3": PackageResult(
                     package=pkg3,
-                    results={"3.11": TestResult(version="3.11", success=True, return_code=0)},
+                    results={
+                        "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0)
+                    },
                 ),
             }
         )
@@ -293,15 +308,15 @@ class TestWorkspaceResult:
                 "pkg1": PackageResult(
                     package=pkg1,
                     results={
-                        "3.11": TestResult(version="3.11", success=True, return_code=0),
-                        "3.12": TestResult(version="3.12", success=True, return_code=0),
+                        "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0),
+                        "3.12": TestResult(version="3.12", ending=Ending.PASSED, return_code=0),
                     },
                 ),
                 "pkg2": PackageResult(
                     package=pkg2,
                     results={
-                        "3.11": TestResult(version="3.11", success=False, return_code=1),
-                        "3.12": TestResult(version="3.12", success=True, return_code=0),
+                        "3.11": TestResult(version="3.11", ending=Ending.FAILED, return_code=1),
+                        "3.12": TestResult(version="3.12", ending=Ending.PASSED, return_code=0),
                     },
                 ),
             }

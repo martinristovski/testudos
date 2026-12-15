@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from rich.console import Console
 
-from testudos.executor import TestResult, TestStatus, interrupted_result
+from testudos.executor import Ending, TestResult, TestStatus, interrupted_result
 from testudos.ui import MultiPackageProgressDisplay, display_multi_package_results
 from testudos.workspace import PackageResult, PackageSpec, WorkspaceResult
 
@@ -61,7 +61,7 @@ class TestMultiPackageProgressDisplay:
         assert display.statuses["pkg1"]["3.11"] == TestStatus.RUNNING
 
         # Update to passed
-        result = TestResult(version="3.11", success=True, return_code=0, duration=1.5)
+        result = TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.5)
         display.update("pkg1", "3.11", TestStatus.PASSED, result)
         assert display.statuses["pkg1"]["3.11"] == TestStatus.PASSED
         assert display.results["pkg1"]["3.11"] == result
@@ -86,13 +86,13 @@ class TestMultiPackageProgressDisplay:
             "pkg1",
             "3.11",
             TestStatus.PASSED,
-            TestResult(version="3.11", success=True, return_code=0),
+            TestResult(version="3.11", ending=Ending.PASSED, return_code=0),
         )
         display.update(
             "pkg1",
             "3.12",
             TestStatus.PASSED,
-            TestResult(version="3.12", success=True, return_code=0),
+            TestResult(version="3.12", ending=Ending.PASSED, return_code=0),
         )
         display.update("pkg2", "3.11", TestStatus.RUNNING, None)
 
@@ -131,13 +131,13 @@ class TestMultiPackageProgressDisplay:
             "pkg1",
             "3.11",
             TestStatus.FAILED,
-            TestResult(version="3.11", success=False, return_code=1),
+            TestResult(version="3.11", ending=Ending.FAILED, return_code=1),
         )
         display.update(
             "pkg1",
             "3.12",
             TestStatus.PASSED,
-            TestResult(version="3.12", success=True, return_code=0),
+            TestResult(version="3.12", ending=Ending.PASSED, return_code=0),
         )
 
         table = display.render()
@@ -162,14 +162,14 @@ class TestMultiPackageProgressDisplay:
             "pkg1",
             "3.11",
             TestStatus.FAILED,
-            TestResult(version="3.11", success=False, return_code=1),
+            TestResult(version="3.11", ending=Ending.FAILED, return_code=1),
         )
         for version in ("3.12", "3.13"):
             display.update(
                 "pkg1",
                 version,
                 TestStatus.SKIPPED,
-                TestResult(version=version, success=False, return_code=-2, skipped=True),
+                TestResult(version=version, ending=Ending.SKIPPED, return_code=-2),
             )
 
         output = self._rendered(display)
@@ -187,13 +187,13 @@ class TestMultiPackageProgressDisplay:
             "pkg1",
             "3.11",
             TestStatus.PASSED,
-            TestResult(version="3.11", success=True, return_code=0),
+            TestResult(version="3.11", ending=Ending.PASSED, return_code=0),
         )
         display.update(
             "pkg1",
             "3.12",
             TestStatus.SKIPPED,
-            TestResult(version="3.12", success=False, return_code=-2, skipped=True),
+            TestResult(version="3.12", ending=Ending.SKIPPED, return_code=-2),
         )
         display.update("pkg1", "3.13", TestStatus.RUNNING, None)
 
@@ -201,14 +201,19 @@ class TestMultiPackageProgressDisplay:
 
     @staticmethod
     def _allowed(version: str) -> TestResult:
-        return TestResult(version=version, success=False, return_code=1, allowed_failure=True)
+        return TestResult(
+            version=version, ending=Ending.FAILED, return_code=1, allowed_failure=True
+        )
 
     def test_an_allowed_failure_is_not_a_failure(self, sample_packages: list[PackageSpec]) -> None:
         """The executors send FAILED for it; the result says the run allows it (#463)."""
         display = MultiPackageProgressDisplay(sample_packages[:1])
         display.register_versions("pkg1", ["3.14", "3.15"])
         display.update(
-            "pkg1", "3.14", TestStatus.PASSED, TestResult("3.14", success=True, return_code=0)
+            "pkg1",
+            "3.14",
+            TestStatus.PASSED,
+            TestResult("3.14", ending=Ending.PASSED, return_code=0),
         )
         display.update("pkg1", "3.15", TestStatus.FAILED, self._allowed("3.15"))
 
@@ -223,7 +228,10 @@ class TestMultiPackageProgressDisplay:
         display = MultiPackageProgressDisplay(sample_packages[:1])
         display.register_versions("pkg1", ["3.14", "3.15"])
         display.update(
-            "pkg1", "3.14", TestStatus.FAILED, TestResult("3.14", success=False, return_code=1)
+            "pkg1",
+            "3.14",
+            TestStatus.FAILED,
+            TestResult("3.14", ending=Ending.FAILED, return_code=1),
         )
         display.update("pkg1", "3.15", TestStatus.FAILED, self._allowed("3.15"))
 
@@ -260,7 +268,7 @@ class TestMultiPackageProgressDisplay:
                 "pkg1",
                 version,
                 TestStatus.SKIPPED,
-                TestResult(version=version, success=False, return_code=-2, skipped=True),
+                TestResult(version=version, ending=Ending.SKIPPED, return_code=-2),
             )
 
         output = self._rendered(display)
@@ -278,13 +286,13 @@ class TestMultiPackageProgressDisplay:
             "pkg1",
             "3.11",
             TestStatus.PASSED,
-            TestResult(version="3.11", success=True, return_code=0),
+            TestResult(version="3.11", ending=Ending.PASSED, return_code=0),
         )
         display.update(
             "pkg1",
             "3.12",
             TestStatus.SKIPPED,
-            TestResult(version="3.12", success=False, return_code=-2, skipped=True),
+            TestResult(version="3.12", ending=Ending.SKIPPED, return_code=-2),
         )
 
         output = self._rendered(display)
@@ -310,7 +318,7 @@ class TestMultiPackageProgressDisplay:
 
         async def first_runs_past_it(_plan, version, **_kwargs):
             plan.deadline_at = time.monotonic() - 1
-            return TestResult(version=version, success=True, return_code=0)
+            return TestResult(version=version, ending=Ending.PASSED, return_code=0)
 
         with patch("testudos.executor.run_single_test_async", side_effect=first_runs_past_it):
             run_tests_sequential(plan, lambda v, status, r: display.update("pkg1", v, status, r))
@@ -339,7 +347,7 @@ class TestMultiPackageProgressDisplay:
             "pkg1",
             "3.12",
             TestStatus.PASSED,
-            TestResult(version="3.12", success=True, return_code=0),
+            TestResult(version="3.12", ending=Ending.PASSED, return_code=0),
         )
 
         output = self._rendered(display)
@@ -386,7 +394,7 @@ class TestMultiPackageProgressDisplay:
                         "pkg1",
                         "3.11",
                         TestStatus.PASSED,
-                        TestResult(version="3.11", success=True, return_code=0),
+                        TestResult(version="3.11", ending=Ending.PASSED, return_code=0),
                     )
             except Exception as e:
                 errors.append(e)
@@ -426,10 +434,10 @@ class TestDisplayMultiPackageResults:
                     package=pkg1,
                     results={
                         "3.11": TestResult(
-                            version="3.11", success=True, return_code=0, duration=1.0
+                            version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0
                         ),
                         "3.12": TestResult(
-                            version="3.12", success=True, return_code=0, duration=1.5
+                            version="3.12", ending=Ending.PASSED, return_code=0, duration=1.5
                         ),
                     },
                 ),
@@ -437,7 +445,7 @@ class TestDisplayMultiPackageResults:
                     package=pkg2,
                     results={
                         "3.11": TestResult(
-                            version="3.11", success=True, return_code=0, duration=2.0
+                            version="3.11", ending=Ending.PASSED, return_code=0, duration=2.0
                         ),
                     },
                 ),
@@ -473,13 +481,13 @@ class TestDisplayMultiPackageResults:
                 "pkg1": PackageResult(
                     package=pkg1,
                     results={
-                        "3.11": TestResult(version="3.11", success=True, return_code=0),
+                        "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0),
                     },
                 ),
                 "pkg2": PackageResult(
                     package=pkg2,
                     results={
-                        "3.11": TestResult(version="3.11", success=False, return_code=1),
+                        "3.11": TestResult(version="3.11", ending=Ending.FAILED, return_code=1),
                     },
                 ),
             }
@@ -530,7 +538,7 @@ class TestAnInterruptedPackage:
     def test_it_reads_interrupted(self, tmp_path: Path) -> None:
         output = self._render(
             {
-                "3.12": TestResult(version="3.12", success=True, return_code=0),
+                "3.12": TestResult(version="3.12", ending=Ending.PASSED, return_code=0),
                 "3.13": interrupted_result("3.13"),
             },
             tmp_path,
@@ -543,7 +551,7 @@ class TestAnInterruptedPackage:
     def test_a_failure_before_the_interrupt_still_reads_failed(self, tmp_path: Path) -> None:
         output = self._render(
             {
-                "3.12": TestResult(version="3.12", success=False, return_code=1),
+                "3.12": TestResult(version="3.12", ending=Ending.FAILED, return_code=1),
                 "3.13": interrupted_result("3.13"),
             },
             tmp_path,
@@ -568,12 +576,10 @@ class TestSkippedVersionsReachTheWorkspaceOutput:
     def _fail_fast_result(tmp_path: Path) -> WorkspaceResult:
         pkg = PackageSpec(path=tmp_path / "failpkg", name="failpkg")
         results = {
-            "3.11": TestResult(version="3.11", success=False, return_code=1, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.FAILED, return_code=1, duration=1.0),
         }
         for version in ("3.12", "3.13", "3.14"):
-            results[version] = TestResult(
-                version=version, success=False, return_code=-2, skipped=True
-            )
+            results[version] = TestResult(version=version, ending=Ending.SKIPPED, return_code=-2)
         return WorkspaceResult(
             package_results={"failpkg": PackageResult(package=pkg, results=results)}
         )
@@ -613,7 +619,7 @@ class TestSkippedVersionsReachTheWorkspaceOutput:
                 "pkg": PackageResult(
                     package=pkg,
                     results={
-                        "3.11": TestResult(version="3.11", success=True, return_code=0),
+                        "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0),
                         "3.12": deadline_skipped("3.12"),
                     },
                 )
@@ -632,7 +638,9 @@ class TestSkippedVersionsReachTheWorkspaceOutput:
             package_results={
                 "pkg": PackageResult(
                     package=pkg,
-                    results={"3.11": TestResult(version="3.11", success=True, return_code=0)},
+                    results={
+                        "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0)
+                    },
                 )
             }
         )
@@ -648,10 +656,10 @@ class TestSkippedVersionsReachTheWorkspaceOutput:
                     package=pkg,
                     results={
                         "3.11": TestResult(
-                            version="3.11", success=True, return_code=0, duration=2.5
+                            version="3.11", ending=Ending.PASSED, return_code=0, duration=2.5
                         ),
                         "3.12": TestResult(
-                            version="3.12", success=True, return_code=0, duration=2.5
+                            version="3.12", ending=Ending.PASSED, return_code=0, duration=2.5
                         ),
                     },
                 )

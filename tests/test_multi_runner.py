@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from testudos.config import TestudosConfig
-from testudos.executor import TestResult, TestStatus
+from testudos.executor import Ending, TestResult, TestStatus
 from testudos.multi_runner import MultiPackageRunner, _describe
 from testudos.plan import RunOptions
 from testudos.versions import SupportedVersion, VersionResolution, VersionSource
@@ -188,9 +188,9 @@ class TestMultiPackageRunner:
                     on_status_change(
                         "3.11",
                         TestStatus.PASSED,
-                        TestResult(version="3.11", success=True, return_code=0),
+                        TestResult(version="3.11", ending=Ending.PASSED, return_code=0),
                     )
-                return {"3.11": TestResult(version="3.11", success=True, return_code=0)}
+                return {"3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0)}
 
             with patch("testudos.runner.TestRunner.run_async", side_effect=mock_run_async):
                 await runner.run_all_async(options, on_status_change=callback)
@@ -260,7 +260,9 @@ class TestOnePackageDoesNotAbortTheWorkspace:
     def _passing_run(self) -> AsyncMock:
         return AsyncMock(
             return_value={
-                "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0)
+                "3.11": TestResult(
+                    version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0
+                )
             }
         )
 
@@ -385,7 +387,7 @@ class TestWorkspaceConcurrencyCeiling:
             peak = max(peak, in_flight)
             await asyncio.sleep(0.02)
             in_flight -= 1
-            return TestResult(version=version, success=True, return_code=0)
+            return TestResult(version=version, ending=Ending.PASSED, return_code=0)
 
         runner = MultiPackageRunner(config=config, explicit_versions=versions)
         with patch("testudos.executor.run_single_test_async", fake_run):
@@ -436,7 +438,7 @@ class TestWorkspaceConcurrencyCeiling:
         options = RunOptions(parallel=True, max_concurrency=1)
 
         async def fake_run(_plan: object, version: str, **_kwargs: object) -> TestResult:
-            return TestResult(version=version, success=True, return_code=0)
+            return TestResult(version=version, ending=Ending.PASSED, return_code=0)
 
         runner = MultiPackageRunner(config=config, explicit_versions=["3.11", "3.12"])
         with patch("testudos.executor.run_single_test_async", fake_run):
@@ -490,7 +492,7 @@ class TestPackageLevelConcurrency:
 
         async def fake_async(version: str, *args: object, **kwargs: object) -> TestResult:
             await asyncio.sleep(delay)
-            return TestResult(version=version, success=True, return_code=0, duration=delay)
+            return TestResult(version=version, ending=Ending.PASSED, return_code=0, duration=delay)
 
         runner = MultiPackageRunner(config=workspace_config, explicit_versions=["3.11"])
         options = RunOptions(parallel=versions_parallel)
@@ -526,7 +528,7 @@ class TestAWorkspaceAlwaysCaptures:
             plan: object, version: str, *, slots: int, capture_output: bool, **_kwargs: object
         ) -> TestResult:
             seen.append(capture_output)
-            return TestResult(version=version, success=True, return_code=0)
+            return TestResult(version=version, ending=Ending.PASSED, return_code=0)
 
         runner = MultiPackageRunner(config=workspace_config, explicit_versions=["3.11"])
         with patch("testudos.executor.run_single_test_async", record):

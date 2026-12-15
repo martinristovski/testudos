@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from testudos.executor import TestResult, deadline_skipped, run_single_test
+from testudos.executor import Ending, TestResult, deadline_skipped, run_single_test
 from testudos.junit import write_fallback_report
 from testudos.plan import RunPlan, junit_path, runs_pytest
 
@@ -24,7 +24,12 @@ class TestFallbackReport:
         write_fallback_report(
             report,
             TestResult(
-                "3.12", success=False, return_code=1, output="FAILED t", error="boom", duration=2
+                "3.12",
+                ending=Ending.FAILED,
+                return_code=1,
+                output="FAILED t",
+                error="boom",
+                duration=2,
             ),
         )
 
@@ -39,9 +44,7 @@ class TestFallbackReport:
     def test_a_skip(self, tmp_path):
         report = tmp_path / "3.13.xml"
 
-        write_fallback_report(
-            report, TestResult("3.13", success=False, return_code=-2, skipped=True)
-        )
+        write_fallback_report(report, TestResult("3.13", ending=Ending.SKIPPED, return_code=-2))
 
         suite = _suite(report)
         assert suite.get("skipped") == "1" and suite.get("failures") == "0"
@@ -77,7 +80,7 @@ class TestFallbackReport:
 
         write_fallback_report(
             report,
-            TestResult("3.9", success=False, return_code=2, setup_failed=True, error="no 3.9"),
+            TestResult("3.9", ending=Ending.SETUP_FAILED, return_code=2, error="no 3.9"),
         )
 
         assert _suite(report).find("testcase").get("name") == "setup"
@@ -85,7 +88,7 @@ class TestFallbackReport:
     def test_a_pass(self, tmp_path):
         report = tmp_path / "3.11.xml"
 
-        write_fallback_report(report, TestResult("3.11", success=True, return_code=0))
+        write_fallback_report(report, TestResult("3.11", ending=Ending.PASSED, return_code=0))
 
         suite = _suite(report)
         assert suite.get("failures") == "0" and suite.find("testcase/failure") is None
@@ -189,7 +192,7 @@ class TestWorkspacePackagesDoNotCollide:
     def test_the_fallback_report_is_qualified_too(self, tmp_path):
         report = tmp_path / "3.12.xml"
         write_fallback_report(
-            report, TestResult("3.12", success=False, return_code=1, error="boom"), "core"
+            report, TestResult("3.12", ending=Ending.FAILED, return_code=1, error="boom"), "core"
         )
 
         suite = ET.parse(report).getroot().find("testsuite")

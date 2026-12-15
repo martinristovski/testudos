@@ -8,7 +8,7 @@ import pytest
 from rich.console import Console
 
 import testudos.ui as ui_module
-from testudos.executor import TestResult, TestStatus
+from testudos.executor import Cause, Ending, TestResult, TestStatus
 from testudos.python_version import version_sort_key
 from testudos.ui import ParallelProgressDisplay, display_results, display_versions_table
 
@@ -73,7 +73,7 @@ class TestParallelProgressDisplay:
         display.update(
             "3.12",
             TestStatus.PASSED,
-            TestResult(version="3.12", success=True, return_code=0, duration=2.5),
+            TestResult(version="3.12", ending=Ending.PASSED, return_code=0, duration=2.5),
         )
         text = render_to_text(display.render())
         assert "Running" in text
@@ -85,7 +85,7 @@ class TestParallelProgressDisplay:
         display.update(
             "3.11",
             TestStatus.FAILED,
-            TestResult(version="3.11", success=False, return_code=1, duration=1.0),
+            TestResult(version="3.11", ending=Ending.FAILED, return_code=1, duration=1.0),
         )
         assert "Failed" in render_to_text(display.render())
 
@@ -115,8 +115,8 @@ class TestDisplayResults:
 
     def test_summary_counts(self) -> None:
         results = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
-            "3.12": TestResult(version="3.12", success=False, return_code=1, duration=2.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
+            "3.12": TestResult(version="3.12", ending=Ending.FAILED, return_code=1, duration=2.0),
         }
         text = capture_console_output(display_results, results)
         assert "PASSED" in text
@@ -131,9 +131,13 @@ class TestDisplayResults:
         allowed = deadline_skipped("3.15")
         allowed.allowed_failure = True
         results = {
-            "3.12": TestResult("3.12", success=False, return_code=-1, deadline_reached=True),
+            "3.12": TestResult("3.12", ending=Ending.FAILED, cause=Cause.DEADLINE, return_code=-1),
             "3.13": TestResult(
-                "3.13", success=False, return_code=-1, deadline_reached=True, allowed_failure=True
+                "3.13",
+                ending=Ending.FAILED,
+                cause=Cause.DEADLINE,
+                return_code=-1,
+                allowed_failure=True,
             ),
             "3.14": deadline_skipped("3.14"),
             "3.15": allowed,
@@ -150,15 +154,19 @@ class TestDisplayResults:
         assert "2 failed but allowed to" in text
 
     def test_uses_wall_clock_time_when_given(self) -> None:
-        results = {"3.11": TestResult(version="3.11", success=True, return_code=0, duration=9.0)}
+        results = {
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=9.0)
+        }
         text = capture_console_output(display_results, results, wall_clock_time=3.0)
         assert "in 3.0s" in text
 
     def test_prerelease_version_does_not_crash(self) -> None:
         """Regression: `testudos run --python 3.14.0rc1` crashed rendering its own results."""
         results = {
-            "3.14rc1": TestResult(version="3.14rc1", success=True, return_code=0, duration=1.0),
-            "3.13": TestResult(version="3.13", success=True, return_code=0, duration=1.0),
+            "3.14rc1": TestResult(
+                version="3.14rc1", ending=Ending.PASSED, return_code=0, duration=1.0
+            ),
+            "3.13": TestResult(version="3.13", ending=Ending.PASSED, return_code=0, duration=1.0),
         }
         text = capture_console_output(display_results, results)
         assert "3.14rc1" in text
@@ -167,7 +175,7 @@ class TestDisplayResults:
     def test_a_uv_too_old_for_a_version_says_so(self) -> None:
         results = {
             "3.16": TestResult(
-                version="3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+                version="3.16", ending=Ending.SETUP_FAILED, cause=Cause.UV_OUTDATED, return_code=2
             ),
         }
         text = capture_console_output(display_results, results)
@@ -252,8 +260,8 @@ class TestPlainProgress:
 
     def test_a_line_per_start_and_finish(self):
         plain = ui_module.PlainProgress(total=2)
-        passed = TestResult("3.11", success=True, return_code=0, duration=1.5)
-        failed = TestResult("3.12", success=False, return_code=1, duration=2.0)
+        passed = TestResult("3.11", ending=Ending.PASSED, return_code=0, duration=1.5)
+        failed = TestResult("3.12", ending=Ending.FAILED, return_code=1, duration=2.0)
 
         output = capture_console_output(
             lambda: (
@@ -274,7 +282,7 @@ class TestPlainProgress:
 
     def test_a_skip_counts_as_done(self):
         plain = ui_module.PlainProgress(total=1)
-        skipped = TestResult("3.13", success=False, return_code=-2, skipped=True)
+        skipped = TestResult("3.13", ending=Ending.SKIPPED, return_code=-2)
 
         output = capture_console_output(plain.update, "Python 3.13", TestStatus.SKIPPED, skipped)
 
@@ -283,7 +291,7 @@ class TestPlainProgress:
     def test_a_uv_too_old_says_so(self):
         plain = ui_module.PlainProgress(total=1)
         outdated = TestResult(
-            "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+            "3.16", ending=Ending.SETUP_FAILED, cause=Cause.UV_OUTDATED, return_code=2
         )
 
         output = capture_console_output(plain.update, "Python 3.16", TestStatus.FAILED, outdated)
@@ -336,22 +344,32 @@ class TestPlainProgress:
         assert asyncio.run(ui_module.run_with_progress(run(), lambda: "table", None)) == 7
 
 
-def _not_passed(**fields: object) -> TestResult:
-    return TestResult("3.16", success=False, return_code=2, **fields)  # type: ignore[arg-type]
+def _not_passed(
+    ending: Ending = Ending.FAILED,
+    cause: Cause | None = None,
+    return_code: int = 2,
+    **fields: object,
+) -> TestResult:
+    return TestResult("3.16", ending, return_code, cause=cause, **fields)  # type: ignore[arg-type]
 
+
+_SETUP = Ending.SETUP_FAILED
+_OUTDATED = Cause.UV_OUTDATED
 
 # A version that did not pass, of each kind the displays have told apart.
 _NOT_PASSED = {
     "failed": _not_passed(duration=1.5),
     "allowed failure": _not_passed(allowed_failure=True, duration=1.5),
-    "timed out": _not_passed(timed_out=True, duration=60.0),
-    "stopped at the deadline": _not_passed(deadline_reached=True, duration=12.0),
-    "setup failed": _not_passed(setup_failed=True),
-    "allowed setup failure": _not_passed(setup_failed=True, allowed_failure=True),
-    "uv too old": _not_passed(setup_failed=True, uv_outdated=True),
-    "allowed uv too old": _not_passed(setup_failed=True, uv_outdated=True, allowed_failure=True),
-    "not started": _not_passed(skipped=True, deadline_reached=True),
-    "allowed not started": _not_passed(skipped=True, deadline_reached=True, allowed_failure=True),
+    "timed out": _not_passed(cause=Cause.TIMED_OUT, duration=60.0),
+    "stopped at the deadline": _not_passed(cause=Cause.DEADLINE, duration=12.0),
+    "did not start": _not_passed(cause=Cause.DID_NOT_START, return_code=-1),
+    "error": _not_passed(cause=Cause.ERROR, return_code=-1),
+    "setup failed": _not_passed(_SETUP),
+    "allowed setup failure": _not_passed(_SETUP, allowed_failure=True),
+    "uv too old": _not_passed(_SETUP, _OUTDATED),
+    "allowed uv too old": _not_passed(_SETUP, _OUTDATED, allowed_failure=True),
+    "not started": _not_passed(Ending.NOT_STARTED),
+    "allowed not started": _not_passed(Ending.NOT_STARTED, allowed_failure=True),
 }
 
 
@@ -403,6 +421,15 @@ class TestOneWordingEverywhere:
         assert "FAILED (timed out)" in renderings["table"]
         assert renderings["summary"] == "❌ failed (timed out)"
         assert renderings["plain"].strip() == "Python 3.16 FAILED (timed out, 60.0s)  1/1"
+        assert "-1" not in renderings["table"] + renderings["summary"]
+
+    @pytest.mark.parametrize("cause", ["did not start", "error"])
+    def test_tests_that_did_not_run_say_why_rather_than_exit_minus_one(self, cause):
+        renderings = self._renderings(_NOT_PASSED[cause])
+
+        assert f"FAILED ({cause})" in renderings["table"]
+        assert renderings["summary"] == f"❌ failed ({cause})"
+        assert renderings["plain"].strip() == f"Python 3.16 FAILED ({cause})  1/1"
         assert "-1" not in renderings["table"] + renderings["summary"]
 
     def test_an_ordinary_failure_still_gives_its_exit_code(self):

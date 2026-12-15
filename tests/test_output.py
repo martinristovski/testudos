@@ -12,7 +12,7 @@ from unittest.mock import patch
 import pytest
 
 from testudos.coverage import CoverageResult, CoverageSummary
-from testudos.executor import TestResult
+from testudos.executor import Cause, Ending, TestResult
 from testudos.output import (
     SCHEMA_VERSION,
     OutputWriteError,
@@ -31,12 +31,12 @@ class TestBuildRunResultJsonCoverage:
     """Coverage folded into the single-package payload."""
 
     def test_no_coverage_omits_the_key(self):
-        results = {"3.11": TestResult(version="3.11", success=True, return_code=0)}
+        results = {"3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0)}
         payload = build_run_result_json(results)
         assert "coverage" not in payload
 
     def test_passing_coverage_is_included(self):
-        results = {"3.11": TestResult(version="3.11", success=True, return_code=0)}
+        results = {"3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0)}
         coverage = CoverageResult(
             success=True,
             summary=CoverageSummary(covered_lines=80, total_lines=100, percent_covered=80.0),
@@ -57,7 +57,7 @@ class TestBuildRunResultJsonCoverage:
         support is that a consumer can tell "coverage passed" from
         "coverage was never attempted" instead of the key just being absent.
         """
-        results = {"3.11": TestResult(version="3.11", success=True, return_code=0)}
+        results = {"3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0)}
         coverage = CoverageResult(success=False, error="No coverage data files found")
         payload = build_run_result_json(results, coverage=coverage)
 
@@ -67,14 +67,14 @@ class TestBuildRunResultJsonCoverage:
         }
 
     def test_failed_coverage_fails_overall_success_even_if_tests_passed(self):
-        results = {"3.11": TestResult(version="3.11", success=True, return_code=0)}
+        results = {"3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0)}
         coverage = CoverageResult(success=False, error="Coverage 60.0% is below threshold 80%")
         payload = build_run_result_json(results, coverage=coverage)
 
         assert payload["success"] is False
 
     def test_reports_paths_are_stringified(self):
-        results = {"3.11": TestResult(version="3.11", success=True, return_code=0)}
+        results = {"3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0)}
         coverage = CoverageResult(
             success=True, report_paths={"html": Path("/tmp/htmlcov/index.html")}
         )
@@ -88,7 +88,7 @@ class TestCoverageMissingLinesInJson:
 
     def test_missing_lines_are_included(self):
         payload = build_run_result_json(
-            {"3.11": TestResult(version="3.11", success=True, return_code=0)},
+            {"3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0)},
             coverage=CoverageResult(
                 success=True,
                 summary=CoverageSummary(
@@ -104,7 +104,7 @@ class TestCoverageMissingLinesInJson:
 
     def test_the_key_is_absent_when_everything_is_covered(self):
         payload = build_run_result_json(
-            {"3.11": TestResult(version="3.11", success=True, return_code=0)},
+            {"3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0)},
             coverage=CoverageResult(
                 success=True,
                 summary=CoverageSummary(covered_lines=4, total_lines=4, percent_covered=100.0),
@@ -123,10 +123,10 @@ class TestTheDeadlineInThePayload:
         payload = build_run_result_json(
             {
                 "3.11": TestResult(
-                    version="3.11", success=False, return_code=-1, deadline_reached=True
+                    version="3.11", ending=Ending.FAILED, cause=Cause.DEADLINE, return_code=-1
                 ),
                 "3.12": deadline_skipped("3.12"),
-                "3.13": TestResult(version="3.13", success=False, return_code=-2, skipped=True),
+                "3.13": TestResult(version="3.13", ending=Ending.SKIPPED, return_code=-2),
             }
         )
 
@@ -145,9 +145,9 @@ class TestTheDeadlineInThePayload:
         allowed = deadline_skipped("3.15")
         allowed.allowed_failure = True
         results = {
-            "3.12": TestResult(version="3.12", success=True, return_code=0),
+            "3.12": TestResult(version="3.12", ending=Ending.PASSED, return_code=0),
             "3.13": deadline_skipped("3.13"),
-            "3.14": TestResult(version="3.14", success=False, return_code=-2, skipped=True),
+            "3.14": TestResult(version="3.14", ending=Ending.SKIPPED, return_code=-2),
             "3.15": allowed,
         }
 
@@ -183,9 +183,9 @@ class TestAnOutdatedUvInThePayload:
     def test_a_version_uv_cannot_download_says_so(self):
         payload = build_run_result_json(
             {
-                "3.13": TestResult("3.13", success=False, return_code=2, setup_failed=True),
+                "3.13": TestResult("3.13", ending=Ending.SETUP_FAILED, return_code=2),
                 "3.16": TestResult(
-                    "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+                    "3.16", ending=Ending.SETUP_FAILED, cause=Cause.UV_OUTDATED, return_code=2
                 ),
             }
         )
@@ -211,7 +211,7 @@ class TestEveryPayloadCarriesTheSchema:
 
     def test_the_run_payload_carries_it(self):
         payload = build_run_result_json(
-            {"3.11": TestResult(version="3.11", success=True, return_code=0)}
+            {"3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0)}
         )
 
         assert payload["schema"] == SCHEMA_VERSION
@@ -259,7 +259,10 @@ class TestBuildWorkspaceResultJson:
                     package=PackageSpec(path=Path(__file__)),
                     results={
                         "3.11": TestResult(
-                            version="3.11", success=pkg_a_success, return_code=0, duration=1.0
+                            version="3.11",
+                            ending=Ending.PASSED if pkg_a_success else Ending.FAILED,
+                            return_code=0,
+                            duration=1.0,
                         )
                     },
                 ),
@@ -267,7 +270,10 @@ class TestBuildWorkspaceResultJson:
                     package=PackageSpec(path=Path(__file__)),
                     results={
                         "3.11": TestResult(
-                            version="3.11", success=pkg_b_success, return_code=1, duration=2.0
+                            version="3.11",
+                            ending=Ending.PASSED if pkg_b_success else Ending.FAILED,
+                            return_code=1,
+                            duration=2.0,
                         )
                     },
                 ),
@@ -377,7 +383,9 @@ class TestVersionSourceInThePayload:
 
     @staticmethod
     def _results():
-        return {"3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0)}
+        return {
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0)
+        }
 
     def test_run_payload_carries_it(self):
         payload = build_run_result_json(self._results(), version_source=VersionSource.FALLBACK)
@@ -429,7 +437,7 @@ class TestDocumentsSayWhatProducedThem:
         from testudos.plan import RunPlan
         from testudos.workspace import WorkspaceResult
 
-        result = TestResult(version="3.12", success=True, return_code=0)
+        result = TestResult(version="3.12", ending=Ending.PASSED, return_code=0)
         documents = [
             build_run_result_json({"3.12": result}),
             build_workspace_result_json(WorkspaceResult()),

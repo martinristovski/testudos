@@ -20,7 +20,7 @@ from testudos.cli import app
 from testudos.config import ConfigValidationError, TestudosConfig, validate_config
 from testudos.coverage import INSTALLED_ALIAS, detect_coverage_source
 from testudos.coverage_cli import SOURCE_FROM_CLI, SOURCE_FROM_CONFIG, resolve_coverage_settings
-from testudos.executor import TestResult
+from testudos.executor import Ending, TestResult
 from testudos.plan import RunOptions, RunPlan, build_setup_command, build_test_command
 from testudos.runner import TestRunner
 
@@ -818,7 +818,7 @@ test-command = "pytest"
             parallel=False,
         )
         mock.run.return_value = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
         }
         return mock
 

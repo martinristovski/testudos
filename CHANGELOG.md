@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Python API: `TestResult` stores how a version ended -- `ending`, an
+  `Ending`, and for a failure stopped by something other than its suite's
+  exit code, `cause`, a `Cause` -- and is built with them:
+  `TestResult(..., success=False, setup_failed=True)` is now
+  `TestResult(..., ending=Ending.SETUP_FAILED)`. `success`, `skipped`,
+  `setup_failed`, `interrupted`, `deadline_reached`, `timed_out` and
+  `uv_outdated` are read-only properties of the two, and a cause on anything
+  but a failure raises `ValueError`. `Ending` and `Cause` are exported from
+  `testudos`. The `--format json` output is unchanged.
+
+### Fixed
+- A version whose tests could not start -- its directory gone, or no uv with
+  `setup = false` -- reads "failed (did not start)", and one that raised while
+  it ran "failed (error)", in the results table, the progress and the step
+  summary, rather than "failed (exit code: -1)". Its GitHub annotation gives
+  the reason rather than "exit code -1", and a setup that could not start
+  reads "setup failed (did not start)".
+- A `uv python list` that failed, timed out or raised was kept for the rest
+  of the process, so a uv too old for a version's Python was reported as an
+  ordinary setup failure (exit 1, not 3) by every version after it; and a
+  read that raised was raised again into each version that asked, which
+  then read "failed (exit code: -1)" with the exception in place of uv's
+  output. Only a read that worked is kept now: the next version to ask reads
+  it again, and a read that raised leaves an ordinary setup failure.
+
 ## [0.75.2] - 2026-12-14
 
 ### Fixed

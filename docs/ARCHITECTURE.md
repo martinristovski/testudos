@@ -697,7 +697,9 @@ downloads, the request is a later cycle or pre-release than all of them, and
 no installed interpreter is of it. The listing is read once per process, by
 the first failure that needs it, through `_run_process_async()`; a listing
 that fails or does not parse, or a hint uv rewords, leaves an ordinary setup
-failure. Only setup's output is read for the hint: with setup off, the same
+failure. Only a read that worked is kept (`executor._read_again()`): after one
+that failed, timed out or raised, the next failure to ask reads it again, and
+the versions that waited on it keep their setup failures as uv reported them. Only setup's output is read for the hint: with setup off, the same
 failure is the test command's, and what a suite prints is its own. Both phases
 go through `_run_process_async()`, so they stop the same way.
 
@@ -1007,8 +1009,8 @@ Two conventions, one per kind of failure:
   `VersionResolutionError`, `ConfigValidationError`, `CommandValidationError`.
   The CLI catches these and prints an error rather than a traceback.
 - **Return a result object** for a problem that is part of the run's outcome:
-  `TestResult` carries `success`, `return_code` and `error`; `CoverageResult`
-  carries `success` and `error`.
+  `TestResult` carries its `ending`, `return_code` and `error`;
+  `CoverageResult` carries `success` and `error`.
 
 There is no third, ornamental layer: an exception type that nothing raises is
 worse than no exception type.
@@ -1046,13 +1048,20 @@ deadline skip beside them keeps 1, and a package with a usage error beside
 them 4, since a newer uv leaves the configuration broken. Nor does one stop
 fail-fast or owe coverage data (`executed_versions()`): uv refused it before
 it looked at the project.
-How a finished version reads -- "setup failed, allowed (uv too old for this
-Python)", "failed (timed out)" -- is `TestResult.headline` (an
-`executor.Headline`): the results table, the step summary, the line-per-event
-and sequential progress and the live tables case and colour it, and none
-classifies a result itself. `TestResult.timed_out` marks a version its own
-timeout stopped, as `deadline_reached` marks the deadline's, so none of them
-matches on an error message.
+A result stores how it ended: `TestResult.ending` (an `executor.Ending`) and,
+for a failure stopped by something other than its suite's exit code,
+`TestResult.cause` (an `executor.Cause`: timed out, stopped at the deadline,
+uv too old, did not start, error). Whatever builds a result sets them;
+`success`, `skipped`, `setup_failed`, `interrupted`, `deadline_reached`,
+`timed_out` and `uv_outdated` are read off them, and a cause on anything but
+a failure is refused, so no combination of flags is left for a reader to
+decode. How a finished version reads -- "setup failed, allowed (uv too old
+for this Python)", "failed (timed out)" -- is `TestResult.headline` (an
+`executor.Headline`): the results table, the step summary, the
+line-per-event and sequential progress and the live tables case and colour
+it, and none classifies a result itself or matches on an error message. Only
+a failure with no cause is given its exit code; the -1 recorded for a
+version that never had one is not shown.
 `cli.entrypoint()` is the console script: click exits 2 for a usage error, the
 code an interrupted run has, so it runs the app outside click's standalone
 mode and maps that to 4. click's exception classes are read off
@@ -1191,6 +1200,7 @@ must not undo without knowing why. What a fix did belongs in the CHANGELOG.
 | 2026-11 | CI timings are taken on the runner | The suite and dogfood changes of #382 were sized on a developer's machine held to two CPUs with `taskset`, which predicted 65 s for Checks and 100 s for dogfood; the runner gives 114 s and 232 s at the median, about what they were. Two cores of a fast machine are not a shared two-vCPU runner: there the suite is bound by CPU. A CI change is judged by `gh run view` on its own pull request, and the comments beside the commands quote those numbers (#412). |
 | 2026-11 | `--jobs`, `coverage-combine` and `--no-timeout` are removed | The surface, not dead code, is what grew: 44 `run` options, 35 variables and 32 keys, about 20 settings spelled three ways. `--jobs` only lowered a package's share under `--max-concurrency`, at the cost of a second semaphore and a warning for when it did nothing; `coverage-combine` off reported one version as the run's; `--no-timeout` was a second spelling of `timeout = 0`. Removed keys and variables are refused, naming what to use (#413). |
 | 2026-11 | Branch coverage and the default threshold are the project's | `--branch` was always passed and every report runs with `--fail-under=0`, so a project measuring lines got a lower, branch percentage, and one gating on `[report] fail_under` was not gated at all: a threshold calibrated in its own CI carried over in neither direction, against "What coverage measures follows the project's coverage config". The command leaves `branch` to the rcfile, and testudos applies the project's `fail_under` when given none of its own (#374). |
+| 2026-12 | How a version ended is stored, not decoded | `TestResult` was eight booleans and three return-code sentinels, and `headline` decoded them in an order of precedence: every constructor had to set a consistent set (an interrupted version was also `skipped`, a deadline skip also `deadline_reached`), and anything missing a case fell through to an ordinary failure -- a test phase that never started, or raised, read "failed (exit code: -1)". The result now stores `ending` and `cause`, the flags are properties of them, and an impossible pair is refused at construction. The Python API changed: a caller building a `TestResult` names its `Ending` (exported, with `Cause`). The JSON fields are read off the same properties and did not change. |
 | 2026-12 | A termination signal after Ctrl-C is ignored, read off asyncio's runner | Repeated termination signals were ignored during the graceful stop, but a Ctrl-C followed by SIGTERM -- a cancelled CI job's sequence -- raised the SIGTERM as asyncio's second SIGINT, which ends the stop at once and kills suites mid-teardown. Only asyncio knows a Ctrl-C has arrived, and it installs its cancelling handler only over the default one, so a handler of testudos' own would lose the cancellation. `_interrupt` reads `asyncio.Runner._interrupt_count` through the installed handler, defensively: should a Python release change it, the old behaviour returns, and `test_a_sigterm_after_ctrl_c_leaves_the_graceful_stop_alone` fails on that version in dogfood. |
 | 2026-10 | A yearly job maintains the fallback list | The list goes stale on CPython's yearly cadence and is the only guess testudos ships. The PR it opens is the bookkeeping too (version bump, changelog), and CI is dispatched on it because a `GITHUB_TOKEN` PR starts no workflow run. Its version bump is superseded by "Releases are batched". |
 

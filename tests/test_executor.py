@@ -25,6 +25,7 @@ from testudos.cpus import (
     resolve_max_concurrency,
 )
 from testudos.executor import (
+    Cause,
     Ending,
     Headline,
     TestResult,
@@ -101,11 +102,7 @@ class TestTestResult:
 
     def test_success_result(self):
         """Test creating a successful result."""
-        result = TestResult(
-            version="3.11",
-            success=True,
-            return_code=0,
-        )
+        result = TestResult(version="3.11", ending=Ending.PASSED, return_code=0)
 
         assert result.version == "3.11"
         assert result.success is True
@@ -117,7 +114,7 @@ class TestTestResult:
         """Test creating a failed result."""
         result = TestResult(
             version="3.12",
-            success=False,
+            ending=Ending.FAILED,
             return_code=1,
             output="test output",
             error="test error",
@@ -134,33 +131,51 @@ class TestHeadline:
     """What became of a version, in the words every display uses."""
 
     @pytest.mark.parametrize(
-        ("fields", "expected"),
+        ("ending", "cause", "allowed", "expected"),
         [
-            ({"success": True}, Headline(Ending.PASSED)),
-            ({}, Headline(Ending.FAILED)),
-            ({"allowed_failure": True}, Headline(Ending.FAILED, None, True)),
-            ({"timed_out": True}, Headline(Ending.FAILED, "timed out")),
-            ({"deadline_reached": True}, Headline(Ending.FAILED, "stopped at the deadline")),
-            ({"setup_failed": True}, Headline(Ending.SETUP_FAILED)),
+            (Ending.PASSED, None, False, Headline(Ending.PASSED)),
+            (Ending.FAILED, None, False, Headline(Ending.FAILED)),
+            (Ending.FAILED, None, True, Headline(Ending.FAILED, None, True)),
+            (Ending.FAILED, Cause.TIMED_OUT, False, Headline(Ending.FAILED, "timed out")),
             (
-                {"setup_failed": True, "timed_out": True},
+                Ending.FAILED,
+                Cause.DEADLINE,
+                False,
+                Headline(Ending.FAILED, "stopped at the deadline"),
+            ),
+            (Ending.FAILED, Cause.DID_NOT_START, False, Headline(Ending.FAILED, "did not start")),
+            (Ending.FAILED, Cause.ERROR, False, Headline(Ending.FAILED, "error")),
+            (Ending.SETUP_FAILED, None, False, Headline(Ending.SETUP_FAILED)),
+            (
+                Ending.SETUP_FAILED,
+                Cause.TIMED_OUT,
+                False,
                 Headline(Ending.SETUP_FAILED, "timed out"),
             ),
             (
-                {"setup_failed": True, "uv_outdated": True, "allowed_failure": True},
+                Ending.SETUP_FAILED,
+                Cause.UV_OUTDATED,
+                True,
                 Headline(Ending.SETUP_FAILED, "uv too old for this Python", True),
             ),
             (
-                {"skipped": True, "deadline_reached": True},
+                Ending.NOT_STARTED,
+                None,
+                False,
                 Headline(Ending.NOT_STARTED, "deadline passed"),
             ),
-            ({"skipped": True}, Headline(Ending.SKIPPED, "fail-fast")),
-            ({"skipped": True, "interrupted": True}, Headline(Ending.INTERRUPTED)),
+            (Ending.SKIPPED, None, False, Headline(Ending.SKIPPED, "fail-fast")),
+            (Ending.INTERRUPTED, None, False, Headline(Ending.INTERRUPTED)),
         ],
     )
-    def test_each_kind_of_result(self, fields, expected):
-        fields = {"success": False, **fields}
-        result = TestResult("3.12", return_code=0 if fields["success"] else 1, **fields)
+    def test_each_kind_of_result(self, ending, cause, allowed, expected):
+        result = TestResult(
+            "3.12",
+            ending=ending,
+            return_code=0 if ending is Ending.PASSED else 1,
+            cause=cause,
+            allowed_failure=allowed,
+        )
 
         assert result.headline == expected
         assert isinstance(result.headline.what, Ending)
@@ -186,6 +201,65 @@ class TestHeadline:
         assert headline.details("30.0s") == " (timed out, 30.0s)"
         assert headline.details(None) == " (timed out)"
         assert Headline(Ending.FAILED).details() == ""
+
+
+class TestTheEndingIsStored:
+    """How a version ended is set where it ends, and the flags are read off it."""
+
+    # ending, cause: success, skipped, setup_failed, interrupted,
+    # deadline_reached, timed_out, uv_outdated, no_verdict
+    @pytest.mark.parametrize(
+        ("ending", "cause", "flags"),
+        [
+            (Ending.PASSED, None, "success"),
+            (Ending.FAILED, None, ""),
+            (Ending.FAILED, Cause.TIMED_OUT, "timed_out"),
+            (Ending.FAILED, Cause.DEADLINE, "deadline_reached"),
+            (Ending.FAILED, Cause.DID_NOT_START, ""),
+            (Ending.FAILED, Cause.ERROR, ""),
+            (Ending.SETUP_FAILED, None, "setup_failed"),
+            (Ending.SETUP_FAILED, Cause.TIMED_OUT, "setup_failed timed_out"),
+            (Ending.SETUP_FAILED, Cause.DEADLINE, "setup_failed deadline_reached"),
+            (Ending.SETUP_FAILED, Cause.UV_OUTDATED, "setup_failed uv_outdated"),
+            (Ending.NOT_STARTED, None, "skipped deadline_reached"),
+            (Ending.SKIPPED, None, "skipped no_verdict"),
+            (Ending.INTERRUPTED, None, "skipped interrupted no_verdict"),
+        ],
+    )
+    def test_the_flags_follow_from_it(self, ending, cause, flags):
+        result = TestResult("3.12", ending=ending, return_code=1, cause=cause)
+        names = [
+            "success",
+            "skipped",
+            "setup_failed",
+            "interrupted",
+            "deadline_reached",
+            "timed_out",
+            "uv_outdated",
+            "no_verdict",
+        ]
+
+        assert {name for name in names if getattr(result, name)} == set(flags.split())
+
+    @pytest.mark.parametrize(
+        ("ending", "cause"),
+        [
+            (Ending.PASSED, Cause.TIMED_OUT),
+            (Ending.SKIPPED, Cause.DEADLINE),
+            (Ending.NOT_STARTED, Cause.DEADLINE),
+            (Ending.INTERRUPTED, Cause.ERROR),
+            (Ending.FAILED, Cause.UV_OUTDATED),
+        ],
+    )
+    def test_a_cause_it_cannot_have_is_refused(self, ending, cause):
+        with pytest.raises(ValueError):
+            TestResult("3.12", ending=ending, return_code=1, cause=cause)
+
+    def test_a_flag_cannot_be_set_apart_from_it(self):
+        result = TestResult("3.12", ending=Ending.FAILED, return_code=1)
+
+        with pytest.raises(AttributeError):
+            result.skipped = True  # type: ignore[misc]
 
 
 class TestCheckUvAvailable:
@@ -337,9 +411,9 @@ class TestRunTestsSequential:
         """Test when all versions pass."""
         with patch("testudos.executor.run_single_test_async", new_callable=AsyncMock) as mock_run:
             mock_run.side_effect = [
-                TestResult(version="3.11", success=True, return_code=0),
-                TestResult(version="3.12", success=True, return_code=0),
-                TestResult(version="3.13", success=True, return_code=0),
+                TestResult(version="3.11", ending=Ending.PASSED, return_code=0),
+                TestResult(version="3.12", ending=Ending.PASSED, return_code=0),
+                TestResult(version="3.13", ending=Ending.PASSED, return_code=0),
             ]
 
             results = run_tests_sequential(
@@ -353,8 +427,8 @@ class TestRunTestsSequential:
         """Test fail-fast behavior when one version fails."""
         with patch("testudos.executor.run_single_test_async", new_callable=AsyncMock) as mock_run:
             mock_run.side_effect = [
-                TestResult(version="3.11", success=True, return_code=0),
-                TestResult(version="3.12", success=False, return_code=1),
+                TestResult(version="3.11", ending=Ending.PASSED, return_code=0),
+                TestResult(version="3.12", ending=Ending.FAILED, return_code=1),
                 # 3.13 should not be called
             ]
 
@@ -380,9 +454,9 @@ class TestRunTestsSequential:
         """Test continuing after failure when fail_fast=False."""
         with patch("testudos.executor.run_single_test_async", new_callable=AsyncMock) as mock_run:
             mock_run.side_effect = [
-                TestResult(version="3.11", success=True, return_code=0),
-                TestResult(version="3.12", success=False, return_code=1),
-                TestResult(version="3.13", success=True, return_code=0),
+                TestResult(version="3.11", ending=Ending.PASSED, return_code=0),
+                TestResult(version="3.12", ending=Ending.FAILED, return_code=1),
+                TestResult(version="3.13", ending=Ending.PASSED, return_code=0),
             ]
 
             results = run_tests_sequential(
@@ -413,8 +487,8 @@ class TestRunTestsSequential:
             status_updates.append((version, status, result))
 
         expected_results = [
-            TestResult(version="3.11", success=True, return_code=0),
-            TestResult(version="3.12", success=False, return_code=1),
+            TestResult(version="3.11", ending=Ending.PASSED, return_code=0),
+            TestResult(version="3.12", ending=Ending.FAILED, return_code=1),
         ]
 
         with patch("testudos.executor.run_single_test_async", new_callable=AsyncMock) as mock_run:
@@ -443,7 +517,7 @@ class TestRunTestsSequential:
 
         with patch("testudos.executor.run_single_test_async", new_callable=AsyncMock) as mock_run:
             mock_run.side_effect = [
-                TestResult(version="3.11", success=False, return_code=1),
+                TestResult(version="3.11", ending=Ending.FAILED, return_code=1),
             ]
 
             run_tests_sequential(
@@ -460,7 +534,7 @@ class TestRunTestsSequential:
     def test_passes_plan_to_each_run(self):
         """The plan is handed to the executor whole, not unpacked field by field."""
         with patch("testudos.executor.run_single_test_async", new_callable=AsyncMock) as mock_run:
-            mock_run.return_value = TestResult(version="3.11", success=True, return_code=0)
+            mock_run.return_value = TestResult(version="3.11", ending=Ending.PASSED, return_code=0)
             plan = RunPlan(
                 versions=["3.11"],
                 test_command="pytest",
@@ -609,7 +683,7 @@ class TestNothingToStart:
             RunPlan(test_command="pytest", test_args=[], working_dir=gone, setup=True), "3.11"
         )
 
-        assert result.setup_failed
+        assert result.setup_failed and result.cause is Cause.DID_NOT_START
         assert result.error == f"The directory to run in does not exist: {gone}"
 
     async def test_without_setup_too(self, tmp_path):
@@ -621,6 +695,9 @@ class TestNothingToStart:
         assert result.success is False
         assert not result.setup_failed
         assert result.error == f"The directory to run in does not exist: {gone}"
+        # Told by what stopped it, not by the -1 standing in for an exit code.
+        assert result.cause is Cause.DID_NOT_START
+        assert result.headline == Headline(Ending.FAILED, "did not start")
 
     async def test_preparing_coverage_and_junit_does_not_recreate_it(self, tmp_path):
         gone = tmp_path / "gone"
@@ -822,7 +899,7 @@ class TestConcurrencyCeiling:
             peak = max(peak, in_flight)
             await asyncio.sleep(0.02)
             in_flight -= 1
-            return TestResult(version=version, success=True, return_code=0)
+            return TestResult(version=version, ending=Ending.PASSED, return_code=0)
 
         runner = run_tests_sequential_async if sequential else run_tests_parallel_async
         with patch("testudos.executor.run_single_test_async", fake_run):
@@ -970,7 +1047,7 @@ class TestConcurrencyCeiling:
             peak = max(peak, in_flight)
             await asyncio.sleep(0.02)
             in_flight -= 1
-            return TestResult(version=version, success=True, return_code=0)
+            return TestResult(version=version, ending=Ending.PASSED, return_code=0)
 
         with patch("testudos.executor.run_single_test_async", fake_run):
             await asyncio.gather(*(run_tests_parallel_async(plan, None, limiter) for plan in plans))
@@ -991,7 +1068,7 @@ class TestConcurrencyCeiling:
             peak = max(peak, in_flight)
             await asyncio.sleep(0.02)
             in_flight -= 1
-            return TestResult(version=version, success=True, return_code=0)
+            return TestResult(version=version, ending=Ending.PASSED, return_code=0)
 
         with patch("testudos.executor.run_single_test_async", fake_run):
             await asyncio.gather(
@@ -1010,7 +1087,7 @@ class TestConcurrencyCeiling:
         )
 
         async def fake_run(_plan, version, **_kwargs):
-            return TestResult(version=version, success=True, return_code=0)
+            return TestResult(version=version, ending=Ending.PASSED, return_code=0)
 
         with patch("testudos.executor.run_single_test_async", fake_run):
             results = await run_tests_parallel_async(plan)
@@ -1366,7 +1443,7 @@ class TestStaleCoverageDataIsCleared:
 
         async def record(plan, version, **_kwargs):
             seen[version] = get_coverage_data_path(tmp_path, "3.12").exists()
-            return TestResult(version=version, success=False, return_code=1)
+            return TestResult(version=version, ending=Ending.FAILED, return_code=1)
 
         with patch("testudos.executor.run_single_test_async", side_effect=record):
             results = run_tests_sequential(self._plan(tmp_path, fail_fast=True))
@@ -1382,7 +1459,9 @@ class TestStaleCoverageDataIsCleared:
 
         with patch(
             "testudos.executor.run_single_test_async",
-            new=AsyncMock(return_value=TestResult(version="3.11", success=False, return_code=1)),
+            new=AsyncMock(
+                return_value=TestResult(version="3.11", ending=Ending.FAILED, return_code=1)
+            ),
         ):
             await run_tests_sequential_async(self._plan(tmp_path, fail_fast=True))
 
@@ -1405,7 +1484,9 @@ class TestStaleCoverageDataIsCleared:
 
         with patch(
             "testudos.executor.run_single_test_async",
-            new=AsyncMock(return_value=TestResult(version="3.11", success=True, return_code=0)),
+            new=AsyncMock(
+                return_value=TestResult(version="3.11", ending=Ending.PASSED, return_code=0)
+            ),
         ):
             run_tests_sequential(
                 RunPlan(
@@ -1525,14 +1606,14 @@ class TestCapturedOutputIsCapped:
         assert "elided" in result.output
 
     def test_untruncated_output_says_so(self):
-        result = TestResult(version="3.11", success=True, return_code=0, output="all of it")
+        result = TestResult(version="3.11", ending=Ending.PASSED, return_code=0, output="all of it")
 
         assert result.output_truncated is False
 
     def test_truncation_in_stderr_counts_too(self):
         buf = CappedBuffer(head_limit=1, tail_limit=1)
         buf.extend(b"abcdef")
-        result = TestResult(version="3.11", success=False, return_code=1, error=buf.text())
+        result = TestResult(version="3.11", ending=Ending.FAILED, return_code=1, error=buf.text())
 
         assert result.output_truncated is True
 
@@ -1593,7 +1674,7 @@ class TestConcurrencyHasAFloor:
         )
 
         async def fake_run(_plan, version, **_kwargs):
-            return TestResult(version=version, success=True, return_code=0)
+            return TestResult(version=version, ending=Ending.PASSED, return_code=0)
 
         with patch("testudos.executor.run_single_test_async", fake_run):
             results = await asyncio.wait_for(run_tests_parallel_async(plan), timeout=10)
@@ -1630,9 +1711,9 @@ class TestExecutedVersions:
 
     def test_skipped_versions_are_excluded_in_planned_order(self):
         results = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0),
-            "3.12": TestResult(version="3.12", success=False, return_code=1),
-            "3.13": TestResult(version="3.13", success=False, return_code=-2, skipped=True),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0),
+            "3.12": TestResult(version="3.12", ending=Ending.FAILED, return_code=1),
+            "3.13": TestResult(version="3.13", ending=Ending.SKIPPED, return_code=-2),
         }
 
         assert executed_versions(results) == ["3.11", "3.12"]
@@ -1643,9 +1724,9 @@ class TestExecutedVersions:
     def test_a_uv_too_old_for_a_version_ran_nothing(self):
         """uv refused it before it looked at the project: no coverage is due."""
         results = {
-            "3.15": TestResult(version="3.15", success=False, return_code=2, setup_failed=True),
+            "3.15": TestResult(version="3.15", ending=Ending.SETUP_FAILED, return_code=2),
             "3.16": TestResult(
-                "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+                "3.16", ending=Ending.SETUP_FAILED, cause=Cause.UV_OUTDATED, return_code=2
             ),
         }
 
@@ -1675,7 +1756,7 @@ class TestOnlyASequentialRunChoosesToCapture:
 
         async def record(plan, version, *, slots, capture_output, **_kwargs):
             seen[version] = capture_output
-            return TestResult(version=version, success=True, return_code=0)
+            return TestResult(version=version, ending=Ending.PASSED, return_code=0)
 
         plan = RunPlan(versions=["3.11"], test_command="pytest", working_dir=tmp_path)
         with patch("testudos.executor.run_single_test_async", record):
@@ -1723,7 +1804,7 @@ class TestTheRunnerHandsOnTheCaptureChoice:
 
         async def record(plan, version, *, slots, capture_output, **_kwargs):
             seen[version] = capture_output
-            return TestResult(version=version, success=True, return_code=0)
+            return TestResult(version=version, ending=Ending.PASSED, return_code=0)
 
         (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "0"\n')
         runner = TestRunner(tmp_path, explicit_versions=["3.11"])
@@ -2334,6 +2415,54 @@ class TestUvOutdated:
         plan = RunPlan(versions=["3.16"], working_dir=tmp_path, setup=True)
         with patch("testudos.executor._run_process_async", new=AsyncMock(side_effect=run)):
             assert not run_tests_sequential(plan)["3.16"].uv_outdated
+
+    @pytest.mark.parametrize("first", ["raises", "exits 2", "times out"])
+    async def test_a_read_that_failed_is_read_again(self, tmp_path, first):
+        """The listing only refines a setup failure: one that failed is no answer
+        to keep, and the next version to ask reads it again."""
+        reads = 0
+
+        async def run(cmd, cwd, timeout, **_kwargs):
+            nonlocal reads
+            if cmd == testudos_executor._PYTHON_LIST_COMMAND:
+                reads += 1
+                if reads > 1:
+                    return _Outcome(0, UV_0_13_0_PYTHONS, "", 0.01)
+                if first == "raises":
+                    raise OSError("the pipe closed")
+                if first == "times out":
+                    return _Outcome(-1, None, None, 10.0, timed_out=True)
+                return _Outcome(2, None, "error: unexpected argument", 0.01)
+            return _Outcome(2, None, f"{self.ERROR.format('3.16')}\n\n{self.HINT}\n", 0.1)
+
+        plan = RunPlan(versions=["3.16"], working_dir=tmp_path, setup=True)
+        with patch("testudos.executor._run_process_async", new=AsyncMock(side_effect=run)):
+            before = await run_single_test_async(plan, "3.16")
+            after = await run_single_test_async(plan, "3.16")
+
+        # Without the listing, the setup failure stands as uv reported it.
+        assert before.setup_failed and not before.uv_outdated
+        assert (before.error or "").startswith("Setup failed: uv could not provide")
+        assert after.uv_outdated
+        assert reads == 2
+
+    async def test_versions_waiting_on_a_read_that_raised_keep_their_failures(self, tmp_path):
+        reads = 0
+
+        async def run(cmd, cwd, timeout, **_kwargs):
+            nonlocal reads
+            if cmd == testudos_executor._PYTHON_LIST_COMMAND:
+                reads += 1
+                await asyncio.sleep(0.05)
+                raise OSError("the pipe closed")
+            return _Outcome(2, None, f"{self.ERROR.format('3.16')}\n\n{self.HINT}\n", 0.1)
+
+        plan = RunPlan(versions=["3.16", "3.16t"], working_dir=tmp_path, setup=True)
+        with patch("testudos.executor._run_process_async", new=AsyncMock(side_effect=run)):
+            results = await run_tests_parallel_async(plan)
+
+        assert reads == 1, "both waited on the one read"
+        assert all(r.setup_failed and r.cause is None for r in results.values())
 
     @pytest.mark.parametrize(
         "stderr",
@@ -3239,7 +3368,7 @@ class TestDeadlines:
 
         async def first_runs_past_it(_plan, version, **_kwargs):
             plan.deadline_at = time.monotonic() - 1
-            return TestResult(version=version, success=True, return_code=0)
+            return TestResult(version=version, ending=Ending.PASSED, return_code=0)
 
         with patch("testudos.executor.run_single_test_async", side_effect=first_runs_past_it):
             results = run_tests_sequential(plan)
@@ -3264,7 +3393,7 @@ class TestDeadlines:
         async def second_runs_past_it(_plan, version, **_kwargs):
             if version == "3.14":
                 plan.deadline_at = time.monotonic() - 1
-            return TestResult(version=version, success=True, return_code=0)
+            return TestResult(version=version, ending=Ending.PASSED, return_code=0)
 
         with patch("testudos.executor.run_single_test_async", side_effect=second_runs_past_it):
             results = run_tests_sequential(plan)
@@ -3284,7 +3413,7 @@ class TestDeadlines:
 
         async def first_runs_past_it(_plan, version, **_kwargs):
             plan.deadline_at = time.monotonic() - 1
-            return TestResult(version=version, success=True, return_code=0)
+            return TestResult(version=version, ending=Ending.PASSED, return_code=0)
 
         with patch("testudos.executor.run_single_test_async", side_effect=first_runs_past_it):
             run_tests_sequential(plan, lambda v, status, _r: statuses.append((v, status)))
@@ -3312,7 +3441,7 @@ class TestDeadlines:
 
         async def first_runs_past_it(_plan, version, **_kwargs):
             plan.deadline_at = time.monotonic() - 1
-            return TestResult(version=version, success=True, return_code=0)
+            return TestResult(version=version, ending=Ending.PASSED, return_code=0)
 
         with patch("testudos.executor.run_single_test_async", side_effect=first_runs_past_it):
             results = await run_tests_parallel_async(
@@ -3538,7 +3667,7 @@ class TestAVersionThatNeverStartsKeepsNoOldReport:
     def test_skipped_by_fail_fast(self, tmp_path):
         leftover = self._leftover(tmp_path, "3.13")
         plan = RunPlan(versions=["3.12", "3.13"], working_dir=tmp_path, junit_dir=Path("r"))
-        failing = AsyncMock(return_value=TestResult("3.12", success=False, return_code=1))
+        failing = AsyncMock(return_value=TestResult("3.12", ending=Ending.FAILED, return_code=1))
 
         with patch("testudos.executor.run_single_test_async", failing):
             results = run_tests_sequential(plan)
@@ -3592,7 +3721,7 @@ class TestAVersionThatRaisesIsItsOwnFailure:
         async def run(_plan, version, **_kwargs):
             if version == failing:
                 raise PermissionError(13, "Permission denied", ".testudos")
-            return TestResult(version=version, success=True, return_code=0)
+            return TestResult(version=version, ending=Ending.PASSED, return_code=0)
 
         return run
 
@@ -3607,6 +3736,7 @@ class TestAVersionThatRaisesIsItsOwnFailure:
 
         assert results["3.12"].success
         assert results["3.13"].failed and results["3.13"].return_code == -1
+        assert results["3.13"].headline == Headline(Ending.FAILED, "error")
         assert "Permission denied" in (results["3.13"].error or "")
         assert ("3.13", TestStatus.FAILED) in statuses
 

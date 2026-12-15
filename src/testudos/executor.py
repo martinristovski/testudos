@@ -133,6 +133,9 @@ class Ending(StrEnum):
 
     A ``StrEnum``, so each renders as the words themselves and a comparison
     with one is a name mypy checks, not a string a typo turns into a miss.
+
+    ``NOT_STARTED`` is a version the run's deadline kept from starting; one
+    fail-fast kept from starting is ``SKIPPED``.
     """
 
     PASSED = "passed"
@@ -141,6 +144,27 @@ class Ending(StrEnum):
     NOT_STARTED = "not started"
     SKIPPED = "skipped"
     INTERRUPTED = "interrupted"
+
+
+class Cause(StrEnum):
+    """What stopped a failed version, when it was not its suite's exit code.
+
+    The words in brackets after a :class:`Headline`'s ending. Only a failure
+    has one (``FAILED`` or ``SETUP_FAILED``), and only a setup failure is
+    ``UV_OUTDATED``.
+    """
+
+    # The version's own limit: the timeout of its tests, or of its setup.
+    TIMED_OUT = "timed out"
+    # The run's deadline passed while it ran.
+    DEADLINE = "stopped at the deadline"
+    # uv has no download for the Python asked for: upgrading uv fixes it.
+    UV_OUTDATED = "uv too old for this Python"
+    # The phase's command could not start: no uv, or no directory to run in.
+    DID_NOT_START = "did not start"
+    # Running the version raised: a directory that cannot be written, a pipe
+    # that fails to read. What it raised is the result's ``error``.
+    ERROR = "error"
 
 
 class Headline(NamedTuple):
@@ -153,10 +177,9 @@ class Headline(NamedTuple):
 
     Attributes:
         what: How it ended (:class:`Ending`)
-        why: What qualifies it -- ``uv too old for this Python``, ``deadline
-            passed``, ``stopped at the deadline``, ``timed out``,
-            ``fail-fast`` -- or None, where a place may add its own detail,
-            such as an ordinary failure's exit code
+        why: What qualifies it -- a failure's :class:`Cause`, ``deadline
+            passed`` or ``fail-fast`` -- or None, where a place may add its own
+            detail, such as an ordinary failure's exit code
         allowed: A failure the run allows (``allow-failure``)
     """
 
@@ -179,33 +202,35 @@ class Headline(NamedTuple):
         return f" ({', '.join(given)})" if given else ""
 
 
+_FAILURES = frozenset({Ending.FAILED, Ending.SETUP_FAILED})
+
+
 @dataclass
 class TestResult:
     """Result of running tests for a single Python version.
 
+    How it ended is stored, ``ending`` and ``cause``, and set by whatever
+    built it; ``success``, ``skipped``, ``setup_failed`` and the rest are read
+    from those two. A cause on anything but a failure is refused.
+
     Attributes:
         version: The Python version that was tested
-        success: Whether the tests passed
-        return_code: The exit code from the test command
+        ending: How the version ended (:class:`Ending`)
+        return_code: The exit code from the test command, or from setup when
+            that failed; -1 when neither gave one (timed out, did not start,
+            raised), :data:`SKIPPED_RETURN_CODE` for a version kept from
+            starting and :data:`INTERRUPTED_RETURN_CODE` for one interrupted
         output: Captured stdout from the test run (if captured)
         error: Captured stderr from the test run (if captured)
         duration: How long the test took in seconds (if measured)
-        skipped: True when the version did not run to the end: fail-fast or
-            the run's deadline kept it from starting, or an interrupt stopped
-            it. Nothing was measured and no report written for it. One the
-            deadline kept from starting fails the run (``failed``); the
-            others are neither successes nor failures (``no_verdict``).
         python: The exact interpreter the tests ran on, e.g. "3.12.11", as
             the setup phase reported it (None without one)
         setup_duration: How long the setup phase took, in seconds -- not part
             of ``duration``, which measures the tests
-        setup_failed: True when uv could not provide the interpreter or
-            install the environment, so no test ran
+        cause: What stopped a failure, when it was not the suite's exit code
+            (:class:`Cause`)
         junit_xml: Where this version's JUnit XML report was written, when
             one was asked for
-        interrupted: True when Ctrl-C, SIGTERM or SIGHUP stopped the run
-            before this version finished. Such a version is also ``skipped``:
-            it reached no verdict, so counts treat it as one that did not run.
         allowed_failure: True when the version would have failed the run but
             is allowed to fail (``allow-failure``): reported, and kept out of
             the verdict
@@ -216,64 +241,99 @@ class TestResult:
             rebuilt from uv's cache offline -- no cache to keep, or a
             requirement uv cannot resolve offline -- so the tests ran online,
             with uv's credentials in their environment.
-        deadline_reached: True when the run's deadline passed before this
-            version finished. One it kept from starting is also ``skipped``;
-            one it stopped, in setup or its tests, failed, as a timeout does.
-            Either way it was not tested in the time the run had, so it fails
-            the run unless it is allowed to fail.
-        uv_outdated: True when setup failed because the uv in use has no
-            download for the Python asked for: uv embeds its list of
-            downloads, so a cycle released after it is out of its reach. Also
-            ``setup_failed``; but upgrading uv fixes it, not the project, so
-            a run whose only failures are these exits 3, not 1.
-        timed_out: True when the version's own limit stopped it -- the
-            timeout of its tests, or of its setup (also ``setup_failed``).
-            The run's deadline is ``deadline_reached`` instead.
     """
 
     # Not a test class, whatever pytest makes of the name. See TestStatus.
     __test__ = False
 
     version: str
-    success: bool
+    ending: Ending
     return_code: int
     output: str | None = None
     error: str | None = None
     duration: float | None = None
-    skipped: bool = False
     python: str | None = None
     setup_duration: float | None = None
-    setup_failed: bool = False
+    cause: Cause | None = None
     junit_xml: str | None = None
-    interrupted: bool = False
     allowed_failure: bool = False
     stray_processes: bool = False
     ran_online: bool = False
-    deadline_reached: bool = False
-    uv_outdated: bool = False
-    timed_out: bool = False
+
+    def __post_init__(self) -> None:
+        if self.cause is not None and self.ending not in _FAILURES:
+            raise ValueError(f"A version that ended {self.ending!r} has no cause")
+        if self.cause is Cause.UV_OUTDATED and self.ending is not Ending.SETUP_FAILED:
+            raise ValueError("Only a setup failure is uv_outdated")
+
+    @property
+    def success(self) -> bool:
+        """Whether the tests passed."""
+        return self.ending is Ending.PASSED
+
+    @property
+    def skipped(self) -> bool:
+        """Whether the version did not run to the end: fail-fast or the run's
+        deadline kept it from starting, or an interrupt stopped it.
+
+        Nothing was measured and no report written for it. One the deadline
+        kept from starting fails the run (``failed``); the others are neither
+        successes nor failures (``no_verdict``).
+        """
+        return self.ending in (Ending.NOT_STARTED, Ending.SKIPPED, Ending.INTERRUPTED)
+
+    @property
+    def interrupted(self) -> bool:
+        """Whether Ctrl-C, SIGTERM or SIGHUP stopped the run before this version
+        finished. Such a version is also ``skipped``: it reached no verdict, so
+        counts treat it as one that did not run."""
+        return self.ending is Ending.INTERRUPTED
+
+    @property
+    def setup_failed(self) -> bool:
+        """Whether uv could not provide the interpreter or install the
+        environment, so no test ran."""
+        return self.ending is Ending.SETUP_FAILED
+
+    @property
+    def deadline_reached(self) -> bool:
+        """Whether the run's deadline passed before this version finished.
+
+        One it kept from starting is also ``skipped``; one it stopped, in setup
+        or its tests, failed, as a timeout does. Either way it was not tested
+        in the time the run had, so it fails the run unless it is allowed to
+        fail.
+        """
+        return self.ending is Ending.NOT_STARTED or self.cause is Cause.DEADLINE
+
+    @property
+    def uv_outdated(self) -> bool:
+        """Whether setup failed because the uv in use has no download for the
+        Python asked for.
+
+        uv embeds its list of downloads, so a cycle released after it is out
+        of its reach. Upgrading uv fixes it, not the project, so a run whose
+        only failures are these exits 3, not 1.
+        """
+        return self.cause is Cause.UV_OUTDATED
+
+    @property
+    def timed_out(self) -> bool:
+        """Whether the version's own limit stopped it -- the timeout of its
+        tests, or of its setup. The run's deadline is ``deadline_reached``."""
+        return self.cause is Cause.TIMED_OUT
 
     @property
     def headline(self) -> Headline:
         """How this version reads wherever a finished version is shown."""
-        if self.interrupted:
-            return Headline(Ending.INTERRUPTED)
-        if self.no_verdict:
-            return Headline(Ending.SKIPPED, "fail-fast")
-        if self.success:
-            return Headline(Ending.PASSED)
-        allowed = self.allowed_failure
-        if self.skipped:
-            return Headline(Ending.NOT_STARTED, "deadline passed", allowed)
-        if self.deadline_reached:
-            why: str | None = "stopped at the deadline"
-        elif self.uv_outdated:
-            why = "uv too old for this Python"
-        elif self.timed_out:
-            why = "timed out"
-        else:
-            why = None
-        return Headline(Ending.SETUP_FAILED if self.setup_failed else Ending.FAILED, why, allowed)
+        if self.ending is Ending.SKIPPED:
+            return Headline(self.ending, "fail-fast")
+        if self.ending is Ending.NOT_STARTED:
+            return Headline(self.ending, "deadline passed", self.allowed_failure)
+        if self.ending in _FAILURES:
+            why = None if self.cause is None else str(self.cause)
+            return Headline(self.ending, why, self.allowed_failure)
+        return Headline(self.ending)
 
     @property
     def no_verdict(self) -> bool:
@@ -281,7 +341,7 @@ class TestResult:
         stopped it: neither a success nor a failure, it is counted as skipped.
         A version the deadline kept from starting is not one of these: it was
         due to run in the time the run had, and did not."""
-        return self.skipped and not self.deadline_reached
+        return self.ending in (Ending.SKIPPED, Ending.INTERRUPTED)
 
     @property
     def failed(self) -> bool:
@@ -436,10 +496,8 @@ def deadline_skipped(version: str) -> TestResult:
     """
     return TestResult(
         version=version,
-        success=False,
+        ending=Ending.NOT_STARTED,
         return_code=SKIPPED_RETURN_CODE,
-        skipped=True,
-        deadline_reached=True,
         error=DEADLINE_SKIP_MESSAGE,
     )
 
@@ -475,12 +533,13 @@ def _test_result(
     if unstarted is not None:
         return TestResult(
             version=version,
-            success=False,
+            ending=Ending.FAILED,
             return_code=-1,
             error=unstarted,
             duration=outcome.duration,
             python=python,
             setup_duration=setup_duration,
+            cause=Cause.DID_NOT_START,
         )
     if outcome.timed_out:
         timed_out = (
@@ -490,19 +549,18 @@ def _test_result(
         )
         return TestResult(
             version=version,
-            success=False,
+            ending=Ending.FAILED,
             return_code=-1,
             output=outcome.stdout,
             error=f"{timed_out}\n{outcome.stderr}" if outcome.stderr else timed_out,
             duration=outcome.duration,
             python=python,
             setup_duration=setup_duration,
-            deadline_reached=deadline,
-            timed_out=not deadline,
+            cause=Cause.DEADLINE if deadline else Cause.TIMED_OUT,
         )
     return TestResult(
         version=version,
-        success=outcome.returncode == 0,
+        ending=Ending.PASSED if outcome.returncode == 0 else Ending.FAILED,
         return_code=outcome.returncode,
         output=outcome.stdout,
         error=outcome.stderr,
@@ -570,17 +628,33 @@ def _listed_pythons(printed: str | None) -> list[_Listed]:
     return listed
 
 
-async def _read_python_list(plan: RunPlan) -> list[_Listed]:
-    """Run ``uv python list``; nothing when it fails or prints something else."""
+async def _read_python_list(plan: RunPlan) -> list[_Listed] | None:
+    """Run ``uv python list``: what it printed, or None when it failed.
+
+    Output that is not the JSON expected reads as nothing listed, which a
+    later read would print again; a command that failed or timed out may not.
+    """
     limit, _ = _capped(tools.TOOL_CHECK_TIMEOUT, plan)
     outcome = await _run_process_async(
         _PYTHON_LIST_COMMAND, plan.working_dir, limit, deadline=plan.deadline_at
     )
-    return _listed_pythons(outcome.stdout) if outcome.returncode == 0 else []
+    return _listed_pythons(outcome.stdout) if outcome.returncode == 0 else None
 
 
 # The listing, read once per process, by the first setup failure that needs it.
-_python_list: asyncio.Task[list[_Listed]] | None = None
+_python_list: asyncio.Task[list[_Listed] | None] | None = None
+
+
+def _read_again(listing: asyncio.Task[list[_Listed] | None]) -> bool:
+    """Whether a read of the listing is no answer to keep.
+
+    One an interrupt cancelled, one that raised or failed, and one in flight
+    on an event loop that has since closed: a library caller's earlier
+    ``asyncio.run()``.
+    """
+    if not listing.done():
+        return listing.get_loop() is not asyncio.get_running_loop()
+    return listing.cancelled() or listing.exception() is not None or listing.result() is None
 
 
 async def _known_pythons(plan: RunPlan) -> list[_Listed]:
@@ -588,19 +662,19 @@ async def _known_pythons(plan: RunPlan) -> list[_Listed]:
 
     Read in the directory of the version that first asks, so a project's own
     uv settings apply. Versions that ask while it is being read wait for the
-    same read, and one an interrupt cancelled is read again.
+    same read. Only a read that worked is kept: after one that failed or
+    raised, the next version to ask reads again. Those waiting on it are told
+    nothing is listed, so their setup failures stand as uv reported them.
     """
     global _python_list
     listing = _python_list
-    if (
-        listing is None
-        or listing.cancelled()
-        or (not listing.done() and listing.get_loop() is not asyncio.get_running_loop())
-    ):
+    if listing is None or _read_again(listing):
         listing = _python_list = asyncio.ensure_future(_read_python_list(plan))
-    if listing.done():
-        return listing.result()
-    return await asyncio.shield(listing)
+    try:
+        listed = listing.result() if listing.done() else await asyncio.shield(listing)
+    except Exception:
+        return []
+    return listed or []
 
 
 def _newest_download(version: str, listed: list[_Listed]) -> _Listed | None:
@@ -669,21 +743,24 @@ def _setup_failure(
     dependency that will not resolve -- before any test ran. It is reported
     as that, not as a test failure, and with what uv printed. ``no_download``
     is :func:`_no_download_reason`'s: such a setup is marked ``uv_outdated``,
-    with the upgrade it needs.
+    with the upgrade it needs. What stopped it is the result's ``cause``, as
+    for the tests (:func:`_test_result`).
     """
-    outdated = False
+    cause: Cause | None = None
     unstarted = setup.unstarted(UV_MISSING_MESSAGE)
     if unstarted is not None:
-        reason = unstarted
+        cause, reason = Cause.DID_NOT_START, unstarted
     elif setup.timed_out and deadline:
+        cause = Cause.DEADLINE
         reason = f"Stopped at the run's deadline during setup of Python {version}; no test ran"
     elif setup.timed_out:
+        cause = Cause.TIMED_OUT
         reason = (
             f"Setup timed out after {format_seconds(timeout or 0)} seconds, downloading "
             f"Python {version} or installing the environment; no test ran"
         )
     elif no_download is not None:
-        outdated, reason = True, no_download
+        cause, reason = Cause.UV_OUTDATED, no_download
     elif setup.returncode != 0:
         reason = (
             f"Setup failed: uv could not provide Python {version} or install the "
@@ -693,15 +770,12 @@ def _setup_failure(
         return None
     return TestResult(
         version=version,
-        success=False,
+        ending=Ending.SETUP_FAILED,
         return_code=setup.returncode,
         output=setup.stdout,
         error=f"{reason}\n{setup.stderr}" if setup.stderr else reason,
         setup_duration=setup.duration,
-        setup_failed=True,
-        deadline_reached=setup.timed_out and deadline,
-        timed_out=setup.timed_out and not deadline,
-        uv_outdated=outdated,
+        cause=cause,
     )
 
 
@@ -885,7 +959,11 @@ async def _run_version(
             plan,
             version,
             TestResult(
-                version=version, success=False, return_code=-1, error=str(e) or type(e).__name__
+                version=version,
+                ending=Ending.FAILED,
+                return_code=-1,
+                error=str(e) or type(e).__name__,
+                cause=Cause.ERROR,
             ),
         )
 
@@ -1069,10 +1147,8 @@ def interrupted_result(version: str) -> TestResult:
     """The result recorded for a version an interrupt stopped before it finished."""
     return TestResult(
         version=version,
-        success=False,
+        ending=Ending.INTERRUPTED,
         return_code=INTERRUPTED_RETURN_CODE,
-        skipped=True,
-        interrupted=True,
         error="Interrupted before this version finished",
     )
 
@@ -1096,9 +1172,8 @@ def _record_skipped(
             if deadline
             else TestResult(
                 version=version,
-                success=False,
+                ending=Ending.SKIPPED,
                 return_code=SKIPPED_RETURN_CODE,
-                skipped=True,
                 error="Skipped: an earlier Python version failed and fail-fast is enabled",
             )
         )

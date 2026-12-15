@@ -17,7 +17,7 @@ from testudos.changes import ChangeImpact
 from testudos.cli import app
 from testudos.config import TestudosConfig
 from testudos.coverage import CoverageResult, CoverageSummary
-from testudos.executor import TestResult, TestStatus
+from testudos.executor import Cause, Ending, TestResult, TestStatus
 from testudos.output import SCHEMA_VERSION
 from testudos.plan import RunPlan
 from testudos.runner import TestRunner
@@ -95,8 +95,8 @@ class TestRunCommand:
     def test_run_sequential_success(self, temp_project, mock_runner):
         """Test successful sequential test run."""
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
-            "3.12": TestResult(version="3.12", success=True, return_code=0, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
+            "3.12": TestResult(version="3.12", ending=Ending.PASSED, return_code=0, duration=1.0),
         }
 
         with (
@@ -111,8 +111,8 @@ class TestRunCommand:
     def test_run_sequential_failure(self, temp_project, mock_runner):
         """Test sequential run with test failure."""
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
-            "3.12": TestResult(version="3.12", success=False, return_code=1, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
+            "3.12": TestResult(version="3.12", ending=Ending.FAILED, return_code=1, duration=1.0),
         }
 
         with (
@@ -127,8 +127,8 @@ class TestRunCommand:
     def test_run_sequential_shows_progress(self, temp_project, mock_runner):
         """Test that sequential mode prints per-version progress via the status callback."""
         results = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
-            "3.12": TestResult(version="3.12", success=False, return_code=1, duration=2.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
+            "3.12": TestResult(version="3.12", ending=Ending.FAILED, return_code=1, duration=2.0),
         }
 
         def fake_run(options, on_status_change=None):
@@ -160,10 +160,8 @@ class TestRunCommand:
         """Regression: a skipped result is not a success, so it printed "Failed"."""
         from testudos.executor import TestStatus
 
-        failed = TestResult(version="3.11", success=False, return_code=1, duration=1.0)
-        skipped = TestResult(
-            version="3.12", success=False, return_code=-2, skipped=True, error="Skipped"
-        )
+        failed = TestResult(version="3.11", ending=Ending.FAILED, return_code=1, duration=1.0)
+        skipped = TestResult(version="3.12", ending=Ending.SKIPPED, return_code=-2, error="Skipped")
 
         def fake_run(options, on_status_change=None):
             on_status_change("3.11", TestStatus.RUNNING, None)
@@ -185,7 +183,7 @@ class TestRunCommand:
     def test_run_sequential_quiet_hides_header(self, temp_project, mock_runner):
         """Test that --quiet suppresses the "Testing Python X..." header lines."""
         results = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
         }
 
         def fake_run(options, on_status_change=None):
@@ -215,8 +213,12 @@ class TestRunCommand:
             patch("testudos.multi_cli._run_parallel_with_display") as mock_run,
         ):
             mock_run.return_value = {
-                "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
-                "3.12": TestResult(version="3.12", success=True, return_code=0, duration=1.0),
+                "3.11": TestResult(
+                    version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0
+                ),
+                "3.12": TestResult(
+                    version="3.12", ending=Ending.PASSED, return_code=0, duration=1.0
+                ),
             }
 
             result = runner.invoke(app, ["run", str(temp_project), "--parallel"])
@@ -232,8 +234,12 @@ class TestRunCommand:
             patch("testudos.multi_cli._run_parallel_with_display") as mock_run,
         ):
             mock_run.return_value = {
-                "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
-                "3.12": TestResult(version="3.12", success=True, return_code=0, duration=1.0),
+                "3.11": TestResult(
+                    version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0
+                ),
+                "3.12": TestResult(
+                    version="3.12", ending=Ending.PASSED, return_code=0, duration=1.0
+                ),
             }
 
             result = runner.invoke(app, ["run", str(temp_project), "-P", "-C", "2"])
@@ -243,7 +249,7 @@ class TestRunCommand:
     def test_run_verbose(self, temp_project, mock_runner):
         """Test verbose output."""
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
         }
         mock_runner.versions = ["3.11"]
 
@@ -268,7 +274,7 @@ class TestRunCommand:
             mock_run.return_value = {
                 "3.11": TestResult(
                     version="3.11",
-                    success=False,
+                    ending=Ending.FAILED,
                     return_code=1,
                     duration=1.0,
                     output="test output",
@@ -297,7 +303,7 @@ class TestRunCommand:
             mock_run.return_value = {
                 "3.11": TestResult(
                     version="3.11",
-                    success=False,
+                    ending=Ending.FAILED,
                     return_code=1,
                     output="FAILED test_a[param1] - assert",
                     error="FAILED test_b[/tmp/x] - assert",
@@ -382,7 +388,7 @@ class TestRunCommand:
             parallel=False,
         )
         mock_runner.run.return_value = {
-            "3.12": TestResult(version="3.12", success=True, return_code=0, duration=1.0),
+            "3.12": TestResult(version="3.12", ending=Ending.PASSED, return_code=0, duration=1.0),
         }
 
         with (
@@ -398,7 +404,7 @@ class TestRunCommand:
     def test_run_offline_flag(self, temp_project, mock_runner):
         """Test that --offline is passed through to TestRunner."""
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
         }
 
         with (
@@ -414,7 +420,7 @@ class TestRunCommand:
     def test_run_offline_env_var(self, temp_project, mock_runner):
         """Test that TESTUDOS_OFFLINE env var enables offline mode."""
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
         }
 
         with (
@@ -453,7 +459,7 @@ class TestRunCommand:
     def test_offline_env_var_values(self, temp_project, mock_runner, value, expected):
         """TESTUDOS_OFFLINE means what it says, in either direction."""
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
         }
 
         with (
@@ -468,7 +474,7 @@ class TestRunCommand:
     def test_offline_flag_wins_over_a_disabling_env_var(self, temp_project, mock_runner):
         """--offline is an explicit request; the environment cannot veto it."""
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
         }
 
         with (
@@ -495,8 +501,8 @@ class TestRunCommand:
             parallel=False,
         )
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
-            "3.12": TestResult(version="3.12", success=True, return_code=0, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
+            "3.12": TestResult(version="3.12", ending=Ending.PASSED, return_code=0, duration=1.0),
         }
 
         with (
@@ -562,7 +568,7 @@ class TestRunCommand:
     def test_run_fail_fast(self, temp_project, mock_runner):
         """Test fail-fast flag."""
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
         }
         mock_runner.versions = ["3.11"]
 
@@ -576,7 +582,7 @@ class TestRunCommand:
     def test_run_no_fail_fast(self, temp_project, mock_runner):
         """Test no-fail-fast flag."""
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
         }
         mock_runner.versions = ["3.11"]
 
@@ -592,8 +598,8 @@ class TestRunCommand:
         import json
 
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.5),
-            "3.12": TestResult(version="3.12", success=True, return_code=0, duration=2.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.5),
+            "3.12": TestResult(version="3.12", ending=Ending.PASSED, return_code=0, duration=2.0),
         }
 
         with (
@@ -617,10 +623,10 @@ class TestRunCommand:
         import json
 
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
             "3.13": TestResult(
                 version="3.13",
-                success=False,
+                ending=Ending.FAILED,
                 return_code=1,
                 duration=1.8,
                 output="some output",
@@ -644,7 +650,7 @@ class TestRunCommand:
     def test_run_json_format_no_rich_output(self, temp_project, mock_runner):
         """Test --format json suppresses Rich text so stdout is pure JSON."""
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
         }
         mock_runner.versions = ["3.11"]
 
@@ -661,7 +667,7 @@ class TestRunCommand:
         import json
 
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
         }
         mock_runner.versions = ["3.11"]
         output_file = tmp_path / "results.json"
@@ -687,7 +693,7 @@ class TestRunCommand:
         """A sequential run captures for the JSON, so failures are shown after it."""
         mock_runner.run.return_value = {
             "3.11": TestResult(
-                version="3.11", success=False, return_code=1, output="assert 1 == 2"
+                version="3.11", ending=Ending.FAILED, return_code=1, output="assert 1 == 2"
             ),
         }
         mock_runner.versions = ["3.11"]
@@ -707,7 +713,7 @@ class TestRunCommand:
 
     def test_json_to_stdout_prints_only_the_document(self, temp_project, mock_runner):
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
         }
         mock_runner.versions = ["3.11"]
 
@@ -766,7 +772,7 @@ python-versions = ["3.11"]
                     package=PackageSpec(path=pkg),
                     results={
                         "3.11": TestResult(
-                            version="3.11", success=True, return_code=0, duration=1.0
+                            version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0
                         )
                     },
                 )
@@ -799,7 +805,7 @@ python-versions = ["3.11"]
         import json
 
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
         }
         mock_runner.versions = ["3.11"]
 
@@ -996,7 +1002,7 @@ class TestOutputPathFailures:
 
     def test_a_missing_directory_is_created(self, temp_project, mock_runner, tmp_path):
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
         }
         output = tmp_path / "reports" / "results.json"
 
@@ -1012,7 +1018,7 @@ class TestOutputPathFailures:
 
     def test_an_unwritable_output_is_reported_not_raised(self, temp_project, mock_runner, tmp_path):
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
         }
         output = tmp_path / "results.json"
         output.mkdir()
@@ -1448,7 +1454,9 @@ class TestParallelismFromConfigReachesTheDisplay:
             patch("testudos.multi_cli._run_sequential_with_display") as mock_sequential,
         ):
             mock_parallel.return_value = {
-                "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+                "3.11": TestResult(
+                    version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0
+                ),
             }
 
             result = runner.invoke(app, ["run", str(temp_project)])
@@ -1469,7 +1477,7 @@ class TestParallelismFromConfigReachesTheDisplay:
             mock_parallel.return_value = {
                 "3.11": TestResult(
                     version="3.11",
-                    success=False,
+                    ending=Ending.FAILED,
                     return_code=1,
                     duration=1.0,
                     output="assert 1 == 2",
@@ -1494,7 +1502,7 @@ class TestAPackageDeletedDuringTheRun:
             return {
                 "3.11": TestResult(
                     version="3.11",
-                    success=False,
+                    ending=Ending.FAILED,
                     return_code=-1,
                     error=f"The directory to run in does not exist: {temp_project}",
                 )
@@ -1536,8 +1544,8 @@ class TestCoverageReportedAfterFailures:
     def test_coverage_reported_when_a_version_fails(self, temp_project, mock_runner):
         """A failing version does not suppress the report or the gate."""
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
-            "3.12": TestResult(version="3.12", success=False, return_code=1, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
+            "3.12": TestResult(version="3.12", ending=Ending.FAILED, return_code=1, duration=1.0),
         }
 
         with (
@@ -1555,7 +1563,7 @@ class TestCoverageReportedAfterFailures:
     def test_failed_coverage_gate_fails_an_otherwise_failing_build(self, temp_project, mock_runner):
         """The coverage verdict is reached even when tests already failed."""
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=False, return_code=1, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.FAILED, return_code=1, duration=1.0),
         }
         mock_runner.versions = ["3.11"]
 
@@ -1578,10 +1586,8 @@ class TestCoverageReportedAfterFailures:
         version's data file from a previous run then satisfied the gate.
         """
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=False, return_code=1, duration=1.0),
-            "3.12": TestResult(
-                version="3.12", success=False, return_code=-2, skipped=True, duration=0.0
-            ),
+            "3.11": TestResult(version="3.11", ending=Ending.FAILED, return_code=1, duration=1.0),
+            "3.12": TestResult(version="3.12", ending=Ending.SKIPPED, return_code=-2, duration=0.0),
         }
 
         with (
@@ -1656,7 +1662,9 @@ python-versions = ["3.11"]
             package_results={
                 pkg.name: PackageResult(
                     package=PackageSpec(path=pkg),
-                    results={"3.11": TestResult(version="3.11", success=True, return_code=0)},
+                    results={
+                        "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0)
+                    },
                 )
                 for pkg in packages
             }
@@ -1704,10 +1712,8 @@ python-versions = ["3.11"]
                 "pkg-a": PackageResult(
                     package=PackageSpec(path=pkg_a),
                     results={
-                        "3.11": TestResult(version="3.11", success=False, return_code=1),
-                        "3.12": TestResult(
-                            version="3.12", success=False, return_code=-2, skipped=True
-                        ),
+                        "3.11": TestResult(version="3.11", ending=Ending.FAILED, return_code=1),
+                        "3.12": TestResult(version="3.12", ending=Ending.SKIPPED, return_code=-2),
                     },
                 )
             }
@@ -2000,7 +2006,7 @@ class TestParallelProgressDisplay:
         from testudos.ui import ParallelProgressDisplay
 
         display = ParallelProgressDisplay(["3.11"])
-        result = TestResult(version="3.11", success=True, return_code=0, duration=1.0)
+        result = TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0)
 
         display.update("3.11", TestStatus.RUNNING, None)
         assert display.statuses["3.11"] == TestStatus.RUNNING
@@ -2056,8 +2062,8 @@ class TestDisplayResults:
         from testudos.ui import display_results
 
         results = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.5),
-            "3.12": TestResult(version="3.12", success=True, return_code=0, duration=2.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.5),
+            "3.12": TestResult(version="3.12", ending=Ending.PASSED, return_code=0, duration=2.0),
         }
 
         display_results(results)
@@ -2073,8 +2079,8 @@ class TestDisplayResults:
         from testudos.ui import display_results
 
         results = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
-            "3.12": TestResult(version="3.12", success=False, return_code=1, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
+            "3.12": TestResult(version="3.12", ending=Ending.FAILED, return_code=1, duration=1.0),
         }
 
         display_results(results)
@@ -2089,9 +2095,9 @@ class TestDisplayResults:
         from testudos.ui import display_results
 
         results = {
-            "3.13": TestResult(version="3.13", success=True, return_code=0, duration=1.0),
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
-            "3.12": TestResult(version="3.12", success=True, return_code=0, duration=1.0),
+            "3.13": TestResult(version="3.13", ending=Ending.PASSED, return_code=0, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
+            "3.12": TestResult(version="3.12", ending=Ending.PASSED, return_code=0, duration=1.0),
         }
 
         display_results(results)
@@ -2481,8 +2487,8 @@ class TestExitCodes:
     def test_a_setup_failure_alone_is_one(self, temp_project, mock_runner):
         """A setup failure is almost always the project's own doing (#247)."""
         mock_runner.run.return_value = {
-            "3.11": TestResult("3.11", success=True, return_code=0),
-            "3.12": TestResult("3.12", success=False, return_code=2, setup_failed=True),
+            "3.11": TestResult("3.11", ending=Ending.PASSED, return_code=0),
+            "3.12": TestResult("3.12", ending=Ending.SETUP_FAILED, return_code=2),
         }
 
         with (
@@ -2495,9 +2501,9 @@ class TestExitCodes:
     @pytest.mark.parametrize(
         ("other", "code"),
         [
-            (TestResult("3.11", success=True, return_code=0), 3),
-            (TestResult("3.11", success=False, return_code=1), 1),
-            (TestResult("3.11", success=False, return_code=2, setup_failed=True), 1),
+            (TestResult("3.11", ending=Ending.PASSED, return_code=0), 3),
+            (TestResult("3.11", ending=Ending.FAILED, return_code=1), 1),
+            (TestResult("3.11", ending=Ending.SETUP_FAILED, return_code=2), 1),
         ],
         ids=["alone", "with-a-test-failure", "with-another-setup-failure"],
     )
@@ -2506,7 +2512,7 @@ class TestExitCodes:
     ):
         """The uv needs upgrading, not the project; a real failure is still the answer."""
         outdated = TestResult(
-            "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+            "3.16", ending=Ending.SETUP_FAILED, cause=Cause.UV_OUTDATED, return_code=2
         )
         mock_runner.run.return_value = {"3.11": other, "3.16": outdated}
 
@@ -2520,7 +2526,7 @@ class TestExitCodes:
 
     @pytest.mark.parametrize(
         ("results", "reported"),
-        [({}, None), ({"3.11": TestResult("3.11", success=True, return_code=0)}, ["3.11"])],
+        [({}, None), ({"3.11": TestResult("3.11", ending=Ending.PASSED, return_code=0)}, ["3.11"])],
         ids=["alone", "beside-a-pass"],
     )
     def test_a_uv_too_old_for_a_version_owes_no_coverage(
@@ -2529,7 +2535,7 @@ class TestExitCodes:
         """It ran nothing, so a run with --coverage whose only version it is
         has no data and still exits 3 rather than failing on the coverage."""
         outdated = TestResult(
-            "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+            "3.16", ending=Ending.SETUP_FAILED, cause=Cause.UV_OUTDATED, return_code=2
         )
         mock_runner.run.return_value = {**results, "3.16": outdated}
 
@@ -2553,7 +2559,7 @@ class TestExitCodes:
         from testudos.executor import deadline_skipped
 
         mock_runner.run.return_value = {
-            "3.11": TestResult("3.11", success=True, return_code=0),
+            "3.11": TestResult("3.11", ending=Ending.PASSED, return_code=0),
             "3.12": deadline_skipped("3.12"),
         }
 
@@ -2601,7 +2607,7 @@ class TestExitCodes:
         not_started = deadline_skipped("3.12")
         not_started.allowed_failure = True
         mock_runner.run.return_value = {
-            "3.11": TestResult("3.11", success=True, return_code=0),
+            "3.11": TestResult("3.11", ending=Ending.PASSED, return_code=0),
             "3.12": not_started,
         }
 
@@ -2617,8 +2623,8 @@ class TestExitCodes:
 
     def test_a_fail_fast_skip_keeps_the_failures_code(self, temp_project, mock_runner):
         mock_runner.run.return_value = {
-            "3.11": TestResult("3.11", success=False, return_code=1),
-            "3.12": TestResult("3.12", success=False, return_code=-2, skipped=True),
+            "3.11": TestResult("3.11", ending=Ending.FAILED, return_code=1),
+            "3.12": TestResult("3.12", ending=Ending.SKIPPED, return_code=-2),
         }
 
         with (
@@ -2647,8 +2653,8 @@ class TestExitCodes:
 
     def test_a_test_failure_wins_over_a_setup_failure(self, temp_project, mock_runner):
         mock_runner.run.return_value = {
-            "3.11": TestResult("3.11", success=False, return_code=1),
-            "3.12": TestResult("3.12", success=False, return_code=2, setup_failed=True),
+            "3.11": TestResult("3.11", ending=Ending.FAILED, return_code=1),
+            "3.12": TestResult("3.12", ending=Ending.SETUP_FAILED, return_code=2),
         }
 
         with (
@@ -2796,7 +2802,9 @@ class TestChangedSinceReasons:
     """The JSON says why each package was kept (#258)."""
 
     def test_affected_by_is_in_the_document(self, temp_project, mock_runner):
-        mock_runner.run.return_value = {"3.11": TestResult("3.11", success=True, return_code=0)}
+        mock_runner.run.return_value = {
+            "3.11": TestResult("3.11", ending=Ending.PASSED, return_code=0)
+        }
         impact = ChangeImpact([temp_project], [], {temp_project.resolve(): "src/a.py changed"})
 
         with (
@@ -2848,7 +2856,7 @@ class TestAnInterruptedRunReportsWhatFinished:
 
     @staticmethod
     def _finish_one_then_interrupt(_options, on_status_change=None):
-        result = TestResult("3.11", success=True, return_code=0, duration=1.0)
+        result = TestResult("3.11", ending=Ending.PASSED, return_code=0, duration=1.0)
         if on_status_change is not None:
             on_status_change("3.11", TestStatus.PASSED, result)
         raise KeyboardInterrupt
@@ -2931,7 +2939,9 @@ class TestAnInterruptedRunReportsWhatFinished:
         async def run_async(options=None, on_status_change=None, limiter=None):
             if on_status_change is not None:
                 on_status_change(
-                    "3.11", TestStatus.PASSED, TestResult("3.11", success=True, return_code=0)
+                    "3.11",
+                    TestStatus.PASSED,
+                    TestResult("3.11", ending=Ending.PASSED, return_code=0),
                 )
             raise KeyboardInterrupt
 
@@ -3176,8 +3186,8 @@ class TestAllowedFailuresInTheRun:
 
     def test_the_exit_code_ignores_it_and_the_json_says_so(self, temp_project, mock_runner):
         mock_runner.run.return_value = {
-            "3.13": TestResult("3.13", success=True, return_code=0),
-            "3.15": TestResult("3.15", success=False, return_code=1, allowed_failure=True),
+            "3.13": TestResult("3.13", ending=Ending.PASSED, return_code=0),
+            "3.15": TestResult("3.15", ending=Ending.FAILED, return_code=1, allowed_failure=True),
         }
 
         with (
@@ -3194,7 +3204,7 @@ class TestAllowedFailuresInTheRun:
 
     def test_the_table_shows_it(self, temp_project, mock_runner):
         mock_runner.run.return_value = {
-            "3.15": TestResult("3.15", success=False, return_code=1, allowed_failure=True),
+            "3.15": TestResult("3.15", ending=Ending.FAILED, return_code=1, allowed_failure=True),
         }
 
         with (
@@ -3208,7 +3218,7 @@ class TestAllowedFailuresInTheRun:
 
     def test_github_gets_a_warning_not_an_error(self, temp_project, mock_runner):
         mock_runner.run.return_value = {
-            "3.15": TestResult("3.15", success=False, return_code=1, allowed_failure=True),
+            "3.15": TestResult("3.15", ending=Ending.FAILED, return_code=1, allowed_failure=True),
         }
 
         with (
@@ -3249,7 +3259,9 @@ class TestUvVersionAndUnpinnedRequirements:
     """An old uv exits 3; unpinned requirements are named in real runs (#307, #308)."""
 
     def _run(self, temp_project, mock_runner, *args, uv_problem=None):
-        mock_runner.run.return_value = {"3.11": TestResult("3.11", success=True, return_code=0)}
+        mock_runner.run.return_value = {
+            "3.11": TestResult("3.11", ending=Ending.PASSED, return_code=0)
+        }
         with (
             patch("testudos.cli.uv_version_problem", return_value=uv_problem),
             patch("testudos.multi_runner.TestRunner", return_value=mock_runner),
@@ -3355,7 +3367,7 @@ class TestReportingAfterTheRun:
         self, temp_project, mock_runner, tmp_path
     ):
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
         }
         mock_runner.versions = ["3.11"]
         junit = tmp_path / "junit"
@@ -3388,7 +3400,7 @@ class TestReportingAfterTheRun:
 
     def test_coverage_reporting_gets_the_runs_deadline(self, temp_project, mock_runner):
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
         }
         mock_runner.versions = ["3.11"]
 
@@ -3406,8 +3418,10 @@ class TestTestsThatRanOnline:
 
     def test_it_is_warned_about_and_in_the_json(self, temp_project, mock_runner):
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, ran_online=True),
-            "3.12": TestResult(version="3.12", success=True, return_code=0),
+            "3.11": TestResult(
+                version="3.11", ending=Ending.PASSED, return_code=0, ran_online=True
+            ),
+            "3.12": TestResult(version="3.12", ending=Ending.PASSED, return_code=0),
         }
         mock_runner.versions = ["3.11", "3.12"]
 
@@ -3444,7 +3458,7 @@ class TestAnInterruptAnywhereInReporting:
         self, temp_project, mock_runner, tmp_path
     ):
         mock_runner.run.return_value = {
-            "3.11": TestResult(version="3.11", success=True, return_code=0, duration=1.0),
+            "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0),
         }
 
         result = self._invoke(temp_project, mock_runner, tmp_path)
