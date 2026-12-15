@@ -12,7 +12,7 @@ from typer.testing import CliRunner
 from testudos import github, ui
 from testudos.cli import app
 from testudos.coverage import CoverageResult, CoverageSummary
-from testudos.executor import TestResult, deadline_skipped
+from testudos.executor import Cause, Ending, TestResult, deadline_skipped
 from testudos.multi_cli import _show_failed_output
 from testudos.plan import RunOptions, RunPlan
 from testudos.workspace import PackageResult, PackageSpec, WorkspaceResult
@@ -68,7 +68,7 @@ class TestWorkflowCommands:
 
         github.start_group("x")
         github.annotate("error", "t", "m")
-        github.annotate_results({"3.12": TestResult("3.12", success=False, return_code=1)})
+        github.annotate_results({"3.12": TestResult("3.12", ending=Ending.FAILED, return_code=1)})
 
         assert capsys.readouterr().out == ""
 
@@ -79,23 +79,22 @@ class TestResultAnnotations:
 
         github.annotate_results(
             {
-                "3.11": TestResult("3.11", success=True, return_code=0),
-                "3.12": TestResult("3.12", success=False, return_code=1, duration=4.2),
+                "3.11": TestResult("3.11", ending=Ending.PASSED, return_code=0),
+                "3.12": TestResult("3.12", ending=Ending.FAILED, return_code=1, duration=4.2),
                 "3.13": TestResult(
                     "3.13",
-                    success=False,
+                    ending=Ending.SETUP_FAILED,
                     return_code=2,
-                    setup_failed=True,
                     error="Setup failed: uv could not provide Python 3.13\nmore",
                 ),
                 "3.14": TestResult(
                     "3.14",
-                    success=False,
+                    ending=Ending.FAILED,
+                    cause=Cause.TIMED_OUT,
                     return_code=-1,
                     error="Test timed out after 60 seconds",
-                    timed_out=True,
                 ),
-                "3.15": TestResult("3.15", success=False, return_code=-2, skipped=True),
+                "3.15": TestResult("3.15", ending=Ending.SKIPPED, return_code=-2),
             },
             package="pkg-a",
         )
@@ -111,7 +110,7 @@ class TestResultAnnotations:
     def test_versions_the_deadline_kept_from_starting_are_one_error(self, capsys):
         """They fail the run, so the checks page says why -- once for the whole run."""
         github.configure("github")
-        fail_fast = TestResult("3.14", success=False, return_code=-2, skipped=True)
+        fail_fast = TestResult("3.14", ending=Ending.SKIPPED, return_code=-2)
 
         github.annotate_results(
             {"3.12": deadline_skipped("3.12"), "3.13": deadline_skipped("3.13"), "3.14": fail_fast},
@@ -120,7 +119,7 @@ class TestResultAnnotations:
         github.annotate_not_started(
             {
                 "pkg-a": {
-                    "3.11": TestResult("3.11", success=True, return_code=0),
+                    "3.11": TestResult("3.11", ending=Ending.PASSED, return_code=0),
                     "3.12": deadline_skipped("3.12"),
                     "3.13": deadline_skipped("3.13"),
                     "3.14": fail_fast,
@@ -144,10 +143,9 @@ class TestResultAnnotations:
             {
                 "3.16": TestResult(
                     "3.16",
-                    success=False,
+                    ending=Ending.SETUP_FAILED,
+                    cause=Cause.UV_OUTDATED,
                     return_code=2,
-                    setup_failed=True,
-                    uv_outdated=True,
                     error="Setup failed: uv 0.13.4 has no download for Python 3.16\nmore",
                 )
             }
@@ -189,10 +187,10 @@ class TestResultAnnotations:
         github.configure("github")
         stopped = TestResult(
             "3.12",
-            success=False,
+            ending=Ending.FAILED,
+            cause=Cause.DEADLINE,
             return_code=-1,
             duration=50.0,
-            deadline_reached=True,
             error="Stopped at the run's deadline after 50 seconds\nstderr",
         )
 
@@ -201,6 +199,21 @@ class TestResultAnnotations:
         assert capsys.readouterr().out == (
             "::error title=Python 3.12 failed::Stopped at the run's deadline after 50 seconds\n"
         )
+
+    @pytest.mark.parametrize(
+        ("cause", "error"),
+        [
+            (Cause.DID_NOT_START, "The directory to run in does not exist: /gone"),
+            (Cause.ERROR, "[Errno 13] Permission denied: '.testudos'"),
+        ],
+    )
+    def test_tests_that_did_not_run_say_why_rather_than_exit_minus_one(self, capsys, cause, error):
+        github.configure("github")
+        result = TestResult("3.12", ending=Ending.FAILED, cause=cause, return_code=-1, error=error)
+
+        github.annotate_results({"3.12": result})
+
+        assert capsys.readouterr().out == f"::error title=Python 3.12 failed::{error}\n"
 
     def test_the_failing_tests_get_what_the_deadline_left(self, capsys):
         github.configure("github")
@@ -211,7 +224,7 @@ class TestResultAnnotations:
 
         github.annotate_results(
             {
-                "3.12": TestResult("3.12", success=False, return_code=1),
+                "3.12": TestResult("3.12", ending=Ending.FAILED, return_code=1),
                 "3.13": deadline_skipped("3.13"),
             },
             explained={"3.12"},
@@ -246,10 +259,10 @@ class TestStepSummary:
             {
                 "pkg-a": {
                     "3.12": TestResult(
-                        "3.12", success=True, return_code=0, duration=1.5, python="3.12.11"
+                        "3.12", ending=Ending.PASSED, return_code=0, duration=1.5, python="3.12.11"
                     )
                 },
-                "pkg-b": {"3.12": TestResult("3.12", success=False, return_code=1)},
+                "pkg-b": {"3.12": TestResult("3.12", ending=Ending.FAILED, return_code=1)},
             },
             single=False,
             coverage={
@@ -279,8 +292,8 @@ class TestStepSummary:
         github.write_summary(
             {
                 "pkg-a": {
-                    "3.12": TestResult("3.12", success=False, return_code=1),
-                    "3.13": TestResult("3.13", success=False, return_code=-2, skipped=True),
+                    "3.12": TestResult("3.12", ending=Ending.FAILED, return_code=1),
+                    "3.13": TestResult("3.13", ending=Ending.SKIPPED, return_code=-2),
                 },
                 "pkg-b": {"3.13": deadline_skipped("3.13")},
             },
@@ -308,13 +321,13 @@ class TestStepSummary:
             {
                 "pkg-a": {
                     "3.13": TestResult(
-                        "3.13", success=False, return_code=-1, deadline_reached=True
+                        "3.13", ending=Ending.FAILED, cause=Cause.DEADLINE, return_code=-1
                     ),
                     "3.14": TestResult(
                         "3.14",
-                        success=False,
+                        ending=Ending.FAILED,
+                        cause=Cause.DEADLINE,
                         return_code=-1,
-                        deadline_reached=True,
                         allowed_failure=True,
                     ),
                     "3.15": allowed,
@@ -340,13 +353,12 @@ class TestStepSummary:
         github.write_summary(
             {
                 "pkg-a": {
-                    "3.13": TestResult("3.13", success=False, return_code=2, setup_failed=True),
+                    "3.13": TestResult("3.13", ending=Ending.SETUP_FAILED, return_code=2),
                     "3.16": TestResult(
                         "3.16",
-                        success=False,
+                        ending=Ending.SETUP_FAILED,
+                        cause=Cause.UV_OUTDATED,
                         return_code=2,
-                        setup_failed=True,
-                        uv_outdated=True,
                         error="Setup failed: uv 0.13.4 has no download for Python 3.16\nmore",
                     ),
                 }
@@ -381,7 +393,7 @@ class TestTheRunWritesThem:
         monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
 
         def fake_run(self, options=None, on_status_change=None):
-            return {"3.12": TestResult("3.12", success=False, return_code=1, duration=2.0)}
+            return {"3.12": TestResult("3.12", ending=Ending.FAILED, return_code=1, duration=2.0)}
 
         with (
             patch("testudos.runner.TestRunner.run", fake_run),
@@ -405,7 +417,10 @@ class TestTheRunWritesThem:
         not_started.allowed_failure = allowed
 
         def fake_run(self, options=None, on_status_change=None):
-            return {"3.12": TestResult("3.12", success=True, return_code=0), "3.13": not_started}
+            return {
+                "3.12": TestResult("3.12", ending=Ending.PASSED, return_code=0),
+                "3.13": not_started,
+            }
 
         with (
             patch("testudos.runner.TestRunner.run", fake_run),
@@ -443,7 +458,7 @@ class TestJsonStaysJsonOnGitHub:
         monkeypatch.setenv("GITHUB_ACTIONS", "true")
 
         def fake_run(self, options=None, on_status_change=None):
-            return {"3.12": TestResult("3.12", success=False, return_code=1, duration=2.0)}
+            return {"3.12": TestResult("3.12", ending=Ending.FAILED, return_code=1, duration=2.0)}
 
         with (
             patch("testudos.runner.TestRunner.run", fake_run),
@@ -496,8 +511,8 @@ class TestFailedTests:
             ],
         )
         return {
-            "3.12": TestResult("3.12", success=False, return_code=1, junit_xml=a),
-            "3.13": TestResult("3.13", success=False, return_code=1, junit_xml=b),
+            "3.12": TestResult("3.12", ending=Ending.FAILED, return_code=1, junit_xml=a),
+            "3.13": TestResult("3.13", ending=Ending.FAILED, return_code=1, junit_xml=b),
         }
 
     def test_they_are_merged_across_versions(self, tmp_path, monkeypatch):
@@ -527,7 +542,9 @@ class TestFailedTests:
             '<testcase classname="python-3.12" name="setup"><failure message="x"/></testcase>'
             "</testsuite></testsuites>"
         )
-        results = {"3.12": TestResult("3.12", success=False, return_code=1, junit_xml=str(report))}
+        results = {
+            "3.12": TestResult("3.12", ending=Ending.FAILED, return_code=1, junit_xml=str(report))
+        }
 
         assert github.failed_tests({"p": (tmp_path, results)}, single=True) == []
 
@@ -563,8 +580,8 @@ class TestFailedTests:
     def test_an_explained_version_gets_no_annotation_of_its_own(self, capsys):
         github.configure("github")
         results = {
-            "3.12": TestResult("3.12", success=False, return_code=1),
-            "3.13": TestResult("3.13", success=False, return_code=1, setup_failed=True),
+            "3.12": TestResult("3.12", ending=Ending.FAILED, return_code=1),
+            "3.13": TestResult("3.13", ending=Ending.SETUP_FAILED, return_code=1),
         }
 
         github.annotate_results(results, explained={"3.12"})
@@ -655,7 +672,7 @@ class TestReplayedOutputIsReadVerbatim:
     def test_failed_output_is_replayed_inside_the_fence(self):
         """The CLI's failed-output section wraps what the suite printed."""
         github.configure("github")
-        result = TestResult("3.12", success=False, return_code=1, output="::error::pwned\n")
+        result = TestResult("3.12", ending=Ending.FAILED, return_code=1, output="::error::pwned\n")
         workspace = WorkspaceResult(
             package_results={
                 "p": PackageResult(package=PackageSpec(path=Path.cwd()), results={"3.12": result})
@@ -685,7 +702,11 @@ class TestTheSummaryFitsGitHubsLimit:
 
         github.configure("github")
         github.write_summary(
-            {"pkg": {"3.12": TestResult("3.12", success=False, return_code=1, duration=1.0)}},
+            {
+                "pkg": {
+                    "3.12": TestResult("3.12", ending=Ending.FAILED, return_code=1, duration=1.0)
+                }
+            },
             single=True,
             coverage={},
             errors={},

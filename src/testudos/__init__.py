@@ -34,6 +34,8 @@ from testudos.coverage import (
     run_coverage_combine,
 )
 from testudos.executor import (
+    Cause,
+    Ending,
     TestResult,
     TestStatus,
     check_uv_available,
@@ -96,6 +98,8 @@ __all__ = [
     "list_coverage_data_files",
     "run_coverage_combine",
     # Executor
+    "Cause",
+    "Ending",
     "TestResult",
     "TestStatus",
     "check_uv_available",

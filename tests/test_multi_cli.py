@@ -26,7 +26,7 @@ from testudos.coverage import (
     ensure_coverage_dir,
     get_coverage_data_path,
 )
-from testudos.executor import TestResult, TestStatus, deadline_skipped
+from testudos.executor import Cause, Ending, TestResult, TestStatus, deadline_skipped
 from testudos.multi_cli import (
     WorkspaceRequest,
     _package_plans,
@@ -76,7 +76,7 @@ def passing_result(packages, version="3.11"):
         package_results={
             pkg.name: PackageResult(
                 package=PackageSpec(path=pkg),
-                results={version: TestResult(version=version, success=True, return_code=0)},
+                results={version: TestResult(version=version, ending=Ending.PASSED, return_code=0)},
             )
             for pkg in packages
         }
@@ -91,10 +91,7 @@ def failing_result(packages, version="3.11"):
                 package=PackageSpec(path=pkg),
                 results={
                     version: TestResult(
-                        version=version,
-                        success=False,
-                        return_code=1,
-                        output="assert 1 == 2",
+                        version=version, ending=Ending.FAILED, return_code=1, output="assert 1 == 2"
                     )
                 },
             )
@@ -524,7 +521,7 @@ class TestWorkspaceJsonFormat:
 def _passing_run_async(version="3.11"):
     """A TestRunner.run_async stand-in whose single version passes."""
     return AsyncMock(
-        return_value={version: TestResult(version=version, success=True, return_code=0)}
+        return_value={version: TestResult(version=version, ending=Ending.PASSED, return_code=0)}
     )
 
 
@@ -834,7 +831,9 @@ class TestWorkspaceFailures:
                 pkg.name: PackageResult(
                     package=PackageSpec(path=pkg),
                     results={
-                        "3.11": TestResult("3.11", success=False, return_code=1, output=output)
+                        "3.11": TestResult(
+                            "3.11", ending=Ending.FAILED, return_code=1, output=output
+                        )
                     },
                 )
                 for pkg in packages
@@ -902,7 +901,9 @@ class TestRunExitCode:
 
     def test_a_deadline_skip_alone_is_failed(self, tmp_path):
         workspace = self._workspace(
-            tmp_path, TestResult("3.12", success=True, return_code=0), deadline_skipped("3.13")
+            tmp_path,
+            TestResult("3.12", ending=Ending.PASSED, return_code=0),
+            deadline_skipped("3.13"),
         )
 
         assert multi_cli._run_exit_code(workspace, coverage_failed=False) == 1
@@ -918,14 +919,14 @@ class TestRunExitCode:
     def test_a_fail_fast_skip_is_not_a_failure_of_its_own(self, tmp_path):
         """Fail-fast skips always come with the failure that caused them; alone
         they leave the code to what else happened."""
-        skipped = TestResult("3.13", success=False, return_code=-2, skipped=True)
+        skipped = TestResult("3.13", ending=Ending.SKIPPED, return_code=-2)
         workspace = self._workspace(tmp_path, skipped, error="boom", cause=RuntimeError("boom"))
 
         assert multi_cli._run_exit_code(workspace, coverage_failed=False) == 3
 
     def test_a_uv_too_old_with_a_deadline_skip_is_failed(self, tmp_path):
         outdated = TestResult(
-            "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+            "3.16", ending=Ending.SETUP_FAILED, cause=Cause.UV_OUTDATED, return_code=2
         )
         workspace = self._workspace(tmp_path, outdated, deadline_skipped("3.13"))
 
@@ -936,7 +937,7 @@ class TestRunExitCode:
         from testudos.config import ConfigValidationError
 
         outdated = TestResult(
-            "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+            "3.16", ending=Ending.SETUP_FAILED, cause=Cause.UV_OUTDATED, return_code=2
         )
         workspace = self._workspace(
             tmp_path, outdated, error="bad", cause=ConfigValidationError("bad")
@@ -946,7 +947,7 @@ class TestRunExitCode:
 
     def test_a_uv_too_old_beside_a_package_that_could_not_run_is_three(self, tmp_path):
         outdated = TestResult(
-            "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+            "3.16", ending=Ending.SETUP_FAILED, cause=Cause.UV_OUTDATED, return_code=2
         )
         workspace = self._workspace(tmp_path, outdated, error="boom", cause=RuntimeError("boom"))
 
@@ -956,9 +957,9 @@ class TestRunExitCode:
         from testudos.config import ConfigValidationError
 
         outdated = TestResult(
-            "3.16", success=False, return_code=2, setup_failed=True, uv_outdated=True
+            "3.16", ending=Ending.SETUP_FAILED, cause=Cause.UV_OUTDATED, return_code=2
         )
-        failed = TestResult("3.15", success=False, return_code=1)
+        failed = TestResult("3.15", ending=Ending.FAILED, return_code=1)
         workspace = self._workspace(
             tmp_path, outdated, failed, error="bad", cause=ConfigValidationError("bad")
         )
@@ -969,7 +970,7 @@ class TestRunExitCode:
         from testudos.config import ConfigValidationError
 
         stopped = TestResult(
-            "3.15", success=False, return_code=-1, deadline_reached=True, allowed_failure=True
+            "3.15", ending=Ending.FAILED, cause=Cause.DEADLINE, return_code=-1, allowed_failure=True
         )
         workspace = self._workspace(
             tmp_path, stopped, error="bad", cause=ConfigValidationError("bad")
@@ -994,7 +995,9 @@ class TestWorkspaceLiveDisplay:
 
         async def fake_run_all(options, on_status_change=None):
             for pkg in packages:
-                result = TestResult(version="3.11", success=True, return_code=0, duration=1.0)
+                result = TestResult(
+                    version="3.11", ending=Ending.PASSED, return_code=0, duration=1.0
+                )
                 on_status_change(pkg.name, "3.11", TestStatus.RUNNING, None)
                 on_status_change(pkg.name, "3.11", TestStatus.PASSED, result)
             return passing_result(packages)
@@ -1243,7 +1246,9 @@ class TestAnUnplannablePackageGetsNoCoverageReport:
             package_results={
                 ran.name: PackageResult(
                     package=PackageSpec(path=ran),
-                    results={"3.11": TestResult(version="3.11", success=True, return_code=0)},
+                    results={
+                        "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0)
+                    },
                 ),
                 unplannable.name: PackageResult(
                     package=PackageSpec(path=unplannable),
@@ -1287,7 +1292,9 @@ class TestAnUnreadCoverageConfigIsSaid:
             package_results={
                 pkg.name: PackageResult(
                     package=PackageSpec(path=pkg),
-                    results={"3.11": TestResult(version="3.11", success=True, return_code=0)},
+                    results={
+                        "3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0)
+                    },
                 )
                 for pkg in packages
             }
@@ -1642,7 +1649,7 @@ class TestCapturedOutputIsNotReflowed:
         return buffer.getvalue().splitlines()
 
     def _workspace(self, tmp_path: Path, **fields: str) -> WorkspaceResult:
-        result = TestResult("3.12", success=False, return_code=1, **fields)
+        result = TestResult("3.12", ending=Ending.FAILED, return_code=1, **fields)
         return WorkspaceResult(
             package_results={
                 "p": PackageResult(package=PackageSpec(path=tmp_path), results={"3.12": result})

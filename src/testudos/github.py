@@ -275,8 +275,9 @@ def annotate_results(
         if result.setup_failed:
             annotate(level, f"{label}: setup failed{allowed}", first_line or "uv could not set up")
             continue
-        if result.deadline_reached or result.timed_out:
-            # The message says what stopped it, and after how long.
+        if result.cause is not None:
+            # The message says what stopped it: a limit and after how long, a
+            # command that could not start, or what running it raised.
             detail = first_line
         else:
             duration = f" after {result.duration:.1f}s" if result.duration else ""

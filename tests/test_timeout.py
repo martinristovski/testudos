@@ -39,6 +39,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from testudos.executor import (
+    Ending,
     TestResult,
     run_single_test,
     run_single_test_async,
@@ -400,8 +401,10 @@ class TestWhatTheSuiteLeftBehind:
         from testudos.output import build_run_result_json
         from testudos.workspace import PackageResult, PackageSpec, WorkspaceResult
 
-        result = TestResult(version="3.12", success=True, return_code=0, stray_processes=True)
-        clean = TestResult(version="3.13", success=True, return_code=0)
+        result = TestResult(
+            version="3.12", ending=Ending.PASSED, return_code=0, stray_processes=True
+        )
+        clean = TestResult(version="3.13", ending=Ending.PASSED, return_code=0)
         workspace = WorkspaceResult(
             package_results={
                 "pkg": PackageResult(
