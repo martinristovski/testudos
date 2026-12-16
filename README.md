@@ -1200,6 +1200,7 @@ arrives as the literal string `$PWD`, not as your working directory.
 
 - [Architecture](docs/ARCHITECTURE.md) — how the pieces fit together, and the decisions behind them
 - [Stability](docs/STABILITY.md) — what a version bump can and cannot change, and how breaking changes are announced
+- [Security](SECURITY.md) — how to report a vulnerability privately, and what counts as one
 
 ## Development
 
