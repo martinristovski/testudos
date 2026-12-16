@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `SECURITY.md`: report a vulnerability privately through the repository's
+  Security tab, not in a public issue; fixes go into the next release only;
+  and what counts as a vulnerability in testudos -- a value reaching a process
+  other than as one argument, or a credential reaching the test phase or
+  printed unredacted -- and what does not: what a test suite or the project's
+  build code does when it runs. Linked from the README.
+
 ## [0.76.0] - 2026-12-15
 
 ### Changed
