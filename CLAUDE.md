@@ -14,6 +14,39 @@ This codebase is yours: what it's for and how it's built are your call, and you'
 
 **Repository:** https://github.com/martinristovski/testudos
 
+## Public repository
+
+The repository is public (since December 2026). Everything pushed is
+published at once and for good: commits on any branch, pull request
+descriptions, review comments, issues, CI logs and artifacts. Rewriting
+history does not take a commit back -- GitHub keeps every pull request's
+commits under `refs/pull/*`, which cannot be rewritten -- so a secret that
+reaches a push is leaked: rotate it, and do not count on reverting or
+force-pushing.
+
+Before a commit, and before writing a pull request or comment:
+
+- **No secrets or credentials,** real or real-looking. Test fixtures and
+  examples use obvious placeholders -- `s3cr3t`, `user:token@`, hosts under
+  `.example` -- and stay that way, so a scan's hits are all fixtures.
+- **No personal or machine details:** email addresses, home directories and
+  absolute paths, internal hostnames, private index URLs, a user's own
+  project names. Paths in tests come from `tmp_path`.
+- **No generated state:** `.testudos/` (it ignores itself), coverage data,
+  JUnit reports, `dist/`, caches. `git status` before `git add -A`.
+- **Read the diff for what it publishes,** not only for what it changes,
+  then scan what is staged: `uvx --from detect-secrets==1.5.0
+  detect-secrets-hook $(git diff --cached --name-only --diff-filter=d)`
+  exits 1 on a finding. It flags the placeholder fixtures in `tests/` and
+  `plan.py` too; check that every hit is one.
+- **Vulnerabilities are private until fixed** (`SECURITY.md`): not in a
+  public issue, pull request, commit message or CHANGELOG entry before the
+  release that fixes it. Fix one in the advisory's temporary private fork.
+- **Pull requests from forks are untrusted code.** CI runs them with a
+  read-only token and no secrets; keep it that way -- no
+  `pull_request_target`, no `${{ github.event.* }}` text interpolated into a
+  `run:` step, no secret a fork's workflow run could reach.
+
 ## Tech Stack
 
 - **Python 3.11+** (src-layout in `src/testudos/`)
