@@ -38,8 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   though uv resolves it to the newest release. And a wildcard, `pytest==8.*`,
   counted as an exact pin. Under `--require-pinned` both now exit 4 before
   anything runs. A requirement that admits the locked version, `pytest>=8`
-  or a bare `pytest`, still counts as pinned, since uv takes that version
-  (#487).
+  or a bare `pytest`, still counts as pinned, since uv takes that version.
+  Requirements, pins and a forked lock's entries count only for the Pythons
+  tested that their markers apply to: `pytest==8.3.5; python_version < '3.12'`
+  pins nothing on 3.12 (#487).
 - `--no-editable` tests the built wheel when the test command is a Python
   script beside the package: `python check.py`, `./check.py` or the same under
   `--coverage`, in a flat layout. Python puts a script's own directory first on

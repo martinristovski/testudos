@@ -19,11 +19,14 @@ import functools
 import os
 import re
 import shlex
+import sys
 import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
+from packaging.markers import InvalidMarker, Marker, default_environment
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
@@ -440,10 +443,20 @@ def validate_test_dependency(requirement: str) -> str:
     return value
 
 
-# What a lockfile pins: each package's versions, by canonical name. A lock whose
-# markers fork its resolution holds a package more than once; None stands for an
-# entry with no version uv can state, a local project's dynamic one.
-LockedVersions = Mapping[str, frozenset[Version | None]]
+class LockedPackage(NamedTuple):
+    """One entry for a package in a lockfile.
+
+    ``version`` is None for one uv cannot state, a local project's dynamic
+    one. ``markers`` are the environments the entry is for, any one of them,
+    when the lock forks and holds the package more than once; empty for all.
+    """
+
+    version: Version | None
+    markers: tuple[Marker, ...] = ()
+
+
+# What a lockfile pins: each package's entries, by canonical name.
+LockedVersions = Mapping[str, frozenset[LockedPackage]]
 
 
 def locked_versions(working_dir: Path) -> LockedVersions:
@@ -488,11 +501,14 @@ def _lock_versions(lock: Path) -> LockedVersions | None:
     except (OSError, tomllib.TOMLDecodeError):
         return None
     packages = data.get("package")
-    found: dict[str, set[Version | None]] = {}
+    found: dict[str, set[LockedPackage]] = {}
     for entry in packages if isinstance(packages, list) else []:
         if isinstance(entry, dict) and isinstance(entry.get("name"), str):
             found.setdefault(canonicalize_name(entry["name"]), set()).add(
-                _locked_version(entry.get("version"))
+                LockedPackage(
+                    _locked_version(entry.get("version")),
+                    _resolution_markers(entry.get("resolution-markers")),
+                )
             )
     versions = {name: frozenset(pinned) for name, pinned in found.items()}
     _LOCK_VERSIONS[lock] = (signature, versions)
@@ -506,24 +522,101 @@ def _locked_version(value: object) -> Version | None:
         return None
 
 
-def _lock_decides(requirement: str, locked: LockedVersions) -> bool:
+def _resolution_markers(value: object) -> tuple[Marker, ...]:
+    """The environments a lock entry is for; every one when any cannot be read."""
+    try:
+        return tuple(Marker(marker) for marker in toml_strings(value))
+    except InvalidMarker:
+        return ()
+
+
+# What a marker is evaluated against: PEP 508's variables, for one interpreter.
+MarkerEnvironment = Mapping[str, str]
+
+# The variables whose value a cycle leaves open: `3.12` can be any 3.12.x.
+_PATCH_VARIABLES = ("python_full_version", "implementation_version")
+
+
+def _marker_environments(
+    version: str, requires_python: str | None, every_patch: bool
+) -> list[MarkerEnvironment]:
+    """The environments a request for ``version`` can run in, for evaluating markers.
+
+    One, unless the request is a cycle and ``every_patch`` asks for each of
+    its releases that ``requires_python`` admits, uv being free to pick any.
+    The platform is this one, where uv runs them.
+    """
+    parsed = PythonVersion.parse(version)
+    release = re.search(r"[0-9]+\.[0-9]+\.([0-9]+)", version)
+    if release is not None:
+        fulls = [parsed.with_patch(int(release[1]))]
+    elif every_patch and not parsed.is_prerelease:
+        fulls = [parsed.with_patch(patch) for patch in range(PATCH_RELEASES)]
+        admitted = SpecifierSet(requires_python or "")
+        fulls = [full for full in fulls if admitted.contains(full)] or fulls
+    else:
+        fulls = [parsed.with_patch()]
+    pypy = parsed.implementation == "pypy"
+    host = {name: str(value) for name, value in default_environment().items()}
+    return [
+        {
+            **host,
+            "python_version": f"{parsed.major}.{parsed.minor}",
+            "python_full_version": full,
+            "implementation_version": full,
+            "implementation_name": parsed.implementation,
+            "platform_python_implementation": "PyPy" if pypy else "CPython",
+        }
+        for full in fulls
+    ]
+
+
+def _marker(requirement: str) -> Marker | None:
+    try:
+        return Requirement(requirement).marker
+    except InvalidRequirement:
+        return None
+
+
+def _applies(marker: Marker | None, environment: MarkerEnvironment) -> bool:
+    return marker is None or marker.evaluate(dict(environment))
+
+
+def _entries_for(
+    entries: frozenset[LockedPackage], environment: MarkerEnvironment
+) -> frozenset[LockedPackage]:
+    """The lock's entries for a package that one environment can install.
+
+    All of them when none says it is for this one, or a marker names an
+    extra, which is how uv writes the forks of ``[tool.uv] conflicts``.
+    """
+    applying = frozenset(
+        entry
+        for entry in entries
+        if not entry.markers
+        or any("extra" in str(m) or _applies(m, environment) for m in entry.markers)
+    )
+    return applying or entries
+
+
+def _lock_decides(requirement: str, locked: LockedVersions, environment: MarkerEnvironment) -> bool:
     """Whether the lockfile's version of a package is the one a requirement gets.
 
     uv prefers the locked version for a ``--with`` requirement that admits
     it, and resolves one that does not afresh: ``pytest>=9`` beside a locked
-    8.3.5 takes the newest release. A package locked at several versions has
-    one per environment, so all of them must be admitted.
+    8.3.5 takes the newest release. Where more than one locked version could
+    be the environment's (:func:`_entries_for`), all must be admitted.
     """
     try:
         parsed = Requirement(requirement)
     except InvalidRequirement:
         return False
-    versions = locked.get(canonicalize_name(parsed.name))
-    if versions is None:
+    entries = locked.get(canonicalize_name(parsed.name))
+    if entries is None:
         return False
     return not parsed.specifier or all(
-        version is not None and parsed.specifier.contains(version, prereleases=True)
-        for version in versions
+        entry.version is not None and parsed.specifier.contains(entry.version, prereleases=True)
+        for entry in _entries_for(entries, environment)
     )
 
 
@@ -1026,18 +1119,42 @@ class RunPlan:
         (:func:`_lock_decides`). So is one another requirement here pins:
         ``pytest==8.4.2`` in ``test-dependencies`` decides the bare ``pytest``
         the test command adds.
+
+        Each is judged in the environments of the plan's versions: uv skips a
+        requirement whose marker is false there, so it neither resolves
+        anything nor pins another.
         """
         requirements = self._with_requirements()
         # The lock pins only what a locked resolution installs from it.
         fresh = self.resolution != "locked" or self.no_sources
         locked = {} if fresh else locked_versions(self.working_dir)
-        pinned = {_requirement_name(r) for r in requirements if not _is_unpinned(r)}
+        markers = {r: _marker(r) for r in requirements}
+        names = {_requirement_name(r) for r in requirements}
+        read = [
+            *markers.values(),
+            *(m for name in names if name for e in locked.get(name, ()) for m in e.markers),
+        ]
+        every_patch = any(variable in str(m) for m in read for variable in _PATCH_VARIABLES)
+        unpinned: set[str] = set()
+        for environment in self._marker_environments(every_patch):
+            active = [r for r in requirements if _applies(markers[r], environment)]
+            pinned = {_requirement_name(r) for r in active if not _is_unpinned(r)}
+            unpinned.update(
+                r
+                for r in active
+                if _is_unpinned(r)
+                and _requirement_name(r) not in pinned
+                and not _lock_decides(r, locked, environment)
+            )
+        return [redact_credentials(r) for r in requirements if r in unpinned]
+
+    def _marker_environments(self, every_patch: bool) -> list[MarkerEnvironment]:
+        """:func:`_marker_environments` of every version, or of this Python with none."""
+        versions = self.versions or [f"{sys.version_info.major}.{sys.version_info.minor}"]
         return [
-            redact_credentials(r)
-            for r in requirements
-            if _is_unpinned(r)
-            and _requirement_name(r) not in pinned
-            and not _lock_decides(r, locked)
+            environment
+            for version in versions
+            for environment in _marker_environments(version, self.requires_python, every_patch)
         ]
 
     @property
