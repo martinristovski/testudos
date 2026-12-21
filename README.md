@@ -126,6 +126,8 @@ freshly published release reaches every pipeline at once. A run warns about them
 lists them as `unpinned_dependencies`, and `--dry-run` as "Unpinned --with". A
 requirement that admits the version `uv.lock` pins is not counted, since that
 is the version uv takes; one that does not, `pytest>=9` over a locked 8.3.5, is.
+A marker is honoured: a requirement or a pin that applies to none of the Pythons
+tested does not count.
 `--require-pinned` (`require-pinned = true`,
 `TESTUDOS_REQUIRE_PINNED=1`) refuses to run with any, exit 4. Prefer a
 group or an extra; otherwise pin them, or set uv's own `exclude-newer`
