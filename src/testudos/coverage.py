@@ -12,6 +12,7 @@ The coverage workflow:
 
 import configparser
 import contextlib
+import glob
 import io
 import json
 import os
@@ -19,7 +20,7 @@ import re
 import shutil
 import sys
 import tempfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from itertools import takewhile
 from pathlib import Path
@@ -486,6 +487,9 @@ def coverage_data_files(working_dir: Path, version: str) -> list[Path]:
     have to be found: the base name alone reports no data with the data
     sitting right there, and suffixed files nobody clears grow without bound.
 
+    Each file is one version's (:func:`_data_file_owner`): ``3.12.14`` is a
+    request of its own, so its data and fragments are not ``3.12``'s.
+
     Args:
         working_dir: Project working directory
         version: Python version (e.g., "3.11")
@@ -494,8 +498,31 @@ def coverage_data_files(working_dir: Path, version: str) -> list[Path]:
         The files that exist, base name first
     """
     base = get_coverage_data_path(working_dir, version)
-    files = [base] if base.exists() else []
-    return files + sorted(base.parent.glob(f"{base.name}.*"))
+    owned = [f for f in base.parent.glob(".coverage.*") if _data_file_owner(f) == version]
+    return sorted(owned, key=lambda f: (f != base, f))
+
+
+# The suffix coverage gives a parallel-mode fragment: host, pid, a random part
+# and, in some versions, a hash. A host can be all digits, as a container's hex
+# id can, so the suffix is read from the end: `.coverage.3.12.4071.pid9.XAbCdEfx`
+# is 3.12's from host 4071, not 3.12.4071's.
+_FRAGMENT_SUFFIX = re.compile(r"\.[^.]+\.(?:pid)?\d+\.[^.]+(?:\.H\w+h)?$")
+
+
+def _data_file_owner(path: Path) -> str | None:
+    """The version whose run wrote a data file, or None when none did.
+
+    The whole name when that is a version request. Else, with a fragment's
+    suffix off, the longest request the rest starts with: coverage before 7.14
+    puts a host's dots in the name as they are.
+    """
+    name = coverage_data_version(path)
+    if _is_version_request(name):
+        return name
+    name = _FRAGMENT_SUFFIX.sub("", name)
+    while name and not _is_version_request(name):
+        name = name.rpartition(".")[0]
+    return name or None
 
 
 def run_config_path(working_dir: Path) -> Path:
@@ -1092,27 +1119,28 @@ async def generate_coverage_report(
     report_paths: dict[str, Path] = {}
 
     terminal_reports: list[str] = []
-    for fmt in formats:
-        result = await _generate_single_report(working_dir, data_file, fmt, command)
-        if not result.success:
-            return result
-        if result.report_paths:
-            report_paths.update(result.report_paths)
-        if result.terminal_report:
-            terminal_reports.append(result.terminal_report)
+    with _without_siblings(data_file) as alone:
+        for fmt in formats:
+            result = await _generate_single_report(working_dir, alone, fmt, command)
+            if not result.success:
+                return result
+            if result.report_paths:
+                report_paths.update(result.report_paths)
+            if result.terminal_report:
+                terminal_reports.append(result.terminal_report)
 
-    terminal_report = "\n".join(terminal_reports) if terminal_reports else None
+        terminal_report = "\n".join(terminal_reports) if terminal_reports else None
 
-    # Always read the summary from the JSON report. The terminal report rounds
-    # its percentage to a whole number -- 79.6% reads as 80% -- so the
-    # fail-under verdict must not depend on which formats were requested. A
-    # json report just written is that payload, so it is read, not run again.
-    json_report = report_paths.get("json")
-    summary = (
-        _read_summary(json_report)
-        if json_report is not None
-        else await _get_coverage_summary(working_dir, data_file, command)
-    )
+        # Always read the summary from the JSON report. The terminal report rounds
+        # its percentage to a whole number -- 79.6% reads as 80% -- so the
+        # fail-under verdict must not depend on which formats were requested. A
+        # json report just written is that payload, so it is read, not run again.
+        json_report = report_paths.get("json")
+        summary = (
+            _read_summary(json_report)
+            if json_report is not None
+            else await _get_coverage_summary(working_dir, alone, command)
+        )
 
     if fail_under is not None:
         if summary is None:
@@ -1143,6 +1171,22 @@ async def generate_coverage_report(
         terminal_report=terminal_report,
         data_file=data_file,
     )
+
+
+@contextlib.contextmanager
+def _without_siblings(data_file: Path) -> Iterator[Path]:
+    """``data_file``, under a name coverage's reports read on its own.
+
+    From 7.15, every reporting command first combines ``<data file>.*`` into
+    the data file and deletes them. Beside ``.coverage.3.12`` that is
+    ``.coverage.3.12.14``, another version's data. So when there are such
+    files, the reports are made from a copy in a directory of its own.
+    """
+    if next(data_file.parent.glob(f"{glob.escape(data_file.name)}.*"), None) is None:
+        yield data_file
+        return
+    with tempfile.TemporaryDirectory(prefix="report-", dir=data_file.parent) as scratch:
+        yield Path(shutil.copy(data_file, scratch))
 
 
 async def _generate_single_report(
@@ -1329,7 +1373,13 @@ def clear_coverage_data(
         others: Whether to delete other versions' data as well
     """
     left_behind = (
-        [coverage_data_version(f) for f in list_coverage_data_files(working_dir)] if others else []
+        [
+            owner
+            for f in (working_dir / COVERAGE_DIR).glob(".coverage.*")
+            if (owner := _data_file_owner(f)) is not None
+        ]
+        if others
+        else []
     )
     for version in {*versions, *left_behind}:
         # Fragments too: under the project's own parallel mode the run writes
@@ -1373,12 +1423,14 @@ def list_coverage_data_files(working_dir: Path) -> list[Path]:
     if not coverage_dir.exists():
         return []
 
-    files = [f for f in coverage_dir.glob(".coverage.*") if _is_version_data_file(f)]
+    files = [
+        f for f in coverage_dir.glob(".coverage.*") if _is_version_request(coverage_data_version(f))
+    ]
     return sorted(files, key=lambda f: version_sort_key(coverage_data_version(f)))
 
 
-def _is_version_data_file(path: Path) -> bool:
-    """Whether ``path`` is one version's data file, as a run names it.
+def _is_version_request(name: str) -> bool:
+    """Whether ``name``, a data file's after ``.coverage.``, is a version and nothing more.
 
     A run names each file after the version as it was asked for, so any
     request ``--python`` takes is one -- ``3.12``, ``3.12.3``, ``3.14rc1``,
@@ -1388,7 +1440,7 @@ def _is_version_data_file(path: Path) -> bool:
     of the name.
     """
     try:
-        PythonVersion.request(coverage_data_version(path))
+        PythonVersion.request(name)
     except InvalidPythonVersionError:
         return False
     return True
