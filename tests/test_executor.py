@@ -50,7 +50,7 @@ from testudos.plan import (
     RunPlan,
     UvWorkspaces,
     build_test_command,
-    imports_the_working_directory,
+    imports_the_source_tree,
     python_request,
     validate_test_command,
     validate_test_dependency,
@@ -2235,17 +2235,85 @@ class TestTheInstalledPackage:
             ("pytest", True, True),
             ("python -m pytest", False, True),
             ("python -m unittest", True, True),
-            ("python run_tests.py", True, False),
-            ("./run-tests", True, False),
+            ("python -u -m pytest", False, True),
+            ("python -c 'import pkg'", False, True),
+            ("python check.py", False, True),
+            ("python check.py", True, True),
+            ("python -W error -X dev check.py", False, True),
+            ("python -P check.py", False, False),
+            ("python -Im pytest", False, False),
+            ("python tools/check.py", False, False),
+            ("python tools/check.py", True, False),
+            ("python tools", False, False),
+            ("./check.py", False, True),
+            ("./run-tests", False, True),
+            ("./run-tests", True, True),
+            ("tools/check.py", False, False),
+            ("./shell-tests", False, False),
+            ("./missing", False, False),
         ],
     )
-    def test_only_a_command_that_imports_the_working_directory_needs_it(
+    def test_only_a_command_that_imports_the_source_tree_needs_it(
         self, tmp_path, test_command, coverage, expected
     ):
-        """The variable reaches every process the suite starts, scripts included (#408)."""
+        """The variable reaches every process the suite starts, scripts included (#408).
+
+        A script puts its own directory first, which here is the source tree
+        only at the project root (#488).
+        """
+        (tmp_path / "pkg").mkdir()
+        (tmp_path / "tools").mkdir()
+        for name, text in {
+            "pkg/__init__.py": "",
+            "check.py": "",
+            "tools/check.py": "",
+            "run-tests": "#!/usr/bin/env python3\n",
+            "shell-tests": "#!/bin/sh\n",
+        }.items():
+            (tmp_path / name).write_text(text)
         plan = RunPlan(working_dir=tmp_path, test_command=test_command, coverage=coverage)
 
-        assert imports_the_working_directory(plan) is expected
+        assert imports_the_source_tree(plan) is expected
+
+    @pytest.mark.parametrize(
+        ("package", "script", "expected"),
+        [
+            ("src/pkg", "check.py", False),
+            ("src/pkg", "src/check.py", True),
+            ("src/pkg", "tools/check.py", False),
+            ("pkg", "check.py", True),
+            ("pkg", "pkg/check.py", False),
+            ("namespace/pkg", "check.py", True),
+            (None, "check.py", True),
+        ],
+    )
+    def test_where_a_script_finds_the_source_is_the_layouts(
+        self, tmp_path, package, script, expected
+    ):
+        """In a src layout, a root script imports its neighbours and not the package (#488)."""
+        if package is not None:
+            (tmp_path / package).mkdir(parents=True)
+            (tmp_path / package / "__init__.py").write_text("")
+        (tmp_path / script).parent.mkdir(exist_ok=True)
+        (tmp_path / script).write_text("")
+        plan = RunPlan(working_dir=tmp_path, test_command=f"python {script}")
+
+        assert imports_the_source_tree(plan) is expected
+
+    def test_a_script_named_in_the_test_arguments_counts(self, tmp_path):
+        plan = RunPlan(working_dir=tmp_path, test_command="python", test_args=["check.py"])
+
+        assert imports_the_source_tree(plan)
+        assert not imports_the_source_tree(RunPlan(working_dir=tmp_path, test_command="python"))
+
+    def test_a_link_counts_as_the_script_it_names(self, tmp_path):
+        """Python puts the real file's directory on the path."""
+        (tmp_path / "tools").mkdir()
+        (tmp_path / "tools" / "check.py").write_text("")
+        (tmp_path / "check.py").symlink_to("tools/check.py")
+        plan = RunPlan(working_dir=tmp_path, test_command="python check.py")
+
+        assert not imports_the_source_tree(plan)
 
     @pytest.mark.parametrize("editable", [True, False])
     async def test_coverage_measures_import_names(self, tmp_path, editable):

@@ -43,6 +43,7 @@ from testudos.config import (
 from testudos.coverage import (
     CoverageCommand,
     coverage_requirement,
+    detect_coverage_source,
     get_coverage_data_path,
     run_config_path,
 )
@@ -741,17 +742,82 @@ def runs_pytest(command_parts: list[str]) -> bool:
     return program == "pytest" or (program in PYTHON_COMMANDS and rest[:2] == ["-m", "pytest"])
 
 
-def imports_the_working_directory(plan: RunPlan) -> bool:
-    """Whether the suite's interpreter puts the project's directory first on ``sys.path``.
+def imports_the_source_tree(plan: RunPlan) -> bool:
+    """Whether the suite's interpreter puts the project's source tree first on ``sys.path``.
 
-    ``python -m <module>`` does, and so does ``coverage run -m <module>``,
-    which is what a console script becomes under coverage. A console script
-    run directly (``pytest``) and a script named by path do not.
+    Python puts the working directory there for ``-m`` and ``-c``, and a
+    script's own directory for a script, whether it is given to ``python`` or
+    run by path. ``coverage run`` does the same, and a console script becomes
+    a module under it. So ``python check.py`` beside a root-level package
+    imports the package from the checkout, while ``python tools/check.py``
+    does not, and nor does a console script run directly (``pytest``).
     """
     command_parts = validate_test_command(plan.test_command)
+    program = command_parts[0]
     if plan.coverage:
-        return _coverage_target(command_parts)[:1] == ["-m"]
-    return command_parts[0] in PYTHON_COMMANDS and command_parts[1:2] == ["-m"]
+        words = _coverage_target(command_parts)
+    elif program in PYTHON_COMMANDS:
+        words = command_parts[1:]
+    elif _names_a_file(program) and _is_python_script(plan.working_dir / program):
+        words = command_parts
+    else:
+        return False
+    return _runs_from_the_source_tree(plan.working_dir, [*words, *plan.test_args])
+
+
+def _is_python_script(path: Path) -> bool:
+    """Whether a program named by path runs as Python: ``uv run`` hands a ``.py``
+    file to the interpreter, and anything else goes by its ``#!`` line."""
+    if path.suffix == ".py":
+        return True
+    try:
+        with open(path, "rb") as f:
+            first = f.readline(256)
+    except OSError:
+        return False
+    return first.startswith(b"#!") and b"python" in first
+
+
+def _runs_from_the_source_tree(working_dir: Path, words: list[str]) -> bool:
+    """:func:`imports_the_source_tree`, for the words after the interpreter."""
+    remaining = iter(words)
+    for word in remaining:
+        if not word.startswith("-"):
+            script = working_dir / word
+            # A directory is itself put on the path, PYTHONSAFEPATH or not.
+            return not script.is_dir() and script.resolve().parent in _source_roots(working_dir)
+        # A cluster of flags, up to one that takes the rest as its value.
+        for position, flag in enumerate(word[1:], start=2):
+            if flag in "mc":
+                return True
+            if flag in "PI":
+                # Already asked for a safe path.
+                return False
+            if flag in "WX":
+                if position == len(word):
+                    next(remaining, None)
+                break
+    return False
+
+
+def _source_roots(working_dir: Path) -> set[Path]:
+    """The directories that make the project's source importable when on ``sys.path``.
+
+    Where the layout's packages are (``coverage.detect_coverage_source()``):
+    ``src/`` in a src layout, whose root a script can sit in and still import
+    its neighbours, and the project root in a flat one. A directory that is
+    not a package could hold packages or be a namespace, so it counts as well
+    as its parent. The root, when the layout says nothing.
+    """
+    working_dir = working_dir.resolve()
+    roots: set[Path] = set()
+    for source in detect_coverage_source(working_dir):
+        path = (working_dir / source).resolve()
+        if path.is_dir() and not (path / "__init__.py").exists():
+            roots.add(path)
+        if path != working_dir / "src":
+            roots.add(path.parent)
+    return roots or {working_dir}
 
 
 def _merged(configured: list[str], requested: list[str] | None) -> list[str]:

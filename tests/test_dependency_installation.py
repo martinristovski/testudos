@@ -942,3 +942,51 @@ class TestTheInstalledPackage:
         )
 
         assert result.success is passes, f"{result.output}\n{result.error}"
+
+    @pytest.mark.parametrize("coverage", [False, True])
+    @pytest.mark.parametrize(
+        ("command", "imported"),
+        [("python check.py", "installed"), ("python tools/check.py", "installed with its helper")],
+    )
+    def test_a_script_imports_the_installed_package(
+        self, tmp_path, monkeypatch, command, imported, coverage
+    ):
+        """A root-level script puts a flat layout's source first on its path (#488).
+
+        One in a subdirectory does not, and keeps the modules beside it.
+        """
+        from testudos.executor import run_single_test
+
+        monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "packed"\nversion = "0"\nrequires-python = ">=3.11"\n'
+            '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n'
+        )
+        check = (
+            "import packed\n"
+            "assert 'site-packages' in packed.__file__, packed.__file__\n"
+            "print('installed', end='')\n"
+        )
+        for name, text in {
+            "packed/__init__.py": "",
+            "check.py": check,
+            "tools/check.py": f"{check}import helper\n",
+            "tools/helper.py": "print(' with its helper')\n",
+        }.items():
+            (tmp_path / name).parent.mkdir(exist_ok=True)
+            (tmp_path / name).write_text(text)
+
+        result = run_single_test(
+            RunPlan(
+                working_dir=tmp_path,
+                timeout=NETWORK_TIMEOUT,
+                editable=False,
+                test_command=command,
+                coverage=coverage,
+            ),
+            f"3.{sys.version_info.minor}",
+            capture_output=True,
+        )
+
+        assert result.success, f"{result.output}\n{result.error}"
+        assert imported in result.output

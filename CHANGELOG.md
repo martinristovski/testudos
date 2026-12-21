@@ -34,6 +34,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   anything runs. A requirement that admits the locked version, `pytest>=8`
   or a bare `pytest`, still counts as pinned, since uv takes that version
   (#487).
+- `--no-editable` tests the built wheel when the test command is a Python
+  script beside the package: `python check.py`, `./check.py` or the same under
+  `--coverage`, in a flat layout. Python puts a script's own directory first on
+  `sys.path`, so it imported the checkout and a file the wheel leaves out went
+  unnoticed. Such a command now runs with `PYTHONSAFEPATH=1`, as
+  `python -m ...` already did, and so do `python -c ...` and `-m` after other
+  interpreter options (`python -u -m pytest`). A script there can no longer
+  import a module next to it that is not installed; set `PYTHONSAFEPATH=`
+  (empty) to restore Python's usual path. A script in another directory, or
+  at the root of a `src/` layout, runs as before (#488).
 
 ## [0.76.0] - 2026-12-15
 

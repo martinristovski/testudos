@@ -567,12 +567,14 @@ something else. uv keeps the wheel it built for a local project until its
 `--refresh-package` for `RunPlan.local_packages` -- the project and its uv
 workspace's members (`UvWorkspaces.describe()`) -- and the `--offline` commands
 after a setup reuse that build. And `executor._child_environment()` sets
-`PYTHONSAFEPATH` for a command that puts the working directory first on
-`sys.path` (`plan.imports_the_working_directory()`: `python -m ...`, and a
-console script under coverage, which becomes `coverage run -m ...`), where a
-package at the project root is its source tree. Not for a plain `pytest`,
-which does not, because the variable is inherited by everything the suite
-starts and takes a spawned script's own directory off its path as well.
+`PYTHONSAFEPATH` for a command that puts the source tree first on `sys.path`
+(`plan.imports_the_source_tree()`): `python -m ...`, a console script under
+coverage, which becomes `coverage run -m ...`, and a Python script whose own
+directory holds the project's packages, as the layout says
+(`plan._source_roots()`) -- `python check.py` in a flat layout, not
+`python tools/check.py`, nor a root script in a src layout. Not for a plain
+`pytest`, which does not, because the variable is inherited by everything the
+suite starts and takes a spawned script's own directory off its path as well.
 
 With `--no-editable` (`RunPlan.editable` off) the project is installed as a
 built wheel into the temporary environment, and the code under test runs from
