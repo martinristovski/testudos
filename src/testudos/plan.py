@@ -27,6 +27,7 @@ from pathlib import Path
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
+from packaging.version import InvalidVersion, Version
 
 from testudos.config import (
     ALLOW_FAILURE_KEYWORDS,
@@ -438,8 +439,14 @@ def validate_test_dependency(requirement: str) -> str:
     return value
 
 
-def locked_names(working_dir: Path) -> frozenset[str]:
-    """The packages ``uv.lock`` pins for a project, by canonical name.
+# What a lockfile pins: each package's versions, by canonical name. A lock whose
+# markers fork its resolution holds a package more than once; None stands for an
+# entry with no version uv can state, a local project's dynamic one.
+LockedVersions = Mapping[str, frozenset[Version | None]]
+
+
+def locked_versions(working_dir: Path) -> LockedVersions:
+    """The packages ``uv.lock`` pins for a project, and the versions it pins them to.
 
     The project's own lockfile, else its uv workspace's, which is where uv
     keeps it for a member. Empty without one, or when it will not read.
@@ -449,21 +456,21 @@ def locked_names(working_dir: Path) -> frozenset[str]:
     if root is not None:
         candidates.append(root / "uv.lock")
     for lock in candidates:
-        names = _lock_names(lock)
-        if names is not None:
-            return names
-    return frozenset()
+        versions = _lock_versions(lock)
+        if versions is not None:
+            return versions
+    return {}
 
 
-# Each lockfile's names, with the file_signature() they were read at. Every member
-# of a uv workspace shares the root's lock, a plan asks for it more than once,
-# and parsing takes time in proportion to the lock's size, so a large workspace
-# would otherwise parse one large file once per package per question.
-_LOCK_NAMES: dict[Path, tuple[tuple[int, int, int], frozenset[str]]] = {}
+# Each lockfile's versions, with the file_signature() they were read at. Every
+# member of a uv workspace shares the root's lock, a plan asks for it more than
+# once, and parsing takes time in proportion to the lock's size, so a large
+# workspace would otherwise parse one large file once per package per question.
+_LOCK_VERSIONS: dict[Path, tuple[tuple[int, int, int], LockedVersions]] = {}
 
 
-def _lock_names(lock: Path) -> frozenset[str] | None:
-    """The canonical package names in one lockfile, or None if it will not read.
+def _lock_versions(lock: Path) -> LockedVersions | None:
+    """What one lockfile pins, or None if it will not read.
 
     Read once per version of the file (:func:`~testudos.config.file_signature`).
     """
@@ -471,7 +478,7 @@ def _lock_names(lock: Path) -> frozenset[str] | None:
         signature = file_signature(lock)
     except OSError:
         return None
-    cached = _LOCK_NAMES.get(lock)
+    cached = _LOCK_VERSIONS.get(lock)
     if cached is not None and cached[0] == signature:
         return cached[1]
     try:
@@ -480,13 +487,43 @@ def _lock_names(lock: Path) -> frozenset[str] | None:
     except (OSError, tomllib.TOMLDecodeError):
         return None
     packages = data.get("package")
-    names = frozenset(
-        canonicalize_name(entry["name"])
-        for entry in (packages if isinstance(packages, list) else [])
-        if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+    found: dict[str, set[Version | None]] = {}
+    for entry in packages if isinstance(packages, list) else []:
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+            found.setdefault(canonicalize_name(entry["name"]), set()).add(
+                _locked_version(entry.get("version"))
+            )
+    versions = {name: frozenset(pinned) for name, pinned in found.items()}
+    _LOCK_VERSIONS[lock] = (signature, versions)
+    return versions
+
+
+def _locked_version(value: object) -> Version | None:
+    try:
+        return Version(value) if isinstance(value, str) else None
+    except InvalidVersion:
+        return None
+
+
+def _lock_decides(requirement: str, locked: LockedVersions) -> bool:
+    """Whether the lockfile's version of a package is the one a requirement gets.
+
+    uv prefers the locked version for a ``--with`` requirement that admits
+    it, and resolves one that does not afresh: ``pytest>=9`` beside a locked
+    8.3.5 takes the newest release. A package locked at several versions has
+    one per environment, so all of them must be admitted.
+    """
+    try:
+        parsed = Requirement(requirement)
+    except InvalidRequirement:
+        return False
+    versions = locked.get(canonicalize_name(parsed.name))
+    if versions is None:
+        return False
+    return not parsed.specifier or all(
+        version is not None and parsed.specifier.contains(version, prereleases=True)
+        for version in versions
     )
-    _LOCK_NAMES[lock] = (signature, names)
-    return names
 
 
 # Operators that give a requirement a floor.
@@ -514,8 +551,9 @@ def _requirement_name(requirement: str) -> str | None:
 def _is_unpinned(requirement: str) -> bool:
     """Whether a requirement leaves its version open.
 
-    Pinned means ``==`` (or ``===``) or a direct reference -- a URL, a path,
-    a wheel; anything else, ``>=`` included, resolves to the newest match.
+    Pinned means ``==`` (or ``===``) one version, or a direct reference -- a
+    URL, a path, a wheel; anything else, ``>=`` and ``==8.*`` included,
+    resolves to the newest match.
     """
     if _looks_like_a_path_or_url(requirement):
         return False
@@ -525,7 +563,10 @@ def _is_unpinned(requirement: str) -> bool:
         return False
     if parsed.url:
         return False
-    return not any(spec.operator in ("==", "===") for spec in parsed.specifier)
+    return not any(
+        spec.operator == "===" or (spec.operator == "==" and not spec.version.endswith(".*"))
+        for spec in parsed.specifier
+    )
 
 
 def validate_test_dependencies(requirements: list[str]) -> list[str]:
@@ -914,21 +955,23 @@ class RunPlan:
         without a version they take whatever the index offers on the day: a
         run can change with no change to the project, and a freshly published
         release reaches every pipeline at once. The test command itself is
-        included when it is installed this way. A package ``uv.lock`` pins is
-        left out: the environment already has it at its locked version, so
-        uv adds nothing for it. So is one another requirement here pins:
+        included when it is installed this way. One that admits the version
+        ``uv.lock`` pins is left out, since that is the version uv takes
+        (:func:`_lock_decides`). So is one another requirement here pins:
         ``pytest==8.4.2`` in ``test-dependencies`` decides the bare ``pytest``
         the test command adds.
         """
         requirements = self._with_requirements()
         # The lock pins only what a locked resolution installs from it.
         fresh = self.resolution != "locked" or self.no_sources
-        locked = frozenset() if fresh else locked_names(self.working_dir)
+        locked = {} if fresh else locked_versions(self.working_dir)
         pinned = {_requirement_name(r) for r in requirements if not _is_unpinned(r)}
         return [
             redact_credentials(r)
             for r in requirements
-            if _is_unpinned(r) and _requirement_name(r) not in locked | pinned
+            if _is_unpinned(r)
+            and _requirement_name(r) not in pinned
+            and not _lock_decides(r, locked)
         ]
 
     @property

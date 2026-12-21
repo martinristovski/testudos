@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from packaging.version import Version
 
 from testudos import executor as testudos_executor
 from testudos.config import TestudosConfig, read_toml
@@ -1946,6 +1947,57 @@ class TestUnpinnedDependencies:
 
         assert RunPlan(working_dir=tmp_path / "pkg").unpinned_dependencies == []
 
+    @pytest.mark.parametrize(
+        ("requirement", "unpinned"),
+        [
+            ("pytest>=8", False),
+            ("pytest==8.*", False),
+            ("PyTest<9", False),
+            ("pytest>=9", True),
+            ("pytest==9.*", True),
+            ("pytest<8", True),
+        ],
+    )
+    def test_the_lock_pins_only_what_admits_its_version(self, tmp_path, requirement, unpinned):
+        """uv takes the locked version where it can, and the newest where it cannot (#487)."""
+        (tmp_path / "uv.lock").write_text(self.LOCK)
+        plan = RunPlan(working_dir=tmp_path, test_dependencies=[requirement])
+
+        assert plan.unpinned_dependencies == ([requirement] if unpinned else [])
+
+    def test_every_version_a_forked_lock_holds_must_be_admitted(self, tmp_path):
+        """Which one an environment gets depends on its markers (#487)."""
+        (tmp_path / "uv.lock").write_text(
+            '[[package]]\nname = "pytest"\nversion = "8.3.5"\n\n'
+            '[[package]]\nname = "pytest"\nversion = "9.0.0"\n'
+        )
+        plan = RunPlan(working_dir=tmp_path, test_dependencies=["pytest>=8", "pytest>=9"])
+
+        assert plan.unpinned_dependencies == ["pytest>=9"]
+
+    def test_a_lock_entry_without_a_version_admits_only_a_bare_name(self, tmp_path):
+        """A local project's dynamic version is not in the lock."""
+        (tmp_path / "uv.lock").write_text(self.LOCK)
+        plan = RunPlan(working_dir=tmp_path, test_dependencies=["x", "x>=1"])
+
+        assert plan.unpinned_dependencies == ["x>=1"]
+
+    @pytest.mark.parametrize(
+        ("requirement", "unpinned"),
+        [
+            ("pytest==8.*", True),
+            ("pytest==8.4.*,!=8.4.1", True),
+            ("pytest==8.4.2", False),
+            ("pytest===8.4.2", False),
+            ("pytest==8.*,==8.4.2", False),
+        ],
+    )
+    def test_a_wildcard_is_a_range(self, tmp_path, requirement, unpinned):
+        """`==8.*` takes the newest 8 on the day; `==8.4.2` pins the bare runner too (#487)."""
+        plan = RunPlan(working_dir=tmp_path, test_dependencies=[requirement])
+
+        assert plan.unpinned_dependencies == (["pytest", requirement] if unpinned else [])
+
     def test_an_unreadable_lockfile_pins_nothing(self, tmp_path):
         (tmp_path / "uv.lock").write_text("not [ toml")
         assert RunPlan(working_dir=tmp_path).unpinned_dependencies == ["pytest"]
@@ -1969,6 +2021,19 @@ class TestRequirePinned:
         with pytest.raises(CommandValidationError, match="require-pinned"):
             RunPlan.from_options(
                 ["3.12"], tmp_path, TestudosConfig(), RunOptions(require_pinned=True)
+            )
+
+    @pytest.mark.parametrize("requirement", ["pytest>=9", "pytest==9.*"])
+    def test_a_requirement_the_lock_does_not_admit_is_refused(self, tmp_path, requirement):
+        """Locked at 8, it would resolve to the newest 9 on every run (#487)."""
+        (tmp_path / "uv.lock").write_text('[[package]]\nname = "pytest"\nversion = "8.3.5"\n')
+
+        with pytest.raises(CommandValidationError, match=re.escape(requirement)):
+            RunPlan.from_options(
+                ["3.12"],
+                tmp_path,
+                TestudosConfig(require_pinned=True),
+                RunOptions(test_dependencies=[requirement]),
             )
 
     def test_pinned_and_locked_requirements_pass(self, tmp_path):
@@ -2870,37 +2935,37 @@ class TestTheLockIsReadOncePerVersion:
     def test_it_is_parsed_once(self, tmp_path):
         import tomllib
 
-        from testudos.plan import locked_names
+        from testudos.plan import locked_versions
 
         (tmp_path / "uv.lock").write_text(self.LOCK)
         with patch("testudos.plan.tomllib.load", wraps=tomllib.load) as load:
-            first = locked_names(tmp_path)
-            second = locked_names(tmp_path)
+            first = locked_versions(tmp_path)
+            second = locked_versions(tmp_path)
 
-        assert first == second == frozenset({"pytest"})
+        assert first == second == {"pytest": {Version("8.0.0")}}
         assert load.call_count == 1
 
     def test_a_changed_lock_is_read_again(self, tmp_path):
         import os
 
-        from testudos.plan import locked_names
+        from testudos.plan import locked_versions
 
         lock = tmp_path / "uv.lock"
         lock.write_text(self.LOCK)
-        assert locked_names(tmp_path) == frozenset({"pytest"})
+        assert locked_versions(tmp_path) == {"pytest": {Version("8.0.0")}}
 
         lock.write_text('[[package]]\nname = "pluggy"\nversion = "1.0.0"\n')
         stat = lock.stat()
         os.utime(lock, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
 
-        assert locked_names(tmp_path) == frozenset({"pluggy"})
+        assert locked_versions(tmp_path) == {"pluggy": {Version("1.0.0")}}
 
     def test_an_unreadable_lock_is_none(self, tmp_path):
-        from testudos.plan import locked_names
+        from testudos.plan import locked_versions
 
         (tmp_path / "uv.lock").write_text("not = [toml")
 
-        assert locked_names(tmp_path) == frozenset()
+        assert locked_versions(tmp_path) == {}
 
 
 class TestAUvWorkspaceIsWorkedOutOncePerRun:

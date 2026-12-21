@@ -346,8 +346,9 @@ extras come from `--group` / `--extra` (`test-groups` / `test-extras`), which
 uv installs from `uv.lock` at their locked versions; anything the project does
 not declare comes from `test-dependencies` / `--with`, which uv resolves
 outside the lockfile, to the newest release unless pinned.
-`RunPlan.unpinned_dependencies` names those -- leaving out what `uv.lock`
-already pins (`plan.locked_names()`, each lockfile parsed once per
+`RunPlan.unpinned_dependencies` names those -- leaving out a requirement that
+admits every version `uv.lock` holds of its package, since uv then takes the
+locked one (`plan.locked_versions()`, each lockfile parsed once per
 modification time and size, since every member of a uv workspace shares the
 root's and a 5 MB lock took most of a minute to plan fifty packages against) --
 and a run warns about them, the

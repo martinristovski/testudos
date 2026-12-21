@@ -120,12 +120,13 @@ test-dependencies = ["pytest-asyncio", "pytest-cov>=7"]
 ```
 
 These are installed outside the lockfile, so a requirement without `==`
-resolves to the newest release on every run: a new plugin release can change a
-run with no change to your project, and a freshly published release reaches
-every pipeline at once. A run warns about them before it starts, the JSON
+resolves to the newest release on every run (`==8.*` too: it names a range).
+A new plugin release can change a run with no change to your project, and a
+freshly published release reaches every pipeline at once. A run warns about them before it starts, the JSON
 lists them as `unpinned_dependencies`, and `--dry-run` as "Unpinned --with". A
-package `uv.lock` pins is not counted: the environment already has it at its
-locked version. `--require-pinned` (`require-pinned = true`,
+requirement that admits the version `uv.lock` pins is not counted, since that
+is the version uv takes; one that does not, `pytest>=9` over a locked 8.3.5, is.
+`--require-pinned` (`require-pinned = true`,
 `TESTUDOS_REQUIRE_PINNED=1`) refuses to run with any, exit 4. Prefer a
 group or an extra; otherwise pin them, or set uv's own `exclude-newer`
 (`exclude-newer = "2026-10-01"` in `[tool.uv]`, or `UV_EXCLUDE_NEWER`) so
