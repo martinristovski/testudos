@@ -848,11 +848,18 @@ def _report_to_github(report: _Report) -> None:
     )
 
 
-def _checked_threshold(run: _Run, name: str, path: Path) -> float | None:
-    """The threshold a package's coverage was held to, as its reporting worked it out."""
-    plan = run.planned.get(name)
+def _checked_threshold(report: _Report, name: str, path: Path) -> float | None:
+    """The threshold a package's coverage was held to, as its reporting worked it out.
+
+    Reporting that failed before it got that far is given the one it would
+    have applied without asking the environment anything.
+    """
+    coverage = report.coverage.get(name)
+    if coverage is not None and (coverage.success or coverage.fail_under is not None):
+        return coverage.fail_under
+    plan = report.run.planned.get(name)
     return checked_threshold(
-        run.package_coverage[name].fail_under, path, plan.arguments if plan else ()
+        report.run.package_coverage[name].fail_under, path, plan.arguments if plan else ()
     )
 
 
@@ -865,7 +872,7 @@ def _write_json(report: _Report) -> None:
             report.results,
             wall_clock_time=report.wall_clock_time,
             coverage=report.coverage.get(only.display_name),
-            coverage_fail_under=_checked_threshold(run, only.display_name, only.path),
+            coverage_fail_under=_checked_threshold(report, only.display_name, only.path),
             version_source=runner.version_source,
             unpinned_dependencies=run.unpinned.get(only.display_name),
         )
@@ -876,7 +883,7 @@ def _write_json(report: _Report) -> None:
             version_source=run.multi_runner.version_source,
             package_coverage=report.coverage,
             package_fail_under={
-                name: _checked_threshold(run, name, result.package.path)
+                name: _checked_threshold(report, name, result.package.path)
                 for name, result in report.workspace_result.package_results.items()
                 if name in run.package_coverage
             },
