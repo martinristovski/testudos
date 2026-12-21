@@ -396,7 +396,8 @@ writes the report and exits 2, the code uv exits with when it cannot run
 coverage at all, so any non-zero exit is a failure; `--coverage-fail-under` is
 judged by testudos, from the JSON totals. With no threshold of testudos' own,
 that is the project's (`coverage_cli.checked_threshold()`): the
-`--cov-fail-under` in its pytest options (`plan.pytest_cov_fail_under()`),
+`--cov-fail-under` in the same pytest options that decide `--no-cov`
+(`plan.pytest_cov_fail_under()`),
 which `--no-cov` switches off with the rest of pytest-cov, else its
 `[report] fail_under` (read from the run's rcfile by
 `coverage.run_config_fail_under()`), which switching coverage's off would
@@ -516,7 +517,8 @@ coverage shadows any the project's own dependencies resolve to. Before uv
 A suite that turns pytest-cov on in its own options -- `--cov` in the
 `addopts` of the file pytest reads (`plan._pytest_addopts()`: pytest's own
 candidates in its order, in the first directory from the package upward that
-has any, since a monorepo's pytest settings are often the repository root's), in `PYTEST_ADDOPTS` or in the run's test arguments --
+has any, since a monorepo's pytest settings are often the repository root's), in `PYTEST_ADDOPTS` or in its command's arguments
+(`RunPlan.arguments`: those in `test-command`, then the test arguments) --
 gets `--no-cov` appended (`plan._asks_for_pytest_cov()`). pytest-cov starts a
 coverage inside the one `coverage run` started, and the inner one takes over:
 the run's data file recorded nothing and a passing suite reported 0%. Asking

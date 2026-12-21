@@ -3537,6 +3537,8 @@ class TestPytestCovInTheProjectsOwnOptions:
             ),
             ("pyproject.toml", '[tool.pytest.ini_options]\naddopts = ["-q", "--cov"]\n'),
             ("pyproject.toml", '[tool.pytest]\naddopts = ["--cov=pkg"]\n'),
+            ("pytest.toml", '[pytest]\naddopts = ["--cov=pkg"]\n'),
+            (".pytest.toml", '[pytest]\naddopts = ["--cov=pkg"]\n'),
             ("pytest.ini", "[pytest]\naddopts = --cov=pkg\n"),
             ("tox.ini", "[pytest]\naddopts = --cov-report=term-missing\n"),
             ("setup.cfg", "[tool:pytest]\naddopts =\n    -q\n    --cov=pkg\n"),
@@ -3549,6 +3551,7 @@ class TestPytestCovInTheProjectsOwnOptions:
 
     def test_in_the_runs_own_arguments_or_the_environment(self, tmp_path, monkeypatch):
         assert "--no-cov" in self._command(tmp_path, test_args=["--cov=pkg"])
+        assert "--no-cov" in self._command(tmp_path, test_command="pytest --cov=pkg")
 
         monkeypatch.setenv("PYTEST_ADDOPTS", "--cov")
         assert "--no-cov" in self._command(tmp_path)

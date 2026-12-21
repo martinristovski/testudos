@@ -23,7 +23,7 @@ from typer.testing import CliRunner
 
 from testudos import coverage_cli, tools, ui
 from testudos.cli import app
-from testudos.cli_common import EXIT_ERROR
+from testudos.cli_common import EXIT_ERROR, EXIT_USAGE
 from testudos.config import TestudosConfig
 from testudos.coverage import (
     COVERAGE_DIR,
@@ -1059,3 +1059,97 @@ class TestPytestOptionsAboveThePackageAndInTestArgs:
 
         assert pytest_cov_fail_under(tmp_path, ["--cov=pc", "--cov-fail-under=90"]) == 90.0
         assert coverage_cli.checked_threshold(None, tmp_path, ["--cov-fail-under", "85"]) == 85.0
+
+
+class TestOneOrderedSetOfPytestOptions:
+    """Wherever a pytest option is written, `--no-cov` and the threshold both see it (#486)."""
+
+    @staticmethod
+    def _threshold(directory, command="pytest", test_args=()):
+        plan = RunPlan(working_dir=directory, test_command=command, test_args=list(test_args))
+        return coverage_cli.checked_threshold(None, directory, plan.arguments)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "pytest --cov-fail-under=100",
+            "pytest --cov-fail-under 100",
+            "python -m pytest --cov-fail-under=100",
+        ],
+    )
+    def test_the_test_commands_own_arguments_count(self, tmp_path, command):
+        assert self._threshold(tmp_path, command) == 100.0
+
+    def test_each_place_overrides_the_ones_pytest_reads_before_it(self, tmp_path, monkeypatch):
+        """The file, PYTEST_ADDOPTS, the test command, then the test arguments."""
+        (tmp_path / "pytest.toml").write_text('[pytest]\naddopts = ["--cov-fail-under=10"]\n')
+        assert self._threshold(tmp_path) == 10.0
+
+        monkeypatch.setenv("PYTEST_ADDOPTS", "--cov-fail-under=20")
+        assert self._threshold(tmp_path) == 20.0
+
+        command = "pytest --cov-fail-under=30"
+        assert self._threshold(tmp_path, command) == 30.0
+        assert self._threshold(tmp_path, command, ["--cov-fail-under=40"]) == 40.0
+
+    def test_the_files_are_read_in_pytests_order(self, tmp_path):
+        """pytest.toml, .pytest.toml, pytest.ini, .pytest.ini, then the shared files."""
+        files = {
+            "pytest.toml": '[pytest]\naddopts = ["--cov-fail-under=10"]\n',
+            ".pytest.toml": '[pytest]\naddopts = ["--cov-fail-under=20"]\n',
+            "pytest.ini": "[pytest]\naddopts = --cov-fail-under=30\n",
+            ".pytest.ini": "[pytest]\naddopts = --cov-fail-under=40\n",
+            "pyproject.toml": '[tool.pytest]\naddopts = ["--cov-fail-under=50"]\n',
+        }
+        for name, text in files.items():
+            (tmp_path / name).write_text(text)
+
+        found = []
+        for name in files:
+            found.append(self._threshold(tmp_path))
+            (tmp_path / name).unlink()
+
+        assert found == [10.0, 20.0, 30.0, 40.0, 50.0]
+
+    def test_an_empty_pytest_toml_is_still_the_configuration(self, tmp_path):
+        """pytest stops at it, so the files after it say nothing."""
+        (tmp_path / "pytest.toml").write_text("")
+        (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --cov-fail-under=90\n")
+
+        assert self._threshold(tmp_path) is None
+
+    def test_testudos_own_zero_still_wins(self, tmp_path):
+        plan = RunPlan(working_dir=tmp_path, test_command="pytest --cov-fail-under=100")
+
+        assert coverage_cli.checked_threshold(0.0, tmp_path, plan.arguments) == 0.0
+
+    @pytest.mark.parametrize(
+        ("option", "checked"), [((), 100.0), (("--fail-under", "0"), 0.0)], ids=["none", "zero"]
+    )
+    def test_the_coverage_report_command_applies_it(self, tmp_path, option, checked):
+        make_data_files(tmp_path, "3.12")
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.testudos]\ntest-command = "pytest --cov-fail-under=100"\n'
+        )
+
+        with patch(
+            "testudos.coverage_cli.generate_coverage_report",
+            new_callable=AsyncMock,
+            return_value=CoverageResult(success=True),
+        ) as report:
+            result = runner.invoke(app, ["coverage", "report", str(tmp_path), *option])
+
+        assert result.exit_code == 0
+        assert report.call_args.args[3] == checked
+
+    def test_the_coverage_report_command_refuses_an_invalid_test_command(self, tmp_path):
+        """Its threshold, if it sets one, cannot be read, so none is applied in silence."""
+        make_data_files(tmp_path, "3.12")
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.testudos]\ntest-command = "pytest \'unclosed"\n'
+        )
+
+        result = runner.invoke(app, ["coverage", "report", str(tmp_path)])
+
+        assert result.exit_code == EXIT_USAGE
+        assert "could not be parsed" in " ".join(strip_ansi(result.stderr).split())

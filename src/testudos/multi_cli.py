@@ -852,7 +852,7 @@ def _checked_threshold(run: _Run, name: str, path: Path) -> float | None:
     """The threshold a package's coverage was held to, as its reporting worked it out."""
     plan = run.planned.get(name)
     return checked_threshold(
-        run.package_coverage[name].fail_under, path, plan.test_args if plan else ()
+        run.package_coverage[name].fail_under, path, plan.arguments if plan else ()
     )
 
 

@@ -50,6 +50,7 @@ from testudos.plan import (
     CommandValidationError,
     RunOptions,
     RunPlan,
+    command_arguments,
     host_coverage_command,
     pytest_cov_fail_under,
 )
@@ -209,13 +210,13 @@ class Output:
 
 
 def checked_threshold(
-    fail_under: float | None, working_dir: Path, test_args: Sequence[str] = ()
+    fail_under: float | None, working_dir: Path, arguments: Sequence[str] = ()
 ) -> float | None:
     """The threshold a package's coverage is held to.
 
     testudos' own when one was given. Else the project's: the
-    ``--cov-fail-under`` in its pytest options or the run's test arguments
-    (``test_args``), which is the one its own
+    ``--cov-fail-under`` in its pytest options or its command's ``arguments``
+    (:func:`testudos.plan.command_arguments`), which is the one its own
     ``pytest --cov`` enforces and which ``--no-cov`` switches off (see
     :func:`testudos.plan.pytest_cov_fail_under`), else its coverage
     configuration's ``fail_under``, which coverage itself is run with
@@ -223,7 +224,7 @@ def checked_threshold(
     """
     if fail_under is not None:
         return fail_under
-    return pytest_cov_fail_under(working_dir, test_args) or run_config_fail_under(working_dir)
+    return pytest_cov_fail_under(working_dir, arguments) or run_config_fail_under(working_dir)
 
 
 def _plugin_command(
@@ -386,7 +387,7 @@ async def handle_coverage_reporting_async(
     if data_file is None:
         return _failed("No coverage data file available", output, quiet)
 
-    fail_under = checked_threshold(fail_under, working_dir, plan.test_args if plan else ())
+    fail_under = checked_threshold(fail_under, working_dir, plan.arguments if plan else ())
 
     if not quiet:
         output.append(partial(print_info, "[bold]Generating coverage report...[/bold]"))
@@ -748,10 +749,11 @@ def coverage_report_cmd(
     if fail_under is None:
         try:
             config = TestudosConfig.from_pyproject(path / "pyproject.toml")
-        except ConfigValidationError as e:
+            arguments = command_arguments(config.test_command, config.test_args)
+        except (ConfigValidationError, CommandValidationError) as e:
             print_error(str(e))
             raise typer.Exit(EXIT_USAGE) from None
-        fail_under = checked_threshold(config.coverage_fail_under, path, config.test_args)
+        fail_under = checked_threshold(config.coverage_fail_under, path, arguments)
 
     combined_path = get_combined_coverage_path(path)
     if combined_path.exists():

@@ -533,8 +533,9 @@ gives the same verdict whichever report formats you asked for. Without one
 (the option, `TESTUDOS_COVERAGE_FAIL_UNDER`, or `coverage-fail-under` in
 `[tool.testudos]`), the threshold is your project's own: the
 `--cov-fail-under` in its pytest options -- the configuration pytest reads,
-which in a monorepo is often the repository root's, `PYTEST_ADDOPTS`, or the
-run's own test arguments -- which `--no-cov` would otherwise switch off with
+which in a monorepo is often the repository root's, `PYTEST_ADDOPTS`,
+`test-command` itself, or the run's test arguments, the last one winning as it
+does in pytest -- which `--no-cov` would otherwise switch off with
 the rest of pytest-cov, else your coverage configuration's
 `[report] fail_under`. A project that gates on either stays gated. A
 threshold a coverage plugin sets when it loads (covdefaults' 100) is in neither

@@ -902,6 +902,11 @@ class RunPlan:
         return build_test_command(self, version, offline=False)
 
     @property
+    def arguments(self) -> list[str]:
+        """The arguments the test command runs with (:func:`command_arguments`)."""
+        return command_arguments(self.test_command, self.test_args)
+
+    @property
     def unpinned_dependencies(self) -> list[str]:
         """The ``--with`` requirements resolved fresh, to the newest release.
 
@@ -1383,11 +1388,14 @@ def _addopts_in(directory: Path) -> list[str] | None:
     """The ``addopts`` of the pytest configuration in one directory, or None without one.
 
     The first of pytest's own candidates, in its order, that holds pytest
-    settings: ``pytest.ini`` and ``.pytest.ini`` always, ``pyproject.toml``
-    with a ``[tool.pytest.ini_options]`` or ``[tool.pytest]`` table,
-    ``tox.ini`` with ``[pytest]``, ``setup.cfg`` with ``[tool:pytest]``.
+    settings: ``pytest.toml``, ``.pytest.toml``, ``pytest.ini`` and
+    ``.pytest.ini`` always, ``pyproject.toml`` with a
+    ``[tool.pytest.ini_options]`` or ``[tool.pytest]`` table, ``tox.ini`` with
+    ``[pytest]``, ``setup.cfg`` with ``[tool:pytest]``.
     """
     for name, section in (
+        ("pytest.toml", None),
+        (".pytest.toml", None),
         ("pytest.ini", "pytest"),
         (".pytest.ini", "pytest"),
         ("pyproject.toml", None),
@@ -1398,7 +1406,10 @@ def _addopts_in(directory: Path) -> list[str] | None:
         if not path.is_file():
             continue
         addopts: object
-        if section is None:
+        if name.endswith("pytest.toml"):
+            # pytest's whatever it holds, like pytest.ini.
+            addopts = toml_table(read_toml(path), "pytest").get("addopts", "")
+        elif section is None:
             tool = read_toml(path).get("tool")
             pytest = tool.get("pytest") if isinstance(tool, dict) else None
             if not isinstance(pytest, dict):
@@ -1454,24 +1465,37 @@ def _pytest_options(working_dir: Path) -> list[str]:
     return [*_pytest_addopts(working_dir), *from_environment]
 
 
+def command_arguments(test_command: str, test_args: Sequence[str]) -> list[str]:
+    """The arguments a suite's command runs with: its own, then the test arguments.
+
+    ``pytest --cov-fail-under=90`` in ``test-command`` sets an option as much
+    as the same words in ``test-args`` do. What reads a run's pytest options
+    takes these, so none is missed for where it was written.
+
+    Raises:
+        CommandValidationError: If the command is invalid
+    """
+    return [*validate_test_command(test_command)[1:], *test_args]
+
+
 def _asks_for_pytest_cov(plan: RunPlan) -> bool:
-    """Whether the suite's own pytest options, or the run's test arguments, turn pytest-cov on."""
-    words = [*_pytest_options(plan.working_dir), *plan.test_args]
+    """Whether the suite's own pytest options, or its command's arguments, turn pytest-cov on."""
+    words = [*_pytest_options(plan.working_dir), *plan.arguments]
     return any(_is_cov_option(word) for word in words)
 
 
-def pytest_cov_fail_under(working_dir: Path, test_args: Sequence[str] = ()) -> float | None:
+def pytest_cov_fail_under(working_dir: Path, arguments: Sequence[str] = ()) -> float | None:
     """The ``--cov-fail-under`` a suite's pytest options set, if any.
 
-    Its own (:func:`_pytest_options`), then the run's test arguments, which
-    pytest reads last.
+    Its own (:func:`_pytest_options`), then its command's arguments
+    (:func:`command_arguments`), which pytest reads last.
 
     ``--no-cov`` (see :func:`build_test_command`) switches pytest-cov off,
     its threshold with it, so the run applies the number itself when it is
     given none of its own: a project gated there stays gated. None when it
     sets none, or zero.
     """
-    words = [*_pytest_options(working_dir), *test_args]
+    words = [*_pytest_options(working_dir), *arguments]
     value: str | None = None
     for word, following in zip(words, [*words[1:], ""], strict=False):
         if word == "--cov-fail-under":
