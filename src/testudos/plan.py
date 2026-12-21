@@ -1364,28 +1364,65 @@ def _environment_command(
     return cmd, command_parts
 
 
+def _after_the_tests(
+    plan: RunPlan, version: str, online: bool
+) -> tuple[list[str], dict[str, str] | None]:
+    """The ``uv run`` that builds a version's environment again once its tests ran.
+
+    The environment is the test command's, built the same way: from uv's
+    cache after a setup. ``online`` is for a version whose tests had to run
+    online (setup's offline check failed, ``TestResult.ran_online``): the
+    cache cannot build its environment, so this does not try to.
+
+    Returns:
+        The argv up to the command, and the environment variables to run it
+        with, None for testudos' own. Offline, uv needs no credential, so
+        project code run this way gets none, as the test phase gets none;
+        online, uv may need them to build the environment.
+
+    Raises:
+        CommandValidationError: As :func:`build_test_command` does
+    """
+    offline = plan.setup and not online
+    argv, _ = _environment_command(plan, version, offline=offline)
+    return argv, without_uv_credentials(dict(os.environ)) if offline else None
+
+
 def host_coverage_command(plan: RunPlan, version: str, *, online: bool = False) -> CoverageCommand:
     """coverage on the host, run inside one version's environment.
 
     For a project whose coverage configuration names plugins
     (``coverage.run_config_plugins()``): coverage imports them to combine and
     to report, and they are installed where the tests ran, not beside the
-    host's own coverage (``coverage.coverage_command()``). The environment is
-    the test command's, built the same way -- from uv's cache after a setup
-    -- and it holds the pinned coverage, since the plan measures with it.
-    ``online`` is for a version whose tests had to run online (setup's
-    offline check failed, ``TestResult.ran_online``): the cache cannot build
-    its environment, so reporting does not try to.
+    host's own coverage (``coverage.coverage_command()``). That environment
+    (:func:`_after_the_tests`) holds the pinned coverage, since the plan
+    measures with it.
 
     Raises:
         CommandValidationError: As :func:`build_test_command` does
     """
-    offline = plan.setup and not online
-    argv = [*_environment_command(plan, version, offline=offline)[0], "coverage"]
-    # coverage imports the plugins, which are project code. Offline, uv needs
-    # no credential, so they get none, as the test phase run the same way
-    # gets none; online, uv may need them to build the environment.
-    return CoverageCommand(argv, without_uv_credentials(dict(os.environ)) if offline else None)
+    argv, env = _after_the_tests(plan, version, online)
+    return CoverageCommand([*argv, "coverage"], env)
+
+
+# Prints the pytest an environment holds; fails in one without it.
+PYTEST_VERSION_PROBE = "from importlib.metadata import version; print(version('pytest'))"
+
+
+def build_pytest_version_command(
+    plan: RunPlan, version: str, *, online: bool = False
+) -> tuple[list[str], dict[str, str] | None]:
+    """The command that prints which pytest a version's tests ran on, and its environment.
+
+    Asked of the environment (:func:`_after_the_tests`) since nothing else
+    knows: versions can lock different releases, and ``--with`` resolves one.
+    ``-I`` keeps the project's own modules out of the answer.
+
+    Raises:
+        CommandValidationError: As :func:`build_test_command` does
+    """
+    argv, env = _after_the_tests(plan, version, online)
+    return [*argv, "python", "-I", "-c", PYTEST_VERSION_PROBE], env
 
 
 # What the setup phase runs in the environment: it reports the exact
@@ -1493,85 +1530,145 @@ def _is_cov_option(word: str) -> bool:
     return word == "--cov" or word.startswith(("--cov=", "--cov-"))
 
 
-def _addopts_in(directory: Path) -> list[str] | None:
-    """The ``addopts`` of the pytest configuration in one directory, or None without one.
+# A pytest release, (major, minor).
+PytestVersion = tuple[int, int]
 
-    The first of pytest's own candidates, in its order, that holds pytest
-    settings: ``pytest.toml``, ``.pytest.toml``, ``pytest.ini`` and
-    ``.pytest.ini`` always, ``pyproject.toml`` with a
-    ``[tool.pytest.ini_options]`` or ``[tool.pytest]`` table, ``tox.ini`` with
-    ``[pytest]``, ``setup.cfg`` with ``[tool:pytest]``.
+# The releases that changed which configuration pytest reads, and so one for
+# each way of reading it: 9.0 added pytest.toml, .pytest.toml and
+# [tool.pytest]; 9.2 the [pytest] table in any other TOML file given to -c.
+_PYTEST_READINGS: tuple[PytestVersion, ...] = ((8, 0), (9, 0), (9, 2))
+
+_PYTEST_TOML = ("pytest.toml", ".pytest.toml")
+_SHARED_WITH_OTHER_TOOLS = ("pyproject.toml", "tox.ini", "setup.cfg")
+
+# pytest's `-c`, alone or after other short options that take no value
+# (`-vc FILE`), with the file attached (`-cFILE`, `-c=FILE`) or not.
+_SHORT_CONFIG_OPTION = re.compile(r"-[hlqsvxV]*c(?P<file>.*)", re.DOTALL)
+
+
+def _selected_config(working_dir: Path, words: Sequence[str]) -> Path | None:
+    """The configuration file ``-c`` / ``--config-file`` names, the last one given.
+
+    pytest refuses a file that is missing or a directory, so what looks like
+    one names no configuration: it is another program's ``-c``, such as
+    ``python -c CODE``.
     """
-    for name, section in (
-        ("pytest.toml", None),
-        (".pytest.toml", None),
-        ("pytest.ini", "pytest"),
-        (".pytest.ini", "pytest"),
-        ("pyproject.toml", None),
-        ("tox.ini", "pytest"),
-        ("setup.cfg", "tool:pytest"),
-    ):
-        path = directory / name
-        if not path.is_file():
-            continue
-        addopts: object
-        if name.endswith("pytest.toml"):
-            # pytest's whatever it holds, like pytest.ini.
-            addopts = toml_table(read_toml(path), "pytest").get("addopts", "")
-        elif section is None:
-            tool = read_toml(path).get("tool")
-            pytest = tool.get("pytest") if isinstance(tool, dict) else None
-            if not isinstance(pytest, dict):
-                continue
-            legacy = pytest.get("ini_options")
-            addopts = (legacy if isinstance(legacy, dict) else pytest).get("addopts", "")
-        else:
-            parser = configparser.RawConfigParser()
-            try:
-                parser.read(path, encoding="utf-8")
-            except (OSError, configparser.Error, UnicodeDecodeError):
-                continue
-            # pytest.ini is pytest's whatever it holds; the files it shares
-            # with other tools only when they have a section for it.
-            if not parser.has_section(section) and not name.endswith("pytest.ini"):
-                continue
-            addopts = parser.get(section, "addopts", fallback="")
-        if isinstance(addopts, list):
-            return [word for word in addopts if isinstance(word, str)]
-        try:
-            return shlex.split(addopts) if isinstance(addopts, str) else []
-        except ValueError:
-            return []
+    selected: str | None = None
+    for word, following in zip(words, [*words[1:], ""], strict=False):
+        if word == "--":
+            break
+        short = _SHORT_CONFIG_OPTION.fullmatch(word)
+        if word == "--config-file" or (short is not None and not short["file"]):
+            selected = following
+        elif word.startswith("--config-file="):
+            selected = word.partition("=")[2]
+        elif short is not None:
+            selected = short["file"].removeprefix("=")
+    if not selected:
+        return None
+    path = working_dir / selected
+    try:
+        return path if path.exists() and not path.is_dir() else None
+    except OSError:  # code, too long for a file name
+        return None
+
+
+def _toml_addopts(path: Path, pytest: PytestVersion) -> object | None:
+    """The ``addopts`` in a TOML file as ``pytest`` reads it, or None if it holds no settings."""
+    document = read_toml(path)
+    native = pytest >= (9, 0)
+    if native and path.name in _PYTEST_TOML:
+        # pytest's whatever it holds, like pytest.ini.
+        return toml_table(document, "pytest").get("addopts", "")
+    tool = toml_table(document, "tool", "pytest")
+    if "ini_options" in tool:
+        return toml_table(tool, "ini_options").get("addopts", "")
+    if native and tool:
+        return tool.get("addopts", "")
+    if pytest >= (9, 2) and path.name != "pyproject.toml" and "pytest" in document:
+        return toml_table(document, "pytest").get("addopts", "")
     return None
 
 
-def _pytest_addopts(working_dir: Path) -> list[str]:
-    """The ``addopts`` of the configuration file pytest reads for a project.
+def _ini_addopts(path: Path, pytest: PytestVersion) -> object | None:
+    """:func:`_toml_addopts` for a ``.ini`` or ``.cfg`` file."""
+    parser = configparser.RawConfigParser()
+    try:
+        parser.read(path, encoding="utf-8")
+    except (OSError, configparser.Error, UnicodeDecodeError):
+        return None
+    section = "tool:pytest" if path.suffix == ".cfg" else "pytest"
+    # pytest.ini is pytest's whatever it holds; the files it shares with other
+    # tools only when they have a section for it.
+    always = path.name == "pytest.ini" or (path.name == ".pytest.ini" and pytest >= (9, 0))
+    if not parser.has_section(section) and not always:
+        return None
+    return parser.get(section, "addopts", fallback="")
 
-    pytest runs in the project's directory and takes the first directory,
-    from there upward, that holds pytest settings (:func:`_addopts_in`): a
-    monorepo's are often the repository root's, shared by every package. A
-    file pytest does not read says nothing about what is installed.
+
+def _addopts_of(path: Path, pytest: PytestVersion) -> list[str] | None:
+    """The ``addopts`` one file sets, as ``pytest`` reads it, or None if it holds no settings."""
+    addopts: object | None = None
+    if path.suffix == ".toml":
+        addopts = _toml_addopts(path, pytest)
+    elif path.suffix in (".ini", ".cfg"):
+        addopts = _ini_addopts(path, pytest)
+    if addopts is None:
+        return None
+    if isinstance(addopts, list):
+        return toml_strings(addopts)
+    try:
+        return shlex.split(addopts) if isinstance(addopts, str) else []
+    except ValueError:
+        return []
+
+
+def _pytest_addopts(
+    working_dir: Path, command_line: Sequence[str], pytest: PytestVersion
+) -> list[str]:
+    """The ``addopts`` of the configuration file ``pytest`` reads for a project.
+
+    The file its command line selects (:func:`_selected_config`), and no
+    other. Else pytest runs in the project's directory and takes the first
+    directory, from there upward, that holds pytest settings, and there the
+    first of its own candidates, in its order, that does: a monorepo's are
+    often the repository root's, shared by every package. A file pytest does
+    not read says nothing about what is installed.
     """
     working_dir = working_dir.resolve()
+    selected = _selected_config(working_dir, command_line)
+    if selected is not None:
+        return _addopts_of(selected, pytest) or []
+    names = (
+        *(_PYTEST_TOML if pytest >= (9, 0) else ()),
+        "pytest.ini",
+        ".pytest.ini",
+        *_SHARED_WITH_OTHER_TOOLS,
+    )
     for directory in (working_dir, *working_dir.parents):
-        addopts = _addopts_in(directory)
-        if addopts is not None:
-            return addopts
+        for name in names:
+            path = directory / name
+            addopts = _addopts_of(path, pytest) if path.is_file() else None
+            if addopts is not None:
+                return addopts
     return []
 
 
-def _pytest_options(working_dir: Path) -> list[str]:
-    """The options a project's pytest runs with before any on its command line.
+def _pytest_options(
+    working_dir: Path, arguments: Sequence[str], pytest: PytestVersion
+) -> list[str]:
+    """Every option a project's pytest runs with, in the order it reads them: a later one wins.
 
-    The ``addopts`` of its pytest configuration (:func:`_pytest_addopts`),
-    then ``PYTEST_ADDOPTS``, in the order pytest reads them: a later one wins.
+    The ``addopts`` of its configuration (:func:`_pytest_addopts`),
+    ``PYTEST_ADDOPTS``, then its command's arguments
+    (:func:`command_arguments`).
     """
     try:
         from_environment = shlex.split(os.environ.get("PYTEST_ADDOPTS", ""))
     except ValueError:
         from_environment = []
-    return [*_pytest_addopts(working_dir), *from_environment]
+    command_line = [*from_environment, *arguments]
+    return [*_pytest_addopts(working_dir, command_line, pytest), *command_line]
 
 
 def command_arguments(test_command: str, test_args: Sequence[str]) -> list[str]:
@@ -1588,23 +1685,41 @@ def command_arguments(test_command: str, test_args: Sequence[str]) -> list[str]:
 
 
 def _asks_for_pytest_cov(plan: RunPlan) -> bool:
-    """Whether the suite's own pytest options, or its command's arguments, turn pytest-cov on."""
-    words = [*_pytest_options(plan.working_dir), *plan.arguments]
-    return any(_is_cov_option(word) for word in words)
+    """Whether the suite's pytest options (:func:`_pytest_options`) turn pytest-cov on.
+
+    As any pytest would read them: the command is built, and a dry run prints
+    it, before anything knows which one the environment holds. A project that
+    asks for ``--cov`` in either reading has pytest-cov, so ``--no-cov`` is
+    an option its pytest knows.
+    """
+    return any(
+        _is_cov_option(word)
+        for pytest in _PYTEST_READINGS
+        for word in _pytest_options(plan.working_dir, plan.arguments, pytest)
+    )
 
 
-def pytest_cov_fail_under(working_dir: Path, arguments: Sequence[str] = ()) -> float | None:
-    """The ``--cov-fail-under`` a suite's pytest options set, if any.
-
-    Its own (:func:`_pytest_options`), then its command's arguments
-    (:func:`command_arguments`), which pytest reads last.
+def pytest_cov_fail_under(
+    working_dir: Path, arguments: Sequence[str] = (), pytest: PytestVersion | None = None
+) -> float | None:
+    """The ``--cov-fail-under`` a suite's pytest options (:func:`_pytest_options`) set, if any.
 
     ``--no-cov`` (see :func:`build_test_command`) switches pytest-cov off,
     its threshold with it, so the run applies the number itself when it is
     given none of its own: a project gated there stays gated. None when it
     sets none, or zero.
+
+    Args:
+        working_dir: The project's directory
+        arguments: Its command's arguments (:func:`command_arguments`)
+        pytest: The pytest that runs them. None when that is not known: the
+            highest threshold any release would enforce, so that not knowing
+            never passes what the project's own pytest would fail
     """
-    words = [*_pytest_options(working_dir), *arguments]
+    if pytest is None:
+        thresholds = _thresholds_by_reading(working_dir, arguments)
+        return max(thresholds, key=lambda threshold: threshold or 0.0)
+    words = _pytest_options(working_dir, arguments, pytest)
     value: str | None = None
     for word, following in zip(words, [*words[1:], ""], strict=False):
         if word == "--cov-fail-under":
@@ -1615,6 +1730,19 @@ def pytest_cov_fail_under(working_dir: Path, arguments: Sequence[str] = ()) -> f
         return float(value) or None if value is not None else None
     except ValueError:
         return None
+
+
+def _thresholds_by_reading(working_dir: Path, arguments: Sequence[str]) -> set[float | None]:
+    return {pytest_cov_fail_under(working_dir, arguments, pytest) for pytest in _PYTEST_READINGS}
+
+
+def fail_under_depends_on_pytest(working_dir: Path, arguments: Sequence[str] = ()) -> bool:
+    """Whether :func:`pytest_cov_fail_under` differs from one pytest release to another.
+
+    A project with a ``pytest.toml`` beside a ``pytest.ini`` is gated by the
+    first on pytest 9 and by the second on pytest 8.
+    """
+    return len(_thresholds_by_reading(working_dir, arguments)) > 1
 
 
 def _coverage_target(command_parts: list[str]) -> list[str]:
