@@ -62,6 +62,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   later made the same mistake when reporting on 3.12, in a run or in
   `testudos coverage report`: every report merged 3.12.14's data in and deleted
   the file. Reports no longer see it (#489).
+- `--discover` finds a package in a directory whose name is not plain ASCII
+  (`café/`), and `--changed-since` counts a change to a file with such a name
+  against the package it is in. git quotes these names in what it lists by
+  default, so the package was left out of the run and its matrix without a
+  word, and the change was taken for one outside every package, or missed by an
+  `ignore` rule. A reason `--verbose` and `affected_by` give shows an
+  unprintable character in a file name escaped (#490).
 
 ## [0.76.0] - 2026-12-15
 

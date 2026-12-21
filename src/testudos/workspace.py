@@ -292,19 +292,32 @@ def _hidden_or_noise(relative_parts: tuple[str, ...]) -> bool:
 
 
 def git_package_dirs(root: Path) -> list[Path] | None:
-    """Directories with a pyproject.toml git tracks or would track, or None outside git."""
+    """Directories with a pyproject.toml git tracks or would track, or None outside git.
+
+    ``-z``, here and wherever git lists paths: without it git quotes a name
+    that is not plain ASCII (``"caf\\303\\251/pyproject.toml"``), and one with a
+    newline in it reads as two.
+    """
     try:
         listed = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard"],
+            [
+                "git",
+                "-C",
+                str(root),
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ],
             capture_output=True,
-            text=True,
             timeout=GIT_TIMEOUT,
             check=True,
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     directories = [root]
-    for name in listed.splitlines():
+    for name in os.fsdecode(listed).split("\0"):
         relative = Path(name)
         if relative.name != "pyproject.toml" or _hidden_or_noise(relative.parent.parts):
             continue
@@ -566,7 +579,8 @@ def glob_regex(pattern: str) -> re.Pattern[str]:
         else:
             out.append(re.escape(body[i]))
             i += 1
-    return re.compile(("" if anchored else "(?:.*/)?") + "".join(out))
+    # DOTALL: a file name can hold a newline, which `**` crosses like any other.
+    return re.compile(("" if anchored else "(?:.*/)?") + "".join(out), re.DOTALL)
 
 
 def matches_any(patterns: list[re.Pattern[str]], relative: str) -> bool:

@@ -1,7 +1,9 @@
 """Tests for changes: what a change since a git ref reaches (--changed-since)."""
 
+import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -487,3 +489,82 @@ class TestChangesUnderAPackageThatContainsOthers:
 
         with pytest.raises(ChangeDetectionError, match="list of path globs"):
             changed_packages(packages, "main")
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+class TestFileNamesAreReadAsTheyAre:
+    """git quotes a name that is not plain ASCII unless told otherwise (#490)."""
+
+    NAMES = ["café.py", "tab\there.py", 'quo"te.py', "two\nlines.py", " spaced .py"]
+
+    @staticmethod
+    def _git(root, *args):
+        identity = ("-c", "user.email=t@t", "-c", "user.name=t")
+        subprocess.run(["git", "-C", str(root), *identity, *args], check=True, capture_output=True)
+
+    @pytest.fixture(params=[None, "true", "false"], ids=["default", "quoted", "unquoted"])
+    def repo(self, tmp_path, request):
+        """Two independent packages, under each setting of core.quotePath."""
+        root = tmp_path / "ré po"
+        for name in ("a", "café"):
+            (root / name).mkdir(parents=True)
+            (root / name / "pyproject.toml").write_text(
+                f'[project]\nname = "p{len(name)}"\nversion = "0"\n'
+            )
+        self._git(tmp_path, "init", "-q", "-b", "main", str(root))
+        if request.param is not None:
+            self._git(root, "config", "core.quotePath", request.param)
+        (root / ".gitignore").write_text("*.log\n")
+        self._git(root, "add", "-A")
+        self._git(root, "commit", "-qm", "init")
+        return root
+
+    @pytest.mark.parametrize("tracked", [True, False])
+    @pytest.mark.parametrize("name", NAMES)
+    def test_a_change_reaches_its_package_alone(self, repo, name, tracked):
+        packages = [repo / "a", repo / "café"]
+        if tracked:
+            (packages[1] / name).write_text("before")
+            self._git(repo, "add", "-A")
+            self._git(repo, "commit", "-qm", "add")
+        (packages[1] / name).write_text("after")
+
+        impact = change_impact(packages, "HEAD")
+
+        assert impact.affected == [packages[1]]
+        assert impact.not_affected == [packages[0]]
+
+    def test_an_ignored_file_is_not_a_change(self, repo):
+        for name in ("été.log", "two\nlines.log"):
+            (repo / "café" / name).write_text("x")
+
+        assert change_impact([repo / "a", repo / "café"], "HEAD").affected == []
+
+    def test_the_rules_match_the_real_name(self, repo):
+        (repo / "pyproject.toml").write_text(
+            '[tool.testudos.changed-since]\nignore = ["café/notes/**"]\n'
+        )
+        self._git(repo, "add", "-A")
+        self._git(repo, "commit", "-qm", "rules")
+        (repo / "café" / "notes").mkdir()
+        (repo / "café" / "notes" / "two\nlines.md").write_text("x")
+
+        assert change_impact([repo / "a", repo / "café"], "HEAD").affected == []
+
+    def test_a_reason_is_one_printable_line(self, repo):
+        """A pull request's file name cannot write a workflow command to the log."""
+        (repo / "a" / "x\n::error::é.py").write_text("x")
+
+        (reason,) = change_impact([repo / "a", repo / "café"], "HEAD").reasons.values()
+
+        assert reason == "a/x\\n::error::é.py changed"
+
+    @pytest.mark.skipif(sys.platform == "darwin", reason="file names are UTF-8 on macOS")
+    def test_a_name_that_does_not_decode_still_counts(self, repo):
+        with open(os.fsencode(repo / "a") + b"/caf\xe9.py", "w") as f:
+            f.write("x")
+
+        impact = change_impact([repo / "a", repo / "café"], "HEAD")
+
+        assert impact.affected == [repo / "a"]
+        assert impact.reasons[repo / "a"] == "a/caf\\udce9.py changed"

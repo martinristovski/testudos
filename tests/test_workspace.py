@@ -784,6 +784,29 @@ class TestDiscoveryFollowsTheWorkspace:
         assert [p.display_name for p in config.packages] == ["core"]
 
     @pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+    @pytest.mark.parametrize("quote_path", [None, "false"])
+    @pytest.mark.parametrize("tracked", [True, False])
+    def test_a_directory_name_git_would_quote_is_a_package(self, tmp_path, quote_path, tracked):
+        """`caf\\303\\251` in git's default listing was no file, so no package (#490)."""
+        for name in ("a", "café", "two\nlines", "ignoré"):
+            (tmp_path / name).mkdir()
+            (tmp_path / name / "pyproject.toml").write_text(
+                f'[project]\nname = "p{len(name)}"\nversion = "0"\n'
+            )
+        (tmp_path / ".gitignore").write_text("ignoré/\n")
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+        if quote_path is not None:
+            subprocess.run(
+                ["git", "-C", str(tmp_path), "config", "core.quotePath", quote_path], check=True
+            )
+        if tracked:
+            subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True)
+
+        found = [p.path.name for p in WorkspaceConfig.auto_discover(tmp_path).packages]
+
+        assert found == ["a", "café", "two\nlines"]
+
+    @pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
     def test_git_ignored_directories_are_not_packages(self, tmp_path):
         _package(tmp_path / "libs" / "core", "core")
         _package(tmp_path / "build" / "generated", "generated")

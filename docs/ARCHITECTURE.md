@@ -940,7 +940,8 @@ error.
 `[tool.testudos.changed-since]` in the repository root's `pyproject.toml`
 adds `ignore` and `global` globs, gitignore-flavoured (`glob_regex()`), and
 `change_impact()` records why each package was picked, for `--verbose` and
-the JSON's `affected_by`. The packages left out travel in
+the JSON's `affected_by`, with unprintable characters in a file name escaped:
+git lists are read with `-z`, so the names are the real ones, newlines included. The packages left out travel in
 `WorkspaceRequest.not_affected` to the header and the JSON.
 
 `--discover` asks the workspace first: `[tool.uv.workspace]` members and
