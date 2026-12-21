@@ -2408,6 +2408,33 @@ class TestTheInstalledPackage:
 
         assert imports_the_source_tree(plan) is expected
 
+    @pytest.mark.parametrize(
+        ("name", "files", "expected"),
+        [
+            ("example", ["example/__init__.py", "src/foo.c"], True),
+            ("my-example", ["my_example/__init__.py", "src/lib.rs"], True),
+            ("example", ["example.py", "src/foo.c"], True),
+            ("other-name", ["example/__init__.py", "src/foo.c"], True),
+            # Python under src/ as well: the project's own package is at the root.
+            ("example", ["example/__init__.py", "src/build_ffi.py"], True),
+            ("ns.example", ["ns/example/__init__.py", "src/build_ffi.py"], True),
+            # Genuine src layouts: what is at the root is the script's neighbours.
+            ("example", ["src/example/__init__.py"], False),
+            ("example", ["src/example/__init__.py", "helper.py", "helpers/__init__.py"], False),
+            ("example", ["src/example/__init__.py", "src/example/_ext.c"], False),
+            ("example", ["src/example/__init__.py", "example/demo.py"], False),
+        ],
+    )
+    def test_a_package_beside_an_unrelated_src_directory(self, tmp_path, name, files, expected):
+        """A `src/` of C or Rust does not make a src layout (#488)."""
+        (tmp_path / "pyproject.toml").write_text(f'[project]\nname = "{name}"\nversion = "0"\n')
+        for file in [*files, "check.py"]:
+            (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / file).write_text("")
+        plan = RunPlan(working_dir=tmp_path, test_command="python check.py")
+
+        assert imports_the_source_tree(plan) is expected
+
     def test_a_script_named_in_the_test_arguments_counts(self, tmp_path):
         plan = RunPlan(working_dir=tmp_path, test_command="python", test_args=["check.py"])
 

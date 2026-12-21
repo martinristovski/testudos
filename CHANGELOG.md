@@ -51,7 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   interpreter options (`python -u -m pytest`). A script there can no longer
   import a module next to it that is not installed; set `PYTHONSAFEPATH=`
   (empty) to restore Python's usual path. A script in another directory, or
-  at the root of a `src/` layout, runs as before (#488).
+  at the root of a `src/` layout, runs as before; a `src/` of C or Rust beside
+  a root-level package is not one (#488).
 
 ## [0.76.0] - 2026-12-15
 

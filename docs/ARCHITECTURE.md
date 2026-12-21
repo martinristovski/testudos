@@ -590,7 +590,7 @@ after a setup reuse that build. And `executor._child_environment()` sets
 coverage, which becomes `coverage run -m ...`, and a Python script whose own
 directory holds the project's packages, as the layout says
 (`plan._source_roots()`) -- `python check.py` in a flat layout, not
-`python tools/check.py`, nor a root script in a src layout. Not for a plain
+`python tools/check.py`, nor a root script in a src layout, which a `src/` without Python in it is not. Not for a plain
 `pytest`, which does not, because the variable is inherited by everything the
 suite starts and takes a spawned script's own directory off its path as well.
 

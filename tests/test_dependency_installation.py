@@ -1062,3 +1062,46 @@ class TestTheInstalledPackage:
 
         assert result.success, f"{result.output}\n{result.error}"
         assert imported in result.output
+
+    @pytest.mark.parametrize(
+        ("files", "expected"),
+        [
+            ({"example/__init__.py": "", "src/foo.c": ""}, "installed"),
+            (
+                {"src/example/__init__.py": "", "helper.py": "print('with its helper')\n"},
+                "with its helper",
+            ),
+        ],
+        ids=["flat, with C sources in src/", "src layout"],
+    )
+    def test_a_root_script_beside_a_src_directory(self, tmp_path, monkeypatch, files, expected):
+        """Only a src/ that holds the package lets a root script keep its directory (#488)."""
+        from testudos.executor import run_single_test
+
+        monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "example"\nversion = "0"\nrequires-python = ">=3.11"\n'
+            '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n'
+        )
+        for name, text in files.items():
+            (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / name).write_text(text)
+        (tmp_path / "check.py").write_text(
+            "import example\n"
+            "assert 'site-packages' in example.__file__, example.__file__\n"
+            "print('installed')\n" + ("import helper\n" if "helper.py" in files else "")
+        )
+
+        result = run_single_test(
+            RunPlan(
+                working_dir=tmp_path,
+                timeout=NETWORK_TIMEOUT,
+                editable=False,
+                test_command="python check.py",
+            ),
+            f"3.{sys.version_info.minor}",
+            capture_output=True,
+        )
+
+        assert result.success, f"{result.output}\n{result.error}"
+        assert expected in result.output
