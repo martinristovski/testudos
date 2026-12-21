@@ -538,7 +538,10 @@ which in a monorepo is often the repository root's, `PYTEST_ADDOPTS`,
 `test-command` itself, or the run's test arguments, the last one winning as it
 does in pytest -- which `--no-cov` would otherwise switch off with
 the rest of pytest-cov, else your coverage configuration's
-`[report] fail_under`. A project that gates on either stays gated. A
+`[report] fail_under`. A project that gates on either stays gated. The file is
+the one your pytest reads: the one `-c` names, and `pytest.toml` on pytest 9
+but not on pytest 8. `testudos coverage report` cannot see which pytest ran, so
+where that matters it applies the higher threshold; `--fail-under` overrides it. A
 threshold a coverage plugin sets when it loads (covdefaults' 100) is in neither
 place, so give testudos that one yourself: `coverage-fail-under`.
 

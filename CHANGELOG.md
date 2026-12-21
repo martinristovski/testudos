@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer lets pytest-cov take over its data file. `testudos coverage report`
   reads the threshold the same way, and exits 4 when `test-command` cannot be
   parsed (#486).
+- That threshold comes from the file pytest itself reads: the one `-c` /
+  `--config-file` names, else the one the installed pytest finds. pytest 9
+  reads `pytest.toml`, `.pytest.toml` and `[tool.pytest]` and pytest 8 does
+  not, so where that changes the threshold a run asks each environment which
+  pytest it holds. When it cannot tell, and in `testudos coverage report`,
+  coverage is held to the highest threshold either would enforce (#486).
 - `--require-pinned`, the warning about unpinned requirements and
   `unpinned_dependencies` in the JSON no longer miss two kinds of open
   requirement. One whose package `uv.lock` pins at a version it does not

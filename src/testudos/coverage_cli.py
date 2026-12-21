@@ -11,6 +11,7 @@ treated the same whether it was tested on its own or as one of a workspace.
 
 import asyncio
 import contextlib
+import re
 import time
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
@@ -48,12 +49,16 @@ from testudos.coverage import (
 from testudos.executor import uv_version_problem
 from testudos.plan import (
     CommandValidationError,
+    PytestVersion,
     RunOptions,
     RunPlan,
+    build_pytest_version_command,
     command_arguments,
+    fail_under_depends_on_pytest,
     host_coverage_command,
     pytest_cov_fail_under,
 )
+from testudos.process import _run_process_async
 from testudos.python_version import version_sort_key
 from testudos.ui import (
     display_coverage_reports,
@@ -210,7 +215,10 @@ class Output:
 
 
 def checked_threshold(
-    fail_under: float | None, working_dir: Path, arguments: Sequence[str] = ()
+    fail_under: float | None,
+    working_dir: Path,
+    arguments: Sequence[str] = (),
+    pytests: Sequence[PytestVersion | None] = (None,),
 ) -> float | None:
     """The threshold a package's coverage is held to.
 
@@ -221,10 +229,68 @@ def checked_threshold(
     :func:`testudos.plan.pytest_cov_fail_under`), else its coverage
     configuration's ``fail_under``, which coverage itself is run with
     switched off (see :func:`testudos.coverage.run_config_fail_under`).
+
+    ``pytests`` is the pytest of each version measured, None for one that is
+    not known. One report covers them all, so where they enforce different
+    thresholds it is held to the highest.
     """
     if fail_under is not None:
         return fail_under
-    return pytest_cov_fail_under(working_dir, arguments) or run_config_fail_under(working_dir)
+    enforced = [pytest_cov_fail_under(working_dir, arguments, pytest) for pytest in pytests]
+    return max((t for t in enforced if t), default=None) or run_config_fail_under(working_dir)
+
+
+# Why a threshold is the highest a project's configuration could mean.
+HIGHEST_THRESHOLD = (
+    "pytest 9 reads configuration files pytest 8 does not, and in this project that changes "
+    "--cov-fail-under, so coverage is held to the highest either would enforce."
+)
+
+# How long asking a version's environment for its pytest may take. After a
+# setup it comes from uv's cache; without one uv may resolve it again.
+PYTEST_VERSION_TIMEOUT = 300.0
+
+
+async def _installed_pytest(plan: RunPlan, version: str, online: bool) -> PytestVersion | None:
+    """The pytest one version's tests ran on, or None when its environment does not say."""
+    argv, env = build_pytest_version_command(plan, version, online=online)
+    try:
+        outcome = await _run_process_async(argv, plan.working_dir, PYTEST_VERSION_TIMEOUT, env=env)
+    except OSError:
+        return None
+    release = re.match(r"([0-9]+)\.([0-9]+)", outcome.stdout or "")
+    if outcome.timed_out or outcome.returncode != 0 or release is None:
+        return None
+    return int(release[1]), int(release[2])
+
+
+async def _run_threshold(
+    fail_under: float | None,
+    plan: RunPlan,
+    versions: Sequence[str],
+    output: Output,
+    online: Collection[str] = (),
+) -> float | None:
+    """:func:`checked_threshold` for the pytest each version's tests ran on.
+
+    Each environment is asked only where the answer changes the threshold:
+    pytest 9 reads configuration pytest 8 does not
+    (:func:`testudos.plan.fail_under_depends_on_pytest`).
+    """
+    working_dir, arguments = plan.working_dir, plan.arguments
+    if fail_under is not None or not fail_under_depends_on_pytest(working_dir, arguments):
+        return checked_threshold(fail_under, working_dir, arguments)
+    pytests = {v: await _installed_pytest(plan, v, v in online) for v in versions}
+    unknown = [version for version, pytest in pytests.items() if pytest is None]
+    if unknown:
+        output.append(
+            partial(
+                print_warning,
+                f"Could not find out which pytest ran on {', '.join(unknown)}. "
+                f"{HIGHEST_THRESHOLD} Set --coverage-fail-under to choose",
+            )
+        )
+    return checked_threshold(None, working_dir, arguments, list(pytests.values()) or [None])
 
 
 def _plugin_command(
@@ -387,7 +453,10 @@ async def handle_coverage_reporting_async(
     if data_file is None:
         return _failed("No coverage data file available", output, quiet)
 
-    fail_under = checked_threshold(fail_under, working_dir, plan.arguments if plan else ())
+    if plan is None:
+        fail_under = checked_threshold(fail_under, working_dir)
+    else:
+        fail_under = await _run_threshold(fail_under, plan, covered, output, online)
 
     if not quiet:
         output.append(partial(print_info, "[bold]Generating coverage report...[/bold]"))
@@ -399,6 +468,7 @@ async def handle_coverage_reporting_async(
         python=reporting_python(covered),
         command=command,
     )
+    report_result.fail_under = fail_under
     output.append(partial(_warn_if_nothing_was_measured, report_result.summary))
     if not quiet:
         output.append(partial(_show_report, report_result))
@@ -746,6 +816,7 @@ def coverage_report_cmd(
     # The package's own threshold when none is given, as `run` applies it:
     # a CI job combining coverage across jobs reports this way, after every
     # version has run in a job of its own.
+    guessed = False
     if fail_under is None:
         try:
             config = TestudosConfig.from_pyproject(path / "pyproject.toml")
@@ -754,6 +825,11 @@ def coverage_report_cmd(
             print_error(str(e))
             raise typer.Exit(EXIT_USAGE) from None
         fail_under = checked_threshold(config.coverage_fail_under, path, arguments)
+        # The run's environments are gone, and one built from the
+        # configuration could hold another pytest than its --with did.
+        guessed = config.coverage_fail_under is None and fail_under_depends_on_pytest(
+            path, arguments
+        )
 
     combined_path = get_combined_coverage_path(path)
     if combined_path.exists():
@@ -800,6 +876,11 @@ def coverage_report_cmd(
     _show_report(result)
     if not result.success:
         _explain_plugin_environment(path, command)
+        if guessed:
+            print_warning(
+                "This command cannot tell which pytest the tests ran on. "
+                f"{HIGHEST_THRESHOLD} Pass --fail-under to choose"
+            )
         raise typer.Exit(1) from None
 
 
