@@ -402,9 +402,23 @@ which `--no-cov` switches off with the rest of pytest-cov, else its
 `[report] fail_under` (read from the run's rcfile by
 `coverage.run_config_fail_under()`), which switching coverage's off would
 otherwise have dropped without a word. pytest-cov's comes first because it
-is the one the project's own `pytest --cov` enforces over coverage's. The
-command carries no `--branch` either: `[run] branch` is the project's, in the
-rcfile, so the percentage is the one its own `coverage run` reports.
+is the one the project's own `pytest --cov` enforces over coverage's.
+
+Which file sets it depends on the pytest that runs: pytest 9 reads
+`pytest.toml`, `.pytest.toml` and `[tool.pytest]`, pytest 8 goes past them to a
+`pytest.ini`, and `-c` names one file for either. `plan._PYTEST_READINGS` holds
+a release for each way of reading. Where they all give one threshold, nothing
+is asked. Where they differ, a run asks each version's environment for its
+pytest (`plan.build_pytest_version_command()`) -- only the environment knows,
+since versions can lock different releases and `--with` resolves one -- and
+holds the report to the highest threshold among them. No answer counts as the
+highest of every reading, so not knowing never passes what the project's own
+pytest would fail. `testudos coverage report` is always in that position: the
+run's environments are gone, and one rebuilt from the configuration would lack
+its `--with`.
+
+The command carries no `--branch` either: `[run] branch` is the project's, in
+the rcfile, so the percentage is the one its own `coverage run` reports.
 
 `coverage run` measures its own process and nothing it starts, so a suite whose
 tests run in pytest-xdist workers would report 0% from a passing run. coverage
@@ -515,9 +529,11 @@ coverage shadows any the project's own dependencies resolve to. Before uv
 `uv.lock` out of date under `--locked`, which is what sets `MIN_UV_VERSION`.
 
 A suite that turns pytest-cov on in its own options -- `--cov` in the
-`addopts` of the file pytest reads (`plan._pytest_addopts()`: pytest's own
-candidates in its order, in the first directory from the package upward that
-has any, since a monorepo's pytest settings are often the repository root's), in `PYTEST_ADDOPTS` or in its command's arguments
+`addopts` of the file pytest reads (`plan._pytest_addopts()`: the one `-c`
+names, else pytest's own candidates in its order, in the first directory from
+the package upward that has any, since a monorepo's pytest settings are often
+the repository root's; as any pytest would read them, since the command is
+built, and a dry run prints it, before the environment exists), in `PYTEST_ADDOPTS` or in its command's arguments
 (`RunPlan.arguments`: those in `test-command`, then the test arguments) --
 gets `--no-cov` appended (`plan._asks_for_pytest_cov()`). pytest-cov starts a
 coverage inside the one `coverage run` started, and the inner one takes over:

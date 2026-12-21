@@ -158,6 +158,7 @@ class CoverageResult:
             total stay
         error: Error message (if operation failed)
         data_file: Path to the coverage data file
+        fail_under: The threshold a run's report was held to, if any
     """
 
     success: bool
@@ -166,6 +167,7 @@ class CoverageResult:
     terminal_report: str | None = None
     error: str | None = None
     data_file: Path | None = None
+    fail_under: float | None = None
 
 
 def _hatch_packages(tool: Mapping[str, object]) -> list[str]:
