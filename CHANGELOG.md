@@ -15,6 +15,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   printed unredacted -- and what does not: what a test suite or the project's
   build code does when it runs. Linked from the README.
 
+### Fixed
+- Under `--coverage`, a pytest-cov threshold written in `test-command`
+  (`pytest --cov-fail-under=100`) or in a `pytest.toml` / `.pytest.toml` is
+  applied, as one in the other pytest configuration files, `PYTEST_ADDOPTS` or
+  the test arguments already was. testudos switches pytest-cov off and applies
+  its threshold itself, but did not look in these places, so a project gated
+  there passed at any percentage. `--cov` in them is seen too, so the run no
+  longer lets pytest-cov take over its data file. `testudos coverage report`
+  reads the threshold the same way, and exits 4 when `test-command` cannot be
+  parsed (#486).
+- That threshold comes from the file pytest itself reads: the one `-c` /
+  `--config-file` names, else the one the installed pytest finds. pytest 9
+  reads `pytest.toml`, `.pytest.toml` and `[tool.pytest]` and pytest 8 does
+  not, so where that changes the threshold a run asks each environment which
+  pytest it holds. When it cannot tell, and in `testudos coverage report`,
+  coverage is held to the highest threshold either would enforce (#486).
+
 ## [0.76.0] - 2026-12-15
 
 ### Changed

@@ -83,8 +83,9 @@ uv run --isolated --python=3.12 --with pytest --directory /path/to/project pytes
 - `--with pytest` puts the test runner *inside* that environment, where it can
   see your project's dependencies
 
-`--dry-run` prints exactly these commands, built by the same code that runs
-them, so what you see is what would execute.
+`--dry-run` previews the commands without installing anything. If pytest
+versions disagree about enabling pytest-cov, the preview includes `--no-cov`.
+The run keeps it only where the installed pytest reads the coverage options.
 
 ### Test dependencies
 
@@ -533,10 +534,14 @@ gives the same verdict whichever report formats you asked for. Without one
 (the option, `TESTUDOS_COVERAGE_FAIL_UNDER`, or `coverage-fail-under` in
 `[tool.testudos]`), the threshold is your project's own: the
 `--cov-fail-under` in its pytest options -- the configuration pytest reads,
-which in a monorepo is often the repository root's, `PYTEST_ADDOPTS`, or the
-run's own test arguments -- which `--no-cov` would otherwise switch off with
+which in a monorepo is often the repository root's, `PYTEST_ADDOPTS`,
+`test-command` itself, or the run's test arguments, the last one winning as it
+does in pytest -- which `--no-cov` would otherwise switch off with
 the rest of pytest-cov, else your coverage configuration's
-`[report] fail_under`. A project that gates on either stays gated. A
+`[report] fail_under`. A project that gates on either stays gated. The file is
+the one your pytest reads: the one `-c` names, and `pytest.toml` on pytest 9
+but not on pytest 8. `testudos coverage report` cannot see which pytest ran, so
+where that matters it applies the higher threshold; `--fail-under` overrides it. A
 threshold a coverage plugin sets when it loads (covdefaults' 100) is in neither
 place, so give testudos that one yourself: `coverage-fail-under`.
 

@@ -23,7 +23,7 @@ from typer.testing import CliRunner
 
 from testudos import coverage_cli, tools, ui
 from testudos.cli import app
-from testudos.cli_common import EXIT_ERROR
+from testudos.cli_common import EXIT_ERROR, EXIT_USAGE
 from testudos.config import TestudosConfig
 from testudos.coverage import (
     COVERAGE_DIR,
@@ -43,7 +43,13 @@ from testudos.coverage_cli import (
     handle_coverage_reporting_async,
     resolve_coverage_settings,
 )
-from testudos.plan import RunOptions, RunPlan, pytest_cov_fail_under
+from testudos.plan import (
+    RunOptions,
+    RunPlan,
+    fail_under_depends_on_pytest,
+    pytest_cov_fail_under,
+)
+from testudos.process import _Outcome
 from testudos.ui import print_info, print_warning
 
 runner = CliRunner()
@@ -1017,6 +1023,25 @@ class TestPytestCovsOwnThreshold:
 
         assert coverage_cli.checked_threshold(0.0, tmp_path) == 0.0
 
+    @pytest.mark.parametrize(
+        ("releases", "expected"),
+        [
+            ([(8, 3)], 100.0),
+            ([(9, 2)], 40.0),
+            ([(8, 3), (9, 2)], 100.0),
+            ([(9, 2), None], 100.0),
+            ([None], 100.0),
+        ],
+    )
+    def test_fallback_applies_to_each_release(self, tmp_path, releases, expected):
+        write_both_configurations(tmp_path)
+        (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --cov=foo\n")
+        ensure_coverage_dir(tmp_path)
+        run_config_path(tmp_path).write_text("[report]\nfail_under = 100\n")
+
+        assert coverage_cli.checked_threshold(None, tmp_path, (), releases) == expected
+        assert coverage_cli.checked_threshold(0.0, tmp_path, (), releases) == 0.0
+
     def test_the_order_of_thresholds(self, tmp_path):
         """testudos' own, then pytest-cov's, then coverage's own."""
         ensure_coverage_dir(tmp_path)
@@ -1059,3 +1084,313 @@ class TestPytestOptionsAboveThePackageAndInTestArgs:
 
         assert pytest_cov_fail_under(tmp_path, ["--cov=pc", "--cov-fail-under=90"]) == 90.0
         assert coverage_cli.checked_threshold(None, tmp_path, ["--cov-fail-under", "85"]) == 85.0
+
+
+class TestOneOrderedSetOfPytestOptions:
+    """Wherever a pytest option is written, `--no-cov` and the threshold both see it (#486)."""
+
+    @staticmethod
+    def _threshold(directory, command="pytest", test_args=()):
+        plan = RunPlan(working_dir=directory, test_command=command, test_args=list(test_args))
+        return coverage_cli.checked_threshold(None, directory, plan.arguments)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "pytest --cov-fail-under=100",
+            "pytest --cov-fail-under 100",
+            "python -m pytest --cov-fail-under=100",
+        ],
+    )
+    def test_the_test_commands_own_arguments_count(self, tmp_path, command):
+        assert self._threshold(tmp_path, command) == 100.0
+
+    def test_each_place_overrides_the_ones_pytest_reads_before_it(self, tmp_path, monkeypatch):
+        """The file, PYTEST_ADDOPTS, the test command, then the test arguments."""
+        (tmp_path / "pytest.toml").write_text('[pytest]\naddopts = ["--cov-fail-under=10"]\n')
+        assert self._threshold(tmp_path) == 10.0
+
+        monkeypatch.setenv("PYTEST_ADDOPTS", "--cov-fail-under=20")
+        assert self._threshold(tmp_path) == 20.0
+
+        command = "pytest --cov-fail-under=30"
+        assert self._threshold(tmp_path, command) == 30.0
+        assert self._threshold(tmp_path, command, ["--cov-fail-under=40"]) == 40.0
+
+    def test_the_files_are_read_in_pytests_order(self, tmp_path):
+        """pytest.toml, .pytest.toml, pytest.ini, .pytest.ini, then the shared files."""
+        files = {
+            "pytest.toml": '[pytest]\naddopts = ["--cov-fail-under=10"]\n',
+            ".pytest.toml": '[pytest]\naddopts = ["--cov-fail-under=20"]\n',
+            "pytest.ini": "[pytest]\naddopts = --cov-fail-under=30\n",
+            ".pytest.ini": "[pytest]\naddopts = --cov-fail-under=40\n",
+            "pyproject.toml": '[tool.pytest]\naddopts = ["--cov-fail-under=50"]\n',
+        }
+        for name, text in files.items():
+            (tmp_path / name).write_text(text)
+
+        found = []
+        for name in files:
+            found.append(pytest_cov_fail_under(tmp_path, (), (9, 2)))
+            (tmp_path / name).unlink()
+
+        assert found == [10.0, 20.0, 30.0, 40.0, 50.0]
+
+    def test_an_empty_pytest_toml_is_still_the_configuration(self, tmp_path):
+        """pytest 9 stops at it, so the files after it say nothing."""
+        (tmp_path / "pytest.toml").write_text("")
+        (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --cov-fail-under=90\n")
+
+        assert pytest_cov_fail_under(tmp_path, (), (9, 0)) is None
+
+    def test_testudos_own_zero_still_wins(self, tmp_path):
+        plan = RunPlan(working_dir=tmp_path, test_command="pytest --cov-fail-under=100")
+
+        assert coverage_cli.checked_threshold(0.0, tmp_path, plan.arguments) == 0.0
+
+    @pytest.mark.parametrize(
+        ("option", "checked"), [((), 100.0), (("--fail-under", "0"), 0.0)], ids=["none", "zero"]
+    )
+    def test_the_coverage_report_command_applies_it(self, tmp_path, option, checked):
+        make_data_files(tmp_path, "3.12")
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.testudos]\ntest-command = "pytest --cov-fail-under=100"\n'
+        )
+
+        with patch(
+            "testudos.coverage_cli.generate_coverage_report",
+            new_callable=AsyncMock,
+            return_value=CoverageResult(success=True),
+        ) as report:
+            result = runner.invoke(app, ["coverage", "report", str(tmp_path), *option])
+
+        assert result.exit_code == 0
+        assert report.call_args.args[3] == checked
+
+    def test_the_coverage_report_command_refuses_an_invalid_test_command(self, tmp_path):
+        """Its threshold, if it sets one, cannot be read, so none is applied in silence."""
+        make_data_files(tmp_path, "3.12")
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.testudos]\ntest-command = "pytest \'unclosed"\n'
+        )
+
+        result = runner.invoke(app, ["coverage", "report", str(tmp_path)])
+
+        assert result.exit_code == EXIT_USAGE
+        assert "could not be parsed" in " ".join(strip_ansi(result.stderr).split())
+
+
+PYTEST_8, PYTEST_9, PYTEST_9_2 = (8, 3), (9, 0), (9, 2)
+
+
+def write_both_configurations(directory):
+    """40% in the file only pytest 9 reads, 100% in the one pytest 8 stops at."""
+    (directory / "pytest.toml").write_text(
+        '[pytest]\naddopts = ["--cov=foo", "--cov-fail-under=40"]\n'
+    )
+    (directory / "pytest.ini").write_text("[pytest]\naddopts = --cov=foo --cov-fail-under=100\n")
+
+
+class TestTheFileTheTargetPytestReads:
+    """Which file sets `--cov-fail-under` depends on `-c` and on the pytest that runs (#486)."""
+
+    @pytest.mark.parametrize(
+        ("name", "text", "on_8", "on_9"),
+        [
+            ("pytest.toml", '[pytest]\naddopts = ["--cov-fail-under=70"]\n', None, 70.0),
+            (".pytest.toml", '[pytest]\naddopts = ["--cov-fail-under=70"]\n', None, 70.0),
+            ("pyproject.toml", '[tool.pytest]\naddopts = ["--cov-fail-under=70"]\n', None, 70.0),
+            (
+                "pyproject.toml",
+                '[tool.pytest.ini_options]\naddopts = "--cov-fail-under=70"\n',
+                70.0,
+                70.0,
+            ),
+            ("pytest.ini", "[pytest]\naddopts = --cov-fail-under=70\n", 70.0, 70.0),
+        ],
+    )
+    def test_discovery(self, tmp_path, name, text, on_8, on_9):
+        (tmp_path / name).write_text(text)
+
+        assert pytest_cov_fail_under(tmp_path, (), PYTEST_8) == on_8
+        assert pytest_cov_fail_under(tmp_path, (), PYTEST_9) == on_9
+        assert fail_under_depends_on_pytest(tmp_path) == (on_8 != on_9)
+
+    def test_pytest_8_reads_past_the_files_it_does_not_know(self, tmp_path):
+        write_both_configurations(tmp_path)
+
+        assert pytest_cov_fail_under(tmp_path, (), PYTEST_8) == 100.0
+        assert pytest_cov_fail_under(tmp_path, (), PYTEST_9) == 40.0
+
+    def test_a_pytest_that_is_not_known_gets_the_highest(self, tmp_path):
+        """Not knowing must not pass what the project's own pytest would fail."""
+        write_both_configurations(tmp_path)
+
+        assert pytest_cov_fail_under(tmp_path) == 100.0
+
+    @pytest.mark.parametrize(
+        "option",
+        [
+            ["-c", "pytest.ini"],
+            ["-cpytest.ini"],
+            ["-c=pytest.ini"],
+            ["-vc", "pytest.ini"],
+            ["--config-file", "pytest.ini"],
+            ["--config-file=pytest.ini"],
+            ["-c", "pytest.toml", "-c", "pytest.ini"],
+        ],
+        ids=" ".join,
+    )
+    def test_an_explicit_file_is_the_one_read(self, tmp_path, monkeypatch, option):
+        write_both_configurations(tmp_path)
+
+        assert pytest_cov_fail_under(tmp_path, option, PYTEST_9) == 100.0
+        assert not fail_under_depends_on_pytest(tmp_path, option)
+
+        monkeypatch.setenv("PYTEST_ADDOPTS", " ".join(option))
+        assert pytest_cov_fail_under(tmp_path, (), PYTEST_9) == 100.0
+        # The command line comes after the environment.
+        assert pytest_cov_fail_under(tmp_path, ["-c", "pytest.toml"], PYTEST_9) == 40.0
+
+    def test_an_explicit_file_with_no_settings_leaves_none(self, tmp_path):
+        """pytest does not go on to look for another."""
+        write_both_configurations(tmp_path)
+        (tmp_path / "bare.ini").write_text("[other]\n")
+
+        assert pytest_cov_fail_under(tmp_path, ["-c", "bare.ini"], PYTEST_9) is None
+        assert pytest_cov_fail_under(tmp_path, ["-c", "/dev/null"], PYTEST_9) is None
+
+    def test_an_explicit_toml_file_of_any_name(self, tmp_path):
+        """pytest 9.2 reads its [pytest] table; before that, only [tool.pytest]."""
+        (tmp_path / "ci.toml").write_text('[pytest]\naddopts = ["--cov-fail-under=70"]\n')
+        arguments = ["-c", "ci.toml"]
+
+        assert pytest_cov_fail_under(tmp_path, arguments, PYTEST_9_2) == 70.0
+        assert pytest_cov_fail_under(tmp_path, arguments, PYTEST_9) is None
+
+    @pytest.mark.parametrize(
+        "arguments",
+        [["-c", "import pytest; pytest.main()"], ["-c", "x" * 5000], ["--", "-c", "pytest.toml"]],
+        ids=["code", "long code", "after --"],
+    )
+    def test_what_only_looks_like_an_explicit_file(self, tmp_path, arguments):
+        write_both_configurations(tmp_path)
+
+        assert pytest_cov_fail_under(tmp_path, arguments, PYTEST_8) == 100.0
+
+    def test_cov_in_either_reading_switches_pytest_cov_off(self, tmp_path):
+        """The command is built before anything knows which pytest it will run."""
+        (tmp_path / "pytest.toml").write_text("[pytest]\n")
+        (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --cov=foo\n")
+        plan = RunPlan(versions=["3.12"], working_dir=tmp_path, coverage=True)
+
+        assert plan.command_for("3.12")[-1] == "--no-cov"
+
+
+class TestARunAsksWhichPytestItRan:
+    """A run holds coverage to the threshold its own environments' pytest would enforce (#486)."""
+
+    @staticmethod
+    async def _report(directory, answers, *, fail_under=None, online=(), **plan_fields):
+        """Report on a run whose environments answer with ``answers``, by version."""
+        make_data_files(directory, *answers)
+        asked = []
+
+        async def answer(argv, working_dir, timeout, **_):
+            version = next(v for v in answers if any(v in word for word in argv[:6]))
+            asked.append(argv)
+            said = answers[version]
+            return _Outcome(1 if said is None else 0, said, "", 0.1)
+
+        output = Output()
+        output.go_live()
+        generated = CoverageResult(success=True, summary=CoverageSummary(3, 4, 75.0))
+        plan = RunPlan(versions=list(answers), working_dir=directory, coverage=True, **plan_fields)
+        with (
+            patch("testudos.executor._run_process_async", side_effect=answer),
+            patch(
+                "testudos.coverage_cli.run_coverage_combine",
+                new=AsyncMock(
+                    return_value=CoverageResult(success=True, data_file=directory / "combined")
+                ),
+            ),
+            patch(
+                "testudos.coverage_cli.generate_coverage_report",
+                new=AsyncMock(return_value=generated),
+            ) as report,
+        ):
+            result = await handle_coverage_reporting_async(
+                directory,
+                list(answers),
+                ["term"],
+                fail_under,
+                output=output,
+                plan=plan,
+                online=online,
+            )
+        assert result.fail_under == report.call_args.args[3]
+        return result.fail_under, asked
+
+    @pytest.mark.parametrize(
+        ("answers", "expected"),
+        [
+            ({"3.12": "8.3.5\n"}, 100.0),
+            ({"3.12": "9.2.0\n"}, 40.0),
+            ({"3.12": "9.2.0\n", "3.13": "9.2.0\n"}, 40.0),
+            ({"3.12": "8.3.5\n", "3.13": "9.2.0\n"}, 100.0),
+        ],
+        ids=["8", "9", "9 on both", "8 and 9"],
+    )
+    async def test_the_environments_pytest_decides(self, tmp_path, capsys, answers, expected):
+        write_both_configurations(tmp_path)
+
+        fail_under, asked = await self._report(tmp_path, answers)
+
+        assert fail_under == expected
+        assert len(asked) == len(answers)
+        assert "Could not find out" not in capsys.readouterr().err
+
+    @pytest.mark.parametrize("said", [None, "", "who knows\n"])
+    async def test_no_answer_is_the_highest_and_says_so(self, tmp_path, capsys, said):
+        write_both_configurations(tmp_path)
+
+        fail_under, _ = await self._report(tmp_path, {"3.12": said})
+
+        assert fail_under == 100.0
+        err = " ".join(strip_ansi(capsys.readouterr().err).split())
+        assert "Could not find out which pytest ran on 3.12" in err
+
+    async def test_nothing_is_asked_when_it_makes_no_difference(self, tmp_path):
+        write_both_configurations(tmp_path)
+        answers = {"3.12": "9.2.0\n"}
+
+        assert await self._report(tmp_path, answers, fail_under=0.0) == (0.0, [])
+        arguments = ["-c", "pytest.ini"]
+        assert await self._report(tmp_path, answers, test_args=arguments) == (100.0, [])
+
+    async def test_the_environment_asked_is_the_one_the_tests_ran_in(self, tmp_path):
+        write_both_configurations(tmp_path)
+        fields = {"setup": True, "test_dependencies": ["pytest==9.2.0"]}
+
+        _, [offline] = await self._report(tmp_path, {"3.12": "9.2.0\n"}, **fields)
+        _, [online] = await self._report(tmp_path, {"3.12": "9.2.0\n"}, online=["3.12"], **fields)
+
+        assert "pytest==9.2.0" in offline
+        assert "--offline" in offline
+        assert "--offline" not in online
+
+    def test_the_coverage_report_command_holds_to_the_highest(self, tmp_path):
+        """The run's environments are gone, so it cannot ask them."""
+        write_both_configurations(tmp_path)
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "foo"\nversion = "0"\n')
+        make_data_files(tmp_path, "3.12")
+
+        with patch(
+            "testudos.coverage_cli.generate_coverage_report",
+            new=AsyncMock(return_value=CoverageResult(success=False, error="below")),
+        ) as report:
+            result = runner.invoke(app, ["coverage", "report", str(tmp_path)])
+
+        assert result.exit_code == 1
+        assert report.call_args.args[3] == 100.0
+        assert "Pass --fail-under to choose" in " ".join(strip_ansi(result.stderr).split())
