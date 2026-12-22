@@ -320,8 +320,9 @@ refusal `--no-parallel`, `--no-coverage`, `--no-locked`.
 `plan.build_test_command()` and stores it, alongside a `shlex`-quoted
 rendering for display. Three consequences follow:
 
-- `--dry-run` shows the command that would run, because it is the same object
-  the executor will pass to `subprocess`.
+- `--dry-run` shows the planned command. When the choice of `--no-cov`
+  depends on the installed pytest, the executor finalizes that switch in
+  the same command builder after setup.
 - Validation happens at plan time, so an invalid command or argument is
   rejected before anything starts rather than only on execution.
 - `working_dir` is resolved to an absolute path. uv resolves `--directory`
@@ -406,12 +407,13 @@ is the one the project's own `pytest --cov` enforces over coverage's.
 
 Which file sets it depends on the pytest that runs: pytest 9 reads
 `pytest.toml`, `.pytest.toml` and `[tool.pytest]`, pytest 8 goes past them to a
-`pytest.ini`, and `-c` names one file for either. `plan._PYTEST_READINGS` holds
+`pytest.ini`, and `-c` names one file for either. `plan.PYTEST_READINGS` holds
 a release for each way of reading. Where they all give one threshold, nothing
 is asked. Where they differ, a run asks each version's environment for its
 pytest (`plan.build_pytest_version_command()`) -- only the environment knows,
 since versions can lock different releases and `--with` resolves one -- and
-holds the report to the highest threshold among them. No answer counts as the
+applies the coverage configuration fallback separately for each release, then
+keeps the highest effective threshold. No answer counts as the
 highest of every reading, so not knowing never passes what the project's own
 pytest would fail. `testudos coverage report` is always in that position: the
 run's environments are gone, and one rebuilt from the configuration would lack
@@ -532,12 +534,14 @@ A suite that turns pytest-cov on in its own options -- `--cov` in the
 `addopts` of the file pytest reads (`plan._pytest_addopts()`: the one `-c`
 names, else pytest's own candidates in its order, in the first directory from
 the package upward that has any, since a monorepo's pytest settings are often
-the repository root's; as any pytest would read them, since the command is
-built, and a dry run prints it, before the environment exists), in `PYTEST_ADDOPTS` or in its command's arguments
+the repository root's), in `PYTEST_ADDOPTS` or in its command's arguments
 (`RunPlan.arguments`: those in `test-command`, then the test arguments) --
-gets `--no-cov` appended (`plan._asks_for_pytest_cov()`). pytest-cov starts a
-coverage inside the one `coverage run` started, and the inner one takes over:
-the run's data file recorded nothing and a passing suite reported 0%. Asking
+gets `--no-cov` appended (`plan.asks_for_pytest_cov()`). A dry run previews
+the possible switch. When pytest releases disagree about it, the executor
+checks the target release before running tests and shares that result with
+coverage reporting. If the lookup fails, it leaves the arguments alone.
+Otherwise pytest-cov can take over measurement from `coverage run`, leaving
+its data file empty and a passing suite reporting 0%. Asking
 for `--cov` means the plugin is installed, so `--no-cov` is an option pytest
 knows; a suite that does not ask is left alone, since pytest rejects the flag
 without the plugin.

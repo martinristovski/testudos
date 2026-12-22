@@ -32,7 +32,12 @@ from testudos.coverage import (
 )
 from testudos.cpus import XDIST_WORKERS_ENV, xdist_workers
 from testudos.plan import (
+    PytestVersion,
     RunPlan,
+    asks_for_pytest_cov,
+    build_pytest_version_command,
+    build_test_command,
+    cov_switch_depends_on_pytest,
     imports_the_working_directory,
     junit_path,
     without_uv_credentials,
@@ -237,6 +242,7 @@ class TestResult:
         stray_processes: True when processes the suite started were still
             running after its tests finished, and testudos stopped them. The
             verdict is uv's exit code either way.
+        pytest_version: Release identified when choosing whether to add --no-cov
         ran_online: True when the environment setup built could not be
             rebuilt from uv's cache offline -- no cache to keep, or a
             requirement uv cannot resolve offline -- so the tests ran online,
@@ -259,6 +265,7 @@ class TestResult:
     allowed_failure: bool = False
     stray_processes: bool = False
     ran_online: bool = False
+    pytest_version: PytestVersion | None = None
 
     def __post_init__(self) -> None:
         if self.cause is not None and self.ending not in _FAILURES:
@@ -779,6 +786,33 @@ def _setup_failure(
     )
 
 
+# How long asking a version's environment for its pytest may take. After a
+# setup it comes from uv's cache; without one uv may resolve it again.
+PYTEST_VERSION_TIMEOUT = 300.0
+
+
+async def installed_pytest(
+    plan: RunPlan, version: str, online: bool, *, before_tests: bool = False
+) -> PytestVersion | None:
+    """Ask the target environment which pytest reads the project's options."""
+    argv, env = build_pytest_version_command(plan, version, online=online)
+    timeout: float | None = PYTEST_VERSION_TIMEOUT
+    deadline = None
+    if before_tests:
+        timeout, _ = _capped(plan.setup_timeout or PYTEST_VERSION_TIMEOUT, plan)
+        deadline = plan.deadline_at
+    try:
+        outcome = await _run_process_async(
+            argv, plan.working_dir, timeout, env=env, deadline=deadline
+        )
+    except OSError:
+        return None
+    release = re.match(r"([0-9]+)\.([0-9]+)", outcome.stdout or "")
+    if outcome.timed_out or outcome.returncode != 0 or release is None:
+        return None
+    return int(release[1]), int(release[2])
+
+
 def _probed_python(stdout: str | None) -> str | None:
     """The interpreter version the setup probe printed, if it printed one."""
     lines = [line.strip() for line in (stdout or "").splitlines() if line.strip()]
@@ -862,9 +896,23 @@ async def run_single_test_async(
         python = _probed_python(setup.stdout)
         setup_duration = setup.duration + check.duration
 
+    pytest_version = None
+    if cov_switch_depends_on_pytest(plan):
+        pytest_version = await installed_pytest(plan, version, not offline, before_tests=True)
+        # An inactive file cannot tell us the plugin is installed. If the
+        # probe fails, leave pytest's arguments alone and report conservatively.
+        command = build_test_command(
+            plan,
+            version,
+            offline=offline,
+            disable_pytest_cov=pytest_version is not None
+            and asks_for_pytest_cov(plan, pytest_version),
+        )
+    else:
+        command = plan.command_for(version) if offline else plan.online_command_for(version)
     limit, by_deadline = _capped(plan.timeout, plan)
     outcome = await _run_process_async(
-        plan.command_for(version) if offline else plan.online_command_for(version),
+        command,
         plan.working_dir,
         limit,
         capture=capture_output,
@@ -879,6 +927,7 @@ async def run_single_test_async(
         version, outcome, limit, python=python, setup_duration=setup_duration, deadline=by_deadline
     )
     result.ran_online = plan.setup and not offline
+    result.pytest_version = pytest_version
     return _allowing(plan, version, result)
 
 
