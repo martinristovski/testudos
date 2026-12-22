@@ -197,7 +197,7 @@ def local_coverage(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
 
 
 def _clear_file_caches() -> None:
-    plan._LOCK_NAMES.clear()
+    plan._LOCK_VERSIONS.clear()
     testudos_config._TOML.clear()
 
 

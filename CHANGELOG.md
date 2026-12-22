@@ -31,6 +31,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not, so where that changes the threshold a run asks each environment which
   pytest it holds. When it cannot tell, and in `testudos coverage report`,
   coverage is held to the highest threshold either would enforce (#486).
+- `--require-pinned`, the warning about unpinned requirements and
+  `unpinned_dependencies` in the JSON no longer miss two kinds of open
+  requirement. One whose package `uv.lock` pins at a version it does not
+  admit -- `--with 'pytest>=9'` over a locked 8.3.5 -- counted as locked,
+  though uv resolves it to the newest release. And a wildcard, `pytest==8.*`,
+  counted as an exact pin. Under `--require-pinned` both now exit 4 before
+  anything runs. A requirement that admits the locked version, `pytest>=8`
+  or a bare `pytest`, still counts as pinned, since uv takes that version.
+  Requirements, pins and a forked lock's entries count only for the Pythons
+  tested that their markers apply to: `pytest==8.3.5; python_version < '3.12'`
+  pins nothing on 3.12 (#487).
 
 ## [0.76.0] - 2026-12-15
 
