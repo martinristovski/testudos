@@ -2066,6 +2066,40 @@ class TestUnpinnedDependencies:
 
         assert plan.unpinned_dependencies == []
 
+    @pytest.mark.parametrize("version", ["pypy3.11", "pypy3.11.17"])
+    def test_a_pypy_release_is_independent_of_its_python_version(self, tmp_path, version):
+        requirement = "pytest==9.*; implementation_version >= '7'"
+        options = RunOptions(test_dependencies=[requirement])
+        config = TestudosConfig(test_command="python -m pytest", require_pinned=True)
+        with pytest.raises(CommandValidationError, match="pytest==9"):
+            RunPlan.from_options([version], tmp_path, config, options)
+
+        assert RunPlan.from_options(["3.11"], tmp_path, config, options).unpinned_dependencies == []
+
+    def test_an_unknown_pypy_pin_cannot_cover_an_open_requirement(self, tmp_path):
+        plan = RunPlan(
+            versions=["pypy3.11"],
+            working_dir=tmp_path,
+            test_dependencies=["pytest==8.3.5; implementation_version < '7'", "pytest==9.*"],
+        )
+        assert plan.unpinned_dependencies == ["pytest", "pytest==9.*"]
+
+    def test_a_pypy_lock_must_cover_each_possible_implementation_release(self, tmp_path):
+        (tmp_path / "uv.lock").write_text(
+            """[[package]]
+name = "pytest"
+version = "9.0.0"
+resolution-markers = ["implementation_version < '7'"]
+[[package]]
+name = "pytest"
+version = "8.3.5"
+resolution-markers = ["implementation_version >= '7'"]
+"""
+        )
+        plan = RunPlan(versions=["pypy3.11"], working_dir=tmp_path, test_dependencies=["pytest>=9"])
+        assert plan.unpinned_dependencies == ["pytest>=9"]
+        assert RunPlan(versions=["pypy3.11"], working_dir=tmp_path).unpinned_dependencies == []
+
     def test_the_marker_is_evaluated_for_the_requested_implementation(self, tmp_path):
         requirement = "pytest-mock; platform_python_implementation == 'PyPy'"
         fields = {"working_dir": tmp_path, "test_dependencies": ["pytest==9.0.0", requirement]}

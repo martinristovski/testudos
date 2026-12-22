@@ -557,12 +557,16 @@ def _marker_environments(
         fulls = [parsed.with_patch()]
     pypy = parsed.implementation == "pypy"
     host = {name: str(value) for name, value in default_environment().items()}
+    # PyPy has its own release number. Neither the requested language
+    # version nor the interpreter running testudos tells us which one uv
+    # will select. Leave it unknown until the target exists.
+    host.pop("implementation_version", None)
     return [
         {
             **host,
             "python_version": f"{parsed.major}.{parsed.minor}",
             "python_full_version": full,
-            "implementation_version": full,
+            **({} if pypy else {"implementation_version": full}),
             "implementation_name": parsed.implementation,
             "platform_python_implementation": "PyPy" if pypy else "CPython",
         }
@@ -577,8 +581,14 @@ def _marker(requirement: str) -> Marker | None:
         return None
 
 
-def _applies(marker: Marker | None, environment: MarkerEnvironment) -> bool:
-    return marker is None or marker.evaluate(dict(environment))
+def _applies(marker: Marker | None, environment: MarkerEnvironment) -> bool | None:
+    """None when a PyPy implementation release is needed before uv selects it."""
+    if marker is None:
+        return True
+    if "implementation_version" not in environment and "implementation_version" in str(marker):
+        # Marker.evaluate fills missing variables from the host interpreter.
+        return None
+    return marker.evaluate(dict(environment))
 
 
 def _entries_for(
@@ -593,7 +603,7 @@ def _entries_for(
         entry
         for entry in entries
         if not entry.markers
-        or any("extra" in str(m) or _applies(m, environment) for m in entry.markers)
+        or any("extra" in str(m) or _applies(m, environment) is not False for m in entry.markers)
     )
     return applying or entries
 
@@ -1071,12 +1081,19 @@ class RunPlan:
         every_patch = any(variable in str(m) for m in read for variable in _PATCH_VARIABLES)
         unpinned: set[str] = set()
         for environment in self._marker_environments(every_patch):
-            active = [r for r in requirements if _applies(markers[r], environment)]
-            pinned = {_requirement_name(r) for r in active if not _is_unpinned(r)}
+            # A possible requirement needs a definite pin. An unknown
+            # marker cannot dismiss a range or guarantee an exact version.
+            applies = {r: _applies(m, environment) for r, m in markers.items()}
+            pinned = {
+                _requirement_name(r)
+                for r, active in applies.items()
+                if active and not _is_unpinned(r)
+            }
             unpinned.update(
                 r
-                for r in active
-                if _is_unpinned(r)
+                for r, active in applies.items()
+                if active is not False
+                and _is_unpinned(r)
                 and _requirement_name(r) not in pinned
                 and not _lock_decides(r, locked, environment)
             )
