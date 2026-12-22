@@ -2066,6 +2066,40 @@ class TestUnpinnedDependencies:
 
         assert plan.unpinned_dependencies == []
 
+    @pytest.mark.parametrize("version", ["pypy3.11", "pypy3.11.17"])
+    def test_a_pypy_release_is_independent_of_its_python_version(self, tmp_path, version):
+        requirement = "pytest==9.*; implementation_version >= '7'"
+        options = RunOptions(test_dependencies=[requirement])
+        config = TestudosConfig(test_command="python -m pytest", require_pinned=True)
+        with pytest.raises(CommandValidationError, match="pytest==9"):
+            RunPlan.from_options([version], tmp_path, config, options)
+
+        assert RunPlan.from_options(["3.11"], tmp_path, config, options).unpinned_dependencies == []
+
+    def test_an_unknown_pypy_pin_cannot_cover_an_open_requirement(self, tmp_path):
+        plan = RunPlan(
+            versions=["pypy3.11"],
+            working_dir=tmp_path,
+            test_dependencies=["pytest==8.3.5; implementation_version < '7'", "pytest==9.*"],
+        )
+        assert plan.unpinned_dependencies == ["pytest", "pytest==9.*"]
+
+    def test_a_pypy_lock_must_cover_each_possible_implementation_release(self, tmp_path):
+        (tmp_path / "uv.lock").write_text(
+            """[[package]]
+name = "pytest"
+version = "9.0.0"
+resolution-markers = ["implementation_version < '7'"]
+[[package]]
+name = "pytest"
+version = "8.3.5"
+resolution-markers = ["implementation_version >= '7'"]
+"""
+        )
+        plan = RunPlan(versions=["pypy3.11"], working_dir=tmp_path, test_dependencies=["pytest>=9"])
+        assert plan.unpinned_dependencies == ["pytest>=9"]
+        assert RunPlan(versions=["pypy3.11"], working_dir=tmp_path).unpinned_dependencies == []
+
     def test_the_marker_is_evaluated_for_the_requested_implementation(self, tmp_path):
         requirement = "pytest-mock; platform_python_implementation == 'PyPy'"
         fields = {"working_dir": tmp_path, "test_dependencies": ["pytest==9.0.0", requirement]}
@@ -3816,6 +3850,23 @@ class TestPytestCovInTheProjectsOwnOptions:
         (tmp_path / name).write_text(text)
 
         assert self._command(tmp_path)[-1] == "--no-cov"
+
+    @pytest.mark.parametrize(
+        ("release", "disable"), [("8.3.5", False), ("9.2.0", True), ("", False)]
+    )
+    async def test_only_the_active_configuration_can_enable_the_plugin(
+        self, tmp_path, release, disable
+    ):
+        (tmp_path / "pytest.toml").write_text('[pytest]\naddopts = ["--cov=foo"]\n')
+        (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = -q\n")
+        plan = RunPlan(versions=["3.12"], working_dir=tmp_path, coverage=True)
+        answers = [_Outcome(0, release, "", 0.1), _Outcome(0, "", "", 0.1)]
+        with patch("testudos.executor._run_process_async", side_effect=answers) as run:
+            result = await run_single_test_async(plan, "3.12", run_config_written=True)
+        assert ("--no-cov" in run.call_args.args[0]) is disable
+        assert result.pytest_version == (
+            tuple(map(int, release.split(".")[:2])) if release else None
+        )
 
     def test_in_the_runs_own_arguments_or_the_environment(self, tmp_path, monkeypatch):
         assert "--no-cov" in self._command(tmp_path, test_args=["--cov=pkg"])

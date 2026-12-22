@@ -11,9 +11,8 @@ treated the same whether it was tested on its own or as one of a workspace.
 
 import asyncio
 import contextlib
-import re
 import time
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -46,19 +45,18 @@ from testudos.coverage import (
     run_config_plugins,
     run_coverage_combine,
 )
-from testudos.executor import uv_version_problem
+from testudos.executor import installed_pytest, uv_version_problem
 from testudos.plan import (
+    PYTEST_READINGS,
     CommandValidationError,
     PytestVersion,
     RunOptions,
     RunPlan,
-    build_pytest_version_command,
     command_arguments,
     fail_under_depends_on_pytest,
     host_coverage_command,
     pytest_cov_fail_under,
 )
-from testudos.process import _run_process_async
 from testudos.python_version import version_sort_key
 from testudos.ui import (
     display_coverage_reports,
@@ -236,8 +234,12 @@ def checked_threshold(
     """
     if fail_under is not None:
         return fail_under
-    enforced = [pytest_cov_fail_under(working_dir, arguments, pytest) for pytest in pytests]
-    return max((t for t in enforced if t), default=None) or run_config_fail_under(working_dir)
+    # A release with no pytest-cov override still enforces coverage's own
+    # threshold. Expand unknown releases before choosing the strictest gate.
+    fallback = run_config_fail_under(working_dir)
+    releases = {r for pytest in pytests for r in (PYTEST_READINGS if pytest is None else (pytest,))}
+    thresholds = (pytest_cov_fail_under(working_dir, arguments, r) or fallback for r in releases)
+    return max((t for t in thresholds if t is not None), default=None)
 
 
 # Why a threshold is the highest a project's configuration could mean.
@@ -246,23 +248,6 @@ HIGHEST_THRESHOLD = (
     "--cov-fail-under, so coverage is held to the highest either would enforce."
 )
 
-# How long asking a version's environment for its pytest may take. After a
-# setup it comes from uv's cache; without one uv may resolve it again.
-PYTEST_VERSION_TIMEOUT = 300.0
-
-
-async def _installed_pytest(plan: RunPlan, version: str, online: bool) -> PytestVersion | None:
-    """The pytest one version's tests ran on, or None when its environment does not say."""
-    argv, env = build_pytest_version_command(plan, version, online=online)
-    try:
-        outcome = await _run_process_async(argv, plan.working_dir, PYTEST_VERSION_TIMEOUT, env=env)
-    except OSError:
-        return None
-    release = re.match(r"([0-9]+)\.([0-9]+)", outcome.stdout or "")
-    if outcome.timed_out or outcome.returncode != 0 or release is None:
-        return None
-    return int(release[1]), int(release[2])
-
 
 async def _run_threshold(
     fail_under: float | None,
@@ -270,6 +255,7 @@ async def _run_threshold(
     versions: Sequence[str],
     output: Output,
     online: Collection[str] = (),
+    known: Mapping[str, PytestVersion] | None = None,
 ) -> float | None:
     """:func:`checked_threshold` for the pytest each version's tests ran on.
 
@@ -280,7 +266,8 @@ async def _run_threshold(
     working_dir, arguments = plan.working_dir, plan.arguments
     if fail_under is not None or not fail_under_depends_on_pytest(working_dir, arguments):
         return checked_threshold(fail_under, working_dir, arguments)
-    pytests = {v: await _installed_pytest(plan, v, v in online) for v in versions}
+    known = known or {}
+    pytests = {v: known.get(v) or await installed_pytest(plan, v, v in online) for v in versions}
     unknown = [version for version, pytest in pytests.items() if pytest is None]
     if unknown:
         output.append(
@@ -380,6 +367,7 @@ async def handle_coverage_reporting_async(
     output: Output,
     plan: RunPlan | None = None,
     online: Collection[str] = (),
+    pytests: Mapping[str, PytestVersion] | None = None,
 ) -> CoverageResult:
     """Handle coverage combining and reporting after tests complete.
 
@@ -403,6 +391,7 @@ async def handle_coverage_reporting_async(
         plan: The plan the versions ran from, for a project whose coverage
             config names plugins (see :func:`_plugin_command`)
         online: The versions whose tests had to run online
+        pytests: Releases already identified to select --no-cov
 
     Returns:
         The CoverageResult of the final reporting step, ``success`` set to
@@ -456,7 +445,7 @@ async def handle_coverage_reporting_async(
     if plan is None:
         fail_under = checked_threshold(fail_under, working_dir)
     else:
-        fail_under = await _run_threshold(fail_under, plan, covered, output, online)
+        fail_under = await _run_threshold(fail_under, plan, covered, output, online, pytests)
 
     if not quiet:
         output.append(partial(print_info, "[bold]Generating coverage report...[/bold]"))
@@ -542,6 +531,7 @@ class CoverageJob(NamedTuple):
     settings: CoverageSettings
     plan: RunPlan | None = None
     online: frozenset[str] = frozenset()
+    pytests: Mapping[str, PytestVersion] | None = None
 
 
 def report_coverage(
@@ -659,6 +649,7 @@ async def _report_package(
                     output=output,
                     plan=job.plan,
                     online=job.online,
+                    pytests=job.pytests,
                 )
         except Exception as e:
             return _failed(

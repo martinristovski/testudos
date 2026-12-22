@@ -826,13 +826,14 @@ class TestTheThresholdOfThePytestThatRan:
         ("pytest_version", "arguments", "fail_under"),
         [
             ("8.3.5", [], 100.0),
+            ("8.3.5", [], None),
             ("9.2.0", ["-c", "pytest.ini"], 100.0),
             ("9.2.0", [], 40.0),
         ],
-        ids=["pytest 8", "pytest 9 with -c", "pytest 9"],
+        ids=["pytest 8", "pytest 8 without pytest-cov", "pytest 9 with -c", "pytest 9"],
     )
     def test_with_two_configurations(self, tmp_path, pytest_version, arguments, fail_under):
-        """pytest.toml asks for 40%, pytest.ini for 100%, and the suite covers 75%."""
+        """The suite covers 75%. Only pytest 9 reads the 40% threshold in pytest.toml."""
         import json
 
         from typer.testing import CliRunner
@@ -859,7 +860,9 @@ class TestTheThresholdOfThePytestThatRan:
         (tmp_path / "pytest.toml").write_text(
             '[pytest]\naddopts = ["--cov=foo", "--cov-fail-under=40"]\n'
         )
-        (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --cov=foo --cov-fail-under=100\n")
+        ini_options = "-q" if fail_under is None else "--cov=foo --cov-fail-under=100"
+        (tmp_path / "pytest.ini").write_text(f"[pytest]\naddopts = {ini_options}\n")
+        plugins = [] if fail_under is None else ["--with", "pytest-cov==7.1.0"]
 
         result = CliRunner().invoke(
             app,
@@ -873,8 +876,7 @@ class TestTheThresholdOfThePytestThatRan:
                 "foo",
                 "--with",
                 f"pytest=={pytest_version}",
-                "--with",
-                "pytest-cov==7.1.0",
+                *plugins,
                 "--format",
                 "json",
                 "--timeout",
@@ -886,9 +888,9 @@ class TestTheThresholdOfThePytestThatRan:
 
         coverage = json.loads(result.stdout)["coverage"]
         assert coverage["percent_covered"] == 75.0, coverage
-        assert coverage["fail_under"] == fail_under
-        assert coverage["passed"] is (fail_under == 40.0)
-        assert result.exit_code == (0 if fail_under == 40.0 else 1), result.output
+        assert coverage.get("fail_under") == fail_under
+        assert coverage["passed"] is (fail_under != 100.0)
+        assert result.exit_code == (1 if fail_under == 100.0 else 0), result.output
 
 
 class TestAPythonUvCannotDownload:
