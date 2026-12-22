@@ -83,8 +83,9 @@ uv run --isolated --python=3.12 --with pytest --directory /path/to/project pytes
 - `--with pytest` puts the test runner *inside* that environment, where it can
   see your project's dependencies
 
-`--dry-run` prints exactly these commands, built by the same code that runs
-them, so what you see is what would execute.
+`--dry-run` previews the commands without installing anything. If pytest
+versions disagree about enabling pytest-cov, the preview includes `--no-cov`.
+The run keeps it only where the installed pytest reads the coverage options.
 
 ### Test dependencies
 
@@ -127,7 +128,10 @@ lists them as `unpinned_dependencies`, and `--dry-run` as "Unpinned --with". A
 requirement that admits the version `uv.lock` pins is not counted, since that
 is the version uv takes; one that does not, `pytest>=9` over a locked 8.3.5, is.
 A marker is honoured: a requirement or a pin that applies to none of the Pythons
-tested does not count.
+tested does not count. A PyPy target names a Python language version. Its
+`implementation_version` is a separate PyPy release that uv selects later.
+For markers that depend on it, testudos counts a possible open requirement
+and only accepts a pin it can verify before setup.
 `--require-pinned` (`require-pinned = true`,
 `TESTUDOS_REQUIRE_PINNED=1`) refuses to run with any, exit 4. Prefer a
 group or an extra; otherwise pin them, or set uv's own `exclude-newer`

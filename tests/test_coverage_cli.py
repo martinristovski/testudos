@@ -1023,6 +1023,25 @@ class TestPytestCovsOwnThreshold:
 
         assert coverage_cli.checked_threshold(0.0, tmp_path) == 0.0
 
+    @pytest.mark.parametrize(
+        ("releases", "expected"),
+        [
+            ([(8, 3)], 100.0),
+            ([(9, 2)], 40.0),
+            ([(8, 3), (9, 2)], 100.0),
+            ([(9, 2), None], 100.0),
+            ([None], 100.0),
+        ],
+    )
+    def test_fallback_applies_to_each_release(self, tmp_path, releases, expected):
+        write_both_configurations(tmp_path)
+        (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --cov=foo\n")
+        ensure_coverage_dir(tmp_path)
+        run_config_path(tmp_path).write_text("[report]\nfail_under = 100\n")
+
+        assert coverage_cli.checked_threshold(None, tmp_path, (), releases) == expected
+        assert coverage_cli.checked_threshold(0.0, tmp_path, (), releases) == 0.0
+
     def test_the_order_of_thresholds(self, tmp_path):
         """testudos' own, then pytest-cov's, then coverage's own."""
         ensure_coverage_dir(tmp_path)
@@ -1288,7 +1307,7 @@ class TestARunAsksWhichPytestItRan:
         generated = CoverageResult(success=True, summary=CoverageSummary(3, 4, 75.0))
         plan = RunPlan(versions=list(answers), working_dir=directory, coverage=True, **plan_fields)
         with (
-            patch("testudos.coverage_cli._run_process_async", side_effect=answer),
+            patch("testudos.executor._run_process_async", side_effect=answer),
             patch(
                 "testudos.coverage_cli.run_coverage_combine",
                 new=AsyncMock(
