@@ -3,7 +3,7 @@
 ``RunOptions`` is what the user asked for; ``RunPlan.from_options()`` merges
 it with ``[tool.testudos]`` into the plan the executor runs. Every ``uv run``
 argv comes from :func:`build_test_command` and :func:`build_setup_command`,
-here, so a dry run shows exactly what would execute.
+here, so dry runs and execution share the same builder.
 
 Security note:
     Commands are always executed as an argv list with shell=False, so shell
@@ -1506,18 +1506,25 @@ def build_setup_command(plan: RunPlan, version: str, *, offline: bool = False) -
     return [*cmd, "python", "-c", SETUP_PROBE]
 
 
-def build_test_command(plan: RunPlan, version: str, *, offline: bool | None = None) -> list[str]:
+def build_test_command(
+    plan: RunPlan,
+    version: str,
+    *,
+    offline: bool | None = None,
+    disable_pytest_cov: bool | None = None,
+) -> list[str]:
     """Build the uv run command for one Python version of a plan.
 
     This is the only place a test command is constructed. Both the executor
-    and the dry-run preview go through it, so what is printed is always what
-    would be run.
+    and the dry-run preview go through it. The executor can refine the
+    pytest-cov switch once the target environment exists.
 
     Args:
         plan: The execution plan supplying the command, args and uv options
         version: Python version to build the command for (e.g., "3.11")
         offline: Whether to run ``--offline``; by default, when the plan has a
             setup phase to fill uv's cache first
+        disable_pytest_cov: Whether to add --no-cov once the target pytest is known
 
     Returns:
         List of command arguments
@@ -1558,8 +1565,12 @@ def build_test_command(plan: RunPlan, version: str, *, offline: bool | None = No
     # its own inside this one and takes over: the data file the run reports
     # from then records nothing, and a passing suite reads as 0%. Asking for
     # it means it is installed, so its switch is there to turn it off.
-    if plan.coverage and runs_pytest(command_parts) and _asks_for_pytest_cov(plan):
-        cmd.append("--no-cov")
+    if plan.coverage and runs_pytest(command_parts):
+        if disable_pytest_cov is None:
+            # A dry run previews the possible switch before the environment exists.
+            disable_pytest_cov = any(asks_for_pytest_cov(plan, r) for r in PYTEST_READINGS)
+        if disable_pytest_cov:
+            cmd.append("--no-cov")
 
     # After the user's own arguments, so this report path wins over one they
     # pass themselves. A suite that is not pytest gets a report written by
@@ -1587,7 +1598,7 @@ PytestVersion = tuple[int, int]
 # The releases that changed which configuration pytest reads, and so one for
 # each way of reading it: 9.0 added pytest.toml, .pytest.toml and
 # [tool.pytest]; 9.2 the [pytest] table in any other TOML file given to -c.
-_PYTEST_READINGS: tuple[PytestVersion, ...] = ((8, 0), (9, 0), (9, 2))
+PYTEST_READINGS: tuple[PytestVersion, ...] = ((8, 0), (9, 0), (9, 2))
 
 _PYTEST_TOML = ("pytest.toml", ".pytest.toml")
 _SHARED_WITH_OTHER_TOOLS = ("pyproject.toml", "tox.ini", "setup.cfg")
@@ -1735,18 +1746,19 @@ def command_arguments(test_command: str, test_args: Sequence[str]) -> list[str]:
     return [*validate_test_command(test_command)[1:], *test_args]
 
 
-def _asks_for_pytest_cov(plan: RunPlan) -> bool:
-    """Whether the suite's pytest options (:func:`_pytest_options`) turn pytest-cov on.
-
-    As any pytest would read them: the command is built, and a dry run prints
-    it, before anything knows which one the environment holds. A project that
-    asks for ``--cov`` in either reading has pytest-cov, so ``--no-cov`` is
-    an option its pytest knows.
-    """
+def asks_for_pytest_cov(plan: RunPlan, pytest: PytestVersion) -> bool:
+    """Whether the target's own pytest options turn on pytest-cov."""
     return any(
-        _is_cov_option(word)
-        for pytest in _PYTEST_READINGS
-        for word in _pytest_options(plan.working_dir, plan.arguments, pytest)
+        _is_cov_option(word) for word in _pytest_options(plan.working_dir, plan.arguments, pytest)
+    )
+
+
+def cov_switch_depends_on_pytest(plan: RunPlan) -> bool:
+    """Only probe before a run if pytest releases disagree about enabling pytest-cov."""
+    return (
+        plan.coverage
+        and runs_pytest(validate_test_command(plan.test_command))
+        and len({asks_for_pytest_cov(plan, release) for release in PYTEST_READINGS}) > 1
     )
 
 
@@ -1784,7 +1796,7 @@ def pytest_cov_fail_under(
 
 
 def _thresholds_by_reading(working_dir: Path, arguments: Sequence[str]) -> set[float | None]:
-    return {pytest_cov_fail_under(working_dir, arguments, pytest) for pytest in _PYTEST_READINGS}
+    return {pytest_cov_fail_under(working_dir, arguments, pytest) for pytest in PYTEST_READINGS}
 
 
 def fail_under_depends_on_pytest(working_dir: Path, arguments: Sequence[str] = ()) -> bool:

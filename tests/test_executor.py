@@ -3722,6 +3722,23 @@ class TestPytestCovInTheProjectsOwnOptions:
 
         assert self._command(tmp_path)[-1] == "--no-cov"
 
+    @pytest.mark.parametrize(
+        ("release", "disable"), [("8.3.5", False), ("9.2.0", True), ("", False)]
+    )
+    async def test_only_the_active_configuration_can_enable_the_plugin(
+        self, tmp_path, release, disable
+    ):
+        (tmp_path / "pytest.toml").write_text('[pytest]\naddopts = ["--cov=foo"]\n')
+        (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = -q\n")
+        plan = RunPlan(versions=["3.12"], working_dir=tmp_path, coverage=True)
+        answers = [_Outcome(0, release, "", 0.1), _Outcome(0, "", "", 0.1)]
+        with patch("testudos.executor._run_process_async", side_effect=answers) as run:
+            result = await run_single_test_async(plan, "3.12", run_config_written=True)
+        assert ("--no-cov" in run.call_args.args[0]) is disable
+        assert result.pytest_version == (
+            tuple(map(int, release.split(".")[:2])) if release else None
+        )
+
     def test_in_the_runs_own_arguments_or_the_environment(self, tmp_path, monkeypatch):
         assert "--no-cov" in self._command(tmp_path, test_args=["--cov=pkg"])
         assert "--no-cov" in self._command(tmp_path, test_command="pytest --cov=pkg")

@@ -83,8 +83,9 @@ uv run --isolated --python=3.12 --with pytest --directory /path/to/project pytes
 - `--with pytest` puts the test runner *inside* that environment, where it can
   see your project's dependencies
 
-`--dry-run` prints exactly these commands, built by the same code that runs
-them, so what you see is what would execute.
+`--dry-run` previews the commands without installing anything. If pytest
+versions disagree about enabling pytest-cov, the preview includes `--no-cov`.
+The run keeps it only where the installed pytest reads the coverage options.
 
 ### Test dependencies
 
