@@ -1445,6 +1445,72 @@ def test_final_verdict_and_version_outcome(packages, capsys, single, case, code)
             assert payload["packages"]["pkg-b"]["success"]
 
 
+@pytest.mark.parametrize("coverage", [True, False])
+def test_interrupted_tests_keep_finished_versions_but_never_pass_an_unchecked_gate(
+    packages, capsys, coverage
+):
+    def interrupt(_options, record):
+        record("pkg-b", "3.11", TestStatus.PASSED, TestResult("3.11", Ending.PASSED, 0))
+        raise KeyboardInterrupt
+
+    request = WorkspaceRequest(
+        paths=packages,
+        options=RunOptions(coverage=coverage),
+        format="json",
+        coverage_fail_under=100 if coverage else None,
+    )
+    with (
+        patch("testudos.multi_cli.MultiPackageRunner.run_all", side_effect=interrupt),
+        patch("testudos.multi_cli.report_coverage") as report,
+        pytest.raises(typer.Exit) as stopped,
+    ):
+        run_workspace(request)
+
+    assert stopped.value.exit_code == 2
+    report.assert_not_called()
+    payload = json.loads(capsys.readouterr().out)
+    finished = payload["packages"]["pkg-b"]
+    assert finished["results"]["3.11"]["success"]
+    assert "coverage" not in finished
+    assert finished["success"] is not coverage
+    assert payload["summary"]["passed_versions"] == 1
+    assert payload["summary"]["passed_packages"] == (0 if coverage else 1)
+
+
+@pytest.mark.parametrize("single", [True, False], ids=["standalone", "workspace"])
+def test_failed_output_precedes_coverage_and_package_verdict_follows(packages, single, monkeypatch):
+    paths = packages[:1] if single else packages
+    results = failing_result(paths)
+    transcript = StringIO()
+    monkeypatch.setattr(ui, "console", Console(file=transcript, width=250))
+
+    def report(jobs, *, on_reported, **kwargs):
+        transcript.write("COVERAGE STARTED")
+        for name in jobs:
+            on_reported(name, CoverageResult(success=False))
+
+    request = WorkspaceRequest(paths=paths, single=single, options=RunOptions(coverage=True))
+    with (
+        patch(
+            "testudos.multi_cli._run_sequential_with_display",
+            return_value=results.package_results["pkg-a"].results,
+        ),
+        patch("testudos.multi_cli._run_multi_package_with_display", return_value=results),
+        patch("testudos.multi_cli.report_coverage", side_effect=report),
+        pytest.raises(typer.Exit) as stopped,
+    ):
+        run_workspace(request)
+
+    assert stopped.value.exit_code == 1
+    text = transcript.getvalue()
+    start = text.index("COVERAGE STARTED")
+    assert text.index("assert 1 == 2") < start
+    if single:
+        assert text.index("Test Results") < start
+    else:
+        assert text.index("0/2 packages passed") > start
+
+
 class TestAWorkspacesCoverageIsReportedAtOnce:
     """Every package reports at once; the output reads as if they had reported in turn."""
 
