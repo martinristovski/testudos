@@ -3007,6 +3007,25 @@ class TestRunMatrix:
         entries = self._matrix("-p", "3.12", "--exclude", "legacy", "--matrix", "package")
         assert [e["package"] for e in entries] == ["alpha"]
 
+    @pytest.mark.parametrize("granularity", ["package", "package-version"])
+    def test_artifact_ids_survive_sanitizing_in_either_order(
+        self, tmp_path, monkeypatch, granularity
+    ):
+        monkeypatch.chdir(tmp_path)
+        for path, name in (("a/b", "same"), ("a-b", "same"), ("other", "same-a-b-2")):
+            Path(path).mkdir(parents=True)
+            Path(path, "pyproject.toml").write_text(f'[project]\nname = "{name}"\nversion = "0"\n')
+
+        def ids(*selection):
+            result = runner.invoke(app, ["run", *selection, "-p", "3.12", "--matrix", granularity])
+            assert result.exit_code == 0, result.output
+            return {e["path"]: e["id"] for e in json.loads(result.stdout)["include"]}
+
+        found = ids("--discover")
+        assert len(set(found.values())) == 3
+        assert found["other"] == ("same-a-b-2" if granularity == "package" else "same-a-b-2-3.12")
+        assert found == ids("--package", "other", "--package", "a-b", "--package", "a/b")
+
     def test_selection_options_shape_the_matrix(self, workspace):
         entries = self._matrix("-p", "3.12", "--exclude", "legacy", "--matrix", "package")
 

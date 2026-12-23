@@ -7,7 +7,6 @@ built using typer with rich output formatting.
 import functools
 import json
 import os
-import re
 import shlex
 import sys
 from collections.abc import Callable, Sequence
@@ -43,7 +42,7 @@ from testudos.output import (
     build_versions_json,
     build_workspace_result_json,
 )
-from testudos.plan import CommandValidationError, RunOptions, parse_duration
+from testudos.plan import CommandValidationError, RunOptions, artifact_ids, parse_duration
 from testudos.runner import TestRunner
 from testudos.tools import (
     HAVE_PROCESS_GROUPS,
@@ -854,11 +853,6 @@ GITHUB_MATRIX_LIMIT = 256
 MATRIX_GRANULARITIES = ("package-version", "package")
 
 
-def _matrix_id(*parts: str) -> str:
-    """A matrix entry's name, safe in an artifact name and a path component."""
-    return re.sub(r"[^A-Za-z0-9._-]+", "-", "-".join(parts)).strip("-.") or "package"
-
-
 def _display_path(path: Path) -> str:
     """A package's path relative to the working directory, where it is inside it."""
     try:
@@ -943,6 +937,11 @@ def _emit_matrix(
             "matrix; split the workspace across workflows"
         )
 
+    ids = artifact_ids(
+        [(name,) for name, _, _, _ in planned]
+        if granularity == "package"
+        else [(name, v) for name, _, versions, _ in planned for v in versions]
+    )
     include: list[dict[str, object]] = []
     for name, where, versions, allowed in planned:
         if granularity == "package":
@@ -952,7 +951,7 @@ def _emit_matrix(
                     "path": where,
                     "python": "all",
                     "versions": " ".join(versions),
-                    "id": _matrix_id(name),
+                    "id": ids[name,],
                     "allow-failure": bool(versions) and set(versions) <= set(allowed),
                 }
             )
@@ -963,7 +962,7 @@ def _emit_matrix(
                     "package": name,
                     "path": where,
                     "python": version,
-                    "id": _matrix_id(name, version),
+                    "id": ids[name, version],
                     "allow-failure": version in allowed,
                 }
             )

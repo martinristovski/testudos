@@ -807,9 +807,33 @@ def _junit_dir(value: str | None) -> Path | None:
     return Path(value).expanduser() if value else None
 
 
-def _filesystem_safe(name: str) -> str:
+def filesystem_safe(name: str) -> str:
     """A package name as one path component: ``shared (libs/a)`` -> ``shared-libs-a``."""
     return re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-.") or "package"
+
+
+def artifact_ids(keys: Sequence[tuple[str, ...]]) -> dict[tuple[str, ...], str]:
+    """Unique matrix IDs or report directories, independent of selection order.
+
+    Reserve every original spelling first so suffixes never displace an
+    unrelated package. Compare after sanitizing, including on filesystems
+    that ignore case.
+    """
+    names = {key: filesystem_safe("-".join(key)) for key in keys}
+    reserved = {name.casefold() for name in names.values()}
+    next_suffix: dict[str, int] = {}
+    for key in sorted(names):
+        name = names[key]
+        folded = name.casefold()
+        if folded not in next_suffix:
+            next_suffix[folded] = 2
+            continue
+        number = next_suffix[folded]
+        while f"{folded}-{number}" in reserved:
+            number += 1
+        names[key] = f"{name}-{number}"
+        next_suffix[folded] = number + 1
+    return names
 
 
 def junit_path(
@@ -824,7 +848,7 @@ def junit_path(
     (``libs/core`` and ``services/core``), and after its directory otherwise.
     """
     if junit_dir.is_absolute():
-        subdirectory = _filesystem_safe(package) if package else working_dir.name
+        subdirectory = filesystem_safe(package) if package else working_dir.name
         return junit_dir / subdirectory / f"{version}.xml"
     return working_dir / junit_dir / f"{version}.xml"
 
