@@ -745,7 +745,15 @@ def _report_coverage(report: _Report) -> None:
                 v: release for v in versions if (release := pkg_result.results[v].pytest_version)
             }
             jobs[name] = CoverageJob(
-                pkg_result.package.path, versions, settings, run.planned.get(name), online, pytests
+                pkg_result.package.path,
+                versions,
+                settings,
+                run.planned.get(name),
+                online,
+                pytests,
+                allowed_failures=frozenset(
+                    v for v in versions if pkg_result.results[v].allowed_failure
+                ),
             )
 
     def heading(pkg_name: str) -> None:
