@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Breaking
+- `--discover` now names a malformed candidate pyproject.toml and exits 4
+  before running or emitting a partial matrix. Use `--exclude` to skip
+  intentionally invalid fixtures (#494).
 - JSON schema 4 includes coverage failures in workspace package `success`,
   `passed_packages` and `failed_packages`. Update schema checks and use
   per-version results for test-only counts. An interrupted run reports

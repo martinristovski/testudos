@@ -3,6 +3,7 @@
 import json
 import re
 import shutil
+import subprocess
 import sys
 from io import StringIO
 from pathlib import Path
@@ -2455,7 +2456,6 @@ class TestExitCodes:
 
     @staticmethod
     def _entry(*args):
-        import subprocess
         import sys
 
         return subprocess.run(
@@ -2988,6 +2988,24 @@ class TestRunMatrix:
         assert not run_workspace.called and not uv.called, "a matrix runs nothing"
         assert result.exit_code == 0, result.output
         return json.loads(result.stdout)["include"]
+
+    @pytest.mark.parametrize("git", [True, False])
+    @pytest.mark.parametrize("mode", [["--matrix", "package"], ["--dry-run", "--format", "json"]])
+    def test_discovery_rejects_a_broken_candidate(self, workspace, git, mode):
+        if git:
+            subprocess.run(["git", "init", "-q"], check=True)
+        broken = workspace / "legacy" / "pyproject.toml"
+        broken.write_text('[project]\nname = "legacy"\nversion =\n')
+        (workspace / "beta" / "pyproject.toml").write_text("[tool.ruff]\nline-length = 90\n")
+
+        result = runner.invoke(app, ["run", "--discover", "-p", "3.12", *mode])
+
+        assert result.exit_code == 4, result.output
+        payload = json.loads(result.stdout)
+        assert str(broken) in payload["error"]
+        assert "include" not in payload
+        entries = self._matrix("-p", "3.12", "--exclude", "legacy", "--matrix", "package")
+        assert [e["package"] for e in entries] == ["alpha"]
 
     def test_selection_options_shape_the_matrix(self, workspace):
         entries = self._matrix("-p", "3.12", "--exclude", "legacy", "--matrix", "package")
