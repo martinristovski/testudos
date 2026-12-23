@@ -14,7 +14,14 @@ from dataclasses import dataclass, field, replace
 from testudos.config import TestudosConfig
 from testudos.cpus import resolve_max_concurrency
 from testudos.executor import TestResult, TestStatus, make_limiter
-from testudos.plan import RunOptions, UvWorkspaces, resolve_flag, resolve_timeout
+from testudos.plan import (
+    RunOptions,
+    UvWorkspaces,
+    artifact_ids,
+    filesystem_safe,
+    resolve_flag,
+    resolve_timeout,
+)
 from testudos.runner import TestRunner
 from testudos.versions import (
     VersionResolutionError,
@@ -142,6 +149,14 @@ class MultiPackageRunner:
                 each package's error, or None to take each package's setting
         """
         self.config = config
+        # Keep the readable suite label unless sanitizing it would overwrite
+        # another package's report. Execution and fallback use the same name.
+        self._junit_packages = {
+            name: name if identifier == filesystem_safe(name) else identifier
+            for (name,), identifier in artifact_ids(
+                [(p.display_name,) for p in config.packages]
+            ).items()
+        }
         self._explicit_versions = explicit_versions
         self._include_prerelease = include_prerelease
         self._offline = offline
@@ -304,14 +319,13 @@ class MultiPackageRunner:
     def junit_package(self, package_name: str) -> str | None:
         """The name that qualifies a package's JUnit suites and report directory.
 
-        Its display name when the workspace has more than one package -- every
-        package has a ``python-3.12`` suite, and display names are unique --
+        Its unique report label when the workspace has more than one package,
         and None for a workspace of one, whose reports stay unqualified.
 
         Args:
             package_name: Name of the package
         """
-        return package_name if len(self.config.packages) > 1 else None
+        return self._junit_packages[package_name] if len(self.config.packages) > 1 else None
 
     def get_package_config(self, package_name: str) -> TestudosConfig:
         """Get the loaded configuration for a package.

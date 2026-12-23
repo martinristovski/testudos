@@ -43,6 +43,47 @@ NEW_SYNTAX = {
 }
 
 
+def test_same_named_packages_keep_both_junit_reports(tmp_path, monkeypatch):
+    import xml.etree.ElementTree as ET
+
+    from typer.testing import CliRunner
+
+    from testudos.cli import app
+
+    monkeypatch.chdir(tmp_path)
+    for path, test in (("a/b", "nested"), ("a-b", "flat")):
+        project = tmp_path / path
+        project.mkdir(parents=True)
+        (project / "pyproject.toml").write_text('[project]\nname = "same"\nversion = "0"\n')
+        (project / "test_example.py").write_text(f"def test_{test}(): pass\n")
+
+    reports = tmp_path / "reports"
+    version = f"3.{sys.version_info.minor}"
+    result = CliRunner().invoke(
+        app,
+        [
+            "run",
+            "--discover",
+            "-p",
+            version,
+            "--junit-xml",
+            str(reports),
+            "--timeout",
+            str(int(NETWORK_TIMEOUT)),
+            "--with",
+            "pytest",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    files = list(reports.glob(f"*/{version}.xml"))
+    assert len(files) == 2
+    assert {ET.parse(file).find(".//testcase").get("name") for file in files} == {
+        "test_nested",
+        "test_flat",
+    }
+
+
 def test_the_preflight_reads_the_real_uv():
     """The suite's stub steps aside here, where the real uv runs."""
     from testudos import tools

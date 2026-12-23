@@ -26,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   build code does when it runs. Linked from the README.
 
 ### Fixed
+- Packages whose names become identical when formatted for file paths
+  now get distinct matrix IDs and absolute JUnit report directories, in
+  either selection order (#496).
 - A failed coverage fragment merge fails the run even when the remaining
   measurements clear the threshold. The report keeps the partial diagnostics
   and the failed version's original files for investigation (#492).

@@ -198,6 +198,30 @@ class TestWorkspacePackagesDoNotCollide:
         suite = ET.parse(report).getroot().find("testsuite")
         assert suite is not None and suite.get("name") == "core/python-3.12"
 
+    def test_sanitized_directories_are_unique_in_either_order(self, tmp_path):
+        from testudos.multi_runner import MultiPackageRunner
+        from testudos.workspace import WorkspaceConfig
+
+        paths = [tmp_path / "a/b", tmp_path / "a-b", tmp_path / "other"]
+        for path, name in zip(paths, ("same", "same", "same-a-b-2"), strict=True):
+            path.mkdir(parents=True)
+            (path / "pyproject.toml").write_text(f'[project]\nname = "{name}"\n')
+
+        def destinations(order):
+            workspace = WorkspaceConfig.from_paths(order)
+            runner = MultiPackageRunner(workspace)
+            return {
+                p.path: junit_path(
+                    p.path, tmp_path / "reports", "3.12", runner.junit_package(p.display_name)
+                )
+                for p in workspace.packages
+            }
+
+        reports = destinations(paths)
+        assert reports == destinations(paths[::-1])
+        assert len(set(reports.values())) == 3
+        assert reports[paths[2]] == tmp_path / "reports/same-a-b-2/3.12.xml"
+
     def test_a_workspace_qualifies_and_a_single_package_does_not(self, tmp_path):
         from testudos.multi_runner import MultiPackageRunner
         from testudos.workspace import WorkspaceConfig
