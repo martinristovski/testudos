@@ -265,7 +265,9 @@ and the words `prerelease` and `freethreaded`. Such a version runs and reports
 as usual: `FAILED, ALLOWED` in the table, `"allowed_failure": true` in the
 JSON, a `::warning` rather than an `::error` on GitHub. It does not change the
 exit code, even when `--deadline` keeps it from starting, and fail-fast does
-not stop on it.
+not stop on it. If the tests fail and that failure is allowed, unreadable
+coverage fragments from that version produce a warning. The remaining data
+still has to meet the coverage threshold.
 
 #### Deciding the matrix centrally
 
