@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   build code does when it runs. Linked from the README.
 
 ### Fixed
+- A failed coverage fragment merge fails the run even when the remaining
+  measurements clear the threshold. The report keeps the partial diagnostics
+  and the failed version's original files for investigation (#492).
 - Under `--coverage`, a pytest-cov threshold written in `test-command`
   (`pytest --cov-fail-under=100`) or in a `pytest.toml` / `.pytest.toml` is
   applied, as one in the other pytest configuration files, `PYTEST_ADDOPTS` or
