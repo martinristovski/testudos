@@ -16,7 +16,7 @@ from testudos.executor import TestResult
 from testudos.plan import RunPlan, redact_credentials
 from testudos.python_version import version_sort_key
 from testudos.versions import SupportedVersion, VersionSource
-from testudos.workspace import WorkspaceResult
+from testudos.workspace import WorkspaceResult, package_passed
 
 
 def generated_by() -> dict[str, str | None]:
@@ -31,7 +31,7 @@ def generated_by() -> dict[str, str | None]:
 
 # Bumped whenever a key is removed or an existing key's meaning changes.
 # Additive fields (a new key) do not require a bump.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def _versions_tested(results: dict[str, TestResult]) -> list[str]:
@@ -105,7 +105,7 @@ def _summary_json(
     }
 
 
-def _coverage_json(coverage: CoverageResult, fail_under: float | None) -> dict[str, object]:
+def _coverage_json(coverage: CoverageResult) -> dict[str, object]:
     """Build the ``coverage`` block for one package's CoverageResult.
 
     Always returns a populated dict rather than omitting the key on failure:
@@ -116,7 +116,6 @@ def _coverage_json(coverage: CoverageResult, fail_under: float | None) -> dict[s
 
     Args:
         coverage: The result of the coverage reporting step
-        fail_under: The threshold that was checked, if any
 
     Returns:
         A dict with ``passed`` always present, plus whichever of the
@@ -134,8 +133,8 @@ def _coverage_json(coverage: CoverageResult, fail_under: float | None) -> dict[s
         if summary.total_branches is not None:
             entry["total_branches"] = summary.total_branches
 
-    if fail_under is not None:
-        entry["fail_under"] = fail_under
+    if coverage.fail_under is not None:
+        entry["fail_under"] = coverage.fail_under
 
     if coverage.report_paths:
         entry["reports"] = {fmt: str(path) for fmt, path in coverage.report_paths.items()}
@@ -156,7 +155,6 @@ def build_run_result_json(
     *,
     wall_clock_time: float | None = None,
     coverage: CoverageResult | None = None,
-    coverage_fail_under: float | None = None,
     version_source: VersionSource | None = None,
     unpinned_dependencies: list[str] | None = None,
 ) -> dict[str, object]:
@@ -167,7 +165,6 @@ def build_run_result_json(
         wall_clock_time: Actual elapsed wall-clock time (used instead of the
             sum of individual durations when available, e.g. for parallel runs)
         coverage: The coverage reporting result, if coverage was enabled
-        coverage_fail_under: The threshold coverage was checked against, if any
         version_source: Which step of the fallback chain resolved the
             matrix, when it was auto-detected. Omitted for a run given
             explicit versions, where no chain was consulted.
@@ -179,13 +176,9 @@ def build_run_result_json(
         per-version results, a summary, and (when coverage was enabled) a
         coverage block.
     """
-    success = all(r.success or r.allowed_failure for r in results.values()) if results else False
-    if coverage is not None and not coverage.success:
-        success = False
-
     payload: dict[str, object] = {
         "schema": SCHEMA_VERSION,
-        "success": success,
+        "success": package_passed(results, coverage),
         "versions_tested": _versions_tested(results),
         "results": _version_results_json(results),
         "summary": _summary_json(results, wall_clock_time=wall_clock_time),
@@ -195,7 +188,7 @@ def build_run_result_json(
     if version_source is not None:
         payload["version_source"] = version_source.value
     if coverage is not None:
-        payload["coverage"] = _coverage_json(coverage, coverage_fail_under)
+        payload["coverage"] = _coverage_json(coverage)
     return payload
 
 
@@ -203,8 +196,6 @@ def build_workspace_result_json(
     workspace_result: WorkspaceResult,
     *,
     wall_clock_time: float | None = None,
-    package_coverage: dict[str, CoverageResult] | None = None,
-    package_fail_under: dict[str, float | None] | None = None,
     version_source: VersionSource | None = None,
     package_unpinned: dict[str, list[str]] | None = None,
 ) -> dict[str, object]:
@@ -216,10 +207,6 @@ def build_workspace_result_json(
             workspace run, used for the top-level summary duration only --
             each package's own summary keeps its own duration, since
             packages may have run concurrently
-        package_coverage: Coverage reporting result per package display
-            name, for packages that had coverage enabled
-        package_fail_under: The threshold each package's coverage was
-            checked against, if any, keyed the same way
         version_source: Which step of the fallback chain resolved the
             matrix. Workspace-wide: the list is fetched once for the whole
             run, not per package
@@ -230,9 +217,6 @@ def build_workspace_result_json(
         A dict with success, a per-package breakdown (each shaped like the
         single-package payload, coverage included), and a workspace summary.
     """
-    package_coverage = package_coverage or {}
-    package_fail_under = package_fail_under or {}
-
     packages: dict[str, object] = {}
     for name, pkg_result in workspace_result.package_results.items():
         entry: dict[str, object] = {
@@ -246,13 +230,9 @@ def build_workspace_result_json(
             # nothing: consumers need to tell "could not be planned" from
             # "no versions matched".
             entry["error"] = pkg_result.error
-        if name in package_coverage:
-            entry["coverage"] = _coverage_json(package_coverage[name], package_fail_under.get(name))
+        if pkg_result.coverage is not None:
+            entry["coverage"] = _coverage_json(pkg_result.coverage)
         packages[name] = entry
-
-    success = workspace_result.all_passed
-    if any(not c.success for c in package_coverage.values()):
-        success = False
 
     workspace_summary: dict[str, object] = dict(workspace_result.get_summary())
     workspace_summary["duration"] = (
@@ -261,7 +241,7 @@ def build_workspace_result_json(
 
     payload: dict[str, object] = {
         "schema": SCHEMA_VERSION,
-        "success": success,
+        "success": workspace_result.all_passed,
         "packages": packages,
         "summary": workspace_summary,
         "generated_by": generated_by(),

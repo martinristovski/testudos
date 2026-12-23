@@ -39,9 +39,10 @@ class TestBuildRunResultJsonCoverage:
         results = {"3.11": TestResult(version="3.11", ending=Ending.PASSED, return_code=0)}
         coverage = CoverageResult(
             success=True,
+            fail_under=70,
             summary=CoverageSummary(covered_lines=80, total_lines=100, percent_covered=80.0),
         )
-        payload = build_run_result_json(results, coverage=coverage, coverage_fail_under=70)
+        payload = build_run_result_json(results, coverage=coverage)
 
         assert payload["coverage"] == {
             "passed": True,
@@ -311,15 +312,12 @@ class TestBuildWorkspaceResultJson:
 
     def test_per_package_coverage_is_attached_to_its_package_only(self):
         workspace_result = self._workspace()
-        coverage = {
-            "pkg-a": CoverageResult(
-                success=True,
-                summary=CoverageSummary(covered_lines=9, total_lines=10, percent_covered=90.0),
-            )
-        }
-        payload = build_workspace_result_json(
-            workspace_result, package_coverage=coverage, package_fail_under={"pkg-a": 80}
+        workspace_result.package_results["pkg-a"].coverage = CoverageResult(
+            success=True,
+            fail_under=80,
+            summary=CoverageSummary(covered_lines=9, total_lines=10, percent_covered=90.0),
         )
+        payload = build_workspace_result_json(workspace_result)
 
         assert payload["packages"]["pkg-a"]["coverage"]["percent_covered"] == 90.0
         assert payload["packages"]["pkg-a"]["coverage"]["fail_under"] == 80
@@ -327,8 +325,14 @@ class TestBuildWorkspaceResultJson:
 
     def test_a_failed_package_coverage_fails_overall_success(self):
         workspace_result = self._workspace()  # both packages pass their tests
-        coverage = {"pkg-a": CoverageResult(success=False, error="below threshold")}
-        payload = build_workspace_result_json(workspace_result, package_coverage=coverage)
+        workspace_result.package_results["pkg-a"].coverage = CoverageResult(
+            success=False, error="below threshold"
+        )
+        payload = build_workspace_result_json(workspace_result)
+        assert not workspace_result.all_passed
+        assert not payload["packages"]["pkg-a"]["success"]
+        assert payload["summary"]["passed_packages"] == 1
+        assert payload["summary"]["failed_packages"] == 1
 
         assert payload["success"] is False
 

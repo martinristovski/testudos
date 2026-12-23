@@ -41,7 +41,6 @@ from testudos.coverage_cli import (
     CoverageJob,
     CoverageSettings,
     check_coverage_source,
-    checked_threshold,
     report_coverage,
     resolve_coverage_settings,
 )
@@ -557,7 +556,6 @@ class _Report:
         wall_clock_time: How long the run took
         interrupted: Whether an interrupt stopped the run or a step of
             reporting it
-        coverage: Each package's coverage result, once reported
     """
 
     run: _Run
@@ -565,12 +563,6 @@ class _Report:
     workspace_result: WorkspaceResult
     wall_clock_time: float
     interrupted: bool
-    coverage: dict[str, CoverageResult] = field(default_factory=dict)
-
-    @property
-    def coverage_failed(self) -> bool:
-        """Whether any package missed its coverage threshold, or failed to report."""
-        return any(not result.success for result in self.coverage.values())
 
     @property
     def results(self) -> dict[str, TestResult]:
@@ -701,8 +693,8 @@ def _report(report: _Report, held: contextlib.ExitStack) -> None:
     if report.interrupted:
         raise typer.Exit(EXIT_INTERRUPTED) from None
     result = report.workspace_result
-    if not result.all_passed or report.coverage_failed:
-        raise typer.Exit(_run_exit_code(result, report.coverage_failed)) from None
+    if not result.all_passed:
+        raise typer.Exit(_run_exit_code(result)) from None
 
 
 def _report_results(report: _Report) -> None:
@@ -768,14 +760,23 @@ def _report_coverage(report: _Report) -> None:
                 "settings: its plugins, concurrency and the rest were not applied"
             )
 
-    report_coverage(
-        jobs,
-        limit=run.multi_runner.max_concurrency(report.options),
-        quiet=run.stdout_json,
-        deadline_at=report.options.deadline_at,
-        heading=heading,
-        on_reported=report.coverage.__setitem__,
-    )
+    def record(name: str, outcome: CoverageResult) -> None:
+        packages[name].coverage = outcome
+
+    try:
+        report_coverage(
+            jobs,
+            limit=run.multi_runner.max_concurrency(report.options),
+            quiet=run.stdout_json,
+            deadline_at=report.options.deadline_at,
+            heading=heading,
+            on_reported=record,
+        )
+    except KeyboardInterrupt:
+        for name in jobs:
+            if packages[name].coverage is None:
+                packages[name].coverage_interrupted = True
+        raise
 
 
 def _write_junit_reports(report: _Report) -> None:
@@ -834,7 +835,8 @@ def _report_to_github(report: _Report) -> None:
         if pkg_result.errored:
             github.annotate("error", f"{pkg_name}: not run", pkg_result.error or "")
     github.annotate_not_started({run.label(name): p.results for name, p in packages.items()})
-    for pkg_name, coverage_result in report.coverage.items():
+    coverage = {name: p.coverage for name, p in packages.items() if p.coverage is not None}
+    for pkg_name, coverage_result in coverage.items():
         github.annotate_coverage(coverage_result, run.label(pkg_name))
     if report.interrupted:
         github.annotate("error", "Interrupted", "The run was stopped before it finished")
@@ -842,27 +844,12 @@ def _report_to_github(report: _Report) -> None:
     github.write_summary(
         {name: p.results for name, p in packages.items()},
         single=run.single,
-        coverage=report.coverage,
+        coverage=coverage,
         errors={name: p.error or "" for name, p in packages.items() if p.errored},
         version_source=source.value if source else None,
         wall_clock_time=report.wall_clock_time,
         interrupted=report.interrupted,
         failed=failed,
-    )
-
-
-def _checked_threshold(report: _Report, name: str, path: Path) -> float | None:
-    """The threshold a package's coverage was held to, as its reporting worked it out.
-
-    Reporting that failed before it got that far is given the one it would
-    have applied without asking the environment anything.
-    """
-    coverage = report.coverage.get(name)
-    if coverage is not None and (coverage.success or coverage.fail_under is not None):
-        return coverage.fail_under
-    plan = report.run.planned.get(name)
-    return checked_threshold(
-        report.run.package_coverage[name].fail_under, path, plan.arguments if plan else ()
     )
 
 
@@ -874,8 +861,7 @@ def _write_json(report: _Report) -> None:
         payload = build_run_result_json(
             report.results,
             wall_clock_time=report.wall_clock_time,
-            coverage=report.coverage.get(only.display_name),
-            coverage_fail_under=_checked_threshold(report, only.display_name, only.path),
+            coverage=report.workspace_result.package_results[only.display_name].coverage,
             version_source=runner.version_source,
             unpinned_dependencies=run.unpinned.get(only.display_name),
         )
@@ -884,16 +870,11 @@ def _write_json(report: _Report) -> None:
             report.workspace_result,
             wall_clock_time=report.wall_clock_time,
             version_source=run.multi_runner.version_source,
-            package_coverage=report.coverage,
-            package_fail_under={
-                name: _checked_threshold(report, name, result.package.path)
-                for name, result in report.workspace_result.package_results.items()
-                if name in run.package_coverage
-            },
             package_unpinned=run.unpinned,
         )
     if report.interrupted:
         payload["interrupted"] = True
+        payload["success"] = False
     write_json_or_exit(_with_not_affected(payload, run.request), run.request.output)
 
 
@@ -901,8 +882,8 @@ def _write_json(report: _Report) -> None:
 # unrelated failure never hides a --coverage-fail-under miss. The JSON
 # document is last, and written only in JSON mode.
 _REPORTING_STEPS: tuple[Callable[[_Report], None], ...] = (
-    _report_results,
     _report_coverage,
+    _report_results,
     _write_junit_reports,
     _report_to_github,
     _write_json,
@@ -1002,7 +983,7 @@ def _worst_exit_code(causes: list[BaseException | None]) -> int:
     return EXIT_USAGE if codes == {EXIT_USAGE} else EXIT_ERROR
 
 
-def _run_exit_code(workspace_result: WorkspaceResult, coverage_failed: bool) -> int:
+def _run_exit_code(workspace_result: WorkspaceResult) -> int:
     """The exit code for a run that did not pass.
 
     A version that failed -- its tests, or the setup that installs it -- or a
@@ -1028,7 +1009,7 @@ def _run_exit_code(workspace_result: WorkspaceResult, coverage_failed: bool) -> 
         for package in workspace_result.package_results.values()
         for result in package.results.values()
     ]
-    if coverage_failed or any(r.failed and not r.uv_outdated for r in results):
+    if workspace_result.coverage_failed or any(r.failed and not r.uv_outdated for r in results):
         return EXIT_FAILED
     errored = [p for p in workspace_result.package_results.values() if p.errored]
     if errored:

@@ -18,6 +18,7 @@ from testudos.config import WORKSPACE_KEYS, read_toml, toml_table, workspace_tab
 from testudos.python_version import version_sort_key
 
 if TYPE_CHECKING:
+    from testudos.coverage import CoverageResult
     from testudos.executor import TestResult
 
 
@@ -92,6 +93,15 @@ class PackageSpec:
         return self.pyproject_path.exists()
 
 
+def package_passed(results: dict[str, TestResult], coverage: CoverageResult | None) -> bool:
+    """A package needs passing (or allowed) tests and any requested coverage check."""
+    return (
+        bool(results)
+        and all(r.success or r.allowed_failure for r in results.values())
+        and (coverage is None or coverage.success)
+    )
+
+
 @dataclass
 class PackageResult:
     """Results for a single package across all Python versions.
@@ -113,6 +123,8 @@ class PackageResult:
     # The exception behind ``error``, which decides the run's exit code: a
     # broken configuration is a usage error, anything else an error.
     cause: BaseException | None = field(default=None, compare=False, repr=False)
+    coverage: CoverageResult | None = None
+    coverage_interrupted: bool = False
 
     @property
     def errored(self) -> bool:
@@ -121,15 +133,17 @@ class PackageResult:
 
     @property
     def interrupted(self) -> bool:
-        """Whether an interrupt stopped any of its versions before it finished."""
-        return any(r.interrupted for r in self.results.values())
+        """Whether an interrupt stopped a version or coverage reporting."""
+        return self.coverage_interrupted or any(r.interrupted for r in self.results.values())
 
     @property
     def success(self) -> bool:
-        """Whether every version passed, or was allowed to fail."""
-        if self.errored or not self.results:
-            return False
-        return all(r.success or r.allowed_failure for r in self.results.values())
+        """The package verdict, including coverage once reported."""
+        return (
+            not self.errored
+            and not self.coverage_interrupted
+            and package_passed(self.results, self.coverage)
+        )
 
     @property
     def total_duration(self) -> float:
@@ -193,8 +207,15 @@ class WorkspaceResult:
     package_results: dict[str, PackageResult] = field(default_factory=dict)
 
     @property
+    def coverage_failed(self) -> bool:
+        """Whether a gate or a coverage reporting step failed."""
+        return any(
+            p.coverage is not None and not p.coverage.success for p in self.package_results.values()
+        )
+
+    @property
     def all_passed(self) -> bool:
-        """Whether all packages passed all tests."""
+        """Whether all packages passed, including their coverage checks."""
         if not self.package_results:
             return False
         return all(pr.success for pr in self.package_results.values())
@@ -206,7 +227,7 @@ class WorkspaceResult:
 
     @property
     def passed_packages(self) -> int:
-        """Number of packages where all tests passed."""
+        """Number of packages that passed, including their coverage checks."""
         return sum(1 for pr in self.package_results.values() if pr.success)
 
     @property
