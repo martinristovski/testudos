@@ -239,6 +239,117 @@ class TestParallelModeFragments:
 
         assert list_coverage_data_files(tmp_path) == [path]
 
+    @pytest.mark.parametrize(
+        ("name", "owner"),
+        [
+            ("3.12", "3.12"),
+            ("3.12.14", "3.12.14"),
+            ("3.12.14rc1", "3.12.14rc1"),
+            ("3.12.vm.pid71.XAbCdEfx", "3.12"),
+            ("3.12.vm.pid71.XAbCdEfx.HAbCdEfGh01h", "3.12"),
+            ("3.12.14.vm.pid71.XAbCdEfx", "3.12.14"),
+            ("3.12.14.vm.71.XAbCdEfx", "3.12.14"),
+            ("3.12.14rc1.vm.pid71.XAbCdEfx", "3.12.14rc1"),
+            ("3.14t.vm.pid71.XAbCdEfx", "3.14t"),
+            # Hosts that look like a patch release.
+            ("3.12.4071.pid71.XAbCdEfx", "3.12"),
+            ("3.12.4071.71.XAbCdEfx", "3.12"),
+            ("3.12.4071.pid71.XAbCdEfx.HAbCdEfGh01h", "3.12"),
+            # An older coverage, on a host with a domain.
+            ("3.12.vm.lan.example.71.XAbCdEfx", "3.12"),
+            ("combined", None),
+        ],
+    )
+    def test_a_file_has_one_owner(self, tmp_path, name, owner):
+        """Not every version its name starts with (#489)."""
+        path = self._fragment(tmp_path, "3.12", "x").with_name(f".coverage.{name}")
+        path.write_text("data")
+
+        requests = ["3.12", "3.12.14", "3.12.14rc1", "3.12.4071", "3.14t"]
+        assert [v for v in requests if path in coverage_data_files(tmp_path, v)] == (
+            [owner] if owner else []
+        )
+
+    def test_clearing_a_cycle_keeps_its_patch_releases(self, tmp_path):
+        """`-p 3.12` on its own leaves what `-p 3.12.14` saved (#489)."""
+        _make_data_files(tmp_path, "3.12", "3.12.14", "3.12.14rc1")
+        cycle = self._fragment(tmp_path, "3.12", "vm.pid71.XAbCdEfx")
+        kept = [
+            self._fragment(tmp_path, version, "vm.pid71.XAbCdEfx")
+            for version in ("3.12.14", "3.12.14rc1")
+        ]
+
+        clear_coverage_data(tmp_path, ["3.12"])
+
+        assert not cycle.exists() and all(f.exists() for f in kept)
+        listed = [coverage_data_version(f) for f in list_coverage_data_files(tmp_path)]
+        assert sorted(listed) == ["3.12.14", "3.12.14rc1"]
+
+    def test_the_whole_matrix_clears_a_dropped_versions_fragments(self, tmp_path):
+        """Left by a run stopped before reporting folded them into a data file."""
+        dropped = self._fragment(tmp_path, "3.12.14", "vm.pid71.XAbCdEfx")
+
+        clear_coverage_data(tmp_path, ["3.12"], others=True)
+
+        assert not dropped.exists()
+
+    @staticmethod
+    def _measure(root: Path, name: str, lines: set[int]) -> Path:
+        """A real data file, named as given, for a four-line module."""
+        from coverage import CoverageData
+
+        (root / "mod.py").write_text("a = 1\nb = 2\nc = 3\nd = 4\n")
+        path = ensure_coverage_dir(root) / f".coverage.{name}"
+        data = CoverageData(basename=str(path))
+        data.add_lines({str(root / "mod.py"): lines})
+        data.write()
+        return path
+
+    @pytest.mark.parametrize("order", [("3.12", "3.12.14"), ("3.12.14", "3.12")])
+    async def test_a_cycle_and_its_patch_release_are_reported_apart(self, tmp_path, order):
+        """Each keeps its own measurements, and the combined data has both once (#489)."""
+        from coverage import CoverageData
+
+        lines = {"3.12": {1, 2}, "3.12.14": {2, 3}, "3.12.14rc1": {4}}
+        source = tmp_path / "mod.py"
+        coverage_dir = ensure_coverage_dir(tmp_path)
+        for version, measured in lines.items():
+            for pid, line in enumerate(sorted(measured)):
+                self._measure(tmp_path, f"{version}.vm.pid{pid}.XAbCdEfx", {line})
+
+        def measured_by(name: str) -> set[int]:
+            data = CoverageData(basename=str(coverage_dir / f".coverage.{name}"))
+            data.read()
+            return set(data.lines(str(source)) or ())
+
+        result = await handle_coverage_reporting_async(
+            tmp_path, list(order), ["term"], None, output=Output()
+        )
+
+        assert result.success
+        assert {v: measured_by(v) for v in order} == {v: lines[v] for v in order}
+        assert measured_by("combined") == {1, 2, 3}
+        # A version this run did not test keeps its fragment.
+        assert len(coverage_data_files(tmp_path, "3.12.14rc1")) == 1
+
+    async def test_reporting_a_cycle_leaves_its_patch_releases_out(self, tmp_path):
+        """coverage's reports combine `<data file>.*` first, and delete it (#489)."""
+        cycle = self._measure(tmp_path, "3.12", {1})
+        kept = [
+            self._measure(tmp_path, name, {1, 2, 3, 4})
+            for name in ("3.12.14", "3.12.14rc1", "3.12.14.vm.pid71.XAbCdEfx")
+        ]
+        before = [f.read_bytes() for f in kept]
+
+        result = await generate_coverage_report(tmp_path, cycle, ["term", "xml"])
+
+        assert result.success and result.summary is not None
+        assert result.summary.covered_lines == 1
+        assert result.data_file == cycle
+        assert [f.read_bytes() for f in kept] == before
+        # The copy the reports were made from is gone.
+        assert not [d for d in cycle.parent.iterdir() if d.is_dir()]
+
     def test_clearing_removes_fragments_too(self, tmp_path):
         fragment = self._fragment(tmp_path, "3.11", "vm.7140.XPXvIdVx")
 

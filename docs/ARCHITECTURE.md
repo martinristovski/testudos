@@ -425,6 +425,15 @@ its `--with`.
 The command carries no `--branch` either: `[run] branch` is the project's, in
 the rcfile, so the percentage is the one its own `coverage run` reports.
 
+A version's data file is `.coverage.<version>`, and under the project's own
+parallel mode the run writes that name plus a host, pid and random suffix. A
+patch release is a version of its own, so `.coverage.3.12.14` is not a fragment
+of 3.12: `coverage._data_file_owner()` gives each file one owner, reading
+coverage's suffix from the end of the name, and clearing and consolidating go
+by it. coverage's own reporting commands do not -- from 7.15 they combine every
+`<data file>.*` into the report and delete it -- so where a data file has such
+siblings the reports are made from a copy of it (`_without_siblings()`).
+
 `coverage run` measures its own process and nothing it starts, so a suite whose
 tests run in pytest-xdist workers would report 0% from a passing run. coverage
 measures subprocesses with `[run] patch = ["subprocess"]`, which is only a

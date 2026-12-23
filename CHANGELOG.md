@@ -53,6 +53,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (empty) to restore Python's usual path. A script in another directory, or
   at the root of a `src/` layout, runs as before; a `src/` of C or Rust beside
   a root-level package is not one (#488).
+- Coverage of a cycle and of one of its patch releases are kept apart.
+  `testudos run -p 3.12 -p 3.12.14 --coverage` kept only `.coverage.3.12`, with
+  both versions' measurements folded into it, and a later run of 3.12 alone
+  deleted what 3.12.14 or 3.12.14rc1 had saved for `testudos coverage combine`:
+  `.coverage.3.12.14` was taken for one of 3.12's parallel-mode fragments. Each
+  data file now belongs to the one version it was written for. coverage 7.15 and
+  later made the same mistake when reporting on 3.12, in a run or in
+  `testudos coverage report`: every report merged 3.12.14's data in and deleted
+  the file. Reports no longer see it (#489).
 
 ## [0.76.0] - 2026-12-15
 
