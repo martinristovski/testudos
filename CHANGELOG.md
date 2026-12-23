@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+- JSON schema 4 includes coverage failures in workspace package `success`,
+  `passed_packages` and `failed_packages`. Update schema checks and use
+  per-version results for test-only counts. An interrupted run reports
+  `success: false` even during reporting. Coverage includes `fail_under`
+  only when a threshold was evaluated (#491, #506).
+
 ### Added
 - `SECURITY.md`: report a vulnerability privately through the repository's
   Security tab, not in a public issue; fixes go into the next release only;

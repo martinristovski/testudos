@@ -906,7 +906,7 @@ class TestRunExitCode:
             deadline_skipped("3.13"),
         )
 
-        assert multi_cli._run_exit_code(workspace, coverage_failed=False) == 1
+        assert multi_cli._run_exit_code(workspace) == 1
 
     def test_a_deadline_skip_wins_over_a_package_that_could_not_run(self, tmp_path):
         """As a failure does: the code is the run's result, not the outage beside it."""
@@ -914,7 +914,7 @@ class TestRunExitCode:
             tmp_path, deadline_skipped("3.13"), error="boom", cause=RuntimeError("boom")
         )
 
-        assert multi_cli._run_exit_code(workspace, coverage_failed=False) == 1
+        assert multi_cli._run_exit_code(workspace) == 1
 
     def test_a_fail_fast_skip_is_not_a_failure_of_its_own(self, tmp_path):
         """Fail-fast skips always come with the failure that caused them; alone
@@ -922,7 +922,7 @@ class TestRunExitCode:
         skipped = TestResult("3.13", ending=Ending.SKIPPED, return_code=-2)
         workspace = self._workspace(tmp_path, skipped, error="boom", cause=RuntimeError("boom"))
 
-        assert multi_cli._run_exit_code(workspace, coverage_failed=False) == 3
+        assert multi_cli._run_exit_code(workspace) == 3
 
     def test_a_uv_too_old_with_a_deadline_skip_is_failed(self, tmp_path):
         outdated = TestResult(
@@ -930,7 +930,7 @@ class TestRunExitCode:
         )
         workspace = self._workspace(tmp_path, outdated, deadline_skipped("3.13"))
 
-        assert multi_cli._run_exit_code(workspace, coverage_failed=False) == 1
+        assert multi_cli._run_exit_code(workspace) == 1
 
     def test_a_bad_configuration_wins_over_a_uv_too_old(self, tmp_path):
         """A newer uv leaves the configuration broken: it goes to whoever owns it."""
@@ -943,7 +943,7 @@ class TestRunExitCode:
             tmp_path, outdated, error="bad", cause=ConfigValidationError("bad")
         )
 
-        assert multi_cli._run_exit_code(workspace, coverage_failed=False) == 4
+        assert multi_cli._run_exit_code(workspace) == 4
 
     def test_a_uv_too_old_beside_a_package_that_could_not_run_is_three(self, tmp_path):
         outdated = TestResult(
@@ -951,7 +951,7 @@ class TestRunExitCode:
         )
         workspace = self._workspace(tmp_path, outdated, error="boom", cause=RuntimeError("boom"))
 
-        assert multi_cli._run_exit_code(workspace, coverage_failed=False) == 3
+        assert multi_cli._run_exit_code(workspace) == 3
 
     def test_a_uv_too_old_with_a_test_failure_is_failed(self, tmp_path):
         from testudos.config import ConfigValidationError
@@ -964,7 +964,7 @@ class TestRunExitCode:
             tmp_path, outdated, failed, error="bad", cause=ConfigValidationError("bad")
         )
 
-        assert multi_cli._run_exit_code(workspace, coverage_failed=False) == 1
+        assert multi_cli._run_exit_code(workspace) == 1
 
     def test_an_allowed_stop_at_the_deadline_leaves_the_code_alone(self, tmp_path):
         from testudos.config import ConfigValidationError
@@ -976,7 +976,7 @@ class TestRunExitCode:
             tmp_path, stopped, error="bad", cause=ConfigValidationError("bad")
         )
 
-        assert multi_cli._run_exit_code(workspace, coverage_failed=False) == 4
+        assert multi_cli._run_exit_code(workspace) == 4
 
 
 class TestWorkspaceLiveDisplay:
@@ -1380,6 +1380,137 @@ class TestAnUnreadCoverageConfigIsSaid:
         assert "pkg-b: The project's coverage" not in err
 
 
+@pytest.mark.parametrize("single", [True, False], ids=["standalone", "workspace"])
+@pytest.mark.parametrize(
+    ("case", "code"),
+    [("gate", 1), ("report", 1), ("allowed", 0), ("setup", 1), ("interrupt", 2)],
+)
+def test_final_verdict_and_version_outcome(packages, capsys, single, case, code):
+    paths = packages[:1] if single else packages
+    workspace = passing_result(paths)
+    results = workspace.package_results["pkg-a"].results
+    if case in ("allowed", "setup"):
+        ending = Ending.SETUP_FAILED if case == "setup" else Ending.FAILED
+        results["3.11"] = TestResult("3.11", ending, 1, allowed_failure=case == "allowed")
+
+    def execute(*args, **kwargs):
+        if case == "interrupt":
+            raise KeyboardInterrupt
+        return results if single else workspace
+
+    async def generate(directory, *args, **kwargs):
+        if directory == paths[0] and case in ("gate", "report"):
+            # A later configuration change cannot supply a threshold that
+            # was never checked, or replace the one actually enforced.
+            (directory / "pytest.ini").write_text("[pytest]\naddopts = --cov-fail-under=12\n")
+            return CoverageResult(success=False, error=case)
+        return CoverageResult(success=True)
+
+    for path in paths:
+        ensure_coverage_dir(path)
+        get_coverage_data_path(path, "3.11").touch()
+    reporting = case in ("gate", "report")
+    request = WorkspaceRequest(
+        single=single,
+        paths=paths,
+        options=RunOptions(coverage=reporting),
+        coverage_fail_under=100 if case == "gate" else None,
+        format="json",
+    )
+    with (
+        patch("testudos.runner.TestRunner.run", side_effect=execute),
+        patch("testudos.multi_cli.MultiPackageRunner.run_all", side_effect=execute),
+        patch("testudos.coverage_cli.generate_coverage_report", side_effect=generate),
+    ):
+        if code:
+            with pytest.raises(typer.Exit) as stopped:
+                run_workspace(request)
+            assert stopped.value.exit_code == code
+        else:
+            run_workspace(request)
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["success"] is (code == 0)
+    package = payload if single else payload["packages"]["pkg-a"]
+    assert package["success"] is (code == 0)
+    if reporting:
+        assert package["results"]["3.11"]["success"]
+        assert package["coverage"]["passed"] is False
+        assert package["coverage"].get("fail_under") == request.coverage_fail_under
+    if not single:
+        failed = 2 if case == "interrupt" else int(bool(code))
+        assert payload["summary"]["failed_packages"] == failed
+        assert payload["summary"]["passed_packages"] == 2 - failed
+        if reporting:
+            assert payload["summary"]["passed_versions"] == 2
+            assert payload["packages"]["pkg-b"]["success"]
+
+
+@pytest.mark.parametrize("coverage", [True, False])
+def test_interrupted_tests_keep_finished_versions_but_never_pass_an_unchecked_gate(
+    packages, capsys, coverage
+):
+    def interrupt(_options, record):
+        record("pkg-b", "3.11", TestStatus.PASSED, TestResult("3.11", Ending.PASSED, 0))
+        raise KeyboardInterrupt
+
+    request = WorkspaceRequest(
+        paths=packages,
+        options=RunOptions(coverage=coverage),
+        format="json",
+        coverage_fail_under=100 if coverage else None,
+    )
+    with (
+        patch("testudos.multi_cli.MultiPackageRunner.run_all", side_effect=interrupt),
+        patch("testudos.multi_cli.report_coverage") as report,
+        pytest.raises(typer.Exit) as stopped,
+    ):
+        run_workspace(request)
+
+    assert stopped.value.exit_code == 2
+    report.assert_not_called()
+    payload = json.loads(capsys.readouterr().out)
+    finished = payload["packages"]["pkg-b"]
+    assert finished["results"]["3.11"]["success"]
+    assert "coverage" not in finished
+    assert finished["success"] is not coverage
+    assert payload["summary"]["passed_versions"] == 1
+    assert payload["summary"]["passed_packages"] == (0 if coverage else 1)
+
+
+@pytest.mark.parametrize("single", [True, False], ids=["standalone", "workspace"])
+def test_failed_output_precedes_coverage_and_package_verdict_follows(packages, single, monkeypatch):
+    paths = packages[:1] if single else packages
+    results = failing_result(paths)
+    transcript = StringIO()
+    monkeypatch.setattr(ui, "console", Console(file=transcript, width=250))
+
+    def report(jobs, *, on_reported, **kwargs):
+        transcript.write("COVERAGE STARTED")
+        for name in jobs:
+            on_reported(name, CoverageResult(success=False))
+
+    request = WorkspaceRequest(paths=paths, single=single, options=RunOptions(coverage=True))
+    with (
+        patch(
+            "testudos.multi_cli._run_sequential_with_display",
+            return_value=results.package_results["pkg-a"].results,
+        ),
+        patch("testudos.multi_cli._run_multi_package_with_display", return_value=results),
+        patch("testudos.multi_cli.report_coverage", side_effect=report),
+        pytest.raises(typer.Exit) as stopped,
+    ):
+        run_workspace(request)
+
+    assert stopped.value.exit_code == 1
+    text = transcript.getvalue()
+    start = text.index("COVERAGE STARTED")
+    assert text.index("assert 1 == 2") < start
+    if single:
+        assert text.index("Test Results") < start
+    else:
+        assert text.index("0/2 packages passed") > start
+
+
 class TestAWorkspacesCoverageIsReportedAtOnce:
     """Every package reports at once; the output reads as if they had reported in turn."""
 
@@ -1508,6 +1639,10 @@ class TestAWorkspacesCoverageIsReportedAtOnce:
         assert cancelled == ["pkg-a"], "the package still reporting was stopped"
         payload = json.loads(capsys.readouterr().out)
         assert payload["interrupted"] is True
+        assert payload["success"] is False
+        assert payload["packages"]["pkg-a"]["success"] is False
+        assert payload["summary"]["failed_packages"] == 1
+        assert payload["summary"]["passed_versions"] == 2
         assert "coverage" not in payload["packages"]["pkg-a"]
         assert payload["packages"]["pkg-b"]["coverage"]["passed"] is True, "it had finished"
         assert len(list(junit.rglob("*.xml"))) == 2, "the JUnit reports are still written"
@@ -1534,6 +1669,9 @@ class TestAWorkspacesCoverageIsReportedAtOnce:
 
         assert stopped.value.exit_code == 1
         payload = json.loads(capsys.readouterr().out)
+        assert payload["packages"]["pkg-a"]["success"] is False
+        assert payload["summary"]["failed_packages"] == 1
+        assert payload["summary"]["passed_versions"] == 2
         pkg_a = payload["packages"]["pkg-a"]["coverage"]
         assert pkg_a["passed"] is False
         assert pkg_a["error"] == "Failed to report coverage: [Errno 24] Too many open files"

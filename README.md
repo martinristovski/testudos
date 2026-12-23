@@ -594,7 +594,10 @@ skipped counts, and `version_source` says whether the version matrix came from
 endoflife.date, the cache or the bundled fallback. With `--coverage` it carries
 a `coverage` block (totals, threshold, report paths); in multi-package mode it
 has one entry per package under `packages`, each shaped like the
-single-package payload. Errors and warnings go to stderr, so stdout is always
+single-package payload. In JSON schema 4 a failed coverage check or reporting
+error fails the package and counts towards `failed_packages`. The individual
+version results and version counts still describe the tests themselves.
+Errors and warnings go to stderr, so stdout is always
 one JSON document -- including on failure, when it carries `"success": false`
 and an `error`.
 
