@@ -8,6 +8,7 @@ affected too, read from each package's pyproject.toml.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from collections.abc import Mapping, Sequence
@@ -42,11 +43,11 @@ _NULL_SHA = re.compile(r"0{40}|0{64}")
 
 
 def _git(root: Path, *args: str) -> str:
+    """What a git command prints, decoded as file names are: undecodable bytes survive."""
     try:
         completed = subprocess.run(
             ["git", "-C", str(root), *args],
             capture_output=True,
-            text=True,
             timeout=GIT_TIMEOUT,
             check=True,
         )
@@ -54,11 +55,23 @@ def _git(root: Path, *args: str) -> str:
         raise ChangeDetectionError("--changed-since needs git, which was not found") from e
     except subprocess.CalledProcessError as e:
         raise ChangeDetectionError(
-            f"git {' '.join(args)} failed: {(e.stderr or '').strip() or e}"
+            f"git {' '.join(args)} failed: {os.fsdecode(e.stderr or b'').strip() or e}"
         ) from e
     except subprocess.TimeoutExpired as e:
         raise ChangeDetectionError(f"git {' '.join(args)} timed out") from e
-    return completed.stdout
+    return os.fsdecode(completed.stdout)
+
+
+def _printable(name: str) -> str:
+    """A path to show in a reason, its unprintable characters escaped.
+
+    A file name can hold a newline, which would start a line of its own in a
+    CI log (a GitHub workflow command, from a pull request's file name), and
+    bytes that do not decode, which no terminal takes.
+    """
+    return "".join(
+        c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in name
+    )
 
 
 def _changed_files(root: Path, ref: str) -> list[Path]:
@@ -83,8 +96,9 @@ def _changed_files(root: Path, ref: str) -> list[Path]:
         base = _git(root, "merge-base", ref, "HEAD").strip()
     except ChangeDetectionError as e:
         raise _IncomparableRefError(str(e)) from e
-    names = _git(root, "diff", "--name-only", "--no-renames", base).splitlines()
-    names += _git(root, "ls-files", "--others", "--exclude-standard").splitlines()
+    # -z: the names as they are, not quoted (see workspace.git_package_dirs()).
+    names = _git(root, "diff", "-z", "--name-only", "--no-renames", base).split("\0")
+    names += _git(root, "ls-files", "-z", "--others", "--exclude-standard").split("\0")
     # testudos' own output is never a change to a package, whether or not git
     # ignores the .testudos/ it is in.
     return [(root / name).resolve() for name in names if name and STATE_DIR not in name.split("/")]
@@ -293,7 +307,7 @@ def change_impact(paths: list[Path], ref: str, requirements: Sequence[str] = ())
     if not paths:
         return ChangeImpact([], [])
     packages = sorted((p.resolve() for p in paths), key=lambda p: len(p.parts), reverse=True)
-    root = Path(_git(paths[0], "rev-parse", "--show-toplevel").strip()).resolve()
+    root = Path(_git(paths[0], "rev-parse", "--show-toplevel").removesuffix("\n")).resolve()
     rules = _rules(root)
     try:
         files = _changed_files(root, ref)
@@ -314,15 +328,17 @@ def change_impact(paths: list[Path], ref: str, requirements: Sequence[str] = ())
         if matches_any(rules["ignore"], relative):
             continue
         owner = next((p for p in packages if changed.is_relative_to(p)), None)
+        shown = _printable(relative)
         if owner is None or matches_any(rules["global"], relative):
             why = "matches a changed-since global rule" if owner else "outside every package"
-            reason = f"{relative} changed ({why})"
+            reason = f"{shown} changed ({why})"
             return ChangeImpact(list(paths), [], {p.resolve(): reason for p in paths})
-        reasons.setdefault(owner, f"{relative} changed")
+        reasons.setdefault(owner, f"{shown} changed")
         for nested in packages:
             if nested != owner and nested.is_relative_to(owner):
                 reasons.setdefault(
-                    nested, f"{relative} changed in {label(owner) or '.'}, which contains it"
+                    nested,
+                    f"{shown} changed in {_printable(label(owner)) or '.'}, which contains it",
                 )
 
     # Package name -> path, and what each package depends on, over every
@@ -368,7 +384,7 @@ def change_impact(paths: list[Path], ref: str, requirements: Sequence[str] = ())
                 continue
             reached = sorted(dependencies & reasons.keys())
             if reached:
-                which = names.get(reached[0], label(reached[0]))
+                which = names.get(reached[0], _printable(label(reached[0])))
                 reasons[path] = (
                     f"its dependencies are dynamic, so it is assumed to depend on {which}"
                     if path in unknown
