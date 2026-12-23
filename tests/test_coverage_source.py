@@ -268,6 +268,15 @@ class TestDetectionReadsEveryBackend:
         )
         assert detect_coverage_source(project) == ["mymod"]
 
+    def test_a_declared_module_exists_under_its_build_root(self, tmp_path):
+        (tmp_path / "lib").mkdir()
+        project = self._project(
+            tmp_path,
+            '\n[tool.setuptools]\npy-modules = ["mymod"]\npackage-dir = {"" = "lib"}\n',
+            files=("lib/mymod.py",),
+        )
+        assert detect_coverage_source(project) == ["mymod"]
+
     def test_a_namespace_package_is_found(self, tmp_path):
         """PEP 420: no __init__.py at the namespace root."""
         (tmp_path / "pyproject.toml").write_text('[project]\nname = "probe"\nversion = "0.1.0"\n')
@@ -595,6 +604,41 @@ class TestTheInstalledPackageIsMeasured:
 
         assert _selection(config) == selection
         assert self._aliases(config) == [[f"{tmp_path}/", "*/site-packages/"]]
+
+    @pytest.mark.parametrize("directory", ["src", "lib", "."])
+    def test_a_declared_module_root_wins_over_a_same_named_file(self, tmp_path, directory):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "probe"\n[tool.setuptools]\npy-modules = ["probe"]\n'
+            f'package-dir = {{"" = "{directory}"}}\n'
+        )
+        for parent in (tmp_path, tmp_path / "src", tmp_path / directory):
+            parent.mkdir(exist_ok=True)
+            (parent / "probe.py").touch()
+
+        config, _ = _write_rcfile(tmp_path, installed=True)
+
+        assert config.source == ["probe"]
+        assert self._aliases(config) == [[f"{tmp_path / directory}/", "*/site-packages/"]]
+
+    @pytest.mark.parametrize("other", ["generate.py", "main.c"])
+    def test_a_dotted_package_keeps_its_namespace_and_import_root(self, tmp_path, other):
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "ns.example"\n')
+        (tmp_path / "ns/example").mkdir(parents=True)
+        (tmp_path / "ns/example/__init__.py").touch()
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src" / other).touch()
+
+        config, _ = _write_rcfile(tmp_path, installed=True)
+
+        if other == "generate.py":
+            assert config.source_pkgs == ["ns.example", "generate"]
+            assert self._aliases(config) == [
+                [f"{tmp_path}/", "*/site-packages/"],
+                [f"{tmp_path}/src/", "*/site-packages/"],
+            ]
+        else:
+            assert config.source_pkgs == ["ns"]
+            assert self._aliases(config) == [[f"{tmp_path}/", "*/site-packages/"]]
 
     @pytest.mark.parametrize(
         ("coverage_run", "names"),

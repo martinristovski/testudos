@@ -611,6 +611,71 @@ class TestWhatTheProjectChoosesIsMeasured:
         files = json.loads(report.report_paths["json"].read_text())["files"]
         assert sorted(files) == measured
 
+    @pytest.mark.parametrize("namespace", [False, True], ids=["module", "namespace"])
+    def test_the_wheel_maps_back_to_the_code_it_ran(self, tmp_path, namespace):
+        import json
+
+        from typer.testing import CliRunner
+
+        from testudos.cli import app
+
+        (tmp_path / "src").mkdir()
+        if namespace:
+            name, source = "ns.probe", "ns/probe/__init__.py"
+            (tmp_path / "ns/probe").mkdir(parents=True)
+            (tmp_path / "src/generate.py").write_text("other = 1\n")
+            build = (
+                '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n'
+                '[tool.hatch.build.targets.wheel]\nonly-include = ["ns"]\n'
+            )
+        else:
+            name, source = "probe", "src/probe.py"
+            (tmp_path / "probe.py").write_text("value = 99\n")
+            build = (
+                '[build-system]\nrequires = ["setuptools>=68"]\n'
+                'build-backend = "setuptools.build_meta"\n'
+                '[tool.setuptools]\npy-modules = ["probe"]\npackage-dir = {"" = "src"}\n'
+            )
+        (tmp_path / "pyproject.toml").write_text(
+            f'{build}[project]\nname = "{name}"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n'
+        )
+        (tmp_path / source).write_text("value = 1\ndef unused():\n    return 2\n")
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "tests/test_import.py").write_text(
+            f"import {name} as probe\n"
+            "def test_installed():\n"
+            "    assert probe.value == 1\n"
+            "    assert 'site-packages' in probe.__file__\n"
+        )
+        version = f"3.{sys.version_info.minor}"
+        result = CliRunner().invoke(
+            app,
+            [
+                "run",
+                str(tmp_path),
+                "-p",
+                version,
+                "--coverage",
+                "--no-editable",
+                "--coverage-fail-under",
+                "40" if namespace else "90",
+                "--format",
+                "json",
+                "--timeout",
+                str(NETWORK_TIMEOUT),
+                "--setup-timeout",
+                str(NETWORK_TIMEOUT),
+            ],
+        )
+
+        payload = json.loads(result.stdout)
+        assert payload["results"][version]["success"], payload
+        assert result.exit_code == (0 if namespace else 1), payload
+        coverage = payload["coverage"]
+        assert coverage["covered_lines"] == 2
+        assert coverage["total_lines"] == (4 if namespace else 3)
+        assert coverage["missing_lines"][source] == [3]
+
 
 class TestCoverageThroughUv:
     """The host's coverage is uv's, at the run's version (#254)."""

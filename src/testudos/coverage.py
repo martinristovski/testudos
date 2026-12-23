@@ -259,6 +259,15 @@ def _declared_packages(pyproject: Mapping[str, object]) -> list[str]:
     return unique
 
 
+def _module_file(project_path: Path, source: str) -> Path:
+    """Where a module named by import lives, respecting setuptools' build root."""
+    setuptools = toml_table(read_toml(project_path / "pyproject.toml"), "tool", "setuptools")
+    directory = toml_table(setuptools, "package-dir").get("")
+    if isinstance(directory, str) and source in toml_strings(setuptools.get("py-modules")):
+        return project_path / directory / f"{source}.py"
+    return project_path / f"{source}.py"
+
+
 def _source_exists(project_path: Path, source: str) -> bool:
     """Whether a ``--source`` entry names something that is actually there.
 
@@ -266,8 +275,7 @@ def _source_exists(project_path: Path, source: str) -> bool:
     ``mymod`` is on disk as ``mymod.py``, and the bare path alone would
     never exist.
     """
-    target = project_path / source
-    return target.exists() or (target.parent / f"{target.name}.py").exists()
+    return (project_path / source).exists() or _module_file(project_path, source).is_file()
 
 
 def missing_coverage_sources(project_path: Path, source: list[str] | None) -> list[str]:
@@ -304,6 +312,14 @@ def holds_python(directory: Path) -> bool:
     return next(directory.rglob("*.py"), None) is not None
 
 
+def _project_name(project_path: Path) -> str:
+    pyproject = read_toml(project_path / "pyproject.toml")
+    name = toml_table(pyproject, "project").get("name")
+    if not isinstance(name, str):
+        name = toml_table(pyproject, "tool", "poetry").get("name")
+    return name if isinstance(name, str) else ""
+
+
 def own_package(project_path: Path, directory: Path) -> str | None:
     """The package or module in ``directory`` that the project's name says it builds.
 
@@ -316,11 +332,8 @@ def own_package(project_path: Path, directory: Path) -> str | None:
         The coverage ``source`` entry for it, relative to ``directory``, or
         None when it is not there
     """
-    pyproject = read_toml(project_path / "pyproject.toml")
-    name = toml_table(pyproject, "project").get("name")
-    if not isinstance(name, str):
-        name = toml_table(pyproject, "tool", "poetry").get("name")
-    if not isinstance(name, str) or not name:
+    name = _project_name(project_path)
+    if not name:
         return None
     dotted = Path(*name.split("."))
     if (directory / dotted / "__init__.py").is_file():
@@ -618,9 +631,16 @@ def installed_sources(working_dir: Path, sources: list[str]) -> tuple[list[str],
     """
     names: list[str] = []
     roots: list[str] = []
+    # A dotted project can select its package (ns/pkg) or the namespace
+    # containing it (ns). Both are imported relative to the project root.
+    dotted = Path(*_project_name(working_dir).split("."))
+    namespace = len(dotted.parts) > 1 and (working_dir / dotted / "__init__.py").is_file()
     for source in sources:
-        path = (working_dir / source).resolve()
-        if path.is_file() and path.suffix == ".py":
+        relative = Path(source)
+        path = (working_dir / relative).resolve()
+        if namespace and relative.parts and dotted.is_relative_to(relative):
+            found, root = [".".join(relative.parts)], working_dir
+        elif path.is_file() and path.suffix == ".py":
             found, root = [path.stem], path.parent
         elif path.is_dir() and (path / "__init__.py").exists():
             found, root = [path.name], path.parent
@@ -632,9 +652,8 @@ def installed_sources(working_dir: Path, sources: list[str]) -> tuple[list[str],
                 or (child.is_file() and child.suffix == ".py")
             )
             root = path
-        elif (path.parent / f"{path.name}.py").is_file():
-            # A module given by name, as the layout gives one at the root.
-            found, root = [path.name], path.parent
+        elif (module := _module_file(working_dir, source)).is_file():
+            found, root = [module.stem], module.resolve().parent
         else:
             # Already an import name.
             found, root = (
