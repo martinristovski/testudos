@@ -26,6 +26,8 @@ from itertools import takewhile
 from pathlib import Path
 from typing import NamedTuple
 
+from packaging.utils import canonicalize_name
+
 from testudos.config import read_toml, toml_strings, toml_table
 from testudos.process import _Outcome, _run_process_async
 from testudos.python_version import InvalidPythonVersionError, PythonVersion, version_sort_key
@@ -257,6 +259,15 @@ def _declared_packages(pyproject: Mapping[str, object]) -> list[str]:
     return unique
 
 
+def _declared_module_file(project_path: Path, source: str) -> Path | None:
+    """A setuptools py-module lives under package-dir, by default the project root."""
+    setuptools = toml_table(read_toml(project_path / "pyproject.toml"), "tool", "setuptools")
+    directory = toml_table(setuptools, "package-dir").get("", ".")
+    if isinstance(directory, str) and source in toml_strings(setuptools.get("py-modules")):
+        return project_path / directory / f"{source}.py"
+    return None
+
+
 def _source_exists(project_path: Path, source: str) -> bool:
     """Whether a ``--source`` entry names something that is actually there.
 
@@ -264,8 +275,8 @@ def _source_exists(project_path: Path, source: str) -> bool:
     ``mymod`` is on disk as ``mymod.py``, and the bare path alone would
     never exist.
     """
-    target = project_path / source
-    return target.exists() or (target.parent / f"{target.name}.py").exists()
+    module = _declared_module_file(project_path, source) or project_path / f"{source}.py"
+    return (project_path / source).exists() or module.is_file()
 
 
 def missing_coverage_sources(project_path: Path, source: list[str] | None) -> list[str]:
@@ -297,17 +308,65 @@ def _top_level_modules(project_path: Path) -> list[str]:
     return found
 
 
+def holds_python(directory: Path) -> bool:
+    """Whether there is any Python file in a directory, at any depth."""
+    return next(directory.rglob("*.py"), None) is not None
+
+
+def _project_name(project_path: Path) -> str:
+    pyproject = read_toml(project_path / "pyproject.toml")
+    name = toml_table(pyproject, "project").get("name")
+    if not isinstance(name, str):
+        name = toml_table(pyproject, "tool", "poetry").get("name")
+    return name if isinstance(name, str) else ""
+
+
+def own_package(project_path: Path, directory: Path) -> str | None:
+    """The package or module in ``directory`` that the project's name says it builds.
+
+    What a build backend looks for when it is told nothing: ``my_pkg/`` or
+    ``my_pkg.py`` for ``my-pkg``, and ``ns/pkg/`` for ``ns.pkg``. A directory
+    without an ``__init__.py`` is not one: it never hides the installed
+    package, since Python takes a regular package over a namespace one.
+
+    Returns:
+        The coverage ``source`` entry for it, relative to ``directory``, or
+        None when it is not there
+    """
+    name = _project_name(project_path)
+    if not name:
+        return None
+    dotted = Path(*name.split("."))
+    if (directory / dotted / "__init__.py").is_file():
+        return dotted.as_posix()
+    try:
+        entries = sorted(directory.iterdir())
+    except OSError:
+        return None
+    for entry in entries:
+        if canonicalize_name(entry.stem) == canonicalize_name(name) and (
+            entry.suffix == ".py" or (entry / "__init__.py").is_file()
+        ):
+            return entry.stem
+    return None
+
+
 def detect_coverage_source(project_path: Path) -> list[str]:
     """What the project's layout says the code under test is.
 
     What is measured when neither testudos nor the project's own coverage
     config chooses (:func:`_measuring`). Read rather than assumed, since a
-    source that does not exist measures nothing at all -- coverage collects
-    no data and every report fails without naming the source:
+    source that holds none of the project's code measures nothing at all --
+    coverage collects no data and every report fails without naming the
+    source:
 
     1. what the build backend has been told the packages are
-    2. ``src/``, if it exists
+    2. ``src/``, if there is Python in it, and the project's own package at
+       the root (:func:`own_package`) when ``src/`` does not hold it: that
+       ``src/`` may be a script beside a flat layout, or packages beside a
+       launcher, and only measuring both misses neither
     3. the importable packages and modules at the project root
+    4. a ``src/`` without Python, when there is nothing else
 
     Args:
         project_path: The package directory being tested
@@ -321,13 +380,18 @@ def detect_coverage_source(project_path: Path) -> list[str]:
     if declared:
         return declared
 
-    if (project_path / "src").is_dir():
-        return ["src"]
+    src = project_path / "src"
+    if src.is_dir() and holds_python(src):
+        at_root = (
+            None if own_package(project_path, src) else own_package(project_path, project_path)
+        )
+        return [at_root, "src"] if at_root else ["src"]
 
     try:
-        return _top_level_modules(project_path)
+        modules = _top_level_modules(project_path)
     except OSError:
-        return []
+        modules = []
+    return modules or (["src"] if src.is_dir() else [])
 
 
 def coverage_version() -> str:
@@ -568,9 +632,16 @@ def installed_sources(working_dir: Path, sources: list[str]) -> tuple[list[str],
     """
     names: list[str] = []
     roots: list[str] = []
+    # A dotted project can select its package (ns/pkg) or the namespace
+    # containing it (ns). Both are imported relative to the project root.
+    dotted = Path(*_project_name(working_dir).split("."))
+    namespace = len(dotted.parts) > 1 and (working_dir / dotted / "__init__.py").is_file()
     for source in sources:
-        path = (working_dir / source).resolve()
-        if path.is_file() and path.suffix == ".py":
+        relative = Path(source)
+        path = (working_dir / relative).resolve()
+        if namespace and relative.parts and dotted.is_relative_to(relative):
+            found, root = [".".join(relative.parts)], working_dir
+        elif path.is_file() and path.suffix == ".py":
             found, root = [path.stem], path.parent
         elif path.is_dir() and (path / "__init__.py").exists():
             found, root = [path.name], path.parent
@@ -582,12 +653,17 @@ def installed_sources(working_dir: Path, sources: list[str]) -> tuple[list[str],
                 or (child.is_file() and child.suffix == ".py")
             )
             root = path
+        elif (module := _declared_module_file(working_dir, source)) and module.is_file():
+            found, root = [module.stem], module.resolve().parent
         else:
-            # Already an import name.
-            found, root = (
-                [source],
-                working_dir / "src" if (working_dir / "src").is_dir() else working_dir,
-            )
+            # An import name may also name a launcher at the project root.
+            # Prefer a matching src package or module over that launcher.
+            src = working_dir / "src"
+            found, root = [source], src if src.is_dir() else working_dir
+            if (working_dir / f"{source}.py").is_file() and not (
+                (src / source / "__init__.py").is_file() or (src / f"{source}.py").is_file()
+            ):
+                found, root = [path.name], path.parent
         names += [name for name in found if name not in names]
         if str(root) not in roots:
             roots.append(str(root))

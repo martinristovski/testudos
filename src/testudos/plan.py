@@ -48,6 +48,8 @@ from testudos.coverage import (
     coverage_requirement,
     detect_coverage_source,
     get_coverage_data_path,
+    holds_python,
+    own_package,
     run_config_path,
 )
 from testudos.cpus import default_max_concurrency, resolve_max_concurrency
@@ -912,49 +914,25 @@ def _source_roots(working_dir: Path) -> set[Path]:
     not a package could hold packages or be a namespace, so it counts as well
     as its parent. The root, when the layout says nothing.
 
-    That names one place to measure, and takes any ``src/`` for a src layout.
-    So a ``src/`` with no Python in it, an extension module's sources, is not
-    counted here, and the root is whenever the project's own package is there.
+    Two things matter here that do not to coverage. A ``src/`` with no Python
+    in it, an extension module's sources, makes nothing importable, and the
+    root counts whenever the project's own package is there, also beside
+    another copy in ``src/``.
     """
     working_dir = working_dir.resolve()
     src = working_dir / "src"
     roots: set[Path] = set()
     for source in detect_coverage_source(working_dir):
         path = (working_dir / source).resolve()
-        if path == src and next(src.rglob("*.py"), None) is None:
+        if path == src and not holds_python(src):
             continue
         if path.is_dir() and not (path / "__init__.py").exists():
             roots.add(path)
         if path != src:
             roots.add(path.parent)
-    if _holds_the_projects_package(working_dir):
+    if own_package(working_dir, working_dir):
         roots.add(working_dir)
     return roots or {working_dir}
-
-
-def _holds_the_projects_package(directory: Path) -> bool:
-    """Whether a project directory has the package or module its name says it builds.
-
-    What a build backend looks for when it is told nothing: ``my_pkg/`` or
-    ``my_pkg.py`` for ``my-pkg``, and ``ns/pkg/`` for ``ns.pkg``. A directory
-    without an ``__init__.py`` is not one: it never hides the installed
-    package, since Python takes a regular package over a namespace one.
-    """
-    pyproject = read_toml(directory / "pyproject.toml")
-    name = toml_table(pyproject, "project").get("name")
-    if not isinstance(name, str):
-        name = toml_table(pyproject, "tool", "poetry").get("name")
-    if not isinstance(name, str) or not name:
-        return False
-    if (directory / Path(*name.split(".")) / "__init__.py").is_file():
-        return True
-    try:
-        entries = [
-            e for e in directory.iterdir() if canonicalize_name(e.stem) == canonicalize_name(name)
-        ]
-    except OSError:
-        return False
-    return any(e.suffix == ".py" or (e / "__init__.py").is_file() for e in entries)
 
 
 def _merged(configured: list[str], requested: list[str] | None) -> list[str]:

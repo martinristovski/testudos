@@ -69,6 +69,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   word, and the change was taken for one outside every package, or missed by an
   `ignore` rule. A reason `--verbose` and `affected_by` give shows an
   unprintable character in a file name escaped (#490).
+- `--coverage` measures a package at the project root when there is a `src/`
+  beside it that holds something else. With no coverage source configured and no
+  package declared to the build backend, `src/` was measured for existing: with
+  C, Rust or assets in it the tests passed and the run then failed with "No data
+  to report", and an unrelated script in it hid the package. A `src/` without
+  Python is passed over now, and one that lacks the package the project is named
+  for is measured together with that package at the root (#517). Under
+  `--no-editable`, coverage keeps the namespace of a dotted package and
+  maps a setuptools module back to its declared `package-dir` even when
+  a file at the project root has the same name.
 
 ## [0.76.0] - 2026-12-15
 

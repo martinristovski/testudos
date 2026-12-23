@@ -576,8 +576,12 @@ version `TESTUDOS_COVERAGE_VERSION` pins:
    once one is set;
 2. else the project's choice stands, as coverage read it;
 3. else the layout (`detect_coverage_source()`): the packages a build backend
-   has been told about, else `src/`, else the importable packages and modules
-   at the project root; with none of those, coverage's own default.
+   has been told about, else `src/` if it holds Python, else the importable
+   packages and modules at the project root; with none of those, coverage's own
+   default. A `src/` that does not hold the package the project is named for,
+   when the root does, is measured beside it: nothing says whether that `src/`
+   is a helper script or the code, and a file too many shows in the report where
+   a missing one does not.
 
 Every backend is read — hatchling (wheel target and the global
 `[tool.hatch.build]`), setuptools, Poetry, flit and PDM — because reading only

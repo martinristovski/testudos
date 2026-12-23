@@ -526,8 +526,9 @@ the same files in the same order as `coverage run` (`$COVERAGE_RCFILE`,
 `.coveragerc`, `.coveragerc.toml`, `setup.cfg`, `tox.ini`, `pyproject.toml`),
 so testudos measures the same files, and gets the same percentage, as your own
 `coverage run` or `pytest --cov`. Without such a setting, the packages your
-build backend declares are measured, else `src/`, else the importable packages
-at the project root. A suite whose own pytest options turn pytest-cov on
+build backend declares are measured, else `src/` if there is Python in it (with
+your project's own package, if that is at the root instead), else the importable
+packages at the project root. A suite whose own pytest options turn pytest-cov on
 (`--cov` in `addopts`) runs with `--no-cov` under `--coverage`: two coverages
 in one process leave testudos' with nothing measured. `--coverage-source` (or `coverage-source` in config)
 replaces your configuration's choice entirely, `source_pkgs`, `source_dirs` and

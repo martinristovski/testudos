@@ -114,6 +114,34 @@ class TestDetectCoverageSource:
         (tmp_path / "src").mkdir()
         assert detect_coverage_source(self._project(tmp_path)) == ["src"]
 
+    @pytest.mark.parametrize(
+        ("name", "files", "expected"),
+        [
+            # A src/ of something else hides nothing.
+            ("example", ["example/__init__.py", "src/foo.c"], ["example"]),
+            ("my-example", ["my_example/__init__.py", "src/lib.rs"], ["my_example"]),
+            ("example", ["example.py", "src/assets/logo.txt"], ["example"]),
+            ("other-name", ["example/__init__.py", "src/foo.c"], ["example"]),
+            # Python under src/ as well: the project's own package is at the root.
+            ("example", ["example/__init__.py", "src/generate.py"], ["example", "src"]),
+            ("my-example", ["my_example.py", "src/tools/gen.py"], ["my_example", "src"]),
+            ("ns.example", ["ns/example/__init__.py", "src/generate.py"], ["ns/example", "src"]),
+            # Genuine src layouts, whatever else is at the root.
+            ("example", ["src/example/__init__.py", "helper.py", "tools/__init__.py"], ["src"]),
+            ("example", ["src/example/__init__.py", "example.py"], ["src"]),
+            ("other-name", ["src/example/__init__.py", "helper.py"], ["src"]),
+            ("ns.example", ["src/ns/example/__init__.py"], ["src"]),
+        ],
+    )
+    def test_a_package_beside_a_src_directory(self, tmp_path, name, files, expected):
+        """`src/` is the source for the Python in it, not for existing (#517)."""
+        (tmp_path / "pyproject.toml").write_text(f'[project]\nname = "{name}"\nversion = "0"\n')
+        for file in [*files, "tests/test_it.py"]:
+            (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / file).touch()
+
+        assert detect_coverage_source(tmp_path) == expected
+
     def test_flat_package_is_measured_by_name(self, tmp_path):
         assert detect_coverage_source(self._project(tmp_path, mypkg=True)) == ["mypkg"]
 
@@ -237,6 +265,15 @@ class TestDetectionReadsEveryBackend:
         """`py-modules = ["mymod"]` is on disk as mymod.py."""
         project = self._project(
             tmp_path, '\n[tool.setuptools]\npy-modules = ["mymod"]\n', files=("mymod.py",)
+        )
+        assert detect_coverage_source(project) == ["mymod"]
+
+    def test_a_declared_module_exists_under_its_build_root(self, tmp_path):
+        (tmp_path / "lib").mkdir()
+        project = self._project(
+            tmp_path,
+            '\n[tool.setuptools]\npy-modules = ["mymod"]\npackage-dir = {"" = "lib"}\n',
+            files=("lib/mymod.py",),
         )
         assert detect_coverage_source(project) == ["mymod"]
 
@@ -547,6 +584,80 @@ class TestTheInstalledPackageIsMeasured:
 
         assert config.source_pkgs == ["mypkg"]
         assert self._aliases(config) == [[f"{project}/src/", "*/site-packages/"]]
+
+    @pytest.mark.parametrize(
+        ("package", "selection"),
+        [
+            ("mypkg/__init__.py", {"source": ["mypkg"], "source_pkgs": ["mypkg"]}),
+            ("mypkg.py", {"source": ["mypkg"]}),
+        ],
+    )
+    def test_a_flat_layout_beside_an_unrelated_src_is_mapped_back_to_the_root(
+        self, tmp_path, package, selection
+    ):
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "mypkg"\n')
+        for file in (package, "src/lib.rs"):
+            (tmp_path / file).parent.mkdir(exist_ok=True)
+            (tmp_path / file).touch()
+
+        config, _ = _write_rcfile(tmp_path, installed=True)
+
+        assert _selection(config) == selection
+        assert self._aliases(config) == [[f"{tmp_path}/", "*/site-packages/"]]
+
+    @pytest.mark.parametrize("layout", ["src/mypkg/__init__.py", "src/mypkg.py"])
+    @pytest.mark.parametrize("explicit", [True, False], ids=["coverage-source", "flit"])
+    def test_a_root_launcher_does_not_redirect_an_installed_import(
+        self, tmp_path, layout, explicit
+    ):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "mypkg"\n'
+            + ("" if explicit else '[tool.flit.module]\nname = "mypkg"\n')
+        )
+        (tmp_path / layout).parent.mkdir(parents=True)
+        (tmp_path / layout).touch()
+        (tmp_path / "mypkg.py").touch()
+
+        config, _ = _write_rcfile(tmp_path, ["mypkg"] if explicit else None, installed=True)
+
+        assert config.source == ["mypkg"]
+        assert self._aliases(config) == [[f"{tmp_path}/src/", "*/site-packages/"]]
+
+    @pytest.mark.parametrize("directory", ["src", "lib", ".", None])
+    def test_a_declared_module_root_wins_over_a_same_named_file(self, tmp_path, directory):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "probe"\n[tool.setuptools]\npy-modules = ["probe"]\n'
+            + (f'package-dir = {{"" = "{directory}"}}\n' if directory else "")
+        )
+        root = tmp_path / (directory or ".")
+        for parent in (tmp_path, tmp_path / "src", root):
+            parent.mkdir(exist_ok=True)
+            (parent / "probe.py").touch()
+
+        config, _ = _write_rcfile(tmp_path, installed=True)
+
+        assert config.source == ["probe"]
+        assert self._aliases(config) == [[f"{root}/", "*/site-packages/"]]
+
+    @pytest.mark.parametrize("other", ["generate.py", "main.c"])
+    def test_a_dotted_package_keeps_its_namespace_and_import_root(self, tmp_path, other):
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "ns.example"\n')
+        (tmp_path / "ns/example").mkdir(parents=True)
+        (tmp_path / "ns/example/__init__.py").touch()
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src" / other).touch()
+
+        config, _ = _write_rcfile(tmp_path, installed=True)
+
+        if other == "generate.py":
+            assert config.source_pkgs == ["ns.example", "generate"]
+            assert self._aliases(config) == [
+                [f"{tmp_path}/", "*/site-packages/"],
+                [f"{tmp_path}/src/", "*/site-packages/"],
+            ]
+        else:
+            assert config.source_pkgs == ["ns"]
+            assert self._aliases(config) == [[f"{tmp_path}/", "*/site-packages/"]]
 
     @pytest.mark.parametrize(
         ("coverage_run", "names"),
