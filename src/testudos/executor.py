@@ -38,7 +38,7 @@ from testudos.plan import (
     build_pytest_version_command,
     build_test_command,
     cov_switch_depends_on_pytest,
-    imports_the_working_directory,
+    imports_the_source_tree,
     junit_path,
     without_uv_credentials,
 )
@@ -98,10 +98,10 @@ def _child_environment(
     uv reads index credentials from: uv needs none, and the suite is the
     pull request's code.
 
-    ``safe_path`` sets ``PYTHONSAFEPATH``, which keeps the working directory
-    off ``sys.path``: for a suite there to test the built wheel whose command
-    would put it first (``plan.imports_the_working_directory()``), where a
-    package at the project root is its source tree. Only then, because every
+    ``safe_path`` sets ``PYTHONSAFEPATH``, which keeps the working directory,
+    and a script's own, off ``sys.path``: for a suite there to test the built
+    wheel whose command would put the source tree first
+    (``plan.imports_the_source_tree()``). Only then, because every
     process the suite starts inherits it: a ``python tools/script.py`` loses
     the script's own directory the same way.
     """
@@ -919,7 +919,7 @@ async def run_single_test_async(
         env=_child_environment(
             slots,
             offline=offline,
-            safe_path=not plan.editable and imports_the_working_directory(plan),
+            safe_path=not plan.editable and imports_the_source_tree(plan),
         ),
         deadline=plan.deadline_at,
     )
