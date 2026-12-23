@@ -360,6 +360,7 @@ async def handle_coverage_reporting_async(
     plan: RunPlan | None = None,
     online: Collection[str] = (),
     pytests: Mapping[str, PytestVersion] | None = None,
+    allowed_failures: Collection[str] = (),
 ) -> CoverageResult:
     """Handle coverage combining and reporting after tests complete.
 
@@ -384,6 +385,7 @@ async def handle_coverage_reporting_async(
             config names plugins (see :func:`_plugin_command`)
         online: The versions whose tests had to run online
         pytests: Releases already identified to select --no-cov
+        allowed_failures: Versions whose tests actually failed and were allowed to
 
     Returns:
         The CoverageResult of the final reporting step, ``success`` set to
@@ -401,7 +403,14 @@ async def handle_coverage_reporting_async(
     covered = [
         v for v in versions if v not in failures and get_coverage_data_path(working_dir, v).exists()
     ]
-    fragment_error = "\n".join(failures.values())
+    # A version that passed still owes a complete measurement, even if
+    # the plan would have allowed it to fail.
+    for version, error in failures.items():
+        if version in allowed_failures:
+            output.append(partial(print_warning, f"Allowed failure: {error}"))
+    fragment_error = "\n".join(
+        error for version, error in failures.items() if version not in allowed_failures
+    )
     existing_files = [get_coverage_data_path(working_dir, v) for v in covered]
 
     if not existing_files:
@@ -458,7 +467,7 @@ async def handle_coverage_reporting_async(
     finally:
         # A partial report is diagnostic only. Never let a later standalone
         # report mistake its combined file for a complete run.
-        if fragment_error and data_file == get_combined_coverage_path(working_dir):
+        if failures and data_file == get_combined_coverage_path(working_dir):
             data_file.unlink(missing_ok=True)
     if fragment_error:
         report_result.success = False
@@ -538,6 +547,7 @@ class CoverageJob(NamedTuple):
     plan: RunPlan | None = None
     online: frozenset[str] = frozenset()
     pytests: Mapping[str, PytestVersion] | None = None
+    allowed_failures: frozenset[str] = frozenset()
 
 
 def report_coverage(
@@ -656,6 +666,7 @@ async def _report_package(
                     plan=job.plan,
                     online=job.online,
                     pytests=job.pytests,
+                    allowed_failures=job.allowed_failures,
                 )
         except Exception as e:
             return _failed(
