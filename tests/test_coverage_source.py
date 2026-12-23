@@ -605,20 +605,39 @@ class TestTheInstalledPackageIsMeasured:
         assert _selection(config) == selection
         assert self._aliases(config) == [[f"{tmp_path}/", "*/site-packages/"]]
 
-    @pytest.mark.parametrize("directory", ["src", "lib", "."])
+    @pytest.mark.parametrize("layout", ["src/mypkg/__init__.py", "src/mypkg.py"])
+    @pytest.mark.parametrize("explicit", [True, False], ids=["coverage-source", "flit"])
+    def test_a_root_launcher_does_not_redirect_an_installed_import(
+        self, tmp_path, layout, explicit
+    ):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "mypkg"\n'
+            + ("" if explicit else '[tool.flit.module]\nname = "mypkg"\n')
+        )
+        (tmp_path / layout).parent.mkdir(parents=True)
+        (tmp_path / layout).touch()
+        (tmp_path / "mypkg.py").touch()
+
+        config, _ = _write_rcfile(tmp_path, ["mypkg"] if explicit else None, installed=True)
+
+        assert config.source == ["mypkg"]
+        assert self._aliases(config) == [[f"{tmp_path}/src/", "*/site-packages/"]]
+
+    @pytest.mark.parametrize("directory", ["src", "lib", ".", None])
     def test_a_declared_module_root_wins_over_a_same_named_file(self, tmp_path, directory):
         (tmp_path / "pyproject.toml").write_text(
             '[project]\nname = "probe"\n[tool.setuptools]\npy-modules = ["probe"]\n'
-            f'package-dir = {{"" = "{directory}"}}\n'
+            + (f'package-dir = {{"" = "{directory}"}}\n' if directory else "")
         )
-        for parent in (tmp_path, tmp_path / "src", tmp_path / directory):
+        root = tmp_path / (directory or ".")
+        for parent in (tmp_path, tmp_path / "src", root):
             parent.mkdir(exist_ok=True)
             (parent / "probe.py").touch()
 
         config, _ = _write_rcfile(tmp_path, installed=True)
 
         assert config.source == ["probe"]
-        assert self._aliases(config) == [[f"{tmp_path / directory}/", "*/site-packages/"]]
+        assert self._aliases(config) == [[f"{root}/", "*/site-packages/"]]
 
     @pytest.mark.parametrize("other", ["generate.py", "main.c"])
     def test_a_dotted_package_keeps_its_namespace_and_import_root(self, tmp_path, other):

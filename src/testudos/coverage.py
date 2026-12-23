@@ -259,13 +259,13 @@ def _declared_packages(pyproject: Mapping[str, object]) -> list[str]:
     return unique
 
 
-def _module_file(project_path: Path, source: str) -> Path:
-    """Where a module named by import lives, respecting setuptools' build root."""
+def _declared_module_file(project_path: Path, source: str) -> Path | None:
+    """A setuptools py-module lives under package-dir, by default the project root."""
     setuptools = toml_table(read_toml(project_path / "pyproject.toml"), "tool", "setuptools")
-    directory = toml_table(setuptools, "package-dir").get("")
+    directory = toml_table(setuptools, "package-dir").get("", ".")
     if isinstance(directory, str) and source in toml_strings(setuptools.get("py-modules")):
         return project_path / directory / f"{source}.py"
-    return project_path / f"{source}.py"
+    return None
 
 
 def _source_exists(project_path: Path, source: str) -> bool:
@@ -275,7 +275,8 @@ def _source_exists(project_path: Path, source: str) -> bool:
     ``mymod`` is on disk as ``mymod.py``, and the bare path alone would
     never exist.
     """
-    return (project_path / source).exists() or _module_file(project_path, source).is_file()
+    module = _declared_module_file(project_path, source) or project_path / f"{source}.py"
+    return (project_path / source).exists() or module.is_file()
 
 
 def missing_coverage_sources(project_path: Path, source: list[str] | None) -> list[str]:
@@ -652,14 +653,17 @@ def installed_sources(working_dir: Path, sources: list[str]) -> tuple[list[str],
                 or (child.is_file() and child.suffix == ".py")
             )
             root = path
-        elif (module := _module_file(working_dir, source)).is_file():
+        elif (module := _declared_module_file(working_dir, source)) and module.is_file():
             found, root = [module.stem], module.resolve().parent
         else:
-            # Already an import name.
-            found, root = (
-                [source],
-                working_dir / "src" if (working_dir / "src").is_dir() else working_dir,
-            )
+            # An import name may also name a launcher at the project root.
+            # Prefer a matching src package or module over that launcher.
+            src = working_dir / "src"
+            found, root = [source], src if src.is_dir() else working_dir
+            if (working_dir / f"{source}.py").is_file() and not (
+                (src / source / "__init__.py").is_file() or (src / f"{source}.py").is_file()
+            ):
+                found, root = [path.name], path.parent
         names += [name for name in found if name not in names]
         if str(root) not in roots:
             roots.append(str(root))
