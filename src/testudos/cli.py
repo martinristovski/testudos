@@ -29,7 +29,7 @@ from testudos.cli_common import (
     warn_about_untested_floor,
     write_json_or_exit,
 )
-from testudos.config import COVERAGE_REPORT_FORMATS, removed_variables
+from testudos.config import COVERAGE_REPORT_FORMATS, ConfigValidationError, removed_variables
 from testudos.coverage_cli import (
     coverage_app,
 )
@@ -230,7 +230,10 @@ def _select_packages(
     # is what `testudos run . --package ./other` means. The same directory
     # named twice is one package.
     if discover:
-        discovered_config = WorkspaceConfig.auto_discover(path, exclude_patterns=exclude)
+        try:
+            discovered_config = WorkspaceConfig.auto_discover(path, exclude_patterns=exclude)
+        except ConfigValidationError as e:
+            fail(str(e), json_mode=json_mode, output=output, code=EXIT_USAGE)
         if not discovered_config.packages:
             fail(
                 f"No packages found under {path}",

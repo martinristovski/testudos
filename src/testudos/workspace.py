@@ -14,7 +14,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from testudos.config import WORKSPACE_KEYS, read_toml, toml_table, workspace_table
+from testudos.config import (
+    WORKSPACE_KEYS,
+    ConfigValidationError,
+    load_toml,
+    read_toml,
+    toml_table,
+    workspace_table,
+)
 from testudos.python_version import version_sort_key
 
 if TYPE_CHECKING:
@@ -22,7 +29,7 @@ if TYPE_CHECKING:
     from testudos.executor import TestResult
 
 
-def _declares_a_package(pyproject_path: Path) -> bool:
+def _declares_a_package(pyproject_path: Path, *, advisory: bool = False) -> bool:
     """Whether a pyproject.toml describes a package rather than just settings.
 
     A repository root often carries a pyproject.toml holding only tool
@@ -34,14 +41,13 @@ def _declares_a_package(pyproject_path: Path) -> bool:
     ``[build-system]`` on its own is not: a workspace root can have one and
     declare no package.
 
-    Args:
-        pyproject_path: The file to read
-
-    Returns:
-        True when the file declares a package; False for anything
-        unreadable, which is the same answer as "not a package" here
+    Only the warning about projects outside the workspace is advisory.
+    For candidates, a parse failure must not silently remove a matrix job.
     """
-    data = read_toml(pyproject_path)
+    try:
+        data = read_toml(pyproject_path) if advisory else load_toml(pyproject_path)
+    except (OSError, ValueError, RecursionError) as e:
+        raise ConfigValidationError(f"Could not read {pyproject_path}: {e}") from e
     legacy = bool(data.get("build-system")) and any(
         (pyproject_path.parent / name).is_file() for name in ("setup.py", "setup.cfg")
     )
@@ -503,11 +509,7 @@ class WorkspaceConfig:
         if members:
             directories = [d for d in _members(root, members) if d not in not_members]
         else:
-            directories = [
-                d
-                for d in tracked or _walked_package_dirs(root)
-                if d == root or _declares_a_package(d / "pyproject.toml")
-            ]
+            directories = tracked or _walked_package_dirs(root)
         rules = [glob_regex(pattern) for pattern in exclude_patterns or []]
 
         def left_out(directory: Path) -> bool:
@@ -518,21 +520,22 @@ class WorkspaceConfig:
         outside = [
             d
             for d in sorted(set(tracked or []) - set(directories) - not_members - {root})
-            if members and _declares_a_package(d / "pyproject.toml") and not left_out(d)
+            if members
+            and not left_out(d)
+            and _declares_a_package(d / "pyproject.toml", advisory=True)
         ]
 
         packages: list[PackageSpec] = []
         for directory in sorted(set(directories)):
-            if directory == root:
-                # The root counts when it is itself a package: a single-package
-                # repository has nothing else to find, and a monorepo whose
-                # root is also distributable would otherwise leave it untested.
-                # `--exclude .` leaves it out: a root that is a project only
-                # to hold the workspace's settings has no suite of its own.
-                if _declares_a_package(root / "pyproject.toml") and not matches_any(rules, "."):
-                    packages.append(PackageSpec(path=root))
-                continue
             if left_out(directory):
+                continue
+            # Git lists the root even when it has no pyproject. Explicit
+            # members are packages by definition, but the root and ambient
+            # candidates must declare a package of their own.
+            pyproject = directory / "pyproject.toml"
+            if directory == root and not pyproject.is_file():
+                continue
+            if (directory == root or not members) and not _declares_a_package(pyproject):
                 continue
             packages.append(PackageSpec(path=directory))
 

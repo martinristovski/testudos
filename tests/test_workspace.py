@@ -523,11 +523,14 @@ class TestDiscoveryIncludesTheRoot:
 
         assert [pkg.display_name for pkg in config.packages] == ["a"]
 
-    def test_an_unreadable_root_is_not_a_package(self, tmp_path: Path) -> None:
+    def test_a_broken_root_fails_discovery_unless_excluded(self, tmp_path: Path) -> None:
         (tmp_path / "pyproject.toml").write_text("{not toml")
         self._package(tmp_path / "libs" / "a", "a")
 
-        config = WorkspaceConfig.auto_discover(tmp_path)
+        with pytest.raises(ConfigValidationError, match="pyproject.toml"):
+            WorkspaceConfig.auto_discover(tmp_path)
+
+        config = WorkspaceConfig.auto_discover(tmp_path, exclude_patterns=["."])
 
         assert [pkg.display_name for pkg in config.packages] == ["a"]
 
