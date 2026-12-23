@@ -1229,6 +1229,60 @@ class TestWorkspaceDryRunReportsTheRealCeiling:
         assert build_dry_run_json(plan)["max_concurrency"] == 7
 
 
+@pytest.mark.parametrize(
+    ("allowed_failure", "gate_passes", "exit_code"),
+    [(True, True, 0), (True, False, 1), (False, True, 1)],
+)
+def test_corrupt_fragments_only_warn_for_an_actual_allowed_failure(
+    packages, capsys, allowed_failure, gate_passes, exit_code
+):
+    pkg = packages[0]
+    fragment = ensure_coverage_dir(pkg) / ".coverage.3.12.host.111.AAA"
+    fragment.write_text("corrupt")
+    get_coverage_data_path(pkg, "3.11").touch()
+    results = {
+        "3.11": TestResult("3.11", Ending.PASSED, 0),
+        "3.12": TestResult(
+            "3.12",
+            Ending.FAILED if allowed_failure else Ending.PASSED,
+            int(allowed_failure),
+            allowed_failure=allowed_failure,
+        ),
+    }
+    request = WorkspaceRequest(
+        paths=[pkg],
+        single=True,
+        explicit_versions=list(results),
+        format="json",
+        options=RunOptions(coverage=True, allow_failure=["3.12"]),
+        coverage_fail_under=60,
+    )
+    with (
+        patch("testudos.runner.TestRunner.run", return_value=results),
+        patch(
+            "testudos.coverage_cli.run_coverage_combine",
+            return_value=CoverageResult(success=False, error="unreadable"),
+        ),
+        patch(
+            "testudos.coverage_cli.generate_coverage_report",
+            return_value=CoverageResult(success=gate_passes),
+        ) as generate,
+    ):
+        if exit_code:
+            with pytest.raises(typer.Exit) as stopped:
+                run_workspace(request)
+            assert stopped.value.exit_code == exit_code
+        else:
+            run_workspace(request)
+
+    output = capsys.readouterr()
+    payload = json.loads(output.out)
+    assert generate.call_args.args[1] == get_coverage_data_path(pkg, "3.11")
+    assert payload["coverage"]["passed"] is (exit_code == 0)
+    assert ("fragments for 3.12" in output.err) is allowed_failure
+    assert fragment.read_text() == "corrupt"
+
+
 class TestAnUnplannablePackageGetsNoCoverageReport:
     """One failure per package, not two.
 

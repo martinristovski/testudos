@@ -11,6 +11,7 @@ treated the same whether it was tested on its own or as one of a workspace.
 
 import asyncio
 import contextlib
+import tempfile
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -318,43 +319,34 @@ def _plugin_command(
 
 
 async def _consolidate_fragments(
-    working_dir: Path,
-    versions: list[str],
-    output: Output,
-    *,
-    quiet: bool,
-    command: CoverageCommand | None = None,
-) -> None:
-    """Fold each version's parallel-mode fragments into its own data file.
+    working_dir: Path, versions: list[str], command: CoverageCommand | None
+) -> dict[str, str]:
+    """Fold parallel coverage into one file per version and return failures by version.
 
-    A project with ``[tool.coverage.run] parallel = true`` turns
-    ``--data-file=X`` into a base name: coverage writes
-    ``X.<machine>.<pid>.<random>`` and never X. Combining those into X here
-    means the rest of reporting -- and ``testudos coverage combine`` -- sees
-    the file it asked for, and the fragments do not accumulate.
-
-    Args:
-        working_dir: Project working directory
-        versions: The versions to look for fragments of
-        output: Where a failure to combine is printed
-        quiet: Suppress Rich console output
-        command: The coverage to run (see :func:`_plugin_command`)
+    The base can itself be an input. Keep all inputs until coverage confirms
+    it read every one, even when it writes partial output and exits zero.
     """
+    failures = {}
     for version in versions:
         base = get_coverage_data_path(working_dir, version)
         files = coverage_data_files(working_dir, version)
         if not files or files == [base]:
             continue
-        result = await run_coverage_combine(
-            working_dir, files, target=base, keep=False, command=command
-        )
-        if not result.success and not quiet:
-            output.append(
-                partial(
-                    print_warning,
-                    f"Could not combine coverage fragments for {version}: {result.error}",
-                )
+        with tempfile.TemporaryDirectory(dir=base.parent) as staging:
+            target = Path(staging) / base.name
+            result = await run_coverage_combine(
+                working_dir, files, target=target, keep=True, command=command
             )
+            if not result.success:
+                failures[version] = (
+                    f"Could not combine coverage fragments for {version}: {result.error}"
+                )
+                continue
+            target.replace(base)
+        for fragment in files:
+            if fragment != base:
+                fragment.unlink(missing_ok=True)
+    return failures
 
 
 async def handle_coverage_reporting_async(
@@ -368,6 +360,7 @@ async def handle_coverage_reporting_async(
     plan: RunPlan | None = None,
     online: Collection[str] = (),
     pytests: Mapping[str, PytestVersion] | None = None,
+    allowed_failures: Collection[str] = (),
 ) -> CoverageResult:
     """Handle coverage combining and reporting after tests complete.
 
@@ -392,6 +385,7 @@ async def handle_coverage_reporting_async(
             config names plugins (see :func:`_plugin_command`)
         online: The versions whose tests had to run online
         pytests: Releases already identified to select --no-cov
+        allowed_failures: Versions whose tests actually failed and were allowed to
 
     Returns:
         The CoverageResult of the final reporting step, ``success`` set to
@@ -404,12 +398,23 @@ async def handle_coverage_reporting_async(
     command = _plugin_command(
         working_dir, plan, [v for v in versions if coverage_data_files(working_dir, v)], online
     )
-    await _consolidate_fragments(working_dir, versions, output, quiet=quiet, command=command)
-    covered = [v for v in versions if get_coverage_data_path(working_dir, v).exists()]
+    failures = await _consolidate_fragments(working_dir, versions, command)
+    # An original base left beside failed fragments is incomplete too.
+    covered = [
+        v for v in versions if v not in failures and get_coverage_data_path(working_dir, v).exists()
+    ]
+    # A version that passed still owes a complete measurement, even if
+    # the plan would have allowed it to fail.
+    for version, error in failures.items():
+        if version in allowed_failures:
+            output.append(partial(print_warning, f"Allowed failure: {error}"))
+    fragment_error = "\n".join(
+        error for version, error in failures.items() if version not in allowed_failures
+    )
     existing_files = [get_coverage_data_path(working_dir, v) for v in covered]
 
     if not existing_files:
-        return _failed("No coverage data files found", output, quiet)
+        return _failed(fragment_error or "No coverage data files found", output, quiet)
 
     if len(covered) < len(versions):
         missing = [v for v in versions if v not in covered]
@@ -434,7 +439,8 @@ async def handle_coverage_reporting_async(
             working_dir, existing_files, rcfile=installed, command=command
         )
         if not combine_result.success:
-            return _failed(combine_result.error or "Failed to combine coverage", output, quiet)
+            error = combine_result.error or "Failed to combine coverage"
+            return _failed("\n".join(filter(None, (fragment_error, error))), output, quiet)
         data_file = combine_result.data_file
     else:
         data_file = existing_files[0]
@@ -442,21 +448,30 @@ async def handle_coverage_reporting_async(
     if data_file is None:
         return _failed("No coverage data file available", output, quiet)
 
-    if plan is None:
-        fail_under = checked_threshold(fail_under, working_dir)
-    else:
-        fail_under = await _run_threshold(fail_under, plan, covered, output, online, pytests)
+    try:
+        if plan is None:
+            fail_under = checked_threshold(fail_under, working_dir)
+        else:
+            fail_under = await _run_threshold(fail_under, plan, covered, output, online, pytests)
 
-    if not quiet:
-        output.append(partial(print_info, "[bold]Generating coverage report...[/bold]"))
-    report_result = await generate_coverage_report(
-        working_dir,
-        data_file,
-        report_formats,
-        fail_under,
-        python=reporting_python(covered),
-        command=command,
-    )
+        if not quiet:
+            output.append(partial(print_info, "[bold]Generating coverage report...[/bold]"))
+        report_result = await generate_coverage_report(
+            working_dir,
+            data_file,
+            report_formats,
+            fail_under,
+            python=reporting_python(covered),
+            command=command,
+        )
+    finally:
+        # A partial report is diagnostic only. Never let a later standalone
+        # report mistake its combined file for a complete run.
+        if failures and data_file == get_combined_coverage_path(working_dir):
+            data_file.unlink(missing_ok=True)
+    if fragment_error:
+        report_result.success = False
+        report_result.error = "\n".join(filter(None, (fragment_error, report_result.error)))
     report_result.fail_under = fail_under
     output.append(partial(_warn_if_nothing_was_measured, report_result.summary))
     if not quiet:
@@ -532,6 +547,7 @@ class CoverageJob(NamedTuple):
     plan: RunPlan | None = None
     online: frozenset[str] = frozenset()
     pytests: Mapping[str, PytestVersion] | None = None
+    allowed_failures: frozenset[str] = frozenset()
 
 
 def report_coverage(
@@ -650,6 +666,7 @@ async def _report_package(
                     plan=job.plan,
                     online=job.online,
                     pytests=job.pytests,
+                    allowed_failures=job.allowed_failures,
                 )
         except Exception as e:
             return _failed(

@@ -383,6 +383,60 @@ class TestParallelModeFragments:
         # The fragments were consumed, so they cannot pile up run after run.
         assert coverage_data_files(tmp_path, "3.11") == [base]
 
+    @pytest.mark.parametrize("quiet", [True, False])
+    async def test_failed_fold_keeps_inputs_and_fails_a_passing_partial_report(
+        self, tmp_path, quiet, capsys
+    ):
+        directory = ensure_coverage_dir(tmp_path)
+        healthy = directory / ".coverage.3.12"
+        (tmp_path / "m.py").write_text("x = 1\ndef f():\n    return 2\n")
+        subprocess.run(
+            ["coverage", "run", f"--data-file={healthy}", "m.py"], cwd=tmp_path, check=True
+        )
+        if quiet:
+            # Also exercise a partial report combining two healthy versions.
+            shutil.copyfile(healthy, directory / ".coverage.3.10")
+        base = directory / ".coverage.3.11"
+        good = directory / ".coverage.3.11.host.111.AAA"
+        bad = directory / ".coverage.3.11.host.112.BBB"
+        for path in (base, good):
+            shutil.copyfile(healthy, path)
+        bad.write_text("corrupt")
+        inputs = {path: path.read_bytes() for path in (base, good, bad)}
+        output = Output()
+        output.go_live()
+
+        result = await handle_coverage_reporting_async(
+            tmp_path, ["3.10", "3.11", "3.12"], ["term"], 60, quiet=quiet, output=output
+        )
+
+        assert not result.success
+        assert "3.11" in result.error
+        assert result.summary.percent_covered == pytest.approx(200 / 3)
+        assert result.fail_under == 60
+        assert {path: path.read_bytes() for path in inputs} == inputs
+        assert not get_combined_coverage_path(tmp_path).exists()
+        assert ("3.11" in capsys.readouterr().err) is not quiet
+
+    async def test_bad_fragments_alone_explain_which_version_failed(self, tmp_path):
+        (ensure_coverage_dir(tmp_path) / ".coverage.3.11.host.111.AAA").write_text("corrupt")
+        result = await handle_coverage_reporting_async(
+            tmp_path, ["3.11"], ["term"], None, quiet=True, output=Output()
+        )
+        assert not result.success
+        assert "3.11" in result.error
+
+    async def test_missing_version_without_fragments_does_not_fail_the_report(self, tmp_path):
+        _make_data_files(tmp_path, "3.12")
+        with patch(
+            "testudos.coverage_cli.generate_coverage_report",
+            return_value=CoverageResult(success=True),
+        ):
+            result = await handle_coverage_reporting_async(
+                tmp_path, ["3.11", "3.12"], ["term"], None, output=Output()
+            )
+        assert result.success
+
 
 class TestCleanCoverageData:
     """Tests for cleaning coverage data."""
