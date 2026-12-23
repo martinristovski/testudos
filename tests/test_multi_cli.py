@@ -1229,6 +1229,60 @@ class TestWorkspaceDryRunReportsTheRealCeiling:
         assert build_dry_run_json(plan)["max_concurrency"] == 7
 
 
+@pytest.mark.parametrize(
+    ("allowed_failure", "gate_passes", "exit_code"),
+    [(True, True, 0), (True, False, 1), (False, True, 1)],
+)
+def test_corrupt_fragments_only_warn_for_an_actual_allowed_failure(
+    packages, capsys, allowed_failure, gate_passes, exit_code
+):
+    pkg = packages[0]
+    fragment = ensure_coverage_dir(pkg) / ".coverage.3.12.host.111.AAA"
+    fragment.write_text("corrupt")
+    get_coverage_data_path(pkg, "3.11").touch()
+    results = {
+        "3.11": TestResult("3.11", Ending.PASSED, 0),
+        "3.12": TestResult(
+            "3.12",
+            Ending.FAILED if allowed_failure else Ending.PASSED,
+            int(allowed_failure),
+            allowed_failure=allowed_failure,
+        ),
+    }
+    request = WorkspaceRequest(
+        paths=[pkg],
+        single=True,
+        explicit_versions=list(results),
+        format="json",
+        options=RunOptions(coverage=True, allow_failure=["3.12"]),
+        coverage_fail_under=60,
+    )
+    with (
+        patch("testudos.runner.TestRunner.run", return_value=results),
+        patch(
+            "testudos.coverage_cli.run_coverage_combine",
+            return_value=CoverageResult(success=False, error="unreadable"),
+        ),
+        patch(
+            "testudos.coverage_cli.generate_coverage_report",
+            return_value=CoverageResult(success=gate_passes),
+        ) as generate,
+    ):
+        if exit_code:
+            with pytest.raises(typer.Exit) as stopped:
+                run_workspace(request)
+            assert stopped.value.exit_code == exit_code
+        else:
+            run_workspace(request)
+
+    output = capsys.readouterr()
+    payload = json.loads(output.out)
+    assert generate.call_args.args[1] == get_coverage_data_path(pkg, "3.11")
+    assert payload["coverage"]["passed"] is (exit_code == 0)
+    assert ("fragments for 3.12" in output.err) is allowed_failure
+    assert fragment.read_text() == "corrupt"
+
+
 class TestAnUnplannablePackageGetsNoCoverageReport:
     """One failure per package, not two.
 
@@ -1389,6 +1443,72 @@ def test_final_verdict_and_version_outcome(packages, capsys, single, case, code)
         if reporting:
             assert payload["summary"]["passed_versions"] == 2
             assert payload["packages"]["pkg-b"]["success"]
+
+
+@pytest.mark.parametrize("coverage", [True, False])
+def test_interrupted_tests_keep_finished_versions_but_never_pass_an_unchecked_gate(
+    packages, capsys, coverage
+):
+    def interrupt(_options, record):
+        record("pkg-b", "3.11", TestStatus.PASSED, TestResult("3.11", Ending.PASSED, 0))
+        raise KeyboardInterrupt
+
+    request = WorkspaceRequest(
+        paths=packages,
+        options=RunOptions(coverage=coverage),
+        format="json",
+        coverage_fail_under=100 if coverage else None,
+    )
+    with (
+        patch("testudos.multi_cli.MultiPackageRunner.run_all", side_effect=interrupt),
+        patch("testudos.multi_cli.report_coverage") as report,
+        pytest.raises(typer.Exit) as stopped,
+    ):
+        run_workspace(request)
+
+    assert stopped.value.exit_code == 2
+    report.assert_not_called()
+    payload = json.loads(capsys.readouterr().out)
+    finished = payload["packages"]["pkg-b"]
+    assert finished["results"]["3.11"]["success"]
+    assert "coverage" not in finished
+    assert finished["success"] is not coverage
+    assert payload["summary"]["passed_versions"] == 1
+    assert payload["summary"]["passed_packages"] == (0 if coverage else 1)
+
+
+@pytest.mark.parametrize("single", [True, False], ids=["standalone", "workspace"])
+def test_failed_output_precedes_coverage_and_package_verdict_follows(packages, single, monkeypatch):
+    paths = packages[:1] if single else packages
+    results = failing_result(paths)
+    transcript = StringIO()
+    monkeypatch.setattr(ui, "console", Console(file=transcript, width=250))
+
+    def report(jobs, *, on_reported, **kwargs):
+        transcript.write("COVERAGE STARTED")
+        for name in jobs:
+            on_reported(name, CoverageResult(success=False))
+
+    request = WorkspaceRequest(paths=paths, single=single, options=RunOptions(coverage=True))
+    with (
+        patch(
+            "testudos.multi_cli._run_sequential_with_display",
+            return_value=results.package_results["pkg-a"].results,
+        ),
+        patch("testudos.multi_cli._run_multi_package_with_display", return_value=results),
+        patch("testudos.multi_cli.report_coverage", side_effect=report),
+        pytest.raises(typer.Exit) as stopped,
+    ):
+        run_workspace(request)
+
+    assert stopped.value.exit_code == 1
+    text = transcript.getvalue()
+    start = text.index("COVERAGE STARTED")
+    assert text.index("assert 1 == 2") < start
+    if single:
+        assert text.index("Test Results") < start
+    else:
+        assert text.index("0/2 packages passed") > start
 
 
 class TestAWorkspacesCoverageIsReportedAtOnce:

@@ -570,6 +570,16 @@ class _Report:
         assert self.run.single_run is not None, "a workspace has a result per package"
         return self.workspace_result.package_results[self.run.single_run[0].display_name].results
 
+    def mark_interrupted_coverage(self) -> None:
+        """A completed test suite can still be waiting for its coverage check."""
+        for name, package in self.workspace_result.package_results.items():
+            if (
+                self.run.package_coverage[name].enabled
+                and not package.errored
+                and package.coverage is None
+            ):
+                package.coverage_interrupted = True
+
 
 def _execute(run: _Run, held: contextlib.ExitStack) -> _Report:
     """Run the tests, keeping what finished when an interrupt stops them.
@@ -678,6 +688,8 @@ def _report(report: _Report, held: contextlib.ExitStack) -> None:
     Raises:
         typer.Exit: With the run's exit code, when it is not 0
     """
+    if report.interrupted:
+        report.mark_interrupted_coverage()
     steps = _REPORTING_STEPS if report.run.json_mode else _REPORTING_STEPS[:-1]
     for step in steps:
         try:
@@ -687,6 +699,7 @@ def _report(report: _Report, held: contextlib.ExitStack) -> None:
                 raise
             report.interrupted = True
             held.enter_context(ignoring_termination_signals())
+            report.mark_interrupted_coverage()
             github.end_open_blocks()
             print_warning("Interrupted while reporting: writing what is left of the report")
 
@@ -697,17 +710,13 @@ def _report(report: _Report, held: contextlib.ExitStack) -> None:
         raise typer.Exit(_run_exit_code(result)) from None
 
 
-def _report_results(report: _Report) -> None:
-    """The results table, the output of what failed, and warnings about how it ran."""
+def _report_tests(report: _Report) -> None:
+    """Show completed test results and captured failures before coverage can delay them."""
     run = report.run
     if not run.stdout_json:
         print_info("")
         if run.single_run is not None:
             display_results(report.results, wall_clock_time=report.wall_clock_time)
-        else:
-            display_multi_package_results(
-                report.workspace_result, wall_clock_time=report.wall_clock_time
-            )
         if not run.request.quiet:
             _show_failed_output(
                 report.workspace_result,
@@ -745,7 +754,15 @@ def _report_coverage(report: _Report) -> None:
                 v: release for v in versions if (release := pkg_result.results[v].pytest_version)
             }
             jobs[name] = CoverageJob(
-                pkg_result.package.path, versions, settings, run.planned.get(name), online, pytests
+                pkg_result.package.path,
+                versions,
+                settings,
+                run.planned.get(name),
+                online,
+                pytests,
+                allowed_failures=frozenset(
+                    v for v in versions if pkg_result.results[v].allowed_failure
+                ),
             )
 
     def heading(pkg_name: str) -> None:
@@ -763,20 +780,22 @@ def _report_coverage(report: _Report) -> None:
     def record(name: str, outcome: CoverageResult) -> None:
         packages[name].coverage = outcome
 
-    try:
-        report_coverage(
-            jobs,
-            limit=run.multi_runner.max_concurrency(report.options),
-            quiet=run.stdout_json,
-            deadline_at=report.options.deadline_at,
-            heading=heading,
-            on_reported=record,
+    report_coverage(
+        jobs,
+        limit=run.multi_runner.max_concurrency(report.options),
+        quiet=run.stdout_json,
+        deadline_at=report.options.deadline_at,
+        heading=heading,
+        on_reported=record,
+    )
+
+
+def _report_workspace(report: _Report) -> None:
+    """The package verdicts and totals include completed coverage checks."""
+    if not report.run.single and not report.run.stdout_json:
+        display_multi_package_results(
+            report.workspace_result, wall_clock_time=report.wall_clock_time
         )
-    except KeyboardInterrupt:
-        for name in jobs:
-            if packages[name].coverage is None:
-                packages[name].coverage_interrupted = True
-        raise
 
 
 def _write_junit_reports(report: _Report) -> None:
@@ -882,8 +901,9 @@ def _write_json(report: _Report) -> None:
 # unrelated failure never hides a --coverage-fail-under miss. The JSON
 # document is last, and written only in JSON mode.
 _REPORTING_STEPS: tuple[Callable[[_Report], None], ...] = (
+    _report_tests,
     _report_coverage,
-    _report_results,
+    _report_workspace,
     _write_junit_reports,
     _report_to_github,
     _write_json,
